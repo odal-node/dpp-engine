@@ -149,6 +149,8 @@ components:
       $ref: components/schemas/passport/SealConformanceLevel.yaml
     CreatePassportRequest:
       $ref: components/schemas/passport-requests/CreatePassportRequest.yaml
+    CreatePassportBatchRequest:
+      $ref: components/schemas/passport-requests/CreatePassportBatchRequest.yaml
     SuspendRequest:
       $ref: components/schemas/passport-requests/SuspendRequest.yaml
     EolRequest:
@@ -163,6 +165,12 @@ components:
       $ref: components/schemas/passport-requests/TransferReason.yaml
     PassportListResponse:
       $ref: components/schemas/passport-reports/PassportListResponse.yaml
+    CreatePassportBatchError:
+      $ref: components/schemas/passport-reports/CreatePassportBatchError.yaml
+    CreatePassportBatchResult:
+      $ref: components/schemas/passport-reports/CreatePassportBatchResult.yaml
+    CreatePassportBatchResponse:
+      $ref: components/schemas/passport-reports/CreatePassportBatchResponse.yaml
     PersonalDataErasureReceipt:
       $ref: components/schemas/passport-reports/PersonalDataErasureReceipt.yaml
     PersonalDataRecordSummary:
@@ -394,6 +402,8 @@ components:
 paths:
   /vault/api/v1/dpp:
     $ref: paths/vault/vault_api_v1_dpp.yaml
+  /vault/api/v1/dpp/batch:
+    $ref: paths/vault/vault_api_v1_dpp_batch.yaml
   /vault/api/v1/dpp/validate:
     $ref: paths/vault/vault_api_v1_dpp_validate.yaml
   /vault/api/v1/dpps:

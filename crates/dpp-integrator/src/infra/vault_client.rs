@@ -3,6 +3,7 @@
 use std::fmt;
 
 use dpp_domain::product::ProductIdentity;
+use dpp_types::CreatePassportBatchRequest;
 use dpp_types::api_key::ApiKeyScope;
 
 use crate::domain::request::CreatePassportRequest;
@@ -134,6 +135,72 @@ impl VaultHttpClient {
         }
     }
 
+    /// POST a bounded batch of passport creation requests to the vault.
+    ///
+    /// `idempotency_key` must remain unchanged across retries of this body.
+    pub async fn create_passports(
+        &self,
+        req: &CreatePassportBatchRequest,
+        auth_token: &str,
+        idempotency_key: &str,
+    ) -> Result<serde_json::Value, VaultClientError> {
+        let url = format!("{}/api/v1/dpp/batch", self.base_url);
+        let resp = self
+            .client
+            .post(&url)
+            .header("Authorization", format!("Bearer {auth_token}"))
+            .header("Idempotency-Key", idempotency_key)
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| VaultClientError::Network(e.to_string()))?;
+
+        let status = resp.status();
+        match status {
+            s if s.is_success() => resp
+                .json::<serde_json::Value>()
+                .await
+                .map_err(|e| VaultClientError::Parse(e.to_string())),
+            s if s == reqwest::StatusCode::UNAUTHORIZED || s == reqwest::StatusCode::FORBIDDEN => {
+                Err(VaultClientError::Unauthorised)
+            }
+            s if s == reqwest::StatusCode::UNPROCESSABLE_ENTITY => {
+                let body = resp
+                    .json::<serde_json::Value>()
+                    .await
+                    .unwrap_or(serde_json::json!({"detail": "validation failed"}));
+                let msg = body
+                    .get("detail")
+                    .or_else(|| body.get("title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("validation failed")
+                    .to_owned();
+                Err(VaultClientError::Validation(msg))
+            }
+            s if s == reqwest::StatusCode::CONFLICT => {
+                let body = resp.json::<serde_json::Value>().await.unwrap_or_default();
+                let first = body.get("errors").and_then(|e| e.get(0));
+                let field = first
+                    .and_then(|e| e.get("field"))
+                    .and_then(|v| v.as_str())
+                    .map(|f| f.trim_start_matches('/'))
+                    .filter(|f| !f.is_empty())
+                    .unwrap_or("request")
+                    .to_owned();
+                let message = first
+                    .and_then(|e| e.get("message"))
+                    .or_else(|| body.get("detail"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("conflicts with an existing passport")
+                    .to_owned();
+                Err(VaultClientError::Conflict { field, message })
+            }
+            s if s == reqwest::StatusCode::TOO_MANY_REQUESTS => Err(VaultClientError::RateLimit),
+            s if s.is_server_error() => Err(VaultClientError::ServerError(s.as_u16())),
+            s => Err(VaultClientError::Unexpected(s.as_u16())),
+        }
+    }
+
     /// PUT a merge-patch to an existing (draft) passport — the delta
     /// matcher's `update_draft` action. Same status-code mapping as
     /// `create_passport`; the vault's `PUT` returns `200`, not `201`, but
@@ -236,7 +303,7 @@ impl VaultHttpClient {
 // ─── Error type ───────────────────────────────────────────────────────────────
 
 /// Errors returned by `VaultHttpClient` calls.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum VaultClientError {
     Network(String),
     Parse(String),
@@ -299,6 +366,7 @@ mod tests {
         let app = Router::new()
             .route("/api/v1/dpps", get(respond))
             .route("/api/v1/dpp", post(respond))
+            .route("/api/v1/dpp/batch", post(respond))
             .route("/api/v1/whoami", get(respond))
             .with_state(mock);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -395,6 +463,29 @@ mod tests {
             .await
             .expect("should succeed");
         assert_eq!(body["id"], "pp-123");
+    }
+
+    #[tokio::test]
+    async fn create_passports_returns_batch_results() {
+        let body = serde_json::json!({
+            "results": [{
+                "index": 0,
+                "status": "created",
+                "passportId": "pp-123"
+            }]
+        });
+        let base_url = spawn_mock(StatusCode::OK, body).await;
+        let client = VaultHttpClient::new(&base_url);
+        let batch = CreatePassportBatchRequest {
+            items: vec![sample_request()],
+        };
+
+        let response = client
+            .create_passports(&batch, "tok", "batch-key")
+            .await
+            .expect("batch create succeeds");
+
+        assert_eq!(response["results"][0]["passportId"], "pp-123");
     }
 
     #[tokio::test]

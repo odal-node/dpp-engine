@@ -8,7 +8,6 @@ use dpp_domain::{
     ProductGroupCatalog,
     passport::{LifeStatus, Passport, PassportId, PassportRef},
     product_group::{CarbonFootprint, ProductGroup, ProductGroupData, RepairabilityScore},
-    schemas::VersionedSchemaRegistry,
     status::PassportStatus,
     validation::validate_product_group_data,
 };
@@ -117,9 +116,9 @@ pub fn assemble_passport(
     // (battery v1.0.0 annotates 11 against v2.6.0's 68). Refusing a mismatch
     // here means two independent things must go wrong, not one.
     //
-    // The body is validated against the *current* schema regardless — see
-    // `validate_against_schema` — so a differing declaration is not a variant the
-    // server could honour anyway; it is a claim about the body that is already
+    // The body is validated against the current schema by
+    // `validate_product_group_data`, so a differing declaration is not a variant
+    // the server could honour anyway; it is a claim about the body that is already
     // false.
     let schema_version = catalog()
         .resolve_schema_version(product_group.catalog_key(), None)
@@ -280,37 +279,10 @@ pub async fn carrier_serial_conflict(
     }
 }
 
-/// Versioned JSON-Schema registry (embedded schemas), built once.
-fn schema_registry() -> &'static VersionedSchemaRegistry {
-    static REGISTRY: OnceLock<VersionedSchemaRegistry> = OnceLock::new();
-    REGISTRY.get_or_init(VersionedSchemaRegistry::new)
-}
-
 /// ProductGroup catalog — single source of truth for the current schema version, built once.
 fn catalog() -> &'static ProductGroupCatalog {
     static CATALOG: OnceLock<ProductGroupCatalog> = OnceLock::new();
     CATALOG.get_or_init(ProductGroupCatalog::new)
-}
-
-/// Validate typed product group data against its versioned JSON schema. New passports
-/// validate against the product group's current schema version (matching what the
-/// service persists); product groups with no embedded schema are skipped. Returns the
-/// human-readable error string on failure.
-fn validate_against_schema(sd: &ProductGroupData) -> Result<(), String> {
-    let product_group = sd.product_group();
-    let key = product_group.catalog_key();
-    let Some(version) = catalog().resolve_schema_version(key, None) else {
-        return Ok(());
-    };
-    let mut json = serde_json::to_value(sd).map_err(|e| e.to_string())?;
-    // `ProductGroupData` is internally tagged (`#[serde(tag = "product group")]`); the schemas
-    // validate the inner object with `additionalProperties: false`, so strip the tag.
-    if let Some(obj) = json.as_object_mut() {
-        obj.remove("productGroup");
-    }
-    schema_registry()
-        .validate_strict(key, &version, &json)
-        .map_err(|errs| errs.to_display())
 }
 
 /// True if `s` contains characters that must never appear in DPP free text:
@@ -485,41 +457,36 @@ mod schema_validation {
 
     #[test]
     fn product_group_data_carries_internal_tag() {
-        // Documents the assumption that `validate_against_schema` strips: the
-        // internally-tagged enum emits a `product_group` field the schema forbids.
+        // The internally-tagged enum emits a `product_group` field, which the
+        // core validator removes before applying the product-group schema.
         let json = serde_json::to_value(valid_battery()).unwrap();
         assert_eq!(json["productGroup"], "battery");
     }
 
     #[test]
     fn valid_battery_passes_versioned_schema() {
-        // Resolves to battery v2.0.0; passes only because the `product_group` tag is
-        // stripped (the schema uses additionalProperties: false).
-        assert!(validate_against_schema(&valid_battery()).is_ok());
+        assert!(dpp_domain::validate_product_group_data(&valid_battery()).is_ok());
     }
 
     #[test]
-    fn schema_rejects_pattern_violation_the_types_allow() {
-        // A GTIN of the wrong length is rejected by the schema's `^[0-9]{14}$`
-        // pattern — a constraint the Rust types don't carry on the wire shape.
-        let version = catalog()
-            .resolve_schema_version("battery", None)
-            .expect("battery has a current schema");
-        let mut json = serde_json::to_value(valid_battery()).unwrap();
-        json.as_object_mut().unwrap().remove("productGroup");
-        // The unmodified body passes, so the refusal below is the pattern's.
+    fn create_validation_keeps_schema_only_constraints() {
+        let mut product_group_data = valid_battery();
+        let ProductGroupData::Battery(battery) = &mut product_group_data else {
+            unreachable!("valid_battery returns battery data");
+        };
+        // The Rust field is an f64; the current JSON schema requires a positive
+        // nominal voltage, so the core validator must continue to reject this.
+        battery.nominal_voltage_v = 0.0;
+        let body: CreatePassportRequest = serde_json::from_value(serde_json::json!({
+            "productName": "Widget",
+            "manufacturer": {"name": "M", "address": "A"},
+            "productGroupData": product_group_data,
+        }))
+        .expect("the request fields deserialize into their Rust types");
+
         assert!(
-            schema_registry()
-                .validate_if_present("battery", &version, &json)
-                .is_ok(),
-            "the valid battery must pass before one field is broken"
-        );
-        json["productIdentifier"]["gtin"] = serde_json::json!("123"); // too short for ^[0-9]{14}$
-        assert!(
-            schema_registry()
-                .validate_if_present("battery", &version, &json)
-                .is_err(),
-            "schema must reject a GTIN that violates its pattern"
+            validate_create_request(&body).is_some(),
+            "create validation must still apply schema-only constraints"
         );
     }
 }
@@ -768,6 +735,21 @@ mod gtin_boundary {
 /// preview that disagreed with the real thing would be worse than none, because
 /// the direction it disagrees is the direction bad data gets through.
 pub fn validate_create_request(body: &CreatePassportRequest) -> Option<axum::response::Response> {
+    validate_create_request_inner(body, true)
+}
+
+/// Validate request fields other than `productGroupData`, which the batch route
+/// has already checked with `validate_product_group_data_batch`.
+pub(crate) fn validate_create_request_without_product_group(
+    body: &CreatePassportRequest,
+) -> Option<axum::response::Response> {
+    validate_create_request_inner(body, false)
+}
+
+fn validate_create_request_inner(
+    body: &CreatePassportRequest,
+    validate_product_group_data_field: bool,
+) -> Option<axum::response::Response> {
     // Shadows the module-level helper so every check below keeps the exact
     // form it had inside `create_handler` — the extraction is a move, not a
     // rewrite, and the compiler enforces that.
@@ -866,33 +848,29 @@ pub fn validate_create_request(body: &CreatePassportRequest) -> Option<axum::res
         );
     }
 
-    if let Some(ref sd) = body.product_group_data {
-        if let Err(errs) = validate_product_group_data(sd) {
-            return api_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "VALIDATION_ERROR",
-                &errs.to_display(),
-            );
-        }
-
-        // No GTIN check here, deliberately. Every typed payload declares
-        // `gtin: Gtin`, and `Gtin`'s `Deserialize` calls `Gtin::parse`, so a bad
-        // check digit is refused while this body is being parsed — for all
-        // eleven product groups that carry one, before this function is
-        // reached. `Gtin`'s inner field is private and `parse` is the only
-        // constructor, so a `Gtin` that has not been validated cannot exist.
-        //
-        // What stood here re-validated `ProductGroupData::Battery`'s already-parsed
-        // GTIN and could not fail. It read as the thing enforcing GTIN validity
-        // for battery and no other product group, which is the opposite of what
-        // was true. See the `gtin_boundary` tests.
-
-        // JSON-Schema validation against the product group's current versioned schema —
-        // catches schema-only constraints (string patterns, enum sets, numeric
-        // ranges) that the Rust types don't express.
-        if let Err(msg) = validate_against_schema(sd) {
-            return api_error(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR", &msg);
-        }
+    // No GTIN check here, deliberately. Every typed payload declares
+    // `gtin: Gtin`, and `Gtin`'s `Deserialize` calls `Gtin::parse`, so a bad
+    // check digit is refused while this body is being parsed — for all
+    // eleven product groups that carry one, before this function is
+    // reached. `Gtin`'s inner field is private and `parse` is the only
+    // constructor, so a `Gtin` that has not been validated cannot exist.
+    //
+    // What stood here re-validated `ProductGroupData::Battery`'s already-parsed
+    // GTIN and could not fail. It read as the thing enforcing GTIN validity
+    // for battery and no other product group, which is the opposite of what
+    // was true. See the `gtin_boundary` tests.
+    //
+    // `validate_product_group_data` applies both the current JSON schema and
+    // cross-field rules. Do not validate the same schema again in this handler.
+    if validate_product_group_data_field
+        && let Some(ref sd) = body.product_group_data
+        && let Err(errs) = validate_product_group_data(sd)
+    {
+        return api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            &errs.to_display(),
+        );
     }
 
     // Lineage/BOM refs are fetched cross-operator at verify time, so hold each

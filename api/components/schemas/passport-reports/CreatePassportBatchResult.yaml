@@ -1,0 +1,20 @@
+type: object
+required:
+  - index
+  - status
+properties:
+  index:
+    type: integer
+    minimum: 0
+    description: Zero-based position in the submitted `items` array.
+  status:
+    type: string
+    description: >-
+      `created` when a passport was created, otherwise `failed`.
+  passportId:
+    type: string
+    format: uuid
+    description: Present only when this item was created.
+  error:
+    $ref: ./CreatePassportBatchError.yaml
+    description: Present only when this item failed.

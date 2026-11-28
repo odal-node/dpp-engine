@@ -167,6 +167,51 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /vault/api/v1/dpp/batch:
+    post:
+      operationId: createDppBatch
+      summary: Create a bounded batch of DPPs
+      description: |
+        Validate and create up to 25 Digital Product Passports in draft status.
+        Product-group data is validated together before the individual create
+        operations run. A failure is reported for its input item and does not stop
+        other items from being created. `index` is zero-based and results preserve
+        input order. Each successful item still receives the normal passport ID,
+        audit entry and lifecycle event.
+
+        Reuse the same `Idempotency-Key` when retrying the same request body.
+      tags:
+        - DPP Management
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePassportBatchRequest'
+      responses:
+        '200':
+          description: Per-item create outcomes, in the same order as the request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatePassportBatchResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: The idempotency key is in use with a different body or an earlier request is still running.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /vault/api/v1/dpp/validate:
     post:
       operationId: validateDpp
@@ -6720,6 +6765,18 @@ components:
             carries it forward. A `PUT` or an amendment naming a different serial is
             refused with `422`.
           example: SN-2026-0001
+    CreatePassportBatchRequest:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 25
+          description: Passport create requests, processed independently in input order.
+          items:
+            $ref: '#/components/schemas/CreatePassportRequest'
     SuspendRequest:
       type: object
       description: |
@@ -6887,6 +6944,52 @@ components:
         skip:
           type: integer
           description: The offset this page starts at.
+    CreatePassportBatchError:
+      type: object
+      required:
+        - status
+        - detail
+      properties:
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+          description: HTTP status the corresponding single-passport operation would have returned.
+        detail:
+          type: string
+          description: Human-readable explanation for this item’s failure.
+        field:
+          type: string
+          description: Optional request field associated with the failure.
+    CreatePassportBatchResult:
+      type: object
+      required:
+        - index
+        - status
+      properties:
+        index:
+          type: integer
+          minimum: 0
+          description: Zero-based position in the submitted `items` array.
+        status:
+          type: string
+          description: '`created` when a passport was created, otherwise `failed`.'
+        passportId:
+          type: string
+          format: uuid
+          description: Present only when this item was created.
+        error:
+          $ref: '#/components/schemas/CreatePassportBatchError'
+          description: Present only when this item failed.
+    CreatePassportBatchResponse:
+      type: object
+      required:
+        - results
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/CreatePassportBatchResult'
     PersonalDataErasureReceipt:
       type: object
       description: |-

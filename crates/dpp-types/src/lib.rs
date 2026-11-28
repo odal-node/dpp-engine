@@ -32,6 +32,7 @@ pub mod evidence;
 pub mod node_signal;
 pub mod obligation_notice;
 pub mod operator;
+pub mod passport_batch;
 pub mod passport_request;
 pub mod qualification;
 pub mod registry_identity;
@@ -64,6 +65,7 @@ pub use operator::{
     OperatorConfig, OperatorConfigRepository, OperatorResponsibility, STANDALONE_OPERATOR_ID,
     UpdateOperatorConfig,
 };
+pub use passport_batch::{CreatePassportBatchRequest, MAX_CREATE_PASSPORT_BATCH_ITEMS};
 pub use passport_request::{CreatePassportRequest, carrier_serial_problem};
 pub use qualification::{IssuerStanding, SealQualification, TimestampStanding, UncheckedTerritory};
 pub use registry_identity::{

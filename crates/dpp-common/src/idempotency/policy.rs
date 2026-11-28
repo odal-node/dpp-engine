@@ -79,6 +79,11 @@ const KEYED: &[(Method, &str, RoutePolicy)] = &[
     (Method::POST, "/vault/api/v1/dpp", RoutePolicy::verbatim()),
     (
         Method::POST,
+        "/vault/api/v1/dpp/batch",
+        RoutePolicy::verbatim(),
+    ),
+    (
+        Method::POST,
         "/vault/api/v1/dpp/{dppId}/evidence",
         RoutePolicy::verbatim(),
     ),
@@ -200,6 +205,7 @@ mod tests {
     #[test]
     fn the_creates_are_keyed_and_the_transitions_are_not() {
         assert!(policy_for(&Method::POST, "/vault/api/v1/dpp").is_some());
+        assert!(policy_for(&Method::POST, "/vault/api/v1/dpp/batch").is_some());
         // Converges: a second publish reaches the same state.
         assert!(policy_for(&Method::POST, "/vault/api/v1/dpp/{dppId}/publish").is_none());
         // A read wearing POST.
@@ -243,12 +249,12 @@ mod tests {
     /// and `dpp-node`'s `idempotency_policy` suite asserts every template here
     /// is a route the assembled node actually serves.
     ///
-    /// Ten creates plus the additive scan ingest — the full set the design note
+    /// Eleven creates plus the additive scan ingest — the full set the design note
     /// first counted, now that `POST /credentials` and `POST /discard-records`
     /// have both landed.
     #[test]
     fn the_keyed_set_is_eleven_routes() {
-        assert_eq!(KEYED.len(), 11);
+        assert_eq!(KEYED.len(), 12);
     }
 
     /// Two entries for the same operation would make `policy_for` depend on

@@ -79,6 +79,61 @@ async fn test_textile_fibre_sum_invalid() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_create_returns_independent_row_outcomes() {
+    let pg = start_postgres().await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    let token = make_jwt("00000000-0000-0000-0000-00000000000c");
+    let client = TestClient::new(&vault_url, &token);
+
+    let response = client
+        .post_json(
+            "/api/v1/dpp/batch",
+            serde_json::json!({
+                "items": [
+                    {
+                        "productName": "Valid textile",
+                        "manufacturer": {"name": "Test Inc", "address": "Test City"}
+                    },
+                    {
+                        "productName": "Invalid fibre composition",
+                        "manufacturer": {"name": "Test Inc", "address": "Test City"},
+                        "productGroupData": {
+                            "productGroup": "textile",
+                            "productIdentifier": {"scheme": "gs1", "gtin": "09506000134352"},
+                            "fibreComposition": [
+                                {"fibre": "cotton", "pct": 50.0},
+                                {"fibre": "polyester", "pct": 40.0}
+                            ],
+                            "countryOfOrigin": "GB",
+                            "careInstructions": "Wash cold",
+                            "chemicalComplianceStandard": "OEKO-TEX 100"
+                        }
+                    }
+                ]
+            }),
+        )
+        .await;
+
+    assert_eq!(response.status(), 200);
+    let body: serde_json::Value = response.json().await.expect("batch response is JSON");
+    let results = body["results"].as_array().expect("results array");
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["index"], 0);
+    assert_eq!(results[0]["status"], "created");
+    assert!(results[0]["passportId"].is_string());
+    assert!(results[0].get("error").is_none());
+    assert_eq!(results[1]["index"], 1);
+    assert_eq!(results[1]["status"], "failed");
+    assert_eq!(results[1]["error"]["status"], 422);
+    assert!(
+        results[1]["error"]["detail"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(results[1].get("passportId").is_none());
+}
+
 // F9 regression: co2ePerUnit and repairabilityScore must be finite and in range.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_negative_co2e_rejected() {

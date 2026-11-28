@@ -1,0 +1,16 @@
+type: object
+required:
+  - status
+  - detail
+properties:
+  status:
+    type: integer
+    minimum: 400
+    maximum: 599
+    description: HTTP status the corresponding single-passport operation would have returned.
+  detail:
+    type: string
+    description: Human-readable explanation for this item’s failure.
+  field:
+    type: string
+    description: Optional request field associated with the failure.
