@@ -6,9 +6,11 @@
 # When the longest test job has a median above 10 minutes on a warm cache,
 # partition that job across runners:
 #
-#   - One job builds the test binaries once:
-#       cargo nextest archive --features integration-tests --archive-file nextest.tar.zst
-#     and uploads the archive as an artifact.
+#   - One job builds the four integration packages' test binaries once:
+#       cargo nextest archive --locked -p dpp-dal -p dpp-vault -p dpp-plugin-host -p dpp-node \
+#         --features dpp-dal/integration-tests,dpp-vault/integration-tests,dpp-plugin-host/integration-tests,dpp-plugin-host/wasm-fixture-tests,dpp-node/integration-tests \
+#         --archive-file nextest.tar.zst
+#     and uploads the bundle as an artifact.
 #
 #   - N jobs each run:
 #       cargo nextest run --archive-file nextest.tar.zst \
