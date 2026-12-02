@@ -1,71 +1,126 @@
 # Generated API response checks
 
 Schemathesis generates requests from the OpenAPI contract and checks each
-response against it. The nightly run uses the bundled OpenAPI 3.1 description,
-the project-built node image, and all Schemathesis checks.
+response against it: no `5xx`, a documented status, a body that matches its
+schema, a documented content type. The nightly run uses the bundled OpenAPI 3.1
+description, a node started in the job, and all Schemathesis checks.
 
 ## Decision: keep
 
 The first run found real `500` responses for malformed-but-schema-valid input.
-Those defects were fixed and covered by node integration tests, so this check is
-worth keeping as a nightly regression signal.
+Two of those defects were fixed and are covered by node integration tests (below).
+The rest of what it found is listed under [Open findings](#open-findings). That
+is enough to keep the check. It also means the nightly cannot gate yet: it is
+**report-only** (the Schemathesis step has `continue-on-error`), so the job stays
+green, the step shows as failed, and the findings are in the uploaded reports.
+Once the open findings are fixed, remove that line and the job fails on a
+finding.
+
+## The nightly run
+
+`.github/workflows/schemathesis-nightly.yml` builds the node stack with
+`just up`, bootstraps an admin key, seeds the registry values a passport needs
+to publish, and runs Schemathesis from its Docker image, pinned to `4.34.4`. No
+Python environment or dependency is added to the repository. The reports
+(JUnit and NDJSON) are uploaded as an artifact and kept for 30 days.
+
+The run covers 82 of the description's 104 operations, for 120 seconds, with a
+fixed seed (`$GITHUB_RUN_NUMBER`) so a failure can be replayed.
+
+| Left out | Why |
+|---|---|
+| Resolver and standalone-identity paths | Not mounted by the node. The shared root `/health` is `resolverHealth`, while the node's `/health` returns a different minimal body. |
+| `readDppByCredential` | Resolves a caller-supplied `did:web`, so a generated DID makes the node look up a generated host. |
+| `createWebhook`, `testWebhook` | A subscription and a test delivery make the node post to a generated URL. |
+| `ingestScanBatch` | An mTLS-only sink for the resolver, not an operation a client can call. |
+| `reloadRuleset` | Answers `501` by design on a node with no signed ruleset channel, and a `501` is a `5xx` to the server-error check. |
+
+Two things about how it is run were learned the hard way, and the workflow
+carries a comment for the first:
+
+- **Give Schemathesis one `--exclude-*` flag.** Every exclude flag on a command
+  line is combined into a single filter that must match all of them. With
+  `--exclude-path-regex` beside `--exclude-operation-id-regex` the filter matched
+  nothing, the run printed "1 filter matched no API operations", and the
+  credential read, the webhook routes and the scan sink were all fuzzed.
+- **Do not bootstrap with `just bootstrap -- --legal-name ...`.** `just` passes
+  the `--` on to the CLI, which then reads every flag after it as a positional
+  argument, and it splits a value that contains a space. The workflow calls
+  `cargo run -p dpp-cli -- bootstrap` itself, after loading `.env`.
+
+## Running it locally
+
+Start a node with a scratch database and keystore, bootstrap it, and give the CLI
+its own home so the key lands there and not in `~/.config/odal`:
+
+```sh
+HOME=$(mktemp -d) cargo run -p dpp-cli -- bootstrap \
+  --legal-name 'Schemathesis CI' --country DE \
+  --address 'CI-only address' --contact-email 'ci@example.invalid'
+```
+
+then seed the facility, the operator identifier and the operator's
+`responsibility` as the workflow's "Seed CI-only registry values" step does, and
+run the same `docker run schemathesis/schemathesis:4.34.4 run ...` command as the
+workflow's last step against `http://127.0.0.1:8001`.
 
 ## Measured run
 
-Run on 2026-11-27 against a local node started with `just up` and bootstrapped
-with the `dev-write` API key (write scope). Schemathesis ran from its Docker
-image, version `4.34.4`; no Python environment or dependency was added to the
-repository.
+Run on 2026-12-02 against a local node (the `dpp-node` binary on a PostgreSQL 17
+container, bootstrapped with an admin key), with the nightly's own command.
 
 | Setting | Result |
 |---|---|
 | Schema | `api/openapi.bundled.yaml` (OpenAPI `3.1.0`) |
-| Checks | `--checks all`, with `--experimental=openapi-3.1` |
-| Scope | 99 of 104 operations; credential read, webhook test delivery, and the three standalone identity mTLS operations excluded |
-| Runtime | 120.07 seconds (`--max-time 120`) |
-| Generated cases | 16,863 |
-| Failed cases | 69, including 5 server-error responses |
+| Checks | `--checks all` |
+| Scope | 82 of 104 operations (see above) |
+| Runtime | 120.05 seconds (`--max-time 120`, so the fuzzing phase is cut short) |
+| Generated cases | 10,381 |
+| Failures | 48 unique (seed 3; seed 1 also found 48, with a different mix) |
 
-### Distinct findings
+The first run, on 2026-11-27, was broader (99 of 104 operations, 16,863 cases, 69
+failures including 5 server errors) and found the two defects below. It was run
+before the nightly's scope was settled, so it is a record of how the defects were
+found and not a baseline for the nightly.
+
+### Fixed
 
 1. `POST /vault/api/v1/dpp` accepted a well-formed `supersedesId` that did not
    identify a stored passport. PostgreSQL rejected the insert on its foreign
    key, and the API returned `500`. The handler now checks the reference first
-   and returns the already-documented `422` validation response.
+   and returns the already-documented `422`, and so does the dry run,
+   `POST /vault/api/v1/dpp/validate`, which must refuse what create refuses.
 2. NUL bytes in free-text filters reached PostgreSQL in the passport list,
    identity lookup, and public GTIN lookup. PostgreSQL rejected those query
    values and the API returned `500`. The handlers now reject them with a
    documented RFC 9457 `400` before querying the database.
 
-Both findings have real-Postgres integration coverage in
-`crates/dpp-node/tests/smoke.rs`; the pre-fix tests reproduced `500`, and both
-pass after the fixes.
+Both have real-Postgres integration coverage in
+`crates/dpp-node/tests/smoke.rs`.
 
-### False positives and scope limits
+### Open findings
 
-- The bundled description covers the node, standalone identity service, and
-  resolver. The initial broad pass targeted the node, so resolver-only paths
-  were not meaningful node checks; the nightly job includes only paths mounted
-  by the node. In particular, the shared root `/health` operation is
-  `resolverHealth`, while the node's `/health` returns a different minimal
-  body, so the nightly path filter leaves it out; node liveness is checked
-  separately before the run.
-- The nightly run also excludes `/vault/internal/scan-batch`, an mTLS-only
-  resolver-to-node sink rather than a public node operation.
-- The measured credential had `write` scope. Admin-only operations therefore
-  exercised their documented access-denial paths rather than their successful
-  responses; the run reported 29 authorization warnings. Nightly CI bootstraps
-  a fresh admin key to cover those operations.
-- The credential read (`readDppByCredential`) resolves a caller-supplied
-  `did:web`, and `testWebhook` sends a request to the configured receiver. Both
-  are excluded from the local and nightly runs rather than pointed at an
-  uncontrolled external service.
+The 48 are not 48 defects. By check:
 
-The `69` failed cases are not a count of confirmed defects: the first command
-did not retain a structured report, and its combined schema included routes
-not served by the target node. The fixed server errors above are the distinct
-actionable findings established by that run. The other 64 failed examples were
-not individually retained or classified, so they are neither counted as
-resolved nor dismissed as false positives. The nightly workflow narrows the
-target to node routes and preserves the all-check setting; its Actions log is
-the source for any further triage.
+| Check | Count | What it is |
+|---|---|---|
+| Server error | 4 | An API key named like an existing one reaches the database's unique constraint and answers `500`, where a `409` is the answer. `PATCH /operator` answers `500` for values PostgreSQL then refuses: a country code longer than its column, a retention period beyond what it can store, a NUL byte. |
+| Response violates schema | 5 | `PATCH /operator` stores a `contactEmail`, `didWebUrl` or `brandLogoUrl` that its own response schema calls malformed. A passport's `responsibleOperator.country` is stored without the `^[A-Z]{2}$` check its schema states. A replayed API-key creation has no `secret`, by design: it carries the already-delivered marker instead. |
+| Undocumented status | 7 | The `500`s above; `415` on `registry/handle` and `registry/abandon`; `422` on a `PATCH /operator` body that does not deserialize. |
+| Schema-valid request rejected | 25 | Mostly rules a schema cannot state: the default facility or primary identifier cannot be retired while others exist, `asOf` may not be in the future, the obligations window is at most 3660 days, a `supersedesId` must name a stored passport, a GTIN needs a valid check digit. These are false positives for the schema and stay so. One is a defect: `plugins` echoes the server's path of the file it refused. |
+| Schema-violating request accepted | 4 | `credentials`, `discard-records` and `evidence/verify` accept a body outside what their schema declares. Not triaged further. |
+| Deleted resource still available | 2 | A retired operator identifier's audit trail is still readable. By design: the trail is append-only. |
+| Created resource not found | 1 | `DELETE /facilities/{id}` answered `404` for a facility the same scenario had just created. Not triaged. |
+
+The reports artifact lists every failure with a command that reproduces it.
+
+They are tracked in #741 (API-key names), #742 (operator configuration), #743
+(the plugin path), #744 (undocumented statuses) and #745 (reaching the passport
+routes, and the findings not yet looked into). #746 decides when the run gates.
+
+### Not covered
+
+28 operations repeatedly returned `404`, because the run holds no passport to
+address: the routes that take a `{dppId}` are only exercised against ids that do
+not exist. Seeding a passport, and linking it into the stateful phase, would
+reach them.

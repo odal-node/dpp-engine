@@ -6071,12 +6071,12 @@ components:
         name:
           type: string
           minLength: 1
-          pattern: ^(?=.*\S)(?!.*[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]).+$
+          pattern: ^(?=[\s\S]*\S)[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]+$
           example: EcoTech GmbH
         address:
           type: string
           minLength: 1
-          pattern: ^(?=.*\S)(?!.*[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]).+$
+          pattern: ^(?=[\s\S]*\S)[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]+$
           example: Hauptstraße 1, 10115 Berlin
         registeredTradeName:
           type:
@@ -6667,7 +6667,7 @@ components:
         productName:
           type: string
           minLength: 1
-          pattern: ^(?=.*\S)(?!.*[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]).+$
+          pattern: ^(?=[\s\S]*\S)[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]+$
           description: Human-readable product name. Must not be blank.
           example: EcoCell Pro 48V
         productGroup:

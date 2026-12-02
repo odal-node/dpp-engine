@@ -11,7 +11,7 @@ use axum::{
 };
 
 use super::{
-    policy::{RoutePolicy, keyed_routes, policy_for},
+    policy::{RoutePolicy, policy_for},
     store::{
         Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_RETENTION, IdempotencyError, IdempotencyStore,
         RequestKey, Settled, StoredResponse, fingerprint,
@@ -99,6 +99,23 @@ impl std::fmt::Debug for IdempotencyLayerState {
     }
 }
 
+/// The answer for a method a path does not serve.
+///
+/// Mount it with `Router::method_not_allowed_fallback`, straight after the
+/// `route_layer` that mounts [`idempotency_middleware`] and before any layer that
+/// should still see such a request (authentication does).
+///
+/// A `route_layer` wraps the router's own `405` as well as the handlers, so
+/// without this the middleware reads the key a client sent along with an
+/// unserved method, finds no policy for it, and answers `400` "key not accepted
+/// here" — the method is the first thing wrong with that request, and RFC 9110
+/// §15.5.6 says the answer is `405`. Replacing the fallback lifts only that
+/// answer out from under the middleware: a *served* method with no policy is
+/// still refused.
+pub async fn method_not_allowed() -> StatusCode {
+    StatusCode::METHOD_NOT_ALLOWED
+}
+
 /// Enforce idempotency keys on the routes [`policy_for`] names.
 ///
 /// A request with no `Idempotency-Key` passes straight through, keyed route or
@@ -109,15 +126,6 @@ pub async fn idempotency_middleware(
     request: Request,
     next: Next,
 ) -> Response {
-    // Let the router reject unsupported methods with 405 rather than treating
-    // their generated idempotency header as an invalid route use.
-    if !matches!(
-        request.method().as_str(),
-        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
-    ) {
-        return next.run(request).await;
-    }
-
     let Some(raw_key) = request.headers().get(IDEMPOTENCY_KEY_HEADER).cloned() else {
         return next.run(request).await;
     };
@@ -145,9 +153,6 @@ pub async fn idempotency_middleware(
     // Refused, not ignored. Accepting the header here would tell the caller its
     // retry is protected on a route where nothing is recording it.
     let Some(policy) = policy_for(request.method(), &template) else {
-        if keyed_routes().any(|(_, path)| path == template.as_str()) {
-            return next.run(request).await;
-        }
         return problem(
             StatusCode::BAD_REQUEST,
             "Idempotency Key Not Accepted Here",

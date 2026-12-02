@@ -34,6 +34,7 @@ mod store;
 
 pub use middleware::{
     IDEMPOTENCY_KEY_HEADER, IdempotencyLayerState, PrincipalResolver, idempotency_middleware,
+    method_not_allowed,
 };
 pub use policy::{RoutePolicy, keyed_routes, policy_for};
 pub use store::{

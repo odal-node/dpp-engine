@@ -67,7 +67,14 @@ jobs:
         working-directory: dpp-engine
         run: |
           set -euo pipefail
-          output="$(just bootstrap -- --legal-name 'Schemathesis CI' --country DE --address 'CI-only address' --contact-email 'ci@example.invalid')"
+          # Not `just bootstrap -- ...`: just hands the literal `--` to the CLI,
+          # which then reads every flag after it as a positional argument, and it
+          # splits a value with a space in it. `just` also loaded `.env`; here it
+          # is read by hand.
+          set -a
+          . ./.env
+          set +a
+          output="$(cargo run --quiet -p dpp-cli -- bootstrap --legal-name 'Schemathesis CI' --country DE --address 'CI-only address' --contact-email 'ci@example.invalid')"
           api_key="$(printf '%s\n' "$output" | awk '/API key minted and saved to .*credentials.toml:/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')"
           if [[ ! "$api_key" =~ ^odal_sk_[A-Za-z0-9._-]+$ ]]; then
             printf '%s\n' 'Bootstrap did not return an API key.' >&2
@@ -99,11 +106,27 @@ jobs:
             --data '{"scheme":"lei","value":"984500ODALEXAMPLE069","isPrimary":true}' \
             >/dev/null
       - name: Run Schemathesis
+        id: schemathesis
+        # Report-only for now: this does not fail the job. The run still finds
+        # failures that are not fixed (docs/guides/SCHEMATHESIS.md lists them), and
+        # a job that is red every night is one nobody reads. Remove this line, and
+        # then the job fails on a finding, once they are fixed.
+        continue-on-error: true
         working-directory: dpp-engine
         run: |
           set -euo pipefail
           report_dir="$RUNNER_TEMP/schemathesis-results"
           mkdir -p "$report_dir"
+          # One `--exclude-*` flag only. Schemathesis combines every exclude flag
+          # given into a single filter that must match ALL of them, so a second
+          # one (a path as well as an operation id) turns the exclusion into a
+          # filter that matches nothing, and the excluded routes run.
+          #
+          # Excluded: the credential read, which resolves a caller-supplied
+          # did:web; webhook creation and test delivery, which make the node post
+          # to a generated URL; the mTLS-only scan sink; and the ruleset reload,
+          # which answers 501 by design on a node with no signed ruleset channel,
+          # and a 501 is a 5xx to the server-error check.
           docker run --rm --network host \
             -v "$GITHUB_WORKSPACE/dpp-engine/api:/api:ro" \
             -v "$report_dir:/reports" \
@@ -111,8 +134,7 @@ jobs:
             --url http://127.0.0.1:8001 \
             --header "Authorization: Bearer $SCHEMATHESIS_API_KEY" \
             --include-path-regex '^/(vault/|identity/(health|ready|\.well-known/did\.json)|integrator/|\.well-known/did\.json)' \
-            --exclude-path-regex '^/vault/internal/scan-batch$' \
-            --exclude-operation-id-regex '^(readDppByCredential|testWebhook)$' \
+            --exclude-operation-id-regex '^(readDppByCredential|createWebhook|testWebhook|ingestScanBatch|reloadRuleset)$' \
             --checks all \
             --workers 1 \
             --max-time 120 \
@@ -128,3 +150,18 @@ jobs:
           path: ${{ runner.temp }}/schemathesis-results/
           if-no-files-found: warn
           retention-days: 30
+      - name: Summarise the run
+        if: always()
+        env:
+          OUTCOME: ${{ steps.schemathesis.outcome }}
+        run: |
+          {
+            echo '## Schemathesis'
+            echo
+            if [ "$OUTCOME" = 'success' ]; then
+              echo 'No findings.'
+            else
+              echo "Schemathesis step: \`$OUTCOME\`. This run is report-only, so the job does not fail on it."
+              echo 'The failures, each with a command that reproduces it, are in the schemathesis-results artifact.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

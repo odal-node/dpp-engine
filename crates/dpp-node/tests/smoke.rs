@@ -1469,24 +1469,44 @@ async fn the_quick_start_battery_sample_creates_and_publishes() {
 async fn creating_a_passport_with_an_unknown_predecessor_is_a_validation_error() {
     let (base, _container) = start_db_and_node().await;
     let token = make_jwt("00000000-0000-0000-0000-000000000094");
-    let response = reqwest::Client::new()
-        .post(format!("{base}/vault/api/v1/dpp"))
-        .bearer_auth(token)
-        .json(&serde_json::json!({
-            "productName": "Orphan successor",
-            "manufacturer": { "name": "Test", "address": "Test address" },
-            "supersedesId": uuid::Uuid::now_v7()
-        }))
-        .send()
-        .await
-        .expect("create request failed");
+    let client = reqwest::Client::new();
+    let body = serde_json::json!({
+        "productName": "Orphan successor",
+        "manufacturer": { "name": "Test", "address": "Test address" },
+        "supersedesId": uuid::Uuid::now_v7()
+    });
 
-    let status = response.status();
-    let body = response.text().await.unwrap_or_default();
+    // The create and its dry run, which must refuse the same body the same way:
+    // a preview that passed it would send the caller to a `422` it was promised
+    // it would not meet.
+    let mut refusals = Vec::new();
+    for route in ["dpp", "dpp/validate"] {
+        let response = client
+            .post(format!("{base}/vault/api/v1/{route}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("{route} request failed: {e}"));
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        assert_eq!(
+            status,
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            "an unknown predecessor is invalid input, not a database failure, on {route}: {text}"
+        );
+        // Everything but the per-request id, which differs by design.
+        let mut problem: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{route}: {e}: {text}"));
+        problem
+            .as_object_mut()
+            .expect("a problem document is an object")
+            .remove("requestId");
+        refusals.push(problem);
+    }
     assert_eq!(
-        status,
-        reqwest::StatusCode::UNPROCESSABLE_ENTITY,
-        "an unknown predecessor is invalid input, not a database failure: {body}"
+        refusals[0], refusals[1],
+        "the dry run returns the identical rejection"
     );
 }
 
