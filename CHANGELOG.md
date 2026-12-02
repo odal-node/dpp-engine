@@ -10,6 +10,25 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ## [Unreleased]
 
+### Fixed
+
+- **`curve25519-dalek` 5.0.0 → 5.1.0, `sad-rsa` 0.10.4 → 0.10.6, and `async-nats`
+  without its `nkeys` feature**, clearing RUSTSEC-2026-0620, -0621 and -0622,
+  published on 28 and 29 November:
+  - `curve25519-dalek`'s AVX-512 backend could compute a scalar multiplication on an
+    attacker-chosen point wrongly. The node's own Ed25519 keys reach 5.0.0 through
+    `dpp-crypto`. A second copy, 4.1.3, came only through the NKey support of
+    `async-nats` and has no fixed release. The node never authenticates to NATS with
+    an NKey, so that feature is now off, and the copy is gone with `nkeys`,
+    `ed25519-dalek` 2 and `signatory`;
+  - `sad-rsa`, which `xml-sec` uses for the seal crate's trusted-list signature
+    checks, could panic verifying an RSASSA-PSS signature with an automatic salt
+    length under a small public key, and its decryption took time that depended on
+    the result. The node holds no RSA private key, so only the first was reachable.
+
+  `pin-project-lite` moves 0.2.17 → 0.2.19, since 0.2.15 to 0.2.18 were yanked.
+  Apart from the `async-nats` feature, only the lockfile changes.
+
 ## [0.17.0] - 2026-11-26
 
 ### Breaking
