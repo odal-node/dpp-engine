@@ -1717,6 +1717,64 @@ async fn a_second_api_key_with_the_same_name_is_a_validation_error() {
     assert_eq!(other.status(), reqwest::StatusCode::CREATED);
 }
 
+/// The operator config refuses what its published schema forbids, and what
+/// PostgreSQL would refuse as an opaque `500`: a country that does not fit its
+/// column, a retention the column cannot hold, a NUL byte, and an email, a URL or
+/// a country that is not one — which were stored and then served back against
+/// the response schema.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_operator_config_refuses_values_it_would_500_on_or_serve_malformed() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000101");
+    let client = reqwest::Client::new();
+    let patch = |body: serde_json::Value| {
+        client
+            .patch(format!("{base}/vault/api/v1/operator"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+    };
+
+    for body in [
+        serde_json::json!({ "country": "DEU" }),
+        serde_json::json!({ "country": "d!" }),
+        serde_json::json!({ "retentionPolicyDays": 5_502_218_502_133_i64 }),
+        serde_json::json!({ "legalName": "Acme\0 GmbH" }),
+        serde_json::json!({ "featureFlags": { "beta": ["nul\0"] } }),
+        serde_json::json!({ "contactEmail": "not-an-email" }),
+        serde_json::json!({ "didWebUrl": "%%%" }),
+        serde_json::json!({ "brandLogoUrl": "no scheme" }),
+        serde_json::json!({ "brandLogoUrl": "https://}8.example" }),
+        serde_json::json!({ "didWebUrl": "hTTp://q)%0fYZ[" }),
+        serde_json::json!({ "dataResidency": "" }),
+        serde_json::json!({ "dataResidency": "MARS" }),
+    ] {
+        let response = patch(body.clone()).await.expect("patch request failed");
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        assert_eq!(
+            status,
+            reqwest::StatusCode::BAD_REQUEST,
+            "{body} must be refused as a bad request: {text}"
+        );
+    }
+
+    // None of those was applied, and a valid patch still is.
+    let response = patch(serde_json::json!({
+        "country": "DE",
+        "contactEmail": "ops@acme.example",
+        "didWebUrl": "https://acme.example",
+        "legalName": "Acme GmbH"
+    }))
+    .await
+    .expect("valid patch failed");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let config: serde_json::Value = response.json().await.expect("config is JSON");
+    assert_eq!(config["country"], "DE");
+    assert_eq!(config["contactEmail"], "ops@acme.example");
+    assert_eq!(config["legalName"], "Acme GmbH");
+}
+
 /// Registers the facility and primary operator identifier a battery publish
 /// needs: a battery is in force, so publish refuses without them.
 async fn seed_battery_registry_identity(client: &reqwest::Client, base: &str, token: &str) {
