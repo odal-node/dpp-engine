@@ -35,6 +35,8 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   in a filter to PostgreSQL, which refused it, and answered `500`.
 - **An `Idempotency-Key` sent with a method the path does not serve is a `405`,
   not a `400` (#637).** A served method that is not keyed still refuses the key.
+- **An API key named like an existing one is a `422` (#741).** The unique
+  constraint on the name answered `500`, as the insert's failure.
 - **`curve25519-dalek` 5.0.0 → 5.1.0, `sad-rsa` 0.10.4 → 0.10.6, and `async-nats`
   without its `nkeys` feature**, clearing RUSTSEC-2026-0620, -0621 and -0622,
   published on 28 and 29 November:
