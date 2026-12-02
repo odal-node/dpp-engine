@@ -27,7 +27,7 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
     the result. The node holds no RSA private key, so only the first was reachable.
 
   `pin-project-lite` moves 0.2.17 → 0.2.19, since 0.2.15 to 0.2.18 were yanked.
-  Apart from the `async-nats` feature, only the lockfile changes.
+  Apart from the `async-nats` feature, only the lockfile changes. (#740)
 
 ## [0.17.0] - 2026-11-26
 
