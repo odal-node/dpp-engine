@@ -7079,14 +7079,6 @@
           "productGroup": {
             "type": "string",
             "example": "battery"
-          },
-          "batteryType": {
-            "type": "string",
-            "minLength": 1
-          },
-          "ageGroup": {
-            "type": "string",
-            "minLength": 1
           }
         },
         "additionalProperties": true,
@@ -12615,7 +12607,7 @@
     },
     "responses": {
       "BadRequest": {
-        "description": "A path parameter is malformed, most often a `{dppId}` or `{id}` that is not a\nUUID. The request never reaches the resource, so this is distinct from `404`,\nwhich means the identifier was well-formed and nothing matched it.\n",
+        "description": "The request is malformed, and never reaches the resource. The most common case\nis a path parameter that is not a UUID (a `{dppId}` or `{id}`); the others are\na query value the node cannot read or refuses (text with a NUL byte), a body\nthat is not valid JSON, and an `Idempotency-Key` header that is empty, too\nlong, or not accepted on the route. This is distinct from `404`, which means\nthe request was well-formed and nothing matched it, and from `422`, which means\nit was well-formed and broke a rule.\n",
         "content": {
           "application/problem+json": {
             "schema": {

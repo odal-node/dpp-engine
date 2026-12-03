@@ -117,6 +117,11 @@ jobs:
           set -euo pipefail
           report_dir="$RUNNER_TEMP/schemathesis-results"
           mkdir -p "$report_dir"
+          # The image runs as UID 1000 and the runner does not, so a directory the
+          # runner just made is one the container cannot write its reports to: the
+          # step would fail, and the upload would only warn about an empty path.
+          # The reports it writes stay readable by the runner, which uploads them.
+          chmod 0777 "$report_dir"
           # One `--exclude-*` flag only. Schemathesis combines every exclude flag
           # given into a single filter that must match ALL of them, so a second
           # one (a path as well as an operation id) turns the exclusion into a
@@ -158,10 +163,22 @@ jobs:
           {
             echo '## Schemathesis'
             echo
-            if [ "$OUTCOME" = 'success' ]; then
-              echo 'No findings.'
-            else
-              echo "Schemathesis step: \`$OUTCOME\`. This run is report-only, so the job does not fail on it."
-              echo 'The failures, each with a command that reproduces it, are in the schemathesis-results artifact.'
-            fi
+            case "$OUTCOME" in
+              success)
+                echo 'No findings.'
+                ;;
+              failure)
+                echo 'Schemathesis reported failures. This run is report-only, so the job does not fail on them.'
+                if [ -n "$(ls -A "$RUNNER_TEMP/schemathesis-results" 2>/dev/null)" ]; then
+                  echo 'The failures, each with a command that reproduces it, are in the schemathesis-results artifact.'
+                else
+                  echo 'The step wrote no reports, so there is nothing to download: read its log.'
+                fi
+                ;;
+              *)
+                # skipped (an earlier step failed) or cancelled: Schemathesis never
+                # ran to the end, so this run says nothing about the API.
+                echo "Schemathesis did not run to the end (step outcome: \`$OUTCOME\`). An earlier step failed or the run was cancelled: read the job log."
+                ;;
+            esac
           } >> "$GITHUB_STEP_SUMMARY"

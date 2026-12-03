@@ -50,11 +50,17 @@ carries a comment for the first:
 
 ## Running it locally
 
-Start a node with a scratch database and keystore, bootstrap it, and give the CLI
-its own home so the key lands there and not in `~/.config/odal`:
+Start a node with a scratch database and keystore, then bootstrap it. The CLI
+reads `ADMIN_USERNAME` and `ADMIN_PASSWORD` from its environment and does not
+load `.env`, so load it first. Give the `odal` binary its own `HOME`, so the key
+lands there and not in `~/.config/odal`. Give it to the binary and not to
+`cargo`: with a replaced `HOME`, `cargo` cannot find its toolchain and downloads
+another one.
 
 ```sh
-HOME=$(mktemp -d) cargo run -p dpp-cli -- bootstrap \
+cargo build -p dpp-cli --bin odal
+set -a; . ./.env; set +a
+HOME=$(mktemp -d) target/debug/odal bootstrap \
   --legal-name 'Schemathesis CI' --country DE \
   --address 'CI-only address' --contact-email 'ci@example.invalid'
 ```

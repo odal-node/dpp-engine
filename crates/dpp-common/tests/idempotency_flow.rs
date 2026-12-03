@@ -350,6 +350,21 @@ async fn a_key_on_a_method_the_router_does_not_serve_is_a_405() {
             allow.contains("POST") && allow.contains("GET"),
             "the 405 names what the path serves: {allow:?}"
         );
+        assert_eq!(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            Some("application/problem+json"),
+            "{method}: the 405 is a problem document, like every other refusal"
+        );
+        let problem: serde_json::Value =
+            serde_json::from_str(&body_of(response).await).expect("a JSON body");
+        assert_eq!(problem["status"], 405, "{method}: {problem}");
+        assert_eq!(
+            problem["title"], "Method Not Allowed",
+            "{method}: {problem}"
+        );
         assert_eq!(calls.0.load(Ordering::SeqCst), 0, "{method} ran a handler");
     }
 }

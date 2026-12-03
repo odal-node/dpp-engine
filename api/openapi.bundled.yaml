@@ -6211,12 +6211,6 @@ components:
         productGroup:
           type: string
           example: battery
-        batteryType:
-          type: string
-          minLength: 1
-        ageGroup:
-          type: string
-          minLength: 1
       additionalProperties: true
       example:
         productGroup: battery
@@ -11262,9 +11256,13 @@ components:
   responses:
     BadRequest:
       description: |
-        A path parameter is malformed, most often a `{dppId}` or `{id}` that is not a
-        UUID. The request never reaches the resource, so this is distinct from `404`,
-        which means the identifier was well-formed and nothing matched it.
+        The request is malformed, and never reaches the resource. The most common case
+        is a path parameter that is not a UUID (a `{dppId}` or `{id}`); the others are
+        a query value the node cannot read or refuses (text with a NUL byte), a body
+        that is not valid JSON, and an `Idempotency-Key` header that is empty, too
+        long, or not accepted on the route. This is distinct from `404`, which means
+        the request was well-formed and nothing matched it, and from `422`, which means
+        it was well-formed and broke a rule.
       content:
         application/problem+json:
           schema:

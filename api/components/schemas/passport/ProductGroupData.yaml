@@ -47,12 +47,6 @@ properties:
   productGroup:
     type: string
     example: battery
-  batteryType:
-    type: string
-    minLength: 1
-  ageGroup:
-    type: string
-    minLength: 1
 additionalProperties: true
 example:
   productGroup: battery

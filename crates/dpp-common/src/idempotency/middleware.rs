@@ -99,7 +99,9 @@ impl std::fmt::Debug for IdempotencyLayerState {
     }
 }
 
-/// The answer for a method a path does not serve.
+/// The answer for a method a path does not serve: `405` as an RFC 9457 problem
+/// document, with the `Allow` header axum adds for the methods the path does
+/// serve.
 ///
 /// Mount it with `Router::method_not_allowed_fallback`, straight after the
 /// `route_layer` that mounts [`idempotency_middleware`] and before any layer that
@@ -112,8 +114,12 @@ impl std::fmt::Debug for IdempotencyLayerState {
 /// §15.5.6 says the answer is `405`. Replacing the fallback lifts only that
 /// answer out from under the middleware: a *served* method with no policy is
 /// still refused.
-pub async fn method_not_allowed() -> StatusCode {
-    StatusCode::METHOD_NOT_ALLOWED
+pub async fn method_not_allowed() -> Response {
+    problem(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "Method Not Allowed",
+        "This path does not serve that method.",
+    )
 }
 
 /// Enforce idempotency keys on the routes [`policy_for`] names.
