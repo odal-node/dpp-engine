@@ -112,6 +112,8 @@ desktop.ini
 *.bak
 coverage/
 .nyc_output/
+# The Nextest bundle and extracted binaries are temporary CI inputs.
+/results/nextest/
 
 # -----------------------------------------------------------------------------
 # WASM BUILD OUTPUT (odal-resolver Cloudflare Workers build)

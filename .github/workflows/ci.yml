@@ -211,7 +211,17 @@ jobs:
         with:
           tool: nextest
       - name: Create results dir
-        run: mkdir -p dpp-engine/results
+        run: mkdir -p dpp-engine/results/nextest/extracted
+      # Compile each integration test binary once with the exact feature set its
+      # package needs. The default-feature unit job stays separate: dpp-node's
+      # integration-tests feature enables `s3`, which changes its compiled code.
+      - name: Build integration test bundle
+        working-directory: dpp-engine
+        run: >-
+          cargo nextest archive --locked
+          -p dpp-dal -p dpp-vault -p dpp-plugin-host -p dpp-node
+          --features dpp-dal/integration-tests,dpp-vault/integration-tests,dpp-plugin-host/integration-tests,dpp-plugin-host/wasm-fixture-tests,dpp-node/integration-tests
+          --archive-file results/nextest/integration.tar.zst
       # One S3 server for the whole job, rather than one per S3 test — the same
       # arrangement as the Postgres service above, for the same reason. The four
       # `s3_backup` tests booted their own and spent about ten seconds each
@@ -267,6 +277,9 @@ jobs:
       # Docker is pre-installed on ubuntu-latest; testcontainers uses it.
       # The plugin-host suite includes the fuel-exhaustion sandbox test, which
       # aborts on Windows (SEH unwind) but must pass on the Linux deploy target.
+      # Extract the bundle under results/, not target/: it is 2.3 GB compressed
+      # and 12 GB unpacked, so caching it would bloat the Rust cache.
+      # Later package-filtered runs use the extracted metadata directly.
       # JUnit output path comes from .config/nextest.toml (profile.default.junit),
       # always target/nextest/default/junit.xml — nextest has no --junit-path flag.
       # `set +e` around the run so a test failure doesn't skip the copy below.
@@ -274,7 +287,7 @@ jobs:
         working-directory: dpp-engine
         run: |
           set +e
-          cargo nextest run --locked -p dpp-dal --features integration-tests --no-tests=fail
+          cargo nextest run --archive-file results/nextest/integration.tar.zst --extract-to results/nextest/extracted --extract-overwrite --workspace-remap . -E 'package(dpp-dal)' --no-tests=fail
           test_exit=$?
           set -e
           cp target/nextest/default/junit.xml results/dal.xml
@@ -283,7 +296,12 @@ jobs:
         working-directory: dpp-engine
         run: |
           set +e
-          cargo nextest run --locked -p dpp-vault --features integration-tests --no-tests=fail
+          cargo nextest run \
+            --cargo-metadata results/nextest/extracted/target/nextest/cargo-metadata.json \
+            --binaries-metadata results/nextest/extracted/target/nextest/binaries-metadata.json \
+            --workspace-remap . \
+            --target-dir-remap results/nextest/extracted/target \
+            -E 'package(dpp-vault)' --no-tests=fail
           test_exit=$?
           set -e
           cp target/nextest/default/junit.xml results/vault.xml
@@ -308,7 +326,12 @@ jobs:
         working-directory: dpp-engine
         run: |
           set +e
-          cargo nextest run --locked -p dpp-plugin-host --features integration-tests,wasm-fixture-tests --no-tests=fail
+          cargo nextest run \
+            --cargo-metadata results/nextest/extracted/target/nextest/cargo-metadata.json \
+            --binaries-metadata results/nextest/extracted/target/nextest/binaries-metadata.json \
+            --workspace-remap . \
+            --target-dir-remap results/nextest/extracted/target \
+            -E 'package(dpp-plugin-host)' --no-tests=fail
           test_exit=$?
           set -e
           cp target/nextest/default/junit.xml results/plugin-host.xml
@@ -320,7 +343,12 @@ jobs:
         run: |
           cargo build --locked -p dpp-cli --bin odal
           set +e
-          cargo nextest run --locked -p dpp-node --features integration-tests --no-tests=fail
+          cargo nextest run \
+            --cargo-metadata results/nextest/extracted/target/nextest/cargo-metadata.json \
+            --binaries-metadata results/nextest/extracted/target/nextest/binaries-metadata.json \
+            --workspace-remap . \
+            --target-dir-remap results/nextest/extracted/target \
+            -E 'package(dpp-node)' --no-tests=fail
           test_exit=$?
           set -e
           cp target/nextest/default/junit.xml results/node.xml
