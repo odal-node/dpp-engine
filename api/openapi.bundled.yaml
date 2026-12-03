@@ -168,6 +168,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/dpp/validate:
@@ -248,6 +250,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/dpps:
@@ -1131,6 +1135,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/dpp/{dppId}/retire:
@@ -1728,6 +1734,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: '`field` is not one the passport''s product group schema marks as able to hold personal data (the detail lists the ones it marks), or `content` is `null`. A body that is JSON but not the object described here is also `422`, and text that is not JSON at all is `400`.'
           content:
@@ -2059,6 +2067,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: |
             The handle was not recorded because it was not shown to be this
@@ -2182,6 +2192,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: |
             The registry could not be shown to hold nothing for the passport, so the
@@ -2377,6 +2389,10 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /vault/api/v1/facilities:
     get:
       operationId: listFacilities
@@ -2439,6 +2455,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/facilities/{id}:
@@ -2597,6 +2615,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/operator-identifiers/{id}:
@@ -2762,6 +2782,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/api-keys/{id}:
@@ -2890,6 +2912,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: |
             The request cannot produce a usable credential: an authority role, or a
@@ -3082,6 +3106,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: |
             The record cannot be stored: `record` does not match dpp-core's
@@ -3342,6 +3368,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/webhooks/{id}:
@@ -4016,6 +4044,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /integrator/api/v1/product-groups:
     get:
       operationId: listProductGroups
@@ -11332,6 +11364,12 @@ components:
             title: Forbidden
             status: 403
             detail: This operation requires an admin-scoped credential.
+    UnsupportedMediaType:
+      description: Request body must use a supported media type.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     ValidationError:
       description: One or more fields failed validation.
       content:
@@ -11367,12 +11405,6 @@ components:
             title: Conflict
             status: 409
             detail: DPP is already published.
-    UnsupportedMediaType:
-      description: Request body must use a supported media type.
-      content:
-        application/problem+json:
-          schema:
-            $ref: '#/components/schemas/Problem'
     InternalServerError:
       description: |
         The request was well formed and the node failed while serving it. The body

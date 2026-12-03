@@ -1775,6 +1775,92 @@ async fn the_operator_config_refuses_values_it_would_500_on_or_serve_malformed()
     assert_eq!(config["legalName"], "Acme GmbH");
 }
 
+/// The answers the API description lists for every route that reads a JSON body,
+/// from the extractor and before the handler: `415` for another media type, `422`
+/// for JSON of the wrong shape, and `400` for JSON that does not parse. The
+/// registry handle, the operator patch and API-key creation stand for the
+/// operations that lacked the `415`, and the operator patch for the ones that
+/// lacked the `422`. The dossier upload reads its body as bytes, whatever the
+/// media type, so it lists no `415`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_json_route_answers_415_for_another_media_type_and_422_for_a_bad_body() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000102");
+    let client = reqwest::Client::new();
+    let passport = "019723f4-1a2b-7c3d-8e4f-5a6b7c8d9e0f";
+    let routes = [
+        (
+            reqwest::Method::POST,
+            format!("{base}/vault/api/v1/dpp/{passport}/registry/handle"),
+        ),
+        (
+            reqwest::Method::PATCH,
+            format!("{base}/vault/api/v1/operator"),
+        ),
+        (
+            reqwest::Method::POST,
+            format!("{base}/vault/api/v1/api-keys"),
+        ),
+    ];
+
+    for (method, url) in &routes {
+        let response = client
+            .request(method.clone(), url)
+            .bearer_auth(&token)
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .body("{}")
+            .send()
+            .await
+            .expect("request failed");
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{method} {url} with another media type"
+        );
+    }
+
+    let response = client
+        .patch(format!("{base}/vault/api/v1/operator"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "retentionPolicyDays": "ten years" }))
+        .send()
+        .await
+        .expect("patch request failed");
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        "JSON of the wrong shape"
+    );
+
+    let response = client
+        .patch(format!("{base}/vault/api/v1/operator"))
+        .bearer_auth(&token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body("{")
+        .send()
+        .await
+        .expect("patch request failed");
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "JSON that does not parse"
+    );
+
+    let response = client
+        .post(format!("{base}/vault/api/v1/evidence/verify"))
+        .bearer_auth(&token)
+        .header(reqwest::header::CONTENT_TYPE, "text/plain")
+        .body("not a dossier")
+        .send()
+        .await
+        .expect("verify request failed");
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        "the dossier upload reads bytes whatever the media type"
+    );
+}
+
 /// Registers the facility and primary operator identifier a battery publish
 /// needs: a battery is in force, so publish refuses without them.
 async fn seed_battery_registry_identity(client: &reqwest::Client, base: &str, token: &str) {

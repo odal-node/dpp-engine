@@ -35,3 +35,7 @@ post:
       $ref: ../../components/responses/Forbidden.yaml
     '409':
       $ref: ../../components/responses/IdempotentRequestInFlight.yaml
+    '415':
+      $ref: ../../components/responses/UnsupportedMediaType.yaml
+    '422':
+      $ref: ../../components/responses/ValidationError.yaml
