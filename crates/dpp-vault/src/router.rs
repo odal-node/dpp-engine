@@ -23,6 +23,7 @@ use crate::{
         amend::amend_handler,
         api_keys::{api_keys_create_handler, api_keys_delete_handler, api_keys_list_handler},
         create::create_handler,
+        create_batch::create_batch_handler,
         credentials::issue_credential_handler,
         eol::eol_handler,
         evidence::{
@@ -97,6 +98,7 @@ pub fn build(state: AppState) -> Router {
     let authenticated = Router::new()
         // ── DPP CRUD ──────────────────────────────────────────────────
         .route("/dpp", post(create_handler))
+        .route("/dpp/batch", post(create_batch_handler))
         // Dry-run of the line above. It shares a prefix with `/dpp/{dppId}`;
         // axum gives a literal segment precedence over a parameter regardless
         // of registration order, so `validate` is never read as a passport id.

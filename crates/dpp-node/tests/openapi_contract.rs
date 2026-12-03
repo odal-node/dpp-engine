@@ -282,6 +282,10 @@ const UNCHECKED: &[(&str, &str)] = &[
          schema's whole content",
     ),
     (
+        "CreatePassportBatchResult",
+        "the result has two conditional shapes: `created` carries `passportId`, while `failed` carries `error`. The Rust struct’s optional members are omitted when absent, so both wire shapes are pinned by the end-to-end `batch_create_returns_independent_row_outcomes` test",
+    ),
+    (
         "RedactedPassportResponse",
         "the same properties as `PassportResponse` with the `required` list that \
          survives redaction. A redacted view omits keys the type emits, so no \
@@ -597,6 +601,39 @@ fn object_cases() -> Vec<ObjectCase> {
 
     // ── dpp-vault: request and response bodies ────────────────────────────
     case!("CreatePassportRequest", fixtures::create_request());
+    case!(
+        "CreatePassportBatchRequest",
+        dpp_types::CreatePassportBatchRequest {
+            items: vec![fixtures::create_request()],
+        }
+    );
+    case!(
+        "CreatePassportBatchError",
+        dpp_vault::handlers::create_batch::CreatePassportBatchError {
+            status: 422,
+            detail: "invalid product group data".to_owned(),
+            field: Some("productGroupData".to_owned()),
+        }
+    );
+    case!(
+        "CreatePassportBatchResponse",
+        dpp_vault::handlers::create_batch::CreatePassportBatchResponse {
+            results: vec![
+                dpp_vault::handlers::create_batch::CreatePassportBatchResult {
+                    index: 0,
+                    status: "failed".to_owned(),
+                    passport_id: Some("019a0c9d-6d3e-7cc2-b76e-3cce4de3938c".to_owned()),
+                    error: Some(
+                        dpp_vault::handlers::create_batch::CreatePassportBatchError {
+                            status: 422,
+                            detail: "invalid product group data".to_owned(),
+                            field: Some("productGroupData".to_owned()),
+                        }
+                    ),
+                }
+            ],
+        }
+    );
     case!("ValidateResponse", fixtures::validate_response());
     case!(
         "PersonalDataErasureReceipt",
@@ -2609,6 +2646,7 @@ mod handler_sources {
         include_str!("../../dpp-vault/src/handlers/api_keys.rs"),
         include_str!("../../dpp-vault/src/handlers/audience_read.rs"),
         include_str!("../../dpp-vault/src/handlers/create.rs"),
+        include_str!("../../dpp-vault/src/handlers/create_batch.rs"),
         include_str!("../../dpp-vault/src/handlers/credentials.rs"),
         include_str!("../../dpp-vault/src/handlers/eol.rs"),
         include_str!("../../dpp-vault/src/handlers/evidence.rs"),

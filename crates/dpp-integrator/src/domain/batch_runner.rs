@@ -11,6 +11,7 @@ use crate::{
     domain::request::CreatePassportRequest,
     infra::vault_client::{VaultClientError, VaultHttpClient},
 };
+use dpp_types::{CreatePassportBatchRequest, MAX_CREATE_PASSPORT_BATCH_ITEMS};
 
 // ─── Result types ─────────────────────────────────────────────────────────────
 
@@ -76,13 +77,18 @@ enum RowOutcome {
     Updated(String),
 }
 
+enum Work {
+    Create(Vec<(usize, CreatePassportRequest)>),
+    Update(usize, Box<CreatePassportRequest>, String),
+}
+
 /// Fan out a batch of validated passport requests to the vault service,
 /// branching per row on `classifications`. `Unchanged` and
 /// `ConflictPublished` rows make zero vault calls — the report already names
 /// what would happen to them; a row missing from `classifications` (should
 /// not happen — every valid row gets classified) defaults to `Create`.
 ///
-/// - Maximum `concurrency` requests run concurrently (`buffered`, not one
+/// - Maximum `concurrency` vault operations run concurrently (`buffered`, not one
 ///   `tokio::spawn` per row — see `matcher::classify_batch`'s doc comment for
 ///   why: a large import can carry up to ~200k rows, and this is pure async
 ///   I/O, not CPU-bound work that needs a separate task per row). `buffered`
@@ -125,34 +131,66 @@ pub async fn run_batch(
         })
         .collect();
 
-    let results: Vec<(usize, Result<RowOutcome, VaultClientError>)> = stream::iter(to_run)
-        .map(|(row_num, req, classification)| async move {
-            let outcome = match classification.action {
-                RowAction::UpdateDraft => {
-                    let id = classification
-                        .existing_id
-                        .expect("update_draft classification always carries the matched id");
-                    retry_update(vault_client, &id, &req, auth_token)
-                        .await
-                        .map(|_| RowOutcome::Updated(id))
+    let mut work = Vec::new();
+    let mut pending_creates = Vec::new();
+    for (row_num, req, classification) in to_run {
+        match classification.action {
+            RowAction::UpdateDraft => {
+                if !pending_creates.is_empty() {
+                    work.push(Work::Create(std::mem::take(&mut pending_creates)));
                 }
-                _ => retry_create(vault_client, &req, auth_token)
-                    .await
-                    .and_then(|body| match body.get("id").and_then(|v| v.as_str()) {
-                        // A 2xx response must carry a non-empty passport id;
-                        // recording a missing/empty id as a success would report
-                        // an unusable empty id and overstate success_count.
-                        Some(id) if !id.is_empty() => Ok(RowOutcome::Created(id.to_owned())),
-                        _ => Err(VaultClientError::Parse(
-                            "vault returned success without a passport id".into(),
-                        )),
-                    }),
-            };
-            (row_num, outcome)
+                work.push(Work::Update(
+                    row_num,
+                    Box::new(req),
+                    classification
+                        .existing_id
+                        .expect("update_draft classification always carries the matched id"),
+                ));
+            }
+            _ => {
+                pending_creates.push((row_num, req));
+                if pending_creates.len() == MAX_CREATE_PASSPORT_BATCH_ITEMS {
+                    work.push(Work::Create(std::mem::take(&mut pending_creates)));
+                }
+            }
+        }
+    }
+    if !pending_creates.is_empty() {
+        work.push(Work::Create(pending_creates));
+    }
+
+    let task_results: Vec<Vec<(usize, Result<RowOutcome, VaultClientError>)>> = stream::iter(work)
+        .map(|work| async move {
+            match work {
+                Work::Create(rows) => {
+                    let request = CreatePassportBatchRequest {
+                        items: rows.iter().map(|(_, request)| request.clone()).collect(),
+                    };
+                    let idempotency_key = uuid::Uuid::now_v7().to_string();
+                    match retry_create_batch(vault_client, &request, auth_token, &idempotency_key)
+                        .await
+                    {
+                        Ok(body) => parse_batch_create_response(&rows, &body),
+                        Err(error) => rows
+                            .into_iter()
+                            .map(|(row, _)| (row, Err(error.clone())))
+                            .collect(),
+                    }
+                }
+                Work::Update(row_num, req, id) => {
+                    let outcome = retry_update(vault_client, &id, &req, auth_token)
+                        .await
+                        .map(|_| RowOutcome::Updated(id));
+                    vec![(row_num, outcome)]
+                }
+            }
         })
         .buffered(concurrency.max(1))
         .collect()
         .await;
+    let mut results: Vec<(usize, Result<RowOutcome, VaultClientError>)> =
+        task_results.into_iter().flatten().collect();
+    results.sort_by_key(|(row, _)| *row);
 
     let mut created: Vec<CreatedItem> = Vec::new();
     let mut updated: Vec<UpdatedItem> = Vec::new();
@@ -212,18 +250,19 @@ pub async fn run_batch(
 
 // ─── Retry logic ─────────────────────────────────────────────────────────────
 
-/// Attempt to create a passport, retrying on `429 Too Many Requests` with
-/// exponential backoff. Returns the first non-rate-limit result.
-async fn retry_create(
+/// Attempt a bulk create, retrying on `429 Too Many Requests` with exponential
+/// backoff and the same idempotency key for every attempt.
+async fn retry_create_batch(
     client: &VaultHttpClient,
-    req: &CreatePassportRequest,
+    req: &CreatePassportBatchRequest,
     token: &str,
+    idempotency_key: &str,
 ) -> Result<serde_json::Value, VaultClientError> {
     const MAX_RETRIES: u32 = 3;
     const BASE_DELAY_MS: u64 = 100;
 
     for attempt in 0..MAX_RETRIES {
-        match client.create_passport(req, token).await {
+        match client.create_passports(req, token, idempotency_key).await {
             Ok(resp) => return Ok(resp),
             Err(VaultClientError::RateLimit) if attempt < MAX_RETRIES - 1 => {
                 let delay = BASE_DELAY_MS * (1u64 << attempt);
@@ -234,6 +273,94 @@ async fn retry_create(
     }
 
     Err(VaultClientError::RateLimit)
+}
+
+fn parse_batch_create_response(
+    rows: &[(usize, CreatePassportRequest)],
+    body: &serde_json::Value,
+) -> Vec<(usize, Result<RowOutcome, VaultClientError>)> {
+    let Some(items) = body.get("results").and_then(serde_json::Value::as_array) else {
+        return rows
+            .iter()
+            .map(|(row, _)| {
+                (
+                    *row,
+                    Err(VaultClientError::Parse(
+                        "vault batch response has no results array".into(),
+                    )),
+                )
+            })
+            .collect();
+    };
+    if items.len() != rows.len() {
+        let error = VaultClientError::Parse(format!(
+            "vault returned {} batch results for {} requests",
+            items.len(),
+            rows.len()
+        ));
+        return rows
+            .iter()
+            .map(|(row, _)| (*row, Err(error.clone())))
+            .collect();
+    }
+
+    rows.iter()
+        .zip(items)
+        .enumerate()
+        .map(|(index, ((row, _), item))| (*row, batch_item_outcome(item, index)))
+        .collect()
+}
+
+fn batch_item_outcome(
+    item: &serde_json::Value,
+    expected_index: usize,
+) -> Result<RowOutcome, VaultClientError> {
+    if item.get("index").and_then(serde_json::Value::as_u64) != Some(expected_index as u64) {
+        return Err(VaultClientError::Parse(format!(
+            "vault batch result at position {expected_index} has a different index"
+        )));
+    }
+    match item.get("status").and_then(serde_json::Value::as_str) {
+        Some("created") => match item.get("passportId").and_then(serde_json::Value::as_str) {
+            Some(id) if !id.is_empty() => Ok(RowOutcome::Created(id.to_owned())),
+            _ => Err(VaultClientError::Parse(
+                "vault batch create succeeded without a passport id".into(),
+            )),
+        },
+        Some("failed") => {
+            let error = item.get("error").ok_or_else(|| {
+                VaultClientError::Parse("vault batch failure has no error details".into())
+            })?;
+            let status = error
+                .get("status")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|status| u16::try_from(status).ok())
+                .ok_or_else(|| VaultClientError::Parse("invalid batch error status".into()))?;
+            let detail = error
+                .get("detail")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("passport creation failed")
+                .to_owned();
+            match status {
+                401 | 403 => Err(VaultClientError::Unauthorised),
+                409 => Err(VaultClientError::Conflict {
+                    field: error
+                        .get("field")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("request")
+                        .to_owned(),
+                    message: detail,
+                }),
+                422 => Err(VaultClientError::Validation(detail)),
+                429 => Err(VaultClientError::RateLimit),
+                500..=599 => Err(VaultClientError::ServerError(status)),
+                _ => Err(VaultClientError::Unexpected(status)),
+            }
+        }
+        _ => Err(VaultClientError::Parse(
+            "vault batch result has an unknown status".into(),
+        )),
+    }
 }
 
 /// Same retry contract as `retry_create`, for the `update_draft` action.
@@ -298,5 +425,58 @@ mod result_wire_shape {
         let parsed: BatchResult =
             serde_json::from_value(stored).expect("the pre-rename spelling must still load");
         assert_eq!(parsed.created[0].passport_id, "p1");
+    }
+}
+
+#[cfg(test)]
+mod batch_item_outcome_tests {
+    use super::{RowOutcome, batch_item_outcome};
+    use crate::infra::vault_client::VaultClientError;
+
+    #[test]
+    fn created_batch_item_returns_its_passport_id() {
+        let item = serde_json::json!({
+            "index": 0,
+            "status": "created",
+            "passportId": "passport-123"
+        });
+
+        assert!(matches!(
+            batch_item_outcome(&item, 0),
+            Ok(RowOutcome::Created(id)) if id == "passport-123"
+        ));
+    }
+
+    #[test]
+    fn failed_batch_item_preserves_its_validation_detail() {
+        let item = serde_json::json!({
+            "index": 2,
+            "status": "failed",
+            "error": {
+                "status": 422,
+                "detail": "fibre percentages must sum to 100",
+                "field": "fibreComposition"
+            }
+        });
+
+        assert!(matches!(
+            batch_item_outcome(&item, 2),
+            Err(VaultClientError::Validation(detail))
+                if detail == "fibre percentages must sum to 100"
+        ));
+    }
+
+    #[test]
+    fn batch_item_with_an_unexpected_index_is_rejected() {
+        let item = serde_json::json!({
+            "index": 1,
+            "status": "created",
+            "passportId": "passport-123"
+        });
+
+        assert!(matches!(
+            batch_item_outcome(&item, 0),
+            Err(VaultClientError::Parse(_))
+        ));
     }
 }

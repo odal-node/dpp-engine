@@ -1,0 +1,44 @@
+post:
+  operationId: createDppBatch
+  summary: Create a bounded batch of DPPs
+  description: |
+    Validate and create up to 25 Digital Product Passports in draft status.
+    Product-group data is validated together before the individual create
+    operations run. A failure is reported for its input item and does not stop
+    other items from being created. `index` is zero-based and results preserve
+    input order. Each successful item still receives the normal passport ID,
+    audit entry and lifecycle event.
+
+    Reuse the same `Idempotency-Key` when retrying the same request body.
+  tags:
+    - DPP Management
+  security:
+    - BearerApiKey: []
+    - BasicAuth: []
+  parameters:
+    - $ref: ../../components/parameters/IdempotencyKey.yaml
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../../components/schemas/passport-requests/CreatePassportBatchRequest.yaml
+  responses:
+    '200':
+      description: Per-item create outcomes, in the same order as the request.
+      content:
+        application/json:
+          schema:
+            $ref: ../../components/schemas/passport-reports/CreatePassportBatchResponse.yaml
+    '401':
+      $ref: ../../components/responses/Unauthorized.yaml
+    '403':
+      $ref: ../../components/responses/Forbidden.yaml
+    '409':
+      description: The idempotency key is in use with a different body or an earlier request is still running.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml
+    '422':
+      $ref: ../../components/responses/ValidationError.yaml

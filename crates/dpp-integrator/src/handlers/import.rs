@@ -936,8 +936,8 @@ mod tests {
         serde_json::from_slice(&bytes).unwrap()
     }
 
-    /// A mock vault: `GET /api/v1/dpps` answers `verify_token`, `POST /api/v1/dpp`
-    /// answers `create_passport` (and remembers what it created), `GET
+    /// A mock vault: `GET /api/v1/dpps` answers `verify_token`, `POST /api/v1/dpp/batch`
+    /// answers bulk creates (and remembers what they created), `GET
     /// /api/v1/dpp/by-identity` answers the matcher's lookup against whatever
     /// has been created or directly seeded. This module is testing
     /// `import_file`'s own logic (parsing, validation, sync/async dispatch,
@@ -963,6 +963,7 @@ mod tests {
             /// default.
             pub(super) scope: Mutex<&'static str>,
             pub(super) create_hits: AtomicUsize,
+            pub(super) create_batch_hits: AtomicUsize,
             pub(super) update_hits: AtomicUsize,
             /// `pub(super)` so tests can flip a created passport to `active`
             /// directly — `create_handler` only ever produces `draft`.
@@ -978,6 +979,7 @@ mod tests {
                     accepts_tokens: AtomicBool::new(true),
                     scope: Mutex::new("admin"),
                     create_hits: AtomicUsize::default(),
+                    create_batch_hits: AtomicUsize::default(),
                     update_hits: AtomicUsize::default(),
                     passports: Mutex::default(),
                     gate: tokio::sync::watch::channel(true).0,
@@ -1017,6 +1019,39 @@ mod tests {
             body["status"] = serde_json::json!("draft");
             state.passports.lock().unwrap().push(body.clone());
             (StatusCode::CREATED, Json(body)).into_response()
+        }
+
+        async fn create_batch_handler(
+            State(state): State<Arc<State_>>,
+            Json(mut body): Json<serde_json::Value>,
+        ) -> Response {
+            let mut open = state.gate.subscribe();
+            let _ = open.wait_for(|open| *open).await;
+            state.create_batch_hits.fetch_add(1, Ordering::SeqCst);
+            let Some(items) = body
+                .get_mut("items")
+                .and_then(serde_json::Value::as_array_mut)
+            else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let mut results = Vec::with_capacity(items.len());
+            for (index, item) in items.iter_mut().enumerate() {
+                let n = state.create_hits.fetch_add(1, Ordering::SeqCst) + 1;
+                let id = format!("pp-{n}");
+                item["id"] = serde_json::json!(id);
+                item["status"] = serde_json::json!("draft");
+                state.passports.lock().unwrap().push(item.clone());
+                results.push(serde_json::json!({
+                    "index": index,
+                    "status": "created",
+                    "passportId": id
+                }));
+            }
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"results": results})),
+            )
+                .into_response()
         }
 
         /// Shallow merge-patch onto the matched passport, matching the real
@@ -1096,6 +1131,7 @@ mod tests {
             let app = Router::new()
                 .route("/api/v1/dpps", get(verify_handler))
                 .route("/api/v1/whoami", get(whoami_handler))
+                .route("/api/v1/dpp/batch", post(create_batch_handler))
                 .route("/api/v1/dpp", post(create_handler))
                 .route("/api/v1/dpp/by-identity", get(find_by_identity_handler))
                 .route("/api/v1/dpp/{id}", put(update_handler))
@@ -1140,6 +1176,7 @@ mod tests {
         assert_eq!(json["successCount"], 3);
         assert_eq!(json["errorCount"], 0);
         assert_eq!(mock.create_hits.load(Ordering::SeqCst), 3);
+        assert_eq!(mock.create_batch_hits.load(Ordering::SeqCst), 1);
     }
 
     /// A battery placed from 18 August 2027 reaches the vault with the placing
