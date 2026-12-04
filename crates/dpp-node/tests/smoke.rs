@@ -1678,6 +1678,45 @@ async fn unsupported_method_with_idempotency_key_returns_method_not_allowed() {
     }
 }
 
+/// A second key under a name already in use is the caller's to change: the
+/// database's unique constraint on the name is a validation error, as a duplicate
+/// facility is, and not an opaque `500`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_api_key_with_the_same_name_is_a_validation_error() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000099");
+    let client = reqwest::Client::new();
+    let create = |name: &'static str| {
+        client
+            .post(format!("{base}/vault/api/v1/api-keys"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "name": name, "scope": "read" }))
+            .send()
+    };
+
+    let first = create("ci pipeline").await.expect("first create failed");
+    assert_eq!(first.status(), reqwest::StatusCode::CREATED);
+
+    let second = create("ci pipeline").await.expect("second create failed");
+    let status = second.status();
+    let body = second.text().await.unwrap_or_default();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        "a name already in use is a validation error, not a database failure: {body}"
+    );
+    assert!(
+        body.contains("already exists"),
+        "the refusal says what is wrong: {body}"
+    );
+
+    // Another name is unaffected.
+    let other = create("another pipeline")
+        .await
+        .expect("third create failed");
+    assert_eq!(other.status(), reqwest::StatusCode::CREATED);
+}
+
 /// Registers the facility and primary operator identifier a battery publish
 /// needs: a battery is in force, so publish refuses without them.
 async fn seed_battery_registry_identity(client: &reqwest::Client, base: &str, token: &str) {
