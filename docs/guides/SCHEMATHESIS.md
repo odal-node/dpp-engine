@@ -7,14 +7,14 @@ description, a node started in the job, and all Schemathesis checks.
 
 ## Decision: keep
 
-The first run found real `500` responses for malformed-but-schema-valid input.
-Two of those defects were fixed and are covered by node integration tests (below).
-The rest of what it found is listed under [Open findings](#open-findings). That
-is enough to keep the check. It also means the nightly cannot gate yet: it is
-**report-only** (the Schemathesis step has `continue-on-error`), so the job stays
-green, the step shows as failed, and the findings are in the uploaded reports.
-Once the open findings are fixed, remove that line and the job fails on a
-finding.
+The first run found real `500` responses for malformed-but-schema-valid input,
+and a response schema the node did not keep. The defects it found are
+[fixed](#fixed), each with a test, and what is left is listed under [Open
+findings](#open-findings). That is enough to keep the check. It also means the
+nightly cannot gate yet: it is **report-only** (the Schemathesis step has
+`continue-on-error`), so the job stays green, the step shows as failed, and the
+findings are in the uploaded reports. Once the open findings are fixed, or the
+checks it gates on are narrowed, remove that line and the job fails on a finding.
 
 ## The nightly run
 
@@ -72,22 +72,38 @@ workflow's last step against `http://127.0.0.1:8001`.
 
 ## Measured run
 
-Run on 2026-12-02 against a local node (the `dpp-node` binary on a PostgreSQL 17
-container, bootstrapped with an admin key), with the nightly's own command.
+Run on 2026-12-02 and 03 against a local node (the `dpp-node` binary on a
+PostgreSQL 17 container, bootstrapped with an admin key), with the nightly's own
+command and one seed, before and after the fixes below.
 
 | Setting | Result |
 |---|---|
 | Schema | `api/openapi.bundled.yaml` (OpenAPI `3.1.0`) |
 | Checks | `--checks all` |
 | Scope | 82 of 104 operations (see above) |
-| Runtime | 120.05 seconds (`--max-time 120`, so the fuzzing phase is cut short) |
-| Generated cases | 10,381 |
-| Failures | 48 unique (seed 3; seed 1 also found 48, with a different mix) |
+| Runtime | 120 seconds (`--max-time 120`, so the fuzzing phase is cut short) |
+| Generated cases | about 10,000 a run |
+| Seed | 3 |
+
+| Check | Before | After | What is left |
+|---|---|---|---|
+| Server error | 4 | 3 | Every one is a NUL byte in a JSON body on a route that does not check its text (#747). The causes the first run found are gone; the run now reaches these. |
+| Response violates schema | 5 | 0 | |
+| Undocumented status | 7 | 3 | The `500`s above. |
+| Schema-valid request rejected | 25 | 25 | Rules a schema cannot state (below). They stay. |
+| Schema-violating request accepted | 4 | 3 | `credentials`, `discard-records` and `evidence/verify` accept a body outside what their schema declares. Not triaged (#745). |
+| Deleted resource still available | 2 | 2 | A retired operator identifier's audit trail is still readable. By design: the trail is append-only. |
+| Created resource not found | 1 | 0 | `DELETE /facilities/{id}` answered `404` for a facility the same scenario had just created, in one run. Not triaged (#745). |
+| **Unique failures** | **48** | **36** | |
+
+The total falls less than the causes do, because a run finds what it reaches in
+its time budget, and with the first causes gone it reaches the next. The seed
+changes the mix: seed 1 found 48 before the fixes too, with a different spread.
 
 The first run, on 2026-11-27, was broader (99 of 104 operations, 16,863 cases, 69
-failures including 5 server errors) and found the two defects below. It was run
-before the nightly's scope was settled, so it is a record of how the defects were
-found and not a baseline for the nightly.
+failures including 5 server errors) and found the first two defects below. It was
+run before the nightly's scope was settled, so it is a record of how the defects
+were found and not a baseline for the nightly.
 
 ### Fixed
 
@@ -100,33 +116,46 @@ found and not a baseline for the nightly.
    identity lookup, and public GTIN lookup. PostgreSQL rejected those query
    values and the API returned `500`. The handlers now reject them with a
    documented RFC 9457 `400` before querying the database.
+3. An API key named like an existing one answered `500` from the database's
+   unique constraint. It is a `422`, as a duplicate facility is (#741).
+4. `PATCH /vault/api/v1/operator` answered `500` for a country that does not fit
+   its column, a retention period it cannot hold, a `dataResidency` outside the
+   column's two values, and a NUL byte; and it stored an email, a URL and a
+   country that its own response schema calls malformed, which reached the
+   responsible-operator statement of a passport. Each is a `400`, and the
+   request schema states the same limits (#742).
+5. A refusal from `POST /vault/api/v1/plugins` named the node's staging path. It
+   names the file as the product group's, and the log keeps the path (#743).
+6. The `415` every JSON route answers for another media type was missing from
+   fourteen operations, and the `422` for JSON of the wrong shape from two
+   (#744). JSON that does not parse is a `400`, which all of them listed.
 
-Both have real-Postgres integration coverage in
-`crates/dpp-node/tests/smoke.rs`.
+Each has a test that fails without it: the first two and the API-key and
+operator ones against a real PostgreSQL in `crates/dpp-node/tests/smoke.rs`, the
+plugin one in the plugin host's own tests.
 
 ### Open findings
 
-The 48 are not 48 defects. By check:
+- **#747.** A NUL byte in a JSON body answers `500` on the routes that do not
+  check their own text. The fix is one check in the vault's `Json` extractor.
+- **#745.** The run cannot reach the routes that take a passport, and three
+  findings are not looked into (above).
+- **Schema-valid request rejected.** Mostly rules a schema cannot state: the
+  default facility or primary identifier cannot be retired while others exist,
+  `asOf` may not be in the future, the obligations window is at most 3660 days, a
+  `supersedesId` must name a stored passport, a GTIN needs a valid check digit, a
+  `registryVerifiedAt` may not be in the future. These are false positives for the
+  schema and stay so.
+- **A replayed API-key creation has no `secret`**, by design: it carries
+  `secretAlreadyDelivered` in its place, which the operation's text says and the
+  response schema does not yet.
 
-| Check | Count | What it is |
-|---|---|---|
-| Server error | 4 | An API key named like an existing one reaches the database's unique constraint and answers `500`, where a `409` is the answer. `PATCH /operator` answers `500` for values PostgreSQL then refuses: a country code longer than its column, a retention period beyond what it can store, a NUL byte. |
-| Response violates schema | 5 | `PATCH /operator` stores a `contactEmail`, `didWebUrl` or `brandLogoUrl` that its own response schema calls malformed. A passport's `responsibleOperator.country` is stored without the `^[A-Z]{2}$` check its schema states. A replayed API-key creation has no `secret`, by design: it carries the already-delivered marker instead. |
-| Undocumented status | 7 | The `500`s above; `415` on `registry/handle` and `registry/abandon`; `422` on a `PATCH /operator` body that does not deserialize. |
-| Schema-valid request rejected | 25 | Mostly rules a schema cannot state: the default facility or primary identifier cannot be retired while others exist, `asOf` may not be in the future, the obligations window is at most 3660 days, a `supersedesId` must name a stored passport, a GTIN needs a valid check digit. These are false positives for the schema and stay so. One is a defect: `plugins` echoes the server's path of the file it refused. |
-| Schema-violating request accepted | 4 | `credentials`, `discard-records` and `evidence/verify` accept a body outside what their schema declares. Not triaged further. |
-| Deleted resource still available | 2 | A retired operator identifier's audit trail is still readable. By design: the trail is append-only. |
-| Created resource not found | 1 | `DELETE /facilities/{id}` answered `404` for a facility the same scenario had just created. Not triaged. |
-
-The reports artifact lists every failure with a command that reproduces it.
-
-They are tracked in #741 (API-key names), #742 (operator configuration), #743
-(the plugin path), #744 (undocumented statuses) and #745 (reaching the passport
-routes, and the findings not yet looked into). #746 decides when the run gates.
+#746 decides when the run gates. The reports artifact lists every failure with a
+command that reproduces it.
 
 ### Not covered
 
 28 operations repeatedly returned `404`, because the run holds no passport to
 address: the routes that take a `{dppId}` are only exercised against ids that do
 not exist. Seeding a passport, and linking it into the stateful phase, would
-reach them.
+reach them (#745).

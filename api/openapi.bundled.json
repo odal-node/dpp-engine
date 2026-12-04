@@ -213,6 +213,9 @@
               }
             }
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "422": {
             "$ref": "#/components/responses/ValidationError"
           }
@@ -274,6 +277,9 @@
                 }
               }
             }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
             "$ref": "#/components/responses/ValidationError"
@@ -1224,6 +1230,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "422": {
             "$ref": "#/components/responses/ValidationError"
           }
@@ -1882,6 +1891,9 @@
               }
             }
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "422": {
             "description": "`field` is not one the passport's product group schema marks as able to hold personal data (the detail lists the ones it marks), or `content` is `null`. A body that is JSON but not the object described here is also `422`, and text that is not JSON at all is `400`.",
             "content": {
@@ -2260,6 +2272,9 @@
               }
             }
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "422": {
             "description": "The handle was not recorded because it was not shown to be this\npassport's. The detail says which: the submission it names reports other\npassports' identifiers, or none; the registry has not finished checking\nit, so it reports no passport yet; no submission with that identifier was\nfound in the part of the registry's list this node read; this node's\nregistry connection cannot read a submission's contents; or the row's\nstored payload is unreadable, so there is nothing to check against. Also\nreturned for a `correlationId` that is empty, over 200 characters, or\ncontains whitespace or control characters.\n",
             "content": {
@@ -2368,6 +2383,9 @@
                 }
               }
             }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
             "description": "The registry could not be shown to hold nothing for the passport, so the\nregistration was not abandoned. The detail says which: part of the task list\nwas not read, or a task is still being checked; this node's registry\nconnection cannot look a submission up; or the registration's stored payload\nis unreadable, so there is nothing to look up by. Also returned for a\n`reason` that is empty, over 500 characters, or contains control characters.\n",
@@ -2621,6 +2639,12 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
           }
         }
       }
@@ -2715,6 +2739,9 @@
           },
           "409": {
             "$ref": "#/components/responses/IdempotentRequestInFlight"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
             "$ref": "#/components/responses/ValidationError"
@@ -2961,6 +2988,9 @@
           "409": {
             "$ref": "#/components/responses/IdempotentRequestInFlight"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "422": {
             "$ref": "#/components/responses/ValidationError"
           }
@@ -3206,6 +3236,9 @@
           "409": {
             "$ref": "#/components/responses/IdempotentRequestInFlight"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "422": {
             "$ref": "#/components/responses/ValidationError"
           }
@@ -3334,6 +3367,9 @@
           },
           "409": {
             "$ref": "#/components/responses/IdempotentRequestInFlight"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
             "description": "The request cannot produce a usable credential: an authority role, or a\ncustom role named like one, a `holderDid` that is not a DID, a `country` that is not alpha-2, a\n`validForDays` outside 1–90, or a `productCategories` list that cannot\nwork as written (one given without `productGroups`, one holding a value\nno named group's passports can state, or one that leaves a named group\nwith no passport the credential could read). For the last two, the\n`detail` names the values or groups at fault and what those groups'\npassports can state.\n",
@@ -3531,6 +3567,9 @@
           },
           "409": {
             "$ref": "#/components/responses/IdempotentRequestInFlight"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
             "description": "The record cannot be stored: `record` does not match dpp-core's\ndiscard-record schema, cannot be read into a discard, or names a\npassport this node does not hold.\n",
@@ -3858,6 +3897,9 @@
           },
           "409": {
             "$ref": "#/components/responses/IdempotentRequestInFlight"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
             "$ref": "#/components/responses/ValidationError"
@@ -4598,6 +4640,12 @@
           },
           "409": {
             "$ref": "#/components/responses/IdempotentRequestInFlight"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
           }
         }
       }
@@ -12684,6 +12732,16 @@
           }
         }
       },
+      "UnsupportedMediaType": {
+        "description": "Request body must use a supported media type.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
       "ValidationError": {
         "description": "One or more fields failed validation.",
         "content": {
@@ -12728,16 +12786,6 @@
               "title": "Conflict",
               "status": 409,
               "detail": "DPP is already published."
-            }
-          }
-        }
-      },
-      "UnsupportedMediaType": {
-        "description": "Request body must use a supported media type.",
-        "content": {
-          "application/problem+json": {
-            "schema": {
-              "$ref": "#/components/schemas/Problem"
             }
           }
         }

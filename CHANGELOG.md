@@ -54,6 +54,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   (#743).** The answer carried the staged copy of the plugin under the plugins
   directory. It now names the file as the product group's, and the log keeps the
   path.
+- **The API description lists the `415` every JSON route answers for another
+  media type, and the `422` for JSON of the wrong shape (#744).** Fourteen
+  operations lacked the first and two the second. JSON that does not parse is a
+  `400`, which all of them listed.
 - **`curve25519-dalek` 5.0.0 → 5.1.0, `sad-rsa` 0.10.4 → 0.10.6, and `async-nats`
   without its `nkeys` feature**, clearing RUSTSEC-2026-0620, -0621 and -0622,
   published on 28 and 29 November:

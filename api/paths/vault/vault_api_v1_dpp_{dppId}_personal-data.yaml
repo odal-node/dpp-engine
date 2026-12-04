@@ -99,6 +99,8 @@ post:
         application/problem+json:
           schema:
             $ref: ../../components/schemas/errors/Problem.yaml
+    '415':
+      $ref: ../../components/responses/UnsupportedMediaType.yaml
     '422':
       description: >-
         `field` is not one the passport's product group schema marks as able to
