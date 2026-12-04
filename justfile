@@ -444,8 +444,8 @@ ci-guard-check:
 core-shadows:
     #!/usr/bin/env bash
     set -euo pipefail
-    if ! rustup toolchain list 2>/dev/null | grep -q '^nightly'; then
-        echo "core-shadows: no nightly toolchain — skipped (CI runs it)."
+    if ! cargo +nightly --version >/dev/null 2>&1; then
+        echo "core-shadows: no 'nightly' toolchain (a dated one is not it) — skipped (CI runs it)."
         exit 0
     fi
     bash scripts/core-api.sh check

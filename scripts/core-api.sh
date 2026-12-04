@@ -429,15 +429,34 @@ cmd_unused() {
 # Read from source, not from rustdoc: rustdoc drops serde attributes, and the wire
 # name is the one a client sees. It leans on rustfmt, which every file here has
 # been through, for one member per line; a type it cannot read is not reported.
+#
+# File names come one per line. `shapes tests-last` is for the engine, whose tests
+# begin at the first `#[cfg(test)]` by the repository's convention, so the rest of
+# the file is left out. Core has no such convention, so for it only the item a
+# `#[cfg(test)]` gates is left out, and a public type after one is still read.
 shapes() {
-  xargs awk -v OFS='\t' '
-    FNR == 1 { cut = 0; intype = 0; await = 0; rename = "" }
+  tr '\n' '\0' | xargs -0 awk -v OFS='\t' -v tail="${1:+1}" '
+    FNR == 1 { cut = 0; intype = 0; await = 0; rename = ""; gate = 0; skip = 0 }
     cut { next }
-    /^[[:space:]]*#\[cfg\((all\()?test/ { cut = 1; next }
+    /^[[:space:]]*#\[cfg\((all\()?test/ {
+      if (tail) { cut = 1; next }
+      if (!intype && !skip) { gate = 1; next }
+    }
     {
       line = $0
       sub(/^[[:space:]]*\/\/.*$/, "", line)
       sub(/[[:space:]]\/\/[^"]*$/, "", line)
+    }
+
+    # The item a test-only attribute gates: more attributes, then the item, to the
+    # end of its braces or of its statement.
+    gate && /^[[:space:]]*#\[/ { next }
+    gate { gate = 0; skip = 1; sdepth = 0; sopen = 0 }
+    skip {
+      sdepth += gsub(/\{/, "{", line) - gsub(/\}/, "}", line)
+      if (line ~ /\{/) sopen = 1
+      if (sdepth <= 0 && (sopen || line ~ /;[[:space:]]*$/)) skip = 0
+      next
     }
 
     # A literal const, one line.
@@ -587,11 +606,13 @@ join_shadows() {
         for (i = 1; i <= m; i++) { mk = keys(ms[i]); k = split(mk, kk, "|"); hit = 0; for (j = 1; j <= k; j++) if ((id, kk[j]) in tm) hit = 1; if (!hit) { split(ms[i], a, "="); eo = eo (eo == "" ? "" : ",") a[1] } }
         cm = split(tmembers[id], cms, ",")
         for (i = 1; i <= cm; i++) { mk = keys(cms[i]); k = split(mk, kk, "|"); hit = 0; for (j = 1; j <= k; j++) { for (q2 = 1; q2 <= m; q2++) { ek = keys(ms[q2]); ke = split(ek, ee, "|"); for (z = 1; z <= ke; z++) if (ee[z] == kk[j]) hit = 1 } } if (!hit) { split(cms[i], a, "="); co = co (co == "" ? "" : ",") a[1] } }
-        # A type of two members has little to be a shape of, so it counts only when
-        # it is the other side exactly: every member on each side matched, and nothing
-        # else. Two members answering to one core member (an alias) leave the other
-        # core member unmatched, and that is not a copy.
-        if ((jac >= 0.75 && shared >= minshared) || (jac == 1 && shared >= 2 && eo == "" && co == "")) rel = (rel == "" ? "same-shape" : rel "+same-shape")
+        # A type of two members, on either side, has little to be a shape of, so it
+        # counts only when it is the other side exactly: every member on each side
+        # matched, and nothing else. Two members answering to one core member (an
+        # alias) leave the other core member unmatched, and that is not a copy.
+        if (ecount == 2 || ccount == 2) exact = (jac == 1 && shared >= 2 && eo == "" && co == "")
+        else exact = (jac >= 0.75 && shared >= minshared)
+        if (exact) rel = (rel == "" ? "same-shape" : rel "+same-shape")
         if (rel == "") continue
         printf "%s\t%.2f\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", rel, jac, kind, name, loc, tcrate[id], tname[id], shared, eo, co
       }
@@ -605,7 +626,7 @@ cmd_shadows() {
     grep -Ev '/tests/|/benches/|/fuzz/|/examples/|tests\.rs$|_tests\.rs$|test_support' |
     sed "s|^|$root/|") >"$engine_files"
   # Locations relative to the repository, so a report reads the same anywhere.
-  shapes <"$engine_files" | sed "s|$root/||" >"$out/shapes.engine"
+  shapes tests-last <"$engine_files" | sed "s|$root/||" >"$out/shapes.engine"
 
   : >"$out/shapes.core"
   local crates name dir
@@ -628,7 +649,7 @@ compare_shadows() {
   local found="$1" allow="$2"
   awk -F'\t' -v allow="$allow" '
     BEGIN {
-      while ((getline line < allow) > 0) {
+      while ((r = (getline line < allow)) > 0) {
         if (line ~ /^[[:space:]]*(#|$)/) continue
         split(line, f, "\t")
         key = f[1] "\t" f[2] "\t" f[3]
@@ -637,6 +658,12 @@ compare_shadows() {
           printf "NO REASON: %s -> %s (%s) is recorded without one\n", f[2], f[3], f[1] > "/dev/stderr"
           bad = 1
         }
+      }
+      # A record that cannot be read ends the loop like an empty one would, and
+      # with nothing found it would pass.
+      if (r < 0) {
+        printf "UNREADABLE: the record %s cannot be read\n", allow > "/dev/stderr"
+        bad = 1
       }
     }
     {
