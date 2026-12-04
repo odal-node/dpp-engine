@@ -63,6 +63,7 @@ allowlist=(
     "dpp-node::operator_paths::v0_14_0_upgrades_to_this_build|loads the dump a tagged release left into an empty database, then boots the node, which applies every migration since that release; that replay is the test, so it cannot start from the shared migrated template, and it takes longer with each migration"
     "dpp-node::operator_paths::v0_15_0_upgrades_to_this_build|as above — the same upgrade path from the v0.15.0 fixture; it was 10.068s on the run that put it 68ms over the budget, on a shared runner"
     "dpp-node::operator_paths::v0_16_0_upgrades_to_this_build|as above — the same upgrade path from the v0.16.0 fixture; it was 10.037s on the run that put it 37ms over the budget, on a shared runner"
+    "dpp-node::operator_paths::v0_17_0_upgrades_to_this_build|as above — the same upgrade path from the v0.17.0 fixture; it was 10.707s on the run that put it 707ms over the budget, and 8.508s on the main run it was checked against, on a shared runner"
 )
 
 violations=""
