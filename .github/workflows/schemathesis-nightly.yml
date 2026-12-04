@@ -83,28 +83,8 @@ jobs:
           printf '::add-mask::%s\n' "$api_key"
           printf 'SCHEMATHESIS_API_KEY=%s\n' "$api_key" >> "$GITHUB_ENV"
       - name: Seed CI-only registry values
-        run: |
-          set -euo pipefail
-          curl --fail-with-body --silent --show-error \
-            -X PATCH http://127.0.0.1:8001/vault/api/v1/operator \
-            -H "Authorization: Bearer $SCHEMATHESIS_API_KEY" \
-            -H 'Content-Type: application/json' \
-            --data '{"responsibility":{"role":"manufacturer","basis":"marketSurveillanceArt4"}}' \
-            >/dev/null
-          curl --fail-with-body --silent --show-error \
-            -X POST http://127.0.0.1:8001/vault/api/v1/facilities \
-            -H "Authorization: Bearer $SCHEMATHESIS_API_KEY" \
-            -H "Idempotency-Key: schemathesis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-facility" \
-            -H 'Content-Type: application/json' \
-            --data '{"name":"Schemathesis CI plant","identifierScheme":"gln","identifierValue":"4012345000009","country":"DE","isDefault":true}' \
-            >/dev/null
-          curl --fail-with-body --silent --show-error \
-            -X POST http://127.0.0.1:8001/vault/api/v1/operator-identifiers \
-            -H "Authorization: Bearer $SCHEMATHESIS_API_KEY" \
-            -H "Idempotency-Key: schemathesis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-operator-id" \
-            -H 'Content-Type: application/json' \
-            --data '{"scheme":"lei","value":"984500ODALEXAMPLE069","isPrimary":true}' \
-            >/dev/null
+        working-directory: dpp-engine
+        run: bash scripts/schemathesis.sh seed http://127.0.0.1:8001 "schemathesis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Run Schemathesis
         id: schemathesis
         # Report-only for now: this does not fail the job. The run still finds
@@ -113,40 +93,9 @@ jobs:
         # then the job fails on a finding, once they are fixed.
         continue-on-error: true
         working-directory: dpp-engine
-        run: |
-          set -euo pipefail
-          report_dir="$RUNNER_TEMP/schemathesis-results"
-          mkdir -p "$report_dir"
-          # The image runs as UID 1000 and the runner does not, so a directory the
-          # runner just made is one the container cannot write its reports to: the
-          # step would fail, and the upload would only warn about an empty path.
-          # The reports it writes stay readable by the runner, which uploads them.
-          chmod 0777 "$report_dir"
-          # One `--exclude-*` flag only. Schemathesis combines every exclude flag
-          # given into a single filter that must match ALL of them, so a second
-          # one (a path as well as an operation id) turns the exclusion into a
-          # filter that matches nothing, and the excluded routes run.
-          #
-          # Excluded: the credential read, which resolves a caller-supplied
-          # did:web; webhook creation and test delivery, which make the node post
-          # to a generated URL; the mTLS-only scan sink; and the ruleset reload,
-          # which answers 501 by design on a node with no signed ruleset channel,
-          # and a 501 is a 5xx to the server-error check.
-          docker run --rm --network host \
-            -v "$GITHUB_WORKSPACE/dpp-engine/api:/api:ro" \
-            -v "$report_dir:/reports" \
-            schemathesis/schemathesis:4.34.4 run /api/openapi.bundled.yaml \
-            --url http://127.0.0.1:8001 \
-            --header "Authorization: Bearer $SCHEMATHESIS_API_KEY" \
-            --include-path-regex '^/(vault/|identity/(health|ready|\.well-known/did\.json)|integrator/|\.well-known/did\.json)' \
-            --exclude-operation-id-regex '^(readDppByCredential|createWebhook|testWebhook|ingestScanBatch|reloadRuleset)$' \
-            --checks all \
-            --workers 1 \
-            --max-time 120 \
-            --seed "$GITHUB_RUN_NUMBER" \
-            --report junit,ndjson \
-            --report-junit-path /reports/results.xml \
-            --report-ndjson-path /reports/events.ndjson
+        # The image, the scope and every flag are in the script, which
+        # `just schemathesis` runs too, so a local run checks what this one does.
+        run: bash scripts/schemathesis.sh run http://127.0.0.1:8001 "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/schemathesis-results"
       - name: Upload Schemathesis reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

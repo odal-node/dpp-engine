@@ -20,8 +20,10 @@ checks it gates on are narrowed, remove that line and the job fails on a finding
 
 `.github/workflows/schemathesis-nightly.yml` builds the node stack with
 `just up`, bootstraps an admin key, seeds the registry values a passport needs
-to publish, and runs Schemathesis from its Docker image, pinned to `4.34.4`. No
-Python environment or dependency is added to the repository. The reports
+to publish, and runs Schemathesis from its Docker image, pinned to `4.34.4`. The
+seeding and the run are `scripts/schemathesis.sh seed` and `run`, which a local
+run calls too, so the image, the scope and the flags have one home. No Python
+environment or dependency is added to the repository. The reports
 (JUnit and NDJSON) are uploaded as an artifact and kept for 30 days.
 
 The run covers 82 of the description's 104 operations, for 120 seconds, with a
@@ -35,7 +37,7 @@ fixed seed (`$GITHUB_RUN_NUMBER`) so a failure can be replayed.
 | `ingestScanBatch` | An mTLS-only sink for the resolver, not an operation a client can call. |
 | `reloadRuleset` | Answers `501` by design on a node with no signed ruleset channel, and a `501` is a `5xx` to the server-error check. |
 
-Two things about how it is run were learned the hard way, and the workflow
+Two things about how it is run were learned the hard way, and the script
 carries a comment for the first:
 
 - **Give Schemathesis one `--exclude-*` flag.** Every exclude flag on a command
@@ -50,25 +52,37 @@ carries a comment for the first:
 
 ## Running it locally
 
-Start a node with a scratch database and keystore, then bootstrap it. The CLI
-reads `ADMIN_USERNAME` and `ADMIN_PASSWORD` from its environment and does not
-load `.env`, so load it first. Give the `odal` binary its own `HOME`, so the key
-lands there and not in `~/.config/odal`. Give it to the binary and not to
-`cargo`: with a replaced `HOME`, `cargo` cannot find its toolchain and downloads
-another one.
-
 ```sh
-cargo build -p dpp-cli --bin odal
-set -a; . ./.env; set +a
-HOME=$(mktemp -d) target/debug/odal bootstrap \
-  --legal-name 'Schemathesis CI' --country DE \
-  --address 'CI-only address' --contact-email 'ci@example.invalid'
+just schemathesis        # seed 3, the measured run's
+just schemathesis 42     # any other; a nightly's seed is its run number
 ```
 
-then seed the facility, the operator identifier and the operator's
-`responsibility` as the workflow's "Seed CI-only registry values" step does, and
-run the same `docker run schemathesis/schemathesis:4.34.4 run ...` command as the
-workflow's last step against `http://127.0.0.1:8001`.
+It builds the node and the CLI (debug), starts a PostgreSQL 17 container on a
+free port and the node on port 18001 with a keystore and credentials made for
+the run, bootstraps and seeds it as the nightly does, and runs the nightly's
+Schemathesis command against it. The node and the CLI start with an empty
+environment, and the node from a temporary directory under `/tmp`, whatever
+`TMPDIR` says: the node loads a `.env` from its working directory or any
+directory above it, and started inside the checkout it took the dev node's seal
+provider from there. A `.env` above `/tmp` stops the run before it starts. So
+the run reads no `.env`, and reaches neither the dev database and services nor
+`~/.config/odal`: the CLI's `HOME` is the temporary directory. That `HOME` is
+given to the binary and never to `cargo`, which with a replaced `HOME` cannot
+find its toolchain and downloads another one. The node, the container and the
+temporary directory, with the keystore and the API key, go when the run ends;
+the run's directory under `target/schemathesis/` keeps the reports, the run's
+log and the node's log.
+
+One run at a time on the machine, from whichever checkout: the container's name
+and the node's port are the machine's. A second run is refused while one is
+live, and clears what a run that was killed before it could stop left behind.
+The lock is `/tmp/odal-schemathesis.lock`.
+
+It checks `api/openapi.bundled.yaml` as committed, so after editing `api/` run
+`just openapi-bundle` first. It needs Docker, and on macOS or Windows Docker
+Desktop's host networking, for the Schemathesis container to reach the node. It
+exits non-zero while the run finds failures, which it does until the open
+findings below are fixed.
 
 ## Measured run
 
