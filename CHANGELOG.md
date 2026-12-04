@@ -37,6 +37,19 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   not a `400` (#637).** A served method that is not keyed still refuses the key.
 - **An API key named like an existing one is a `422` (#741).** The unique
   constraint on the name answered `500`, as the insert's failure.
+- **`PATCH /vault/api/v1/operator` refuses what the database would answer `500`
+  for, and what its response schema calls malformed (#742).** A country that is
+  not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a
+  retention period the column cannot hold, a NUL byte in a text field or in
+  `featureFlags`, an email that is not a dot-string at a host name, a
+  `didWebUrl` that is not an `https` URL on a domain name, as did:web has it (no
+  IP address, user, query or fragment), and a `brandLogoUrl` that is not an
+  `http(s)` URL or names its host in brackets are a `400`. A NUL
+  byte, a country longer than two characters, a retention period the column
+  cannot hold and another `dataResidency` answered `500`. A malformed email, a
+  malformed URL and a country of two characters or fewer that is not two
+  capitals, such as `d!`, were stored and served back, and reached the
+  responsible-operator statement of a passport.
 - **`curve25519-dalek` 5.0.0 → 5.1.0, `sad-rsa` 0.10.4 → 0.10.6, and `async-nats`
   without its `nkeys` feature**, clearing RUSTSEC-2026-0620, -0621 and -0622,
   published on 28 and 29 November:

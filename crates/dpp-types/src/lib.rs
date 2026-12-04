@@ -42,6 +42,7 @@ pub mod seal;
 pub mod snapshot;
 pub mod state_change;
 pub mod successor;
+pub mod text;
 pub mod transfer;
 pub mod trust;
 pub mod unsold_goods;
@@ -94,6 +95,7 @@ pub use snapshot::{
 };
 pub use state_change::{PassportWrite, StateChange, StateChangeLog, WebhookEvent};
 pub use successor::SuccessorLookup;
+pub use text::has_unsafe_text;
 pub use transfer::{TransferStore, VersionedChain};
 pub use trust::{NodeProfile, NodeTrustReport, TrustMode, TrustPort};
 pub use unsold_goods::{

@@ -8441,7 +8441,10 @@ components:
           example: DE
         contactEmail:
           type: string
-          format: email
+          description: The operator's contact email. Empty on a node whose operator has not been configured yet, which is what a read answers on a fresh install.
+          anyOf:
+            - format: email
+            - maxLength: 0
           example: contact@odal-node.io
         didWebUrl:
           type:
@@ -8511,36 +8514,67 @@ components:
             - type: 'null'
     UpdateOperatorConfig:
       type: object
-      description: Merge-patch update. Supply only the fields being changed.
+      description: |
+        Merge-patch update. Supply only the fields being changed.
+
+        A value the schema forbids is refused with `400` and nothing is applied: a
+        country that is not two capital letters, an email that is not a dot-string at
+        a host name, a `didWebUrl` that is not an `https` URL on a domain name, a
+        `brandLogoUrl` that is not an `http(s)` URL or names its host in brackets,
+        a `dataResidency` other than `EU` or `GLOBAL`, a retention period
+        outside the stated range, and control or
+        bidirectional characters in any free-text field (a tab, a newline and a
+        carriage return are allowed).
       properties:
         legalName:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         tradeName:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         address:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         country:
           type: string
+          pattern: ^[A-Z]{2}$
+          description: ISO 3166-1 alpha-2 country code.
         contactEmail:
           type: string
+          format: email
+          maxLength: 254
+          pattern: ^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$
         didWebUrl:
           type: string
+          description: 'Where the operator''s did:web resolves: `https`, a domain name, an optional port and an optional path, such as `https://acme.example/.well-known/did.json`. The did:web method forbids an IP address, so the host''s last label begins with a letter, and a did:web carries no user, query or fragment.'
+          pattern: ^[hH][tT][tT][pP][sS]://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)*[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?::[0-9]+)?(?:/(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*)?$
         productCategories:
           type: array
           items:
             type: string
+            pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         brandPrimary:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         brandSecondary:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         brandLogoUrl:
           type: string
+          pattern: ^[hH][tT][tT][pP][sS]?://(?:(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})+(?::[0-9]*)?(?:[/?](?:[A-Za-z0-9\-._~:@!$&'()*+,;=/?]|%[0-9A-Fa-f]{2})*)?(?:#(?:[A-Za-z0-9\-._~:@!$&'()*+,;=/?]|%[0-9A-Fa-f]{2})*)?$
         customDomain:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         dataResidency:
           type: string
+          enum:
+            - EU
+            - GLOBAL
         retentionPolicyDays:
           type: integer
+          minimum: 3650
+          maximum: 2147483647
+          description: Days to retain passports. At least the ESPR minimum, 3650.
         featureFlags:
           type: object
         registryVerifiedAt:
