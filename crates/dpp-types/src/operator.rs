@@ -385,23 +385,54 @@ fn is_plausible_email(s: &str) -> bool {
         && local
             .split('.')
             .all(|atom| !atom.is_empty() && atom.bytes().all(atext))
-        && domain.split('.').all(|label| {
-            !label.is_empty()
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
+        && domain.split('.').all(is_host_label)
+}
+
+/// A label of a host name: letters, digits and hyphens, neither first nor last a
+/// hyphen.
+fn is_host_label(label: &str) -> bool {
+    !label.is_empty()
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// What a did:web resolves to, in the W3C CCG did:web method's terms: `https`, a
+/// domain name, an optional port and an optional path. The method forbids an IP
+/// address, so the last label of the host must begin with a letter, as every
+/// top-level domain does: a URL parser reads a host that ends in a number, such
+/// as `192.0.2.1` or `0x7f.1`, as an IPv4 address, and a bracketed IPv6 literal
+/// has no labels at all. A did:web carries no user, query or fragment, so none is
+/// accepted. What the published pattern for `didWebUrl` states. Not a
+/// reachability check.
+fn is_did_web_url(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once("://") else {
+        return false;
+    };
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    scheme.eq_ignore_ascii_case("https")
+        && host.split('.').all(is_host_label)
+        && host
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.starts_with(|c: char| c.is_ascii_alphabetic()))
+        && port.is_none_or(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+        && uri_chars(path, b":@/")
 }
 
 /// An `http` or `https` URL whose host is a name, in the characters RFC 3986
 /// allows: non-ASCII is percent-encoded or punycode, a `%` is followed by two hex
 /// digits, and one `#` at most starts the fragment. What the published pattern
-/// for the two URL fields states, and so what their `format: uri` promises. A
-/// dotted IPv4 address has a name's characters and passes; a bracketed IP literal
-/// does not, since did:web names a domain, and a pattern that states only valid
-/// IPv6 addresses runs to some 1,400 characters. Not a reachability check.
+/// for `brandLogoUrl` states, and so what its `format: uri` promises. A dotted
+/// IPv4 address has a name's characters and passes; a bracketed IP literal does
+/// not, since a pattern that states only valid IPv6 addresses runs to some 1,450
+/// characters, against some 260 for the rest of the URL. Not a reachability check.
 fn is_http_url(s: &str) -> bool {
     let Some((scheme, rest)) = s.split_once("://") else {
         return false;
@@ -467,9 +498,9 @@ impl UpdateOperatorConfig {
     /// [`MIN_RETENTION_DAYS`] (the ESPR minimum-retention floor) — the config
     /// must never silently drop below the documented minimum-retention guarantee
     /// — or above [`MAX_RETENTION_DAYS`], or if a field holds what its published
-    /// shape forbids: a country that is not two capital letters, an email or an
-    /// `http(s)` URL that is not one, control or bidirectional characters in free
-    /// text. The database would refuse the first and last kinds with an opaque
+    /// shape forbids: a country that is not two capital letters, an email, a
+    /// did:web URL or an `http(s)` URL that is not one, control or bidirectional
+    /// characters in free text. The database would refuse the first and last kinds with an opaque
     /// `500`; the others it would store, and the response schema would then call
     /// its own answer malformed.
     pub fn validate(&self) -> Result<(), String> {
@@ -503,15 +534,19 @@ impl UpdateOperatorConfig {
         {
             return Err("dataResidency must be EU or GLOBAL".into());
         }
-        for (field, url) in [
-            ("didWebUrl", &self.did_web_url),
-            ("brandLogoUrl", &self.brand_logo_url),
-        ] {
-            if let Some(url) = url
-                && !is_http_url(url)
-            {
-                return Err(format!("{field} must be an http or https URL"));
-            }
+        if let Some(url) = &self.did_web_url
+            && !is_did_web_url(url)
+        {
+            return Err(
+                "didWebUrl must be an https URL on a domain name, as a did:web is: \
+                 no IP address, user, query or fragment"
+                    .into(),
+            );
+        }
+        if let Some(url) = &self.brand_logo_url
+            && !is_http_url(url)
+        {
+            return Err("brandLogoUrl must be an http or https URL".into());
         }
         let free_text = [
             ("legalName", self.legal_name.as_deref()),
@@ -1032,6 +1067,40 @@ mod tests {
         "https://acme.example#",
     ];
 
+    /// URLs an `http(s)` field takes and a did:web cannot be: plain `http`, an IP
+    /// address in each form a URL parser reads as one, a user, a query, a
+    /// fragment, an empty port, and host names no DNS label allows.
+    const BAD_DID_WEB_URLS: &[&str] = &[
+        "http://acme.example",
+        "https://192.0.2.1/",
+        "https://192.0.2.1:8443/did.json",
+        "https://127.1",
+        "https://0x7f.1/",
+        "https://acme.123",
+        "https://acme.example/did.json?v=1",
+        "https://acme.example/#key-1",
+        "https://acme.example#",
+        "https://ops@acme.example/",
+        "https://acme.example:",
+        "https://acme.example:/did.json",
+        "https://acme.example.",
+        "https://-acme.example",
+        "https://acme-.example",
+        "https://acme_corp.example",
+        "https://acme..example",
+        "https://[2001:db8::1]/",
+    ];
+
+    const GOOD_DID_WEB_URLS: &[&str] = &[
+        "https://acme.example",
+        "https://acme.example/.well-known/did.json",
+        "HTTPS://Acme.Example:8443/user/alice/did.json",
+        "https://localhost:8443",
+        "https://xn--p1ai.example/p%20q/did.json",
+        "https://1password.example/a:b@c/",
+        "https://a.b-c.d.example/",
+    ];
+
     #[test]
     fn a_contact_email_is_a_dot_string_at_a_host_name() {
         for bad in BAD_EMAILS {
@@ -1045,21 +1114,29 @@ mod tests {
     }
 
     #[test]
-    fn the_two_url_fields_hold_an_http_or_https_url_with_a_host_name() {
+    fn the_brand_logo_url_is_an_http_or_https_url_with_a_host_name() {
         for bad in BAD_URLS {
-            let did = patch_with(|p| p.did_web_url = Some((*bad).into()));
-            let logo = patch_with(|p| p.brand_logo_url = Some((*bad).into()));
-            assert!(did.validate().is_err(), "didWebUrl {bad:?} was accepted");
-            assert!(
-                logo.validate().is_err(),
-                "brandLogoUrl {bad:?} was accepted"
-            );
+            let patch = patch_with(|p| p.brand_logo_url = Some((*bad).into()));
+            assert!(patch.validate().is_err(), "{bad:?} was accepted");
         }
         for good in GOOD_URLS {
-            let did = patch_with(|p| p.did_web_url = Some((*good).into()));
-            let logo = patch_with(|p| p.brand_logo_url = Some((*good).into()));
-            assert!(did.validate().is_ok(), "didWebUrl {good:?} was refused");
-            assert!(logo.validate().is_ok(), "brandLogoUrl {good:?} was refused");
+            let patch = patch_with(|p| p.brand_logo_url = Some((*good).into()));
+            assert!(patch.validate().is_ok(), "{good:?} was refused");
+        }
+    }
+
+    /// The did:web method forbids an IP address and resolves over `https` to a
+    /// host and a path, so the field that names the operator's did:web holds that
+    /// and no more, where the logo field takes any `http(s)` URL with a host name.
+    #[test]
+    fn the_did_web_url_is_https_on_a_domain_name_as_did_web_has_it() {
+        for bad in [BAD_URLS, BAD_DID_WEB_URLS].concat() {
+            let patch = patch_with(|p| p.did_web_url = Some(bad.into()));
+            assert!(patch.validate().is_err(), "{bad:?} was accepted");
+        }
+        for good in GOOD_DID_WEB_URLS {
+            let patch = patch_with(|p| p.did_web_url = Some((*good).into()));
+            assert!(patch.validate().is_ok(), "{good:?} was refused");
         }
     }
 
@@ -1081,7 +1158,7 @@ mod tests {
         let properties = &bundle["components"]["schemas"]["UpdateOperatorConfig"]["properties"];
         type Set = fn(&mut UpdateOperatorConfig, String);
         let emails = [BAD_EMAILS, GOOD_EMAILS].concat();
-        let urls = [BAD_URLS, GOOD_URLS].concat();
+        let urls = [BAD_URLS, GOOD_URLS, BAD_DID_WEB_URLS, GOOD_DID_WEB_URLS].concat();
         let fields: [(&str, &[&str], Set); 3] = [
             ("contactEmail", &emails, |p, v| p.contact_email = Some(v)),
             ("didWebUrl", &urls, |p, v| p.did_web_url = Some(v)),
