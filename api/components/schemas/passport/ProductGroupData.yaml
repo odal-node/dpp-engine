@@ -14,6 +14,33 @@ description: |
   compile time.
 required:
   - productGroup
+allOf:
+  - if:
+      properties:
+        productGroup:
+          const: battery
+      required:
+        - productGroup
+    then:
+      required:
+        - batteryType
+      properties:
+        batteryType:
+          type: string
+          minLength: 1
+  - if:
+      properties:
+        productGroup:
+          const: toy
+      required:
+        - productGroup
+    then:
+      required:
+        - ageGroup
+      properties:
+        ageGroup:
+          type: string
+          minLength: 1
 discriminator:
   propertyName: productGroup
 properties:
@@ -26,6 +53,7 @@ example:
   productIdentifier:
     scheme: gs1
     gtin: '09506000134352'
+  batteryType: industrial
   batteryChemistry: LFP
   nominalVoltageV: 48
   nominalCapacityAh: 100

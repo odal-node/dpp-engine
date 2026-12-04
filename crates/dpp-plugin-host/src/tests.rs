@@ -937,6 +937,53 @@ fn install_rejecting_bad_signature_keeps_previous() {
     assert!((rescore - 1.5).abs() < 1e-9, "on-disk file must remain v1");
 }
 
+/// A refusal goes to the caller of `POST /plugins`, and the loader names the file
+/// it refused: a staged copy under the node's plugins directory. That directory is
+/// the node's own layout and has no place in the answer, whichever way the plugin
+/// is refused.
+///
+/// Both cases have a trusted key, so neither depends on `ALLOW_UNSIGNED_PLUGINS`,
+/// which is the environment's and which a developer's `.env` sets.
+#[test]
+fn a_refused_install_does_not_name_a_path_on_the_node() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let dir_path = dir.path().to_string_lossy().into_owned();
+    let signer = ed25519_dalek::SigningKey::from_bytes(&[31u8; 32]);
+    let host = WasmPluginHost::with_runtime(
+        build_engine().unwrap(),
+        Some(signer.verifying_key()),
+        dir.path().into(),
+    );
+
+    // Signed by a key the node does not trust: refused at the signature.
+    let wrong = ed25519_dalek::SigningKey::from_bytes(&[32u8; 32]);
+    let wasm = plugin_wasm(1, 0, 1.5);
+    let PluginInstallError::Rejected(message) = host
+        .install("battery", wasm.clone(), sign_wasm(&wrong, &wasm), false)
+        .unwrap_err()
+    else {
+        panic!("a wrongly signed install is rejected");
+    };
+    assert!(
+        !message.contains(&dir_path),
+        "the signature refusal names a path on the node: {message}"
+    );
+
+    // Signed correctly, but not a module: refused when it is compiled.
+    let junk = b"not a wasm module".to_vec();
+    let PluginInstallError::Rejected(message) = host
+        .install("battery", junk.clone(), sign_wasm(&signer, &junk), false)
+        .unwrap_err()
+    else {
+        panic!("a module that does not compile is rejected");
+    };
+    assert!(message.contains("failed to compile"), "{message}");
+    assert!(
+        !message.contains(&dir_path),
+        "the compile refusal names a path on the node: {message}"
+    );
+}
+
 #[test]
 fn install_not_supported_on_passthrough_host() {
     let host = WasmPluginHost::new();
