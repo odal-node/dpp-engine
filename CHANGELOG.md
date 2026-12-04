@@ -41,8 +41,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   for, and what its response schema calls malformed (#742).** A country that is
   not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a
   retention period the column cannot hold, a NUL byte in a text field or in
-  `featureFlags`, an email that is not a dot-string at a host name, and an
-  `http(s)` URL that is not one or names its host in brackets are a `400`. A NUL
+  `featureFlags`, an email that is not a dot-string at a host name, a
+  `didWebUrl` that is not an `https` URL on a domain name, as did:web has it (no
+  IP address, user, query or fragment), and a `brandLogoUrl` that is not an
+  `http(s)` URL or names its host in brackets are a `400`. A NUL
   byte, a country longer than two characters, a retention period the column
   cannot hold and another `dataResidency` answered `500`. A malformed email, a
   malformed URL and a country of two characters or fewer that is not two
