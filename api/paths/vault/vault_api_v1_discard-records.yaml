@@ -99,6 +99,8 @@ post:
       $ref: ../../components/responses/Forbidden.yaml
     '409':
       $ref: ../../components/responses/IdempotentRequestInFlight.yaml
+    '415':
+      $ref: ../../components/responses/UnsupportedMediaType.yaml
     '422':
       description: |
         The record cannot be stored: `record` does not match dpp-core's

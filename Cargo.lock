@@ -2612,6 +2612,7 @@ dependencies = [
  "dpp-domain",
  "dpp-rules",
  "hex",
+ "jsonschema 0.60.2",
  "proptest",
  "serde",
  "serde_json",

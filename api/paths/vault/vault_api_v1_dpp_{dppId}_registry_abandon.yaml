@@ -89,6 +89,8 @@ post:
         application/problem+json:
           schema:
             $ref: ../../components/schemas/errors/Problem.yaml
+    '415':
+      $ref: ../../components/responses/UnsupportedMediaType.yaml
     '422':
       description: |
         The registry could not be shown to hold nothing for the passport, so the

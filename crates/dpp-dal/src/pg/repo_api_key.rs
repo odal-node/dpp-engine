@@ -112,7 +112,16 @@ impl ApiKeyRepository for PgApiKeyRepo {
         .bind(record.key.expires_at)
         .execute(self.dal.pool())
         .await
-        .map_err(db_err)?;
+        // A name already in use is the caller's to change, so it is a validation
+        // error and not an opaque 500 — as a duplicate facility or operator
+        // identifier is. Only the name's constraint: a `key_prefix` collision is not
+        // something the caller did.
+        .map_err(|e| match &e {
+            sqlx::Error::Database(db) if db.constraint() == Some("api_key_name_key") => {
+                DppError::Validation("an API key with this name already exists".into())
+            }
+            _ => db_err(e),
+        })?;
         Ok(record.key)
     }
 
