@@ -819,7 +819,9 @@ pub async fn seed_complete_operator_stating(
 /// config row that already exists.
 async fn seed_registry_identity(dal: &PgDal) {
     use dpp_types::operator::STANDALONE_OPERATOR_ID;
-    use dpp_types::registry_identity::{Facility, OperatorIdentifier, RegistryIdentityRepository};
+    use dpp_types::registry_identity::{
+        Facility, OperatorIdentifierRecord, RegistryIdentityRepository,
+    };
 
     let repo = PgRegistryIdentityRepo::new(dal.clone());
     repo.add_facility(
@@ -839,7 +841,7 @@ async fn seed_registry_identity(dal: &PgDal) {
     .expect("seed default facility");
     repo.add_operator_identifier(
         STANDALONE_OPERATOR_ID,
-        OperatorIdentifier {
+        OperatorIdentifierRecord {
             id: uuid::Uuid::now_v7(),
             // An LEI: a registration carries only a scheme with an EN 18219
             // clause 6 route, so a VAT number here would refuse every publish

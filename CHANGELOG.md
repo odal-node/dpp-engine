@@ -10,6 +10,16 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ## [Unreleased]
 
+### Breaking
+
+- **The OpenAPI schema `OperatorIdentifier` is renamed `OperatorIdentifierRecord`.**
+  The node's stored identifier (id, scheme, value, label, primary flag) shared a name
+  with dpp-core's `OperatorIdentifier`, the registry's submission identifier, which
+  holds other things. The wire body is unchanged; what changes is the schema's name in
+  the description, and so the type name in a client generated from it.
+  **Migration:** regenerate the client from the description, and replace references
+  to `OperatorIdentifier` with `OperatorIdentifierRecord`. (#717)
+
 ### Added
 
 - **A nightly Schemathesis run of the node's API (#637).** It generates requests
@@ -25,6 +35,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   route, a duplicated `asOf` on `/versions`, and a failed bearer check on
   `/imports/{job_id}` answer RFC 9457 problem documents, as the rest of the API
   does.
+- **`odal passport lint` reads the findings as dpp-core states them.** The CLI kept
+  its own copy of the finding and dropped core's `code`, and typed the severity as
+  a free string. It now reads the node's `lintResult` with core's type, so each
+  finding carries its `code` in `--json` and the severity is core's `WARNING` or
+  `NOTICE`. A `lintResult` core cannot read is an error and no longer prints as "No
+  findings". A publish blocker is reported as the field and message the node sends,
+  and no longer as a finding with a made-up `blocking` severity. (#717)
 
 ### Fixed
 
