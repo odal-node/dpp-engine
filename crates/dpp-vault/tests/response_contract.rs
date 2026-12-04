@@ -306,3 +306,58 @@ fn a_problem_document_is_validated_against_the_problem_schema() {
 
     assert!(failure.contains("is a required property"), "{failure}");
 }
+
+/// `ProductGroupData` is open: a group this build does not model keeps whatever
+/// payload it was sent, so a field it happens to share a name with another
+/// group's is not typed by that group. Only a group's own branch types and
+/// requires its fields.
+#[test]
+fn another_groups_field_name_does_not_constrain_an_unmodelled_group() {
+    let bundle = bundle();
+    let schema = &bundle["components"]["schemas"]["ProductGroupData"];
+    let validator = jsonschema::options()
+        .build(schema)
+        .expect("ProductGroupData compiles on its own");
+
+    for (payload, why) in [
+        (
+            json!({ "productGroup": "custom-widget", "ageGroup": 3, "batteryType": 7 }),
+            "an unmodelled group's payload is not typed by the toy and battery fields",
+        ),
+        (
+            json!({ "productGroup": "battery", "batteryType": "industrial" }),
+            "a battery with its type",
+        ),
+        (
+            json!({ "productGroup": "toy", "ageGroup": "3+" }),
+            "a toy with its age group",
+        ),
+    ] {
+        assert!(validator.is_valid(&payload), "{why}: {payload}");
+    }
+
+    for (payload, why) in [
+        (
+            json!({ "productGroup": "battery" }),
+            "a battery needs its type",
+        ),
+        (
+            json!({ "productGroup": "battery", "batteryType": 7 }),
+            "a battery's type is a string",
+        ),
+        (
+            json!({ "productGroup": "battery", "batteryType": "" }),
+            "a battery's type is not empty",
+        ),
+        (
+            json!({ "productGroup": "toy" }),
+            "a toy needs its age group",
+        ),
+        (
+            json!({ "productGroup": "toy", "ageGroup": 3 }),
+            "a toy's age group is a string",
+        ),
+    ] {
+        assert!(!validator.is_valid(&payload), "{why}: {payload}");
+    }
+}

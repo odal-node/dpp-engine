@@ -50,6 +50,9 @@ pub async fn create_handler(
     if let Some(resp) = validate_create_request(&body) {
         return resp;
     }
+    if let Some(resp) = unknown_predecessor(&state, &body).await {
+        return resp;
+    }
     if let Some(resp) = carrier_serial_conflict(&state, &body).await {
         return resp;
     }
@@ -236,6 +239,29 @@ pub fn assemble_passport(
     };
 
     Ok(passport)
+}
+
+/// `422` when `body` declares a `supersedesId` that names no stored passport, and
+/// `None` when it names one or declares none.
+///
+/// Apart from [`validate_create_request`] because it reads the store, which that
+/// function, a pure check of the body, does not. The dry-run route calls it too,
+/// so a preview cannot pass what create refuses. Without it the insert is what
+/// finds out, on its foreign key, and answers `500`.
+pub async fn unknown_predecessor(
+    state: &AppState,
+    body: &CreatePassportRequest,
+) -> Option<axum::response::Response> {
+    let id = body.supersedes_id?;
+    match state.service.find_by_id(id).await {
+        Ok(_) => None,
+        Err(dpp_domain::DppError::NotFound(_)) => Some(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "supersedesId must reference an existing passport.",
+        )),
+        Err(e) => Some(internal_error(e)),
+    }
 }
 
 /// `409` when the serial `body` attributes is already held by another passport

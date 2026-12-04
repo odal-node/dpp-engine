@@ -10,8 +10,31 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ## [Unreleased]
 
+### Added
+
+- **A nightly Schemathesis run of the node's API (#637).** It generates requests
+  from the OpenAPI description against a node started in the job and checks each
+  response. `docs/guides/SCHEMATHESIS.md` records the measured baseline, what the
+  run leaves out and why, and the findings still open.
+
+### Changed
+
+- **`GET /integrator/api/v1/templates/{productGroup}` answers `406` for any format
+  but `csv` (#637).** `?format=xlsx` answered `501`. A malformed query on that
+  route, a duplicated `asOf` on `/versions`, and a failed bearer check on
+  `/imports/{job_id}` answer RFC 9457 problem documents, as the rest of the API
+  does.
+
 ### Fixed
 
+- **A `supersedesId` that names no stored passport is a `422`, and a NUL byte in
+  a lookup filter is a `400` (#637).** `POST /vault/api/v1/dpp` let the insert
+  fail on its foreign key and answered `500`, and the dry run,
+  `POST /vault/api/v1/dpp/validate`, passed the body. Both now refuse it. The
+  passport list, the identity lookup and the public GTIN lookup passed a NUL byte
+  in a filter to PostgreSQL, which refused it, and answered `500`.
+- **An `Idempotency-Key` sent with a method the path does not serve is a `405`,
+  not a `400` (#637).** A served method that is not keyed still refuses the key.
 - **`curve25519-dalek` 5.0.0 → 5.1.0, `sad-rsa` 0.10.4 → 0.10.6, and `async-nats`
   without its `nkeys` feature**, clearing RUSTSEC-2026-0620, -0621 and -0622,
   published on 28 and 29 November:
