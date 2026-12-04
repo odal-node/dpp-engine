@@ -756,4 +756,121 @@ mod tests {
              copied before the budget was checked"
         );
     }
+
+    /// Calamine 0.39 keeps a cell error value it does not name as an error value
+    /// rather than failing the sheet, so `#FOO!` reads as blank, as the named `#N/A`
+    /// already did. Calamine 0.38 refused the whole sheet over it.
+    #[test]
+    fn an_error_value_calamine_does_not_name_reads_as_a_blank_cell() {
+        let rows = r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row>
+            <row r="2"><c r="A2" t="s"><v>1</v></c></row>
+            <row r="3"><c r="A3" t="e"><v>#N/A</v></c></row>
+            <row r="4"><c r="A4" t="e"><v>#FOO!</v></c></row>"#;
+        let bytes = package(&["productName", "Cotton Tee"], rows, 2);
+
+        let parsed = parse_xlsx(&bytes).expect("an unnamed error value does not fail the sheet");
+
+        let names: Vec<&str> = parsed.iter().map(|r| r["productName"].as_str()).collect();
+        assert_eq!(names, ["Cotton Tee"]);
+    }
+
+    /// A workbook of one data sheet (`productName` over `Cotton Tee`) and one Excel 4.0
+    /// macro sheet, listed first or second.
+    fn workbook_with_macro_sheet(macro_first: bool) -> Vec<u8> {
+        const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+        const DOC: &str = "http://schemas.openxmlformats.org/officeDocument/2006";
+
+        let sheets = if macro_first {
+            r#"<sheet name="Macro1" sheetId="2" r:id="rId2"/><sheet name="Sheet1" sheetId="1" r:id="rId1"/>"#
+        } else {
+            r#"<sheet name="Sheet1" sheetId="1" r:id="rId1"/><sheet name="Macro1" sheetId="2" r:id="rId2"/>"#
+        };
+        let content_types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>"#;
+        let root_rels = format!(
+            r#"<Relationships xmlns="{REL}"><Relationship Id="rId1" Type="{DOC}/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+        );
+        let workbook = format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:r="{DOC}/relationships"><sheets>{sheets}</sheets></workbook>"#
+        );
+        let workbook_rels = format!(
+            r#"<Relationships xmlns="{REL}"><Relationship Id="rId1" Type="{DOC}/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{DOC}/relationships/xlMacrosheet" Target="macrosheets/sheet2.xml"/><Relationship Id="rId3" Type="{DOC}/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#
+        );
+        let shared_strings = format!(
+            r#"<sst xmlns="{MAIN}" count="2" uniqueCount="2"><si><t>productName</t></si><si><t>Cotton Tee</t></si></sst>"#
+        );
+        let data_sheet = format!(
+            r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c></row></sheetData></worksheet>"#
+        );
+        let macro_sheet = format!(
+            r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1"><f>1+1</f></c></row></sheetData></worksheet>"#
+        );
+
+        zip_with(&[
+            ("[Content_Types].xml", content_types.as_bytes()),
+            ("_rels/.rels", root_rels.as_bytes()),
+            ("xl/workbook.xml", workbook.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", workbook_rels.as_bytes()),
+            ("xl/sharedStrings.xml", shared_strings.as_bytes()),
+            ("xl/worksheets/sheet1.xml", data_sheet.as_bytes()),
+            ("xl/macrosheets/sheet2.xml", macro_sheet.as_bytes()),
+        ])
+    }
+
+    /// Calamine 0.39 opens a workbook that carries an Excel 4.0 macro sheet, where
+    /// 0.38 refused the whole file. The import reads the first worksheet, so a macro
+    /// sheet listed after the data sheet is passed over and the data imports.
+    #[test]
+    fn a_macro_sheet_after_the_data_sheet_does_not_stop_the_import() {
+        let bytes = workbook_with_macro_sheet(false);
+
+        let rows = parse_xlsx(&bytes).expect("the data sheet imports past the macro sheet");
+
+        let names: Vec<&str> = rows.iter().map(|r| r["productName"].as_str()).collect();
+        assert_eq!(names, ["Cotton Tee"]);
+    }
+
+    /// The import reads the first sheet, so a macro sheet listed first is the sheet it
+    /// reads. A macro sheet has no cells the reader takes, so the upload has no rows
+    /// and is refused as empty. The data sheet after it is not read in its place.
+    #[test]
+    fn a_macro_sheet_listed_first_leaves_no_rows_to_import() {
+        let bytes = workbook_with_macro_sheet(true);
+
+        let err = parse_xlsx(&bytes).expect_err("the first sheet is a macro sheet, so no rows");
+
+        assert!(matches!(err, ParseError::Empty), "{err:?}");
+    }
+
+    /// The import builds the XLSX reader from an upload whose content type or file name
+    /// says so, which a `.xls`, `.xlsb` or `.ods` upload can do. The XLSX reader is the
+    /// only calamine reader the import constructs, so each of these is refused as not a
+    /// workbook of that kind and never reaches a BIFF, BIFF12 or OpenDocument reader.
+    #[test]
+    fn xls_xlsb_and_ods_payloads_are_refused_as_not_xlsx() {
+        // BIFF8 `.xls`: an OLE2 compound file, not a zip.
+        let mut xls = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".to_vec();
+        xls.resize(512, 0);
+        // OpenDocument `.ods`: a zip whose content is not an OOXML workbook.
+        let ods = zip_with(&[
+            (
+                "mimetype",
+                b"application/vnd.oasis.opendocument.spreadsheet",
+            ),
+            ("content.xml", b"<office:document-content/>"),
+        ]);
+        // `.xlsb`: an OPC package whose workbook part is binary BIFF12, not XML.
+        let xlsb_root_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.bin"/></Relationships>"#;
+        let xlsb = zip_with(&[
+            ("_rels/.rels", xlsb_root_rels.as_bytes()),
+            ("xl/workbook.bin", b"\x8f\x01\x00\x00\x00\x00"),
+        ]);
+
+        for bytes in [&xls, &ods, &xlsb] {
+            assert!(
+                parse_xlsx(bytes).is_err(),
+                "an upload that is not an XLSX workbook must be refused"
+            );
+        }
+    }
 }
