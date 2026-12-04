@@ -72,6 +72,15 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
   `pin-project-lite` moves 0.2.17 → 0.2.19, since 0.2.15 to 0.2.18 were yanked.
   Apart from the `async-nats` feature, only the lockfile changes. (#740)
+- **`calamine` 0.38.0 → 0.39.0**, clearing RUSTSEC-2026-0628, published 24 November.
+  A crafted `.xls`, `.xlsb` or `.ods` file could make calamine's legacy and
+  OpenDocument readers panic or allocate without bound. The bulk import constructs
+  calamine's XLSX reader only, so none of those three readers is reachable from an
+  upload. `zip` moves to the 9.1 requirement that calamine 0.39 declares. Two
+  calamine changes reach the XLSX import: a cell error value calamine does not name
+  now reads as a blank cell, where it used to fail the whole sheet, and a workbook
+  carrying an Excel 4.0 macro sheet now opens, so a data sheet listed before it
+  imports. (#758)
 
 ## [0.17.0] - 2026-11-26
 
