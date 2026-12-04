@@ -61,9 +61,10 @@ It builds the node and the CLI (debug), starts a PostgreSQL 17 container on a
 free port and the node on port 18001 with a keystore and credentials made for
 the run, bootstraps and seeds it as the nightly does, and runs the nightly's
 Schemathesis command against it. The node and the CLI start with an empty
-environment, and the node from a temporary directory outside the checkout: the
-node loads a `.env` from its working directory or any directory above it, and
-started inside the checkout it took the dev node's seal provider from there. So
+environment, and the node from a temporary directory under `/tmp`, whatever
+`TMPDIR` says: the node loads a `.env` from its working directory or any
+directory above it, and started inside the checkout it took the dev node's seal
+provider from there. A `.env` above `/tmp` stops the run before it starts. So
 the run reads no `.env`, and reaches neither the dev database and services nor
 `~/.config/odal`: the CLI's `HOME` is the temporary directory. That `HOME` is
 given to the binary and never to `cargo`, which with a replaced `HOME` cannot
@@ -71,6 +72,11 @@ find its toolchain and downloads another one. The node, the container and the
 temporary directory, with the keystore and the API key, go when the run ends;
 the run's directory under `target/schemathesis/` keeps the reports, the run's
 log and the node's log.
+
+One run at a time on the machine, from whichever checkout: the container's name
+and the node's port are the machine's. A second run is refused while one is
+live, and clears what a run that was killed before it could stop left behind.
+The lock is `/tmp/odal-schemathesis.lock`.
 
 It checks `api/openapi.bundled.yaml` as committed, so after editing `api/` run
 `just openapi-bundle` first. It needs Docker, and on macOS or Windows Docker

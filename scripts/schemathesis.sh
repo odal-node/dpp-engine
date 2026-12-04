@@ -97,27 +97,60 @@ run() {
     --report-ndjson-path /reports/events.ndjson
 }
 
-# What `local` starts. The names are fixed, so the clean-up finds what a run
-# killed before its trap ran left behind.
+# One run at a time on this machine, whichever checkout starts it: the
+# container's name and the node's port belong to the machine, not to a checkout.
+# The lock is a directory, since `mkdir` either makes it or fails, and it holds
+# what its run started, so the next run clears what a killed one left.
+LOCK_DIR=/tmp/odal-schemathesis.lock
 PG_CONTAINER=odal-schemathesis-pg
-RUN_PID_FILE="$ROOT/target/schemathesis/run.pid"
-NODE_PID_FILE="$ROOT/target/schemathesis/node.pid"
-NODE_DIR_PREFIX="${TMPDIR:-/tmp}/odal-schemathesis."
 
+# Stop what the run whose state is in $1 started: its node, its container and
+# its node directory.
 stop_local() {
-  rm -f "$RUN_PID_FILE"
-  if [ -f "$NODE_PID_FILE" ]; then
-    local pid
-    pid="$(cat "$NODE_PID_FILE")"
-    # Only a dpp-node this script started: the file is written by nothing else,
-    # and the command check covers a pid reused since.
-    if ps -o args= -p "$pid" 2>/dev/null | grep -q 'dpp-node'; then
-      kill "$pid" 2>/dev/null || true
-    fi
-    rm -f "$NODE_PID_FILE"
+  local state="$1" pid dir
+  pid="$(cat "$state/node.pid" 2>/dev/null || true)"
+  # Only a dpp-node: the command check covers a pid reused since.
+  if [ -n "$pid" ] && ps -o args= -p "$pid" 2>/dev/null | grep -q 'dpp-node'; then
+    kill "$pid" 2>/dev/null || true
   fi
   docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
-  rm -rf "$NODE_DIR_PREFIX"*
+  dir="$(cat "$state/node.dir" 2>/dev/null || true)"
+  case "$dir" in
+    /tmp/odal-schemathesis-node.*) rm -rf "$dir" ;;
+  esac
+}
+
+take_lock() {
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo $$ >"$LOCK_DIR/run.pid"
+    return
+  fi
+  local holder stale="$LOCK_DIR.stale.$$"
+  holder="$(cat "$LOCK_DIR/run.pid" 2>/dev/null || true)"
+  if [ -z "$holder" ] || ps -o args= -p "$holder" 2>/dev/null | grep -q 'schemathesis\.sh'; then
+    echo "ERROR: another run is in progress (pid ${holder:-not written yet})." >&2
+    echo "       Wait for it to end, or stop it. If none is running, remove $LOCK_DIR." >&2
+    exit 1
+  fi
+  # Its run was killed before its trap ran. `mv` renames or fails, so only one
+  # run moves the lock aside and clears what the killed run left.
+  rm -rf "$stale"
+  if ! mv "$LOCK_DIR" "$stale" 2>/dev/null; then
+    echo "ERROR: another run is clearing a killed run's lock; try again." >&2
+    exit 1
+  fi
+  stop_local "$stale"
+  rm -rf "$stale"
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "ERROR: another run started at the same moment." >&2
+    exit 1
+  fi
+  echo $$ >"$LOCK_DIR/run.pid"
+}
+
+release_lock() {
+  stop_local "$LOCK_DIR"
+  rm -rf "$LOCK_DIR"
 }
 
 # A debug build of the node on a throwaway PostgreSQL, bootstrapped and seeded as
@@ -136,39 +169,45 @@ local_run() {
     exit 2
   fi
 
-  # One run at a time. The node, the port and the container are the same for
-  # every run, so a second run's clean-up below would stop the first's node
-  # mid-run, which Schemathesis reports as "Server Unavailable".
-  mkdir -p "$ROOT/target/schemathesis"
-  if [ -f "$RUN_PID_FILE" ]; then
-    local other
-    other="$(cat "$RUN_PID_FILE")"
-    if ps -o args= -p "$other" 2>/dev/null | grep -q 'schemathesis\.sh'; then
-      echo "ERROR: another run is in progress (pid $other). Wait for it to end, or stop it." >&2
-      exit 1
-    fi
-  fi
-  # No run is live, so whatever is left is from one killed before its trap ran.
-  stop_local
+  # A second run's clean-up would otherwise stop the first's node mid-run, which
+  # Schemathesis reports as "Server Unavailable".
+  take_lock
+  trap release_lock EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
     echo "ERROR: something already listens on port $port, which this run's node needs." >&2
     exit 1
   fi
-  echo $$ >"$RUN_PID_FILE"
-  trap stop_local EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
 
   # The logs and reports are kept; the node's working directory, its keystore
   # and the CLI's HOME, which holds the API key, are removed when the run ends.
-  local dir bin node_dir
+  local dir bin node_dir d
   dir="$ROOT/target/schemathesis/$(date -u +%Y%m%dT%H%M%SZ)-seed$seed"
-  bin="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
   mkdir -p "$dir"
-  node_dir="$(mktemp -d "${NODE_DIR_PREFIX}XXXXXX")"
+  # Under /tmp whatever TMPDIR says, since a TMPDIR inside the checkout would
+  # put the checkout's `.env` above the node. A `.env` above /tmp is refused too.
+  node_dir="$(mktemp -d /tmp/odal-schemathesis-node.XXXXXX)"
+  echo "$node_dir" >"$LOCK_DIR/node.dir"
+  d="$(cd "$node_dir" && pwd -P)"
+  while [ "$d" != / ]; do
+    d="$(dirname "$d")"
+    if [ -e "${d%/}/.env" ]; then
+      echo "ERROR: ${d%/}/.env is above the node's directory, and the node would load it." >&2
+      exit 1
+    fi
+  done
   mkdir -p "$node_dir/plugins" "$node_dir/home"
 
+  # Where cargo puts the binaries, as cargo says it: a CARGO_TARGET_DIR, relative
+  # or not, or a target-dir in its config. The node starts from another directory.
+  bin="$(cd "$ROOT" && cargo metadata --format-version 1 --no-deps |
+    sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')/debug"
   (cd "$ROOT" && cargo build -p dpp-node -p dpp-cli)
+  if [ ! -x "$bin/dpp-node" ] || [ ! -x "$bin/odal" ]; then
+    echo "ERROR: the build left no dpp-node or odal in $bin." >&2
+    exit 1
+  fi
 
   local pg_pass app_pass keystore_pass admin_pass pg_port
   pg_pass="$(openssl rand -hex 32)"
@@ -204,10 +243,10 @@ local_run() {
       NODE_PORT="$port" PLUGINS_DIR="$node_dir/plugins" METRICS_ADDR= LOG_LEVEL=warn \
       "$bin/dpp-node"
   ) >"$dir/node.log" 2>&1 &
-  echo $! >"$NODE_PID_FILE"
+  echo $! >"$LOCK_DIR/node.pid"
   for _ in $(seq 1 90); do
     curl --fail --silent --max-time 2 "http://127.0.0.1:$port/health" >/dev/null && break
-    if ! kill -0 "$(cat "$NODE_PID_FILE")" 2>/dev/null; then
+    if ! kill -0 "$(cat "$LOCK_DIR/node.pid")" 2>/dev/null; then
       echo "ERROR: the node exited. The end of $dir/node.log:" >&2
       tail -n 20 "$dir/node.log" >&2
       exit 1
