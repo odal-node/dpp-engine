@@ -74,10 +74,14 @@ pub fn build(state: AppState) -> Router {
     //
     // Mounted only when a store is wired — see `AppState::idempotency`.
     let keyed = |routes: Router<AppState>| match &state.idempotency {
-        Some(store) => routes.route_layer(middleware::from_fn_with_state(
-            crate::middleware::idempotency_state(store.clone()),
-            dpp_common::idempotency::idempotency_middleware,
-        )),
+        Some(store) => routes
+            .route_layer(middleware::from_fn_with_state(
+                crate::middleware::idempotency_state(store.clone()),
+                dpp_common::idempotency::idempotency_middleware,
+            ))
+            // So a key sent with an unserved method is answered `405`, not refused as a
+            // key on the wrong route; see `method_not_allowed`.
+            .method_not_allowed_fallback(dpp_common::idempotency::method_not_allowed),
         None => routes,
     };
 

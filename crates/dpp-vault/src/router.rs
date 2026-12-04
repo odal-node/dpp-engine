@@ -13,7 +13,7 @@ use tower_http::{
 };
 
 use dpp_common::{
-    idempotency::idempotency_middleware,
+    idempotency::{idempotency_middleware, method_not_allowed},
     metrics::http_metrics_middleware,
     request_id::{UuidRequestId, inject_request_id},
 };
@@ -267,10 +267,15 @@ pub fn build(state: AppState) -> Router {
     //
     // Mounted only when a store is wired — see `AppState::idempotency`.
     let authenticated = match &state.idempotency {
-        Some(store) => authenticated.route_layer(middleware::from_fn_with_state(
-            idempotency_state(store.clone()),
-            idempotency_middleware,
-        )),
+        Some(store) => authenticated
+            .route_layer(middleware::from_fn_with_state(
+                idempotency_state(store.clone()),
+                idempotency_middleware,
+            ))
+            // Lifts the router's own `405` out from under the layer just added, so a
+            // key sent with an unserved method is answered `405` and not refused as a
+            // key on the wrong route. Auth, added next, still wraps it.
+            .method_not_allowed_fallback(method_not_allowed),
         None => authenticated,
     };
 
@@ -288,10 +293,12 @@ pub fn build(state: AppState) -> Router {
     // so it runs first, and idempotency only sees a request whose peer has
     // already been verified.
     let internal = match &state.idempotency {
-        Some(store) => internal.route_layer(middleware::from_fn_with_state(
-            resolver_idempotency_state(store.clone()),
-            idempotency_middleware,
-        )),
+        Some(store) => internal
+            .route_layer(middleware::from_fn_with_state(
+                resolver_idempotency_state(store.clone()),
+                idempotency_middleware,
+            ))
+            .method_not_allowed_fallback(method_not_allowed),
         None => internal,
     };
 

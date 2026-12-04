@@ -27,9 +27,15 @@ post:
   responses:
     '204':
       description: Batch ingested.
+    '400':
+      $ref: ../../components/responses/BadRequest.yaml
     '401':
       $ref: ../../components/responses/Unauthorized.yaml
     '403':
       $ref: ../../components/responses/Forbidden.yaml
     '409':
       $ref: ../../components/responses/IdempotentRequestInFlight.yaml
+    '415':
+      $ref: ../../components/responses/UnsupportedMediaType.yaml
+    '422':
+      $ref: ../../components/responses/ValidationError.yaml

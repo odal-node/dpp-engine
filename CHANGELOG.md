@@ -10,8 +10,55 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ## [Unreleased]
 
+### Added
+
+- **A nightly Schemathesis run of the node's API (#637).** It generates requests
+  from the OpenAPI description against a node started in the job and checks each
+  response. `docs/guides/SCHEMATHESIS.md` records the measured baseline, what the
+  run leaves out and why, and the findings still open. `just schemathesis` runs
+  the same check locally, against a debug build on a throwaway database (#760).
+
+### Changed
+
+- **`GET /integrator/api/v1/templates/{productGroup}` answers `406` for any format
+  but `csv` (#637).** `?format=xlsx` answered `501`. A malformed query on that
+  route, a duplicated `asOf` on `/versions`, and a failed bearer check on
+  `/imports/{job_id}` answer RFC 9457 problem documents, as the rest of the API
+  does.
+
 ### Fixed
 
+- **A `supersedesId` that names no stored passport is a `422`, and a NUL byte in
+  a lookup filter is a `400` (#637).** `POST /vault/api/v1/dpp` let the insert
+  fail on its foreign key and answered `500`, and the dry run,
+  `POST /vault/api/v1/dpp/validate`, passed the body. Both now refuse it. The
+  passport list, the identity lookup and the public GTIN lookup passed a NUL byte
+  in a filter to PostgreSQL, which refused it, and answered `500`.
+- **An `Idempotency-Key` sent with a method the path does not serve is a `405`,
+  not a `400` (#637).** A served method that is not keyed still refuses the key.
+- **An API key named like an existing one is a `422` (#741).** The unique
+  constraint on the name answered `500`, as the insert's failure.
+- **`PATCH /vault/api/v1/operator` refuses what the database would answer `500`
+  for, and what its response schema calls malformed (#742).** A country that is
+  not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a
+  retention period the column cannot hold, a NUL byte in a text field or in
+  `featureFlags`, an email that is not a dot-string at a host name, a
+  `didWebUrl` that is not an `https` URL on a domain name, as did:web has it (no
+  IP address, user, query or fragment), and a `brandLogoUrl` that is not an
+  `http(s)` URL or names its host in brackets are a `400`. A NUL
+  byte, a country longer than two characters, a retention period the column
+  cannot hold and another `dataResidency` answered `500`. A malformed email, a
+  malformed URL and a country of two characters or fewer that is not two
+  capitals, such as `d!`, were stored and served back, and reached the
+  responsible-operator statement of a passport.
+- **`POST /vault/api/v1/plugins` no longer names a path on the node in a refusal
+  (#743).** The answer carried the staged copy of the plugin under the plugins
+  directory. It now names the file as the product group's, and the log keeps the
+  path.
+- **The API description lists the `415` every JSON route answers for another
+  media type, and the `422` for JSON of the wrong shape (#744).** Fourteen
+  operations lacked the first and two the second. JSON that does not parse is a
+  `400`, which all of them listed.
 - **`curve25519-dalek` 5.0.0 → 5.1.0, `sad-rsa` 0.10.4 → 0.10.6, and `async-nats`
   without its `nkeys` feature**, clearing RUSTSEC-2026-0620, -0621 and -0622,
   published on 28 and 29 November:
@@ -28,6 +75,15 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
   `pin-project-lite` moves 0.2.17 → 0.2.19, since 0.2.15 to 0.2.18 were yanked.
   Apart from the `async-nats` feature, only the lockfile changes. (#740)
+- **`calamine` 0.38.0 → 0.39.0**, clearing RUSTSEC-2026-0628, published 24 November.
+  A crafted `.xls`, `.xlsb` or `.ods` file could make calamine's legacy and
+  OpenDocument readers panic or allocate without bound. The bulk import constructs
+  calamine's XLSX reader only, so none of those three readers is reachable from an
+  upload. `zip` moves to the 9.1 requirement that calamine 0.39 declares. Two
+  calamine changes reach the XLSX import: a cell error value calamine does not name
+  now reads as a blank cell, where it used to fail the whole sheet, and a workbook
+  carrying an Excel 4.0 macro sheet now opens, so a data sheet listed before it
+  imports. (#758)
 
 ## [0.17.0] - 2026-11-26
 
