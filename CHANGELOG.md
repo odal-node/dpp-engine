@@ -15,7 +15,8 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 - **A nightly Schemathesis run of the node's API (#637).** It generates requests
   from the OpenAPI description against a node started in the job and checks each
   response. `docs/guides/SCHEMATHESIS.md` records the measured baseline, what the
-  run leaves out and why, and the findings still open.
+  run leaves out and why, and the findings still open. `just schemathesis` runs
+  the same check locally, against a debug build on a throwaway database (#760).
 
 ### Changed
 
