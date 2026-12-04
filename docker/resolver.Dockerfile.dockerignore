@@ -1,20 +1,34 @@
 # BuildKit honours `<Dockerfile>.dockerignore` next to the Dockerfile, so this
 # lives in the platform repo (not the build-context root). Patterns are relative
 # to the build context (the parent dir holding dpp-engine/).
+#
+# 🚨 This is an allow-list, and it must stay one: see node.Dockerfile.dockerignore
+# for why. Everything at the context root is excluded, then the two directories
+# the Dockerfile COPYs are named back in — dpp-engine/ always, dpp-core/ only in
+# local mode (BUILD_MODE=local). Keep the patterns of both files the same.
+*
+!dpp-engine
+!dpp-core
+
+# Now trim inside the two directories re-included above.
 **/target
 **/node_modules
 **/.git
 **/.github
 **/dist
 **/.astro
-dpp-web
-docs
-public
-research
+# A developer's agent worktrees and settings. Git ignores them, so CI has none
+# and no build reads them — but each worktree is a full copy of the source, and
+# sent, they were nearly the whole context.
+**/.claude
 **/*.log
 **/.env
 **/.env.*
-!**/.env.example
+# The one tracked example is the engine's, at its root, so it is named exactly.
+# A wildcard here (`!**/.env.example`) makes BuildKit open every excluded
+# directory in case something inside matches — all of `.claude/`, every
+# `target/` — and would re-admit the file from folders this list leaves out.
+!dpp-engine/.env.example
 # Local [patch.crates-io] override — never bake the sibling-path patch into an
 # image that must build from crates.io.
 **/.cargo/config.toml
