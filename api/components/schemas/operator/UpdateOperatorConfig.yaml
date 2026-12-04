@@ -4,7 +4,8 @@ description: |
 
   A value the schema forbids is refused with `400` and nothing is applied: a
   country that is not two capital letters, an email that is not a dot-string at
-  a host name, an `http(s)` URL that is not one or names its host in brackets,
+  a host name, a `didWebUrl` that is not an `https` URL on a domain name, a
+  `brandLogoUrl` that is not an `http(s)` URL or names its host in brackets,
   a `dataResidency` other than `EU` or `GLOBAL`, a retention period
   outside the stated range, and control or
   bidirectional characters in any free-text field (a tab, a newline and a
@@ -30,7 +31,13 @@ properties:
     pattern: '^[A-Za-z0-9!#$%&''*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&''*+/=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$'
   didWebUrl:
     type: string
-    pattern: '^[hH][tT][tT][pP][sS]?://(?:(?:[A-Za-z0-9\-._~!$&''()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:[A-Za-z0-9\-._~!$&''()*+,;=]|%[0-9A-Fa-f]{2})+(?::[0-9]*)?(?:[/?](?:[A-Za-z0-9\-._~:@!$&''()*+,;=/?]|%[0-9A-Fa-f]{2})*)?(?:#(?:[A-Za-z0-9\-._~:@!$&''()*+,;=/?]|%[0-9A-Fa-f]{2})*)?$'
+    description: >-
+      Where the operator's did:web resolves: `https`, a domain name, an optional
+      port and an optional path, such as
+      `https://acme.example/.well-known/did.json`. The did:web method forbids an
+      IP address, so the host's last label begins with a letter, and a did:web
+      carries no user, query or fragment.
+    pattern: '^[hH][tT][tT][pP][sS]://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)*[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?::[0-9]+)?(?:/(?:[A-Za-z0-9\-._~!$&''()*+,;=:@/]|%[0-9A-Fa-f]{2})*)?$'
   productCategories:
     type: array
     items:
