@@ -15,6 +15,8 @@ use dpp_domain::{
 use std::sync::OnceLock;
 use uuid::Uuid;
 
+use dpp_types::has_unsafe_text;
+
 use crate::{middleware::scope::RequireWrite, state::AppState};
 
 use super::error::{api_error, field_conflict_error, field_validation_error, internal_error};
@@ -50,16 +52,26 @@ pub async fn create_handler(
     if let Some(resp) = validate_create_request(&body) {
         return resp;
     }
+    if let Some(resp) = unknown_predecessor(&state, &body).await {
+        return resp;
+    }
     if let Some(resp) = carrier_serial_conflict(&state, &body).await {
         return resp;
     }
 
+    // Not a field of the passport. The passport carries the statement the service
+    // builds from it and the operator's own details.
+    let responsibility = body.responsibility.clone();
     let passport = match assemble_passport(body) {
         Ok(passport) => passport,
         Err(resp) => return resp,
     };
 
-    match state.service.create(passport, &auth).await {
+    match state
+        .service
+        .create_stating(passport, &auth, responsibility.as_ref())
+        .await
+    {
         Ok(p) => (
             StatusCode::CREATED,
             Json(crate::api::PassportResponse::from(&p)),
@@ -210,10 +222,10 @@ pub fn assemble_passport(
         // because a default here would be a claim about a unit nobody made and a
         // published passport is corrected by a successor rather than an edit.
         life_status: body.life_status,
-        // Nothing writes this yet, here or anywhere else — the transfer routes
-        // record the chain but do not set it. The snapshot needs the operator's
-        // role and the legal basis that makes them answerable, and neither is
-        // operator configuration today. Served, and always absent, until then.
+        // Stated by the service, which holds the operator's own details: the
+        // request carries only the role and basis it wants stated
+        // (`responsibility`), and the node's default applies when it carries none.
+        // See `PassportService::create_stating`.
         responsible_operator: None,
         retention_until: None,
         product_id: None,
@@ -229,6 +241,29 @@ pub fn assemble_passport(
     };
 
     Ok(passport)
+}
+
+/// `422` when `body` declares a `supersedesId` that names no stored passport, and
+/// `None` when it names one or declares none.
+///
+/// Apart from [`validate_create_request`] because it reads the store, which that
+/// function, a pure check of the body, does not. The dry-run route calls it too,
+/// so a preview cannot pass what create refuses. Without it the insert is what
+/// finds out, on its foreign key, and answers `500`.
+pub async fn unknown_predecessor(
+    state: &AppState,
+    body: &CreatePassportRequest,
+) -> Option<axum::response::Response> {
+    let id = body.supersedes_id?;
+    match state.service.find_by_id(id).await {
+        Ok(_) => None,
+        Err(dpp_domain::DppError::NotFound(_)) => Some(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "supersedesId must reference an existing passport.",
+        )),
+        Err(e) => Some(internal_error(e)),
+    }
 }
 
 /// `409` when the serial `body` attributes is already held by another passport
@@ -306,18 +341,6 @@ fn validate_against_schema(sd: &ProductGroupData) -> Result<(), String> {
         .map_err(|errs| errs.to_display())
 }
 
-/// True if `s` contains characters that must never appear in DPP free text:
-/// the null byte, other C0/C1 control characters (tab/newline/CR excepted), or
-/// Unicode bidirectional override/isolate characters (a display-spoofing vector).
-fn has_unsafe_text(s: &str) -> bool {
-    s.chars().any(|c| {
-        c == '\0'
-            || (c.is_control() && c != '\t' && c != '\n' && c != '\r')
-            || ('\u{202A}'..='\u{202E}').contains(&c) // LRE, RLE, PDF, LRO, RLO
-            || ('\u{2066}'..='\u{2069}').contains(&c) // LRI, RLI, FSI, PDI
-    })
-}
-
 /// A `parentPassportRef.publicJwsHash` must be a lowercase hex SHA-256 digest —
 /// 64 hex chars, no uppercase — so it compares byte-for-byte against the
 /// recomputed hash of the fetched parent at verify time.
@@ -353,39 +376,6 @@ mod parent_ref_hash {
         assert!(!is_lowercase_hex_sha256(&"a".repeat(63))); // too short
         assert!(!is_lowercase_hex_sha256(&"a".repeat(65))); // too long
         assert!(!is_lowercase_hex_sha256(&"g".repeat(64))); // non-hex
-    }
-}
-
-#[cfg(test)]
-mod security_regression {
-    //! Free-text DPP fields must reject these before they reach the DB:
-    //! - **F8** (null bytes / C0-C1 control chars stored verbatim)
-    //! - **F12** (Unicode bidi override/isolate → display-spoofing/phishing)
-    use super::has_unsafe_text;
-
-    #[test]
-    fn rejects_null_byte() {
-        assert!(has_unsafe_text("ACME\0Corp")); // F8
-    }
-
-    #[test]
-    fn rejects_bidi_override_and_isolate() {
-        assert!(has_unsafe_text("invoice\u{202E}gpj.exe")); // F12: RLO
-        assert!(has_unsafe_text("a\u{2066}b")); // F12: LRI
-    }
-
-    #[test]
-    fn rejects_other_control_chars() {
-        assert!(has_unsafe_text("bell\u{0007}")); // BEL (C0)
-    }
-
-    #[test]
-    fn allows_normal_text_and_whitespace() {
-        assert!(!has_unsafe_text(
-            "Eco Jacket — 70% cotton, 30% recycled polyester"
-        ));
-        assert!(!has_unsafe_text("line1\nline2\tcol\r")); // tab/newline/CR are allowed
-        assert!(!has_unsafe_text("Café Müller 30°C")); // accented/degree chars are fine
     }
 }
 
@@ -916,6 +906,17 @@ pub fn validate_create_request(body: &CreatePassportRequest) -> Option<axum::res
         if let Err(e) = crate::domain::service::validate_component_ref(c, i) {
             return api_error(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR", &e);
         }
+    }
+    // The role must be one the basis can name. Core answers that and the request
+    // is refused on its answer, since the node would sign what the request says.
+    if let Some(responsibility) = &body.responsibility
+        && let Err(reason) = responsibility.check()
+    {
+        return api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            &format!("responsibility: {reason}"),
+        );
     }
 
     // ProductGroup is the dispatch key: explicit if supplied, else derived from the

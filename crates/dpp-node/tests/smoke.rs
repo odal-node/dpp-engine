@@ -323,6 +323,12 @@ async fn seed_complete_operator(repo: &PgOperatorConfigRepo) {
     cfg.country = "DE".into();
     cfg.contact_email = "ops@smoke.example".into();
     cfg.did_web_url = Some("https://test.example.com/.well-known/did.json".into());
+    // A battery's passport obligation is live, and publish is refused for it
+    // without a role and legal basis, which the node never defaults.
+    cfg.responsibility = Some(dpp_types::operator::OperatorResponsibility {
+        role: dpp_domain::OperatorRole::Manufacturer,
+        basis: dpp_domain::ResponsibilityBasis::MarketSurveillanceArt4,
+    });
 
     repo.upsert(cfg).await.expect("seed complete operator");
 }
@@ -1457,6 +1463,402 @@ async fn the_quick_start_battery_sample_creates_and_publishes() {
         "a GTIN-identified battery gets a GS1 Digital Link carrier, got {carrier}"
     );
     eprintln!("quick start sample: schema {latest}, carrier {carrier}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn creating_a_passport_with_an_unknown_predecessor_is_a_validation_error() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000094");
+    let client = reqwest::Client::new();
+    let body = serde_json::json!({
+        "productName": "Orphan successor",
+        "manufacturer": { "name": "Test", "address": "Test address" },
+        "supersedesId": uuid::Uuid::now_v7()
+    });
+
+    // The create and its dry run, which must refuse the same body the same way:
+    // a preview that passed it would send the caller to a `422` it was promised
+    // it would not meet.
+    let mut refusals = Vec::new();
+    for route in ["dpp", "dpp/validate"] {
+        let response = client
+            .post(format!("{base}/vault/api/v1/{route}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("{route} request failed: {e}"));
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        assert_eq!(
+            status,
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            "an unknown predecessor is invalid input, not a database failure, on {route}: {text}"
+        );
+        // Everything but the per-request id, which differs by design.
+        let mut problem: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{route}: {e}: {text}"));
+        problem
+            .as_object_mut()
+            .expect("a problem document is an object")
+            .remove("requestId");
+        refusals.push(problem);
+    }
+    assert_eq!(
+        refusals[0], refusals[1],
+        "the dry run returns the identical rejection"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nul_bytes_in_database_lookup_filters_are_rejected_as_bad_requests() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000095");
+    let client = reqwest::Client::new();
+
+    let response = client
+        .get(format!("{base}/vault/api/v1/dpps"))
+        .bearer_auth(&token)
+        .query(&[("q", "nul\0query")])
+        .send()
+        .await
+        .expect("list request failed");
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::BAD_REQUEST,
+        "the list filter must be rejected before reaching Postgres: {body}"
+    );
+
+    let response = client
+        .get(format!("{base}/vault/api/v1/dpp/by-identity"))
+        .bearer_auth(&token)
+        .query(&[("productGroup", "battery"), ("identifier", "nul\0value")])
+        .send()
+        .await
+        .expect("identity lookup request failed");
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::BAD_REQUEST,
+        "the identity filter must be rejected before reaching Postgres: {body}"
+    );
+
+    let response = client
+        .get(format!("{base}/vault/api/v1/dpp/by-identity"))
+        .bearer_auth(&token)
+        .query(&[
+            ("productGroup", "battery\0group"),
+            ("identifier", "09506000134352"),
+        ])
+        .send()
+        .await
+        .expect("identity product-group request failed");
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::BAD_REQUEST,
+        "the product-group filter must be rejected before reaching Postgres: {body}"
+    );
+
+    let response = client
+        .get(format!("{base}/vault/public/dpp/by-gtin/09506000134352"))
+        .query(&[("batch", "nul\0batch")])
+        .send()
+        .await
+        .expect("GTIN lookup request failed");
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::BAD_REQUEST,
+        "the GTIN qualifier must be rejected before reaching Postgres: {body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_as_of_query_values_are_problem_documents() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000096");
+    let response = reqwest::Client::new()
+        .get(format!(
+            "{base}/vault/api/v1/dpp/019723f4-1a2b-7c3d-8e4f-5a6b7c8d9e0f/versions?asOf=null&asOf=null"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("versions request failed");
+
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.split(';').next().unwrap_or_default()),
+        Some("application/problem+json")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_transfer_did_returns_a_bounded_problem_document() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000098");
+    let long_did = format!(
+        "did:web:{}",
+        "a".repeat(dpp_vault::domain::verify::MAX_DID_WEB_IDENTIFIER_LENGTH)
+    );
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{base}/vault/api/v1/dpp/019723f4-1a2b-7c3d-8e4f-5a6b7c8d9e0f/transfer/initiate"
+        ))
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "fromOperator": {
+                "did": long_did,
+                "name": "Sender",
+                "role": "manufacturer",
+                "country": "DE"
+            },
+            "toOperator": {
+                "did": "did:web:acme.example.com",
+                "name": "Receiver",
+                "role": "manufacturer",
+                "country": "DE"
+            },
+            "reason": "sale",
+            "notes": ""
+        }))
+        .send()
+        .await
+        .expect("transfer request failed");
+
+    assert_eq!(response.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = response.text().await.unwrap_or_default();
+    assert!(
+        content_type.starts_with("application/problem+json"),
+        "got {content_type}"
+    );
+    assert!(!body.is_empty(), "the validation refusal must have a body");
+    assert!(
+        body.len() < 1024,
+        "the error must not echo the oversized DID"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unsupported_method_with_idempotency_key_returns_method_not_allowed() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000097");
+    for method in [reqwest::Method::PUT, reqwest::Method::TRACE] {
+        let response = reqwest::Client::new()
+            .request(method.clone(), format!("{base}/vault/api/v1/credentials"))
+            .bearer_auth(&token)
+            .header("Idempotency-Key", "schemathesis-method-probe")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("unsupported-method request failed");
+
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::METHOD_NOT_ALLOWED,
+            "{method} must be rejected by the router"
+        );
+    }
+}
+
+/// A second key under a name already in use is the caller's to change: the
+/// database's unique constraint on the name is a validation error, as a duplicate
+/// facility is, and not an opaque `500`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_api_key_with_the_same_name_is_a_validation_error() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000099");
+    let client = reqwest::Client::new();
+    let create = |name: &'static str| {
+        client
+            .post(format!("{base}/vault/api/v1/api-keys"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "name": name, "scope": "read" }))
+            .send()
+    };
+
+    let first = create("ci pipeline").await.expect("first create failed");
+    assert_eq!(first.status(), reqwest::StatusCode::CREATED);
+
+    let second = create("ci pipeline").await.expect("second create failed");
+    let status = second.status();
+    let body = second.text().await.unwrap_or_default();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        "a name already in use is a validation error, not a database failure: {body}"
+    );
+    assert!(
+        body.contains("already exists"),
+        "the refusal says what is wrong: {body}"
+    );
+
+    // Another name is unaffected.
+    let other = create("another pipeline")
+        .await
+        .expect("third create failed");
+    assert_eq!(other.status(), reqwest::StatusCode::CREATED);
+}
+
+/// The operator config refuses what its published schema forbids, and what
+/// PostgreSQL would refuse as an opaque `500`: a country that does not fit its
+/// column, a retention the column cannot hold, a NUL byte, and an email, a URL or
+/// a country that is not one — which were stored and then served back against
+/// the response schema.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_operator_config_refuses_values_it_would_500_on_or_serve_malformed() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000101");
+    let client = reqwest::Client::new();
+    let patch = |body: serde_json::Value| {
+        client
+            .patch(format!("{base}/vault/api/v1/operator"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+    };
+
+    for body in [
+        serde_json::json!({ "country": "DEU" }),
+        serde_json::json!({ "country": "d!" }),
+        serde_json::json!({ "retentionPolicyDays": 5_502_218_502_133_i64 }),
+        serde_json::json!({ "legalName": "Acme\0 GmbH" }),
+        serde_json::json!({ "featureFlags": { "beta": ["nul\0"] } }),
+        serde_json::json!({ "contactEmail": "not-an-email" }),
+        serde_json::json!({ "didWebUrl": "%%%" }),
+        serde_json::json!({ "brandLogoUrl": "no scheme" }),
+        serde_json::json!({ "brandLogoUrl": "https://}8.example" }),
+        serde_json::json!({ "didWebUrl": "hTTp://q)%0fYZ[" }),
+        serde_json::json!({ "dataResidency": "" }),
+        serde_json::json!({ "dataResidency": "MARS" }),
+    ] {
+        let response = patch(body.clone()).await.expect("patch request failed");
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        assert_eq!(
+            status,
+            reqwest::StatusCode::BAD_REQUEST,
+            "{body} must be refused as a bad request: {text}"
+        );
+    }
+
+    // None of those was applied, and a valid patch still is.
+    let response = patch(serde_json::json!({
+        "country": "DE",
+        "contactEmail": "ops@acme.example",
+        "didWebUrl": "https://acme.example",
+        "legalName": "Acme GmbH"
+    }))
+    .await
+    .expect("valid patch failed");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let config: serde_json::Value = response.json().await.expect("config is JSON");
+    assert_eq!(config["country"], "DE");
+    assert_eq!(config["contactEmail"], "ops@acme.example");
+    assert_eq!(config["legalName"], "Acme GmbH");
+}
+
+/// The answers the API description lists for every route that reads a JSON body,
+/// from the extractor and before the handler: `415` for another media type, `422`
+/// for JSON of the wrong shape, and `400` for JSON that does not parse. The
+/// registry handle, the operator patch and API-key creation stand for the
+/// operations that lacked the `415`, and the operator patch for the ones that
+/// lacked the `422`. The dossier upload reads its body as bytes, whatever the
+/// media type, so it lists no `415`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_json_route_answers_415_for_another_media_type_and_422_for_a_bad_body() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000102");
+    let client = reqwest::Client::new();
+    let passport = "019723f4-1a2b-7c3d-8e4f-5a6b7c8d9e0f";
+    let routes = [
+        (
+            reqwest::Method::POST,
+            format!("{base}/vault/api/v1/dpp/{passport}/registry/handle"),
+        ),
+        (
+            reqwest::Method::PATCH,
+            format!("{base}/vault/api/v1/operator"),
+        ),
+        (
+            reqwest::Method::POST,
+            format!("{base}/vault/api/v1/api-keys"),
+        ),
+    ];
+
+    for (method, url) in &routes {
+        let response = client
+            .request(method.clone(), url)
+            .bearer_auth(&token)
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .body("{}")
+            .send()
+            .await
+            .expect("request failed");
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{method} {url} with another media type"
+        );
+    }
+
+    let response = client
+        .patch(format!("{base}/vault/api/v1/operator"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "retentionPolicyDays": "ten years" }))
+        .send()
+        .await
+        .expect("patch request failed");
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        "JSON of the wrong shape"
+    );
+
+    let response = client
+        .patch(format!("{base}/vault/api/v1/operator"))
+        .bearer_auth(&token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body("{")
+        .send()
+        .await
+        .expect("patch request failed");
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "JSON that does not parse"
+    );
+
+    let response = client
+        .post(format!("{base}/vault/api/v1/evidence/verify"))
+        .bearer_auth(&token)
+        .header(reqwest::header::CONTENT_TYPE, "text/plain")
+        .body("not a dossier")
+        .send()
+        .await
+        .expect("verify request failed");
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        "the dossier upload reads bytes whatever the media type"
+    );
 }
 
 /// Registers the facility and primary operator identifier a battery publish

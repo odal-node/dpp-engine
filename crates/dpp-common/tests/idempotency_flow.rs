@@ -21,11 +21,11 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
     response::IntoResponse,
-    routing::post,
+    routing::{get, post},
 };
 use dpp_common::idempotency::{
     Claim, ClaimToken, IdempotencyError, IdempotencyLayerState, IdempotencyStore, RequestKey,
-    Settled, StoredResponse, idempotency_middleware,
+    Settled, StoredResponse, idempotency_middleware, method_not_allowed,
 };
 use tower::ServiceExt;
 
@@ -168,7 +168,9 @@ fn app(store: Arc<dyn IdempotencyStore>, calls: Calls) -> Router {
                         format!(r#"{{"id":"passport-{n}"}}"#),
                     )
                 }
-            }),
+            })
+            // A served method that is not keyed, on the path a keyed one shares.
+            .merge(get(|| async { StatusCode::OK })),
         )
         .route(
             "/dpp/{dppId}/publish",
@@ -186,7 +188,8 @@ fn app(store: Arc<dyn IdempotencyStore>, calls: Calls) -> Router {
                 principal: Arc::new(|_| Some("operator@example.com".to_owned())),
             },
             idempotency_middleware,
-        ));
+        ))
+        .method_not_allowed_fallback(method_not_allowed);
 
     Router::new().nest("/vault", Router::new().nest("/api/v1", inner))
 }
@@ -288,6 +291,124 @@ async fn a_key_on_an_unkeyed_route_is_refused() {
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(calls.0.load(Ordering::SeqCst), 0);
+}
+
+/// A served method that is not keyed still refuses a key, even where a keyed
+/// method shares its path. The refusal is per operation, not per path: `GET` on
+/// the path `POST` keys would otherwise run with a key that records nothing.
+#[tokio::test]
+async fn a_key_on_a_served_unkeyed_method_of_a_keyed_path_is_refused() {
+    let store = Arc::new(MemStore::default());
+    let calls = Calls(Arc::new(AtomicUsize::new(0)));
+
+    let response = app(store, calls.clone())
+        .oneshot(
+            Request::get("/vault/api/v1/dpp")
+                .header("idempotency-key", "k-1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(body_of(response).await.contains("does not accept"));
+}
+
+/// A method the router does not serve for the path is answered `405` by the
+/// router, not refused as a key on the wrong route: the method is the first thing
+/// wrong with the request, and a `route_layer` never sees it.
+#[tokio::test]
+async fn a_key_on_a_method_the_router_does_not_serve_is_a_405() {
+    for method in ["PUT", "DELETE", "PATCH", "TRACE"] {
+        let store = Arc::new(MemStore::default());
+        let calls = Calls(Arc::new(AtomicUsize::new(0)));
+
+        let response = app(store, calls.clone())
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri("/vault/api/v1/dpp")
+                    .header("idempotency-key", "k-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            response.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{method} is not served for this path"
+        );
+        let allow = response
+            .headers()
+            .get("allow")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            allow.contains("POST") && allow.contains("GET"),
+            "the 405 names what the path serves: {allow:?}"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            Some("application/problem+json"),
+            "{method}: the 405 is a problem document, like every other refusal"
+        );
+        let problem: serde_json::Value =
+            serde_json::from_str(&body_of(response).await).expect("a JSON body");
+        assert_eq!(problem["status"], 405, "{method}: {problem}");
+        assert_eq!(
+            problem["title"], "Method Not Allowed",
+            "{method}: {problem}"
+        );
+        assert_eq!(calls.0.load(Ordering::SeqCst), 0, "{method} ran a handler");
+    }
+}
+
+/// The refusal is shared by every unkeyed route, and not every one of them
+/// converges: a route that takes personal data is unkeyed because a key would
+/// store a hash of that data, and a repeat of it stores a second record. So the
+/// refusal may not say that repeating an unkeyed request reaches the same state,
+/// or send the caller to retry it.
+#[tokio::test]
+async fn the_refusal_of_a_key_does_not_promise_that_a_retry_is_safe() {
+    let store = Arc::new(MemStore::default());
+    let calls = Calls(Arc::new(AtomicUsize::new(0)));
+
+    let response = app(store, calls)
+        .oneshot(
+            Request::post("/vault/api/v1/dpp/abc/publish")
+                .header("idempotency-key", "k-1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let body = body_of(response).await;
+    assert!(
+        body.contains("does not accept an `Idempotency-Key`"),
+        "it still says the key is refused: {body}"
+    );
+    assert!(
+        body.contains("a retry is not protected"),
+        "it says what the refusal means for a retry: {body}"
+    );
+    for promise in [
+        "reaches the same state",
+        "idempotent by",
+        "Retry it directly",
+    ] {
+        assert!(
+            !body.contains(promise),
+            "a refusal shared with routes that do not converge cannot say `{promise}`: {body}"
+        );
+    }
 }
 
 /// The header is opt-in. A caller that sends none is unaffected, on a keyed

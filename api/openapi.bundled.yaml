@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Odal Node API
-  version: 0.16.0
+  version: 0.17.0
   description: |
     The HTTP API of a self-hosted Odal Node: create, validate, sign, publish and
     serve EU Digital Product Passports. Pre-production: the API can still change
@@ -60,7 +60,7 @@ tags:
   - name: Webhooks
     description: 'Signed outbound event delivery: subscribe, list, remove, test.'
   - name: Personal Data
-    description: Erasing the records a passport's `personalData` statements name. A record is held outside the passport so it can be erased, and no route reads one.
+    description: Storing, listing and erasing the records a passport's `personalData` statements name. A record is held outside the passport so it can be erased, and no route returns a record's content.
   - name: Plugins
     description: 'Signed product group plugin installation: verify, persist, hot-swap (admin-only).'
   - name: Ruleset
@@ -121,6 +121,7 @@ paths:
                 productIdentifier:
                   scheme: gs1
                   gtin: '09506000134352'
+                batteryType: industrial
                 batteryChemistry: LFP
                 nominalVoltageV: 48
                 nominalCapacityAh: 100
@@ -133,6 +134,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PassportResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -165,6 +168,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/dpp/validate:
@@ -230,6 +235,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ValidateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -243,6 +250,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/dpps:
@@ -265,6 +274,7 @@ paths:
           in: query
           schema:
             type: string
+            pattern: ^[^\u0000]*$
           description: Free-text search across productName, batchId, manufacturer.name
         - name: status
           in: query
@@ -274,19 +284,25 @@ paths:
           in: query
           schema:
             type: string
+            pattern: ^[^\u0000]*$
           description: Exact match on the facility identifier stamped on the passport (see GET /facilities).
         - name: limit
           in: query
+          description: Maximum results to return (default 20, capped at 100).
           schema:
             type: integer
-            minimum: 1
-            maximum: 100
+            format: int64
+            minimum: 0
+            maximum: 4294967295
             default: 20
         - name: skip
           in: query
+          description: Offset into the result set (default 0).
           schema:
             type: integer
+            format: int64
             minimum: 0
+            maximum: 4294967295
             default: 0
       responses:
         '200':
@@ -295,6 +311,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PassportListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /vault/api/v1/dpp/by-identity:
@@ -317,6 +335,7 @@ paths:
           required: true
           schema:
             type: string
+            pattern: ^[^\u0000]*$
             example: battery
         - name: identifier
           in: query
@@ -327,12 +346,14 @@ paths:
             link for scheme 2, the DID for scheme 3.
           schema:
             type: string
+            pattern: ^[^\u0000]*$
             example: '09506000134352'
         - name: batchId
           in: query
           required: false
           schema:
             type: string
+            pattern: ^[^\u0000]*$
       responses:
         '200':
           description: The matching DPP record.
@@ -340,6 +361,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PassportResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -425,6 +448,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/dpp/{dppId}/history:
@@ -884,6 +909,15 @@ paths:
         arrive together can both pass it; this is where the label goes live, so
         the second to publish stays a draft rather than making one label name two
         passports.
+
+        A draft states its `responsibleOperator` here, from the operator as it
+        stands now and the role and legal basis it was given. Where the product
+        group's passport obligation is live, a passport whose responsible operator
+        cannot be stated is refused with `422`, naming what the node lacks: no role
+        and basis were stated for the node or with the passport, or the operator's
+        `legalName` or `country` is not configured. Nothing is defaulted, because a
+        published passport is corrected by a successor and not an edit. Any other
+        product group publishes without one.
       tags:
         - DPP Lifecycle
       security:
@@ -985,6 +1019,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/dpp/{dppId}/supersede:
@@ -1051,6 +1087,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/dpp/{dppId}/suspend:
@@ -1097,6 +1135,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /vault/api/v1/dpp/{dppId}/retire:
     post:
       operationId: retireDpp
@@ -1191,6 +1233,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: |
             A declaration refused, with the passport unchanged, for one of four
@@ -1282,6 +1326,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/dpp/{dppId}/transfer/accept:
@@ -1590,6 +1636,163 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /vault/api/v1/dpp/{dppId}/personal-data:
+    post:
+      operationId: storePersonalDataRecord
+      summary: Hold personal data for a draft passport, where it can be erased
+      description: |
+        Holds personal data related to one marked field of a draft passport in a
+        record outside the passport, and answers the record's identifier. A published
+        passport is signed, frozen, archived and copied to the back-up provider, so
+        personal data it is not required to carry cannot live in it: withdrawn
+        consent (GDPR Art. 7(3)) obliges erasure (Art. 17(1)(b)), and nothing the
+        passport is copied to can be erased from.
+
+        **Order.** The statement in the passport names the record, and the record is
+        stored for a passport, so a client creates the draft first (stating
+        `{"held": "nothing"}` for the field, or leaving it out while the field is
+        empty), stores the record here, then patches the statement in with
+        `{"held": "outside", "lawfulBasis": …, "record": "<id>"}`
+        (`PUT /api/v1/dpp/{dppId}`).
+
+        **Only a draft.** A passport that is no longer a draft has a statement that
+        can no longer be changed to name a new record, so it is refused with `409`.
+
+        **The passport is judged before the body is read.** A passport this node does
+        not hold is `404`, and one that is not a draft is `409`, whatever the body
+        holds, including a body that is not the JSON object described here. Only a
+        draft reads the body and refuses it.
+
+        **Only a marked field.** `field` must be one the passport's product group
+        schema marks as able to hold personal data. A statement can only be made
+        about such a field, so a record for any other could never be named; it is
+        refused with `422`, and the detail lists the fields that are marked.
+
+        **A retry stores a second record.** The route takes no `Idempotency-Key`, and
+        a key sent to it is refused with `400`. The key store keeps a hash of the raw
+        request body, which here is the personal data, and nothing could erase that
+        hash once the record is erased. A caller that lost the answer lists the
+        passport's records (`GET`, below), finds the first and erases it with
+        `DELETE /api/v1/personal-data/{record}`.
+
+        **The content is never returned.** The answer carries the record's
+        identifier, the field and when it was stored, and no route of this node
+        returns a record's content. It is not logged either: the node records who
+        stored a record, and the record's identifier, and nothing about the passport
+        or the data.
+
+        **Size.** The body may be at most 64 KiB. A larger one is refused with
+        `413`, once the passport is known to be a draft.
+
+        Admin-scoped, like every other route of this tag: the identifiers it handles
+        relate to whoever owns the item (GDPR Recital 26).
+      tags:
+        - Personal Data
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      parameters:
+        - name: dppId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/DppId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StorePersonalDataRequest'
+      responses:
+        '201':
+          description: The record is held. Its identifier is what the passport's statement names in `personalData.<field>.record`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonalDataRecordSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: This node holds no passport with that identifier.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: The passport is not a draft. Only a draft takes a new record, because the statement of any other cannot be changed to name one.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: The request body is larger than 64 KiB.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          description: '`field` is not one the passport''s product group schema marks as able to hold personal data (the detail lists the ones it marks), or `content` is `null`. A body that is JSON but not the object described here is also `422`, and text that is not JSON at all is `400`.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      operationId: listPersonalDataRecords
+      summary: List the records of personal data held for a passport
+      description: |
+        Every record held for the passport, present or erased, oldest first: the
+        identifier, the field, whether the content is still held, and the instant
+        (stored, or erased). Never the content, which no route of this node returns.
+
+        This is how an operator learns the identifier of a record whose statement was
+        never written (an orphan), or of one whose answer was lost, and erases it
+        with `DELETE /api/v1/personal-data/{record}`.
+
+        **A passport that has no records is a `200` with none.** A passport this node
+        does not hold is `404`, so an operator can tell a mistyped identifier from a
+        passport with nothing stored. Any status of passport can be listed: a record
+        outlives the draft it was stored for.
+
+        **A listing is as sensitive as the passport's individual-item data.** An
+        identifier relates to whoever owns the item, and information that can be
+        linked to a person is personal data (GDPR Recital 26), so the route is
+        admin-scoped like the one that erases.
+      tags:
+        - Personal Data
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      parameters:
+        - name: dppId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/DppId'
+      responses:
+        '200':
+          description: The passport's records, oldest first. Empty when it has none.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonalDataRecordList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: This node holds no passport with that identifier.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /vault/api/v1/evidence/{id}:
     get:
       operationId: getEvidenceDossier
@@ -1864,6 +2067,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: |
             The handle was not recorded because it was not shown to be this
@@ -1987,6 +2192,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: |
             The registry could not be shown to hold nothing for the passport, so the
@@ -2069,8 +2276,9 @@ paths:
           description: Trailing window in days (default 30, clamped to 1..=730).
           schema:
             type: integer
-            minimum: 1
-            maximum: 730
+            format: int64
+            minimum: -9223372036854776000
+            maximum: 9223372036854776000
             default: 30
       responses:
         '200':
@@ -2104,8 +2312,9 @@ paths:
           description: Trailing window in days (default 30, clamped to 1..=730).
           schema:
             type: integer
-            minimum: 1
-            maximum: 730
+            format: int64
+            minimum: -9223372036854776000
+            maximum: 9223372036854776000
             default: 30
       responses:
         '200':
@@ -2114,6 +2323,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OperatorScanStats'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /vault/api/v1/operator:
@@ -2148,6 +2359,12 @@ paths:
         Requires an admin-scoped key. Reading the configuration back does not:
         `GET` is open to any authenticated caller, since a passport's issuer is
         public information the moment one is published.
+
+        **`responsibility`** is the role the operator answers in and the law that
+        makes it answerable (ESPR Annex III point (k)), stated once for the node.
+        Publish refuses a passport of a product group whose passport obligation is
+        live until one is stated, and never defaults it. A role the basis cannot
+        name is refused with `400`.
       tags:
         - Operator
       security:
@@ -2172,6 +2389,10 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /vault/api/v1/facilities:
     get:
       operationId: listFacilities
@@ -2226,12 +2447,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Facility'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/facilities/{id}:
@@ -2382,12 +2607,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OperatorIdentifierRecord'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/operator-identifiers/{id}:
@@ -2545,12 +2774,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreatedApiKeyResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/api-keys/{id}:
@@ -2679,6 +2912,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: |
             The request cannot produce a usable credential: an authority role, or a
@@ -2729,11 +2964,13 @@ paths:
         data, and the operator needs a basis for keeping the tombstone; to show that
         it erased (Art. 5(2)) is one. Nothing in this node deletes it.
 
-        **No route reads a record.** A record is served by no resolver, public,
-        credentialed or authenticated view of a passport, and is never part of the
-        archive of past versions or of the back-up copy. Serving one is a disclosure
-        that needs a basis of its own, which only the controller can establish for
-        each purpose.
+        **No route returns a record's content.** A record is served by no resolver,
+        public, credentialed or authenticated view of a passport, and is never part of
+        the archive of past versions or of the back-up copy. Serving one is a
+        disclosure that needs a basis of its own, which only the controller can
+        establish for each purpose. A record is stored with
+        `POST /api/v1/dpp/{dppId}/personal-data` and found, to be erased, with
+        `GET` on the same path, which lists identifiers and instants and no content.
 
         Admin-scoped, like every other route that removes something: the write scope
         produces and moves passports, and none of that destroys anything.
@@ -2869,6 +3106,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: |
             The record cannot be stored: `record` does not match dpp-core's
@@ -3050,6 +3289,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ObligationsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '422':
@@ -3119,12 +3360,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreatedWebhookResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
   /vault/api/v1/webhooks/{id}:
@@ -3521,6 +3766,9 @@ paths:
           required: true
           schema:
             type: string
+            minLength: 14
+            maxLength: 14
+            pattern: ^[0-9]{14}$
             description: GS1 GTIN-14 (14 digits, mod-10 check digit).
             example: '09506000134352'
         - name: batch
@@ -3529,6 +3777,7 @@ paths:
           description: The label's AI 10 value, the batch or lot.
           schema:
             type: string
+            pattern: ^[^\u0000]*$
           example: LOT-2026-A
         - name: serial
           in: query
@@ -3536,6 +3785,7 @@ paths:
           description: The label's AI 21 value, the serial.
           schema:
             type: string
+            pattern: ^[^\u0000]*$
           example: 3a9c1e0b7d2f4a6c8e10
         - name: schema_view
           in: query
@@ -3553,6 +3803,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/RedactedPassportResponse'
                   - $ref: '#/components/schemas/SchemaViewResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
         '410':
@@ -3784,12 +4036,18 @@ paths:
       responses:
         '204':
           description: Batch ingested.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/IdempotentRequestInFlight'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /integrator/api/v1/product-groups:
     get:
       operationId: listProductGroups
@@ -3965,6 +4223,9 @@ paths:
           required: true
           schema:
             type: string
+            minLength: 5
+            maxLength: 33
+            pattern: ^v?(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})$
             example: 2.6.0
       responses:
         '200':
@@ -4026,8 +4287,8 @@ paths:
         (`notInUseTemperatureMinC`/`MaxC`), and a semicolon-delimited list
         (`componentPartNumbers`).
 
-        `?format=xlsx` returns 501 (download the CSV and open it in a spreadsheet
-        app). Unauthenticated.
+        Any format other than `csv`, including `xlsx`, returns 406. Download the
+        CSV and open it in a spreadsheet app if needed. Unauthenticated.
       tags:
         - Integrator
       security: []
@@ -4049,11 +4310,11 @@ paths:
             example: battery-ev
         - name: format
           in: query
+          description: CSV only; other formats return 406 Not Acceptable.
           schema:
             type: string
             enum:
               - csv
-              - xlsx
             default: csv
       responses:
         '200':
@@ -4062,14 +4323,20 @@ paths:
             text/csv:
               schema:
                 type: string
+        '400':
+          description: The query parameters are malformed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '404':
           description: No template for this product group.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        '501':
-          description: XLSX export not yet implemented.
+        '406':
+          description: The requested format is unsupported; CSV is the only available format.
           content:
             application/problem+json:
               schema:
@@ -4124,6 +4391,7 @@ paths:
                 file:
                   type: string
                   format: binary
+                  minLength: 1
                   description: CSV or XLSX file.
                 mode:
                   type: string
@@ -5687,7 +5955,7 @@ components:
             - $ref: '#/components/schemas/ResponsibleOperatorSnapshot'
           description: |-
             Who is answerable for this product and under which law (Regulation (EU) 2024/1781 Annex III(k)). Frozen at publish for the same reason as `operatorIdentifier`: published content is covered by the signature over it, so a later transfer mints a new version rather than rewriting this one.
-            **Nothing writes this yet**, so it is always absent: the snapshot needs the operator's role and the legal basis that makes them answerable, and neither is operator configuration today.
+            The role and legal basis are what the operator stated, for the node (`PATCH /operator`, `responsibility`) or with the passport when it was created, and are never defaulted. Everything else is the operator's own, read from the node again at publish. **Absent** when none was stated: a product group whose passport obligation is live is refused at publish without one, and any other publishes without it.
         facility:
           allOf:
             - $ref: '#/components/schemas/FacilitySnapshot'
@@ -5834,9 +6102,13 @@ components:
       properties:
         name:
           type: string
+          minLength: 1
+          pattern: ^(?=[\s\S]*\S)[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]+$
           example: EcoTech GmbH
         address:
           type: string
+          minLength: 1
+          pattern: ^(?=[\s\S]*\S)[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]+$
           example: Hauptstraße 1, 10115 Berlin
         registeredTradeName:
           type:
@@ -5938,6 +6210,33 @@ components:
         compile time.
       required:
         - productGroup
+      allOf:
+        - if:
+            properties:
+              productGroup:
+                const: battery
+            required:
+              - productGroup
+          then:
+            required:
+              - batteryType
+            properties:
+              batteryType:
+                type: string
+                minLength: 1
+        - if:
+            properties:
+              productGroup:
+                const: toy
+            required:
+              - productGroup
+          then:
+            required:
+              - ageGroup
+            properties:
+              ageGroup:
+                type: string
+                minLength: 1
       discriminator:
         propertyName: productGroup
       properties:
@@ -5950,6 +6249,7 @@ components:
         productIdentifier:
           scheme: gs1
           gtin: '09506000134352'
+        batteryType: industrial
         batteryChemistry: LFP
         nominalVoltageV: 48
         nominalCapacityAh: 100
@@ -6392,6 +6692,8 @@ components:
       properties:
         productName:
           type: string
+          minLength: 1
+          pattern: ^(?=[\s\S]*\S)[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]+$
           description: Human-readable product name. Must not be blank.
           example: EcoCell Pro 48V
         productGroup:
@@ -6445,10 +6747,13 @@ components:
             Art. 8 minimum recycled shares apply.
           example: '2026-03-14'
         schemaVersion:
-          type: string
+          type:
+            - string
+            - 'null'
+          pattern: ^(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})$
           description: |
             Product group schema version. Optional, and the only accepted value is the
-            product group's **current** version: omitting it is equivalent. Any other
+            product group's **current** version: omitting it or sending `null` is equivalent. Any other
             value is rejected with `422`.
 
             It is not the caller's to choose: the stored version selects the
@@ -6457,7 +6762,7 @@ components:
             the rest to public. The body is validated against the current schema
             in either case, so a differing declaration is already false about the
             body it accompanies.
-          example: 2.6.0
+          example: 2.10.0
         derivedFrom:
           type: array
           items:
@@ -6476,6 +6781,17 @@ components:
             **`waste` is refused here.** The other four describe how a unit came to be, and Art. 77(7) makes each operation produce a *new* passport, so a repurposed unit is created as `repurposed`. `waste` is the one value that happens to a record which continues, and under that article's second subparagraph it moves responsibility as well, so it belongs to a versioning event on the passport becoming waste rather than to the creation of a new one.
 
             Omitting it is lawful everywhere. For a battery it reads as *not stated* rather than *not applicable*, and publish does not refuse it: the lint result says so instead, because a default would put a claim about a unit onto a record that is about to be signed.
+        responsibility:
+          allOf:
+            - $ref: '#/components/schemas/OperatorResponsibility'
+          description: |-
+            The role the operator answers in for **this** product and the law that makes it answerable (ESPR Annex III point (k)). Optional: the node's own statement (`PATCH /operator`, `responsibility`) applies when this is omitted. It can be sent here because the basis belongs to the pairing of operator and product, so one value for the whole node would make an operator whose products fall under different laws sign one of them wrongly.
+
+            Only these two facts travel with the request. The name, contact details, identifier and DID in the passport's `responsibleOperator` are the operator's own and come from the node, and are read again at publish.
+
+            A role the basis cannot name is refused with `422`, and so is a statement the node cannot make (no operator name or country configured). A statement sent is kept or refused and never dropped.
+
+            **Create-time only.** `responsibleOperator` is protected from patching, so a different statement for a draft is a new draft.
         personalData:
           type: object
           additionalProperties:
@@ -6555,6 +6871,23 @@ components:
       required:
         - reason
       description: Request body for declaring a passport end-of-life.
+      allOf:
+        - if:
+            properties:
+              reason:
+                properties:
+                  kind:
+                    const: destroyed
+                required:
+                  - kind
+            required:
+              - reason
+          then:
+            required:
+              - unsold
+            properties:
+              unsold:
+                type: boolean
       properties:
         reason:
           $ref: '#/components/schemas/DeactivationReason'
@@ -6563,6 +6896,7 @@ components:
             - boolean
             - 'null'
           description: 'Whether the product was an unsold consumer product, which a passport does not record. Required with a `destroyed` reason (`422` otherwise): with the operator''s `enterpriseSize` it decides whether the ESPR Art. 25(1) ban reaches the product, and so whether the destruction cites a derogation.'
+          example: false
         discardRecordId:
           type:
             - string
@@ -6736,6 +7070,83 @@ components:
           type: string
           format: date-time
           description: When the record's content was erased.
+    PersonalDataRecordSummary:
+      type: object
+      description: |-
+        A record of personal data held for a passport: which record it is, which field
+        it relates to, whether its content is still held, and when. Never the content.
+
+        A present record carries when it was stored. An erased one carries when it was
+        erased, since that is all its tombstone keeps.
+
+        The identifier relates to whoever owns the item, so this is as sensitive as the
+        passport's individual-item data (GDPR Recital 26).
+      required:
+        - record
+        - field
+        - state
+      properties:
+        record:
+          type: string
+          description: The record's identifier, as the passport's statement names it.
+        field:
+          type: string
+          description: The marked field the record relates to, as a dotted path inside `productGroupData`.
+          example: usageHistory.negativeEvents
+        state:
+          $ref: '#/components/schemas/PersonalDataRecordState'
+        storedAt:
+          type: string
+          format: date-time
+          description: When the record was stored. Absent once it is erased.
+        erasedAt:
+          type: string
+          format: date-time
+          description: When the record's content was erased. Absent while it is present.
+    PersonalDataRecordList:
+      type: object
+      description: |-
+        Every record of personal data held for a passport, present or erased, oldest
+        first. None of their content.
+      required:
+        - records
+      properties:
+        records:
+          type: array
+          description: Empty when no record was ever stored for the passport.
+          items:
+            $ref: '#/components/schemas/PersonalDataRecordSummary'
+    PersonalDataRecordState:
+      type: string
+      description: |-
+        Whether a record's content is still held.
+
+        `present`: the content is held and can be erased. `erased`: the content is gone
+        and the tombstone remains.
+      enum:
+        - present
+        - erased
+    StorePersonalDataRequest:
+      type: object
+      description: |-
+        Personal data to hold for one marked field of a draft passport, outside the
+        passport, where it can be erased.
+
+        The body may be at most 64 KiB; a larger one is refused with `413`.
+      required:
+        - field
+        - content
+      properties:
+        field:
+          type: string
+          minLength: 1
+          description: 'The field the data relates to, as a dotted path inside `productGroupData` (`usageHistory.negativeEvents`). It must be one the passport''s product group schema marks as able to hold personal data (`x-personal-data`): a statement can only name a record for such a field, so a record for any other would be held for nothing and is refused with `422`.'
+          example: repairHistoryUrl
+        content:
+          description: The personal data, in whatever shape the controller keeps it. Any JSON value except `null`. It is never returned by any route of this node.
+          not:
+            type: 'null'
+      additionalProperties: false
     ValidateResponse:
       type: object
       description: 'The dry-run verdict. Two booleans rather than one, because create and publish deliberately differ: a body can be creatable as a draft and not yet publishable, and collapsing that into a single flag would hide the gap until the caller tried to publish.'
@@ -6929,6 +7340,9 @@ components:
       properties:
         did:
           type: string
+          minLength: 9
+          maxLength: 2048
+          pattern: ^did:web:[!-~]+$
           example: did:web:acme.example.com
         name:
           type: string
@@ -7305,6 +7719,7 @@ components:
         - publicView
         - didDocuments
         - auditEntries
+      additionalProperties: false
       properties:
         manifest:
           $ref: '#/components/schemas/DossierManifest'
@@ -7324,9 +7739,9 @@ components:
           items:
             $ref: '#/components/schemas/PassportAuditEntry'
         transferChain:
-          type:
-            - object
-            - 'null'
+          anyOf:
+            - $ref: '#/components/schemas/EvidenceTransferChain'
+            - type: 'null'
           description: Present iff the passport has ever changed responsible operator.
         eolEvent:
           type:
@@ -7340,6 +7755,7 @@ components:
           description: Always `null` in format v1, because the signed-checkpoint layer is not built yet.
         calcReceipts:
           type: array
+          maxItems: 0
           description: 'Always empty in format v1: `dpp-calc` invocation is not yet wired end to end.'
           items:
             type: object
@@ -7473,7 +7889,6 @@ components:
           type:
             - string
             - 'null'
-          format: date-time
           description: A timestamp authority's statement of when the seal was made, read out of the token inside the CAdES and checked. `seal.sealedAt` beside it is the sealing node's own clock, which is an unattested claim by the party that bought the seal.
         archival:
           $ref: '#/components/schemas/ArchivalFreshness'
@@ -8058,7 +8473,10 @@ components:
           example: DE
         contactEmail:
           type: string
-          format: email
+          description: The operator's contact email. Empty on a node whose operator has not been configured yet, which is what a read answers on a fresh install.
+          anyOf:
+            - format: email
+            - maxLength: 0
           example: contact@odal-node.io
         didWebUrl:
           type:
@@ -8121,38 +8539,74 @@ components:
           anyOf:
             - $ref: '#/components/schemas/EnterpriseSize'
             - type: 'null'
+        responsibility:
+          description: The role this operator answers in and the law that makes it answerable, stated once for the node (ESPR Annex III point (k)). Absent means not stated, and the node never fills one in. A passport can state its own with `responsibility` on its create request, and that wins for the passport. A passport that carries none of its own and finds none here is refused at publish for a product group whose passport obligation is live, and any other publishes without a `responsibleOperator`.
+          anyOf:
+            - $ref: '#/components/schemas/OperatorResponsibility'
+            - type: 'null'
     UpdateOperatorConfig:
       type: object
-      description: Merge-patch update. Supply only the fields being changed.
+      description: |
+        Merge-patch update. Supply only the fields being changed.
+
+        A value the schema forbids is refused with `400` and nothing is applied: a
+        country that is not two capital letters, an email that is not a dot-string at
+        a host name, a `didWebUrl` that is not an `https` URL on a domain name, a
+        `brandLogoUrl` that is not an `http(s)` URL or names its host in brackets,
+        a `dataResidency` other than `EU` or `GLOBAL`, a retention period
+        outside the stated range, and control or
+        bidirectional characters in any free-text field (a tab, a newline and a
+        carriage return are allowed).
       properties:
         legalName:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         tradeName:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         address:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         country:
           type: string
+          pattern: ^[A-Z]{2}$
+          description: ISO 3166-1 alpha-2 country code.
         contactEmail:
           type: string
+          format: email
+          maxLength: 254
+          pattern: ^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$
         didWebUrl:
           type: string
+          description: 'Where the operator''s did:web resolves: `https`, a domain name, an optional port and an optional path, such as `https://acme.example/.well-known/did.json`. The did:web method forbids an IP address, so the host''s last label begins with a letter, and a did:web carries no user, query or fragment.'
+          pattern: ^[hH][tT][tT][pP][sS]://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)*[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?::[0-9]+)?(?:/(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*)?$
         productCategories:
           type: array
           items:
             type: string
+            pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         brandPrimary:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         brandSecondary:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         brandLogoUrl:
           type: string
+          pattern: ^[hH][tT][tT][pP][sS]?://(?:(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})+(?::[0-9]*)?(?:[/?](?:[A-Za-z0-9\-._~:@!$&'()*+,;=/?]|%[0-9A-Fa-f]{2})*)?(?:#(?:[A-Za-z0-9\-._~:@!$&'()*+,;=/?]|%[0-9A-Fa-f]{2})*)?$
         customDomain:
           type: string
+          pattern: ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]*$
         dataResidency:
           type: string
+          enum:
+            - EU
+            - GLOBAL
         retentionPolicyDays:
           type: integer
+          minimum: 3650
+          maximum: 2147483647
+          description: Days to retain passports. At least the ESPR minimum, 3650.
         featureFlags:
           type: object
         registryVerifiedAt:
@@ -8165,6 +8619,11 @@ components:
           description: The operator's enterprise size class, which decides whether the ESPR Art. 25(1) destruction ban reaches it. Omitted or null leaves the current value unchanged, so a size once stated is corrected by stating another. A node that has never been given one treats the operator as not exempt.
           anyOf:
             - $ref: '#/components/schemas/EnterpriseSize'
+            - type: 'null'
+        responsibility:
+          description: 'The role this operator answers in and the law that makes it answerable, for the node as a whole: what a passport says under ESPR Annex III point (k) when its create request sends none of its own. Both halves travel together. Omitted or null leaves the current statement unchanged, so one stated is corrected by stating another. A role the basis cannot name is refused with `400`.'
+          anyOf:
+            - $ref: '#/components/schemas/OperatorResponsibility'
             - type: 'null'
     EnterpriseSize:
       type: string
@@ -8180,6 +8639,33 @@ components:
         - medium
         - large
       example: large
+    OperatorResponsibility:
+      type: object
+      required:
+        - role
+        - basis
+      additionalProperties: false
+      description: |
+        The role an operator answers in for a product, and the law that makes it
+        answerable: the two facts ESPR Annex III point (k) asks of the economic
+        operator responsible for a product that this node cannot derive. The
+        operator's name, contact details, identifier and DID are its own and come
+        from the node.
+
+        **Stated, never defaulted.** A guessed basis is a false claim and not a
+        missing one, and a published passport is corrected by a successor rather than
+        an edit. An operator that has stated neither has a passport that says
+        nothing about it.
+
+        **The role must be one the basis can name.** Under `marketSurveillanceArt4`,
+        Art. 4(2) of Regulation (EU) 2019/1020 names a manufacturer, an importer, an
+        authorised representative and a fulfilment service provider and no other
+        role, so any other role is refused. The other bases do not narrow the role.
+      properties:
+        role:
+          $ref: '#/components/schemas/OperatorRole'
+        basis:
+          $ref: '#/components/schemas/ResponsibilityBasis'
     Facility:
       type: object
       required:
@@ -8565,20 +9051,14 @@ components:
 
         `record` is checked as sent, against dpp-core's discard-record schema, before
         it is read. A field that schema does not have is refused, not dropped. The
-        schema is not restated here: dpp-core publishes it, and this description
-        names only the version the node checks against, which the response reports
-        as `schemaVersion`.
+        embedded `DiscardRecord` contract mirrors dpp-core schema v1.0.0; the response
+        reports the version the node checks against as `schemaVersion`.
       required:
         - record
       additionalProperties: false
       properties:
         record:
-          type: object
-          description: |
-            The discard, as dpp-core's discard-record schema describes it: the day it
-            was discarded, the CN codes, the units and the weight (each marked when it
-            is an estimate), the derogation it relies on where one applies, the
-            treatment and the receiver.
+          $ref: '#/components/schemas/DiscardRecord'
         passportIds:
           type: array
           description: |
@@ -9982,7 +10462,6 @@ components:
             `unknown`: an archival timestamp is present and could not be read. **Not `current`**: a token that cannot be checked is not a fresh one, and reporting it as current is how a staleness signal goes quiet at the moment it matters.
         expires:
           type: string
-          format: date-time
           description: 'When the archival timestamp''s authority certificate expires: the date by which re-timestamping must have happened, read from before or after it depending on `state`. One value, so one name: `current` and `lapsed` are the same date seen from either side. Absent for `notArchived` and `unknown`.'
     SealBinding:
       type: object
@@ -10614,6 +11093,7 @@ components:
         supersededBy:
           allOf:
             - $ref: '#/components/schemas/DppId'
+          example: 019723f4-1a2b-7c3d-8e4f-5a6b7c8d9e10
           description: |
             The successor, which must already be **published** and must already carry
             `supersedesId` pointing back at the passport named in the path. That link
@@ -10627,6 +11107,160 @@ components:
             arriving at a retired record finds what replaced it and why, whichever
             route retired it.
           example: Reissued on schema 2.6.0 after the product group's lens changed
+    EvidenceTransferChain:
+      type: object
+      description: Transfer chain serialized into an evidence dossier.
+      required:
+        - passportId
+        - originalOperator
+        - transfers
+      properties:
+        passportId:
+          $ref: '#/components/schemas/DppId'
+        originalOperator:
+          $ref: '#/components/schemas/ResponsibleOperator'
+        transfers:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransferRecord'
+    DiscardUnits:
+      type: object
+      description: Number of units discarded; may be estimated from an accurately determined weight.
+      required:
+        - value
+      properties:
+        value:
+          type: integer
+          minimum: 0
+        estimated:
+          type: boolean
+          default: false
+      additionalProperties: false
+    DiscardWeight:
+      type: object
+      description: Weight in grams; may be estimated from an accurately determined unit count.
+      required:
+        - grams
+      properties:
+        grams:
+          type: integer
+          minimum: 1
+        estimated:
+          type: boolean
+          default: false
+      additionalProperties: false
+    DiscardReceiverIdentifier:
+      type: object
+      description: EUID or an identifier from a recognised Member State scheme.
+      oneOf:
+        - required:
+            - type
+            - value
+          properties:
+            type:
+              const: euid
+            value:
+              type: string
+              minLength: 1
+          additionalProperties: false
+        - required:
+            - type
+            - scheme
+            - value
+          properties:
+            type:
+              const: other
+            scheme:
+              type: string
+              minLength: 1
+            value:
+              type: string
+              minLength: 1
+          additionalProperties: false
+    DiscardReceiver:
+      type: object
+      description: Waste treatment operator that received the products.
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+        identifier:
+          $ref: '#/components/schemas/DiscardReceiverIdentifier'
+      additionalProperties: false
+    DiscardRecord:
+      type: object
+      description: Discard record under dpp-core's v1.0.0 versioned JSON Schema. This schema is validated at runtime by the node's document-schema registry.
+      required:
+        - discardedOn
+        - cnCodes
+        - description
+        - units
+        - weight
+        - packagingIncluded
+        - treatment
+        - receiver
+      properties:
+        discardedOn:
+          type: string
+          format: date
+        cnCodes:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            pattern: ^([0-9]{6}|[0-9]{8}|[0-9]{10})$
+        description:
+          type: string
+          minLength: 1
+        units:
+          $ref: '#/components/schemas/DiscardUnits'
+        weight:
+          $ref: '#/components/schemas/DiscardWeight'
+        packagingIncluded:
+          type: boolean
+        reason:
+          type: string
+          enum:
+            - dangerousProduct
+            - nonCompliantWithLaw
+            - intellectualPropertyInfringement
+            - licensedPeriodExpired
+            - markingsCannotBeRemoved
+            - damagedOrContaminated
+            - defectiveBeyondRepair
+            - offeredForDonationNotAccepted
+            - donatedButNoRecipientFound
+            - reusedButNoRecipientFound
+        reasonLabel:
+          type: string
+          minLength: 1
+          maxLength: 120
+        treatment:
+          type: string
+          enum:
+            - preparingForReuse
+            - recycling
+            - otherRecovery
+            - disposal
+            - unknown
+        receiver:
+          $ref: '#/components/schemas/DiscardReceiver'
+      additionalProperties: false
+      example:
+        discardedOn: '2026-08-01'
+        cnCodes:
+          - '420300'
+        description: Jackets, unsold season stock
+        units:
+          value: 1240
+        weight:
+          grams: 860500
+        packagingIncluded: false
+        treatment: recycling
+        receiver:
+          name: Nord Recycling GmbH
     RulesetReload:
       type: object
       description: The outcome of re-reading the signed compliance-ruleset channel.
@@ -10649,6 +11283,9 @@ components:
       required: false
       description: |
         An opaque, client-minted string that makes this write safe to retry.
+        It must contain 1–255 printable ASCII characters and not consist only of
+        spaces; leading and trailing spaces are trimmed.
+        A malformed value is rejected with `400` before the operation runs.
 
         Send the same key with the same body and the first outcome is returned
         instead of a second resource being created. The replayed response carries
@@ -10681,8 +11318,26 @@ components:
         type: string
         minLength: 1
         maxLength: 255
-      example: 6f2a1c40-2f6f-4b8a-9a3e-1f4c9b2d7e51
+        pattern: ^[ -~]*[!-~][ -~]*$
   responses:
+    BadRequest:
+      description: |
+        The request is malformed, and never reaches the resource. The most common case
+        is a path parameter that is not a UUID (a `{dppId}` or `{id}`); the others are
+        a query value the node cannot read or refuses (text with a NUL byte), a body
+        that is not valid JSON, and an `Idempotency-Key` header that is empty, too
+        long, or not accepted on the route. This is distinct from `404`, which means
+        the request was well-formed and nothing matched it, and from `422`, which means
+        it was well-formed and broke a rule.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://problems.odal-node.io/bad-request
+            title: Bad Request
+            status: 400
+            detail: not-a-uuid is not a valid DPP id.
     Unauthorized:
       description: Missing or invalid authentication credentials.
       content:
@@ -10711,6 +11366,12 @@ components:
             title: Forbidden
             status: 403
             detail: This operation requires an admin-scoped credential.
+    UnsupportedMediaType:
+      description: Request body must use a supported media type.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     ValidationError:
       description: One or more fields failed validation.
       content:
@@ -10733,20 +11394,6 @@ components:
             title: Not Found
             status: 404
             detail: DPP not found.
-    BadRequest:
-      description: |
-        A path parameter is malformed, most often a `{dppId}` or `{id}` that is not a
-        UUID. The request never reaches the resource, so this is distinct from `404`,
-        which means the identifier was well-formed and nothing matched it.
-      content:
-        application/problem+json:
-          schema:
-            $ref: '#/components/schemas/Problem'
-          example:
-            type: https://problems.odal-node.io/bad-request
-            title: Bad Request
-            status: 400
-            detail: not-a-uuid is not a valid DPP id.
     Conflict:
       description: |
         State conflict, e.g. attempting to publish an already-published DPP

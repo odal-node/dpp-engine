@@ -6,8 +6,13 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use dpp_domain::{DppError, FacilitySnapshot, unsold_goods::EnterpriseSize};
+use dpp_domain::{
+    DppError, FacilitySnapshot, OperatorRole, ResponsibilityBasis, ResponsibleOperator,
+    ResponsibleOperatorSnapshot, unsold_goods::EnterpriseSize,
+};
 use serde::{Deserialize, Serialize};
+
+use crate::text::has_unsafe_text;
 
 /// Constant identity of the single operator this node serves.
 ///
@@ -15,6 +20,112 @@ use serde::{Deserialize, Serialize};
 /// This is NOT a tenant-isolation key — there is exactly one operator per node
 /// (DECISION-0002). Do not add operator-scoping queries around this value.
 pub const STANDALONE_OPERATOR_ID: &str = "self_hosted";
+
+/// The role an operator answers in for a product, and the law that makes it
+/// answerable: the two facts ESPR Annex III point (k) asks of the economic
+/// operator responsible for a product that nothing on this node can derive.
+///
+/// Held on the operator's configuration as the node's default, and accepted on a
+/// create request for one passport. The rest of the snapshot a passport carries
+/// (name, contact details, identifier, DID) is the operator's own and comes from
+/// the node.
+///
+/// # Why it is stated, and never defaulted
+///
+/// Core's `ResponsibilityBasis` says why the basis is not derived: the same
+/// company can be an Art. 4 operator for one product and a general
+/// product-safety one for another, and inferring it works for a few product
+/// groups and is a guess for the rest. A wrong value is a false claim and not a
+/// missing one, and a published passport is corrected by a successor rather than
+/// an edit. So an operator that has stated neither has a passport that says
+/// nothing about it, and the node never fills one in.
+///
+/// # Why it can be sent with a passport
+///
+/// Core ties the basis to the pairing of operator and product, so one value for
+/// the whole node would make an operator with a battery line and a textile line
+/// sign one of them wrongly.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorResponsibility {
+    /// The operator's role in the supply chain for the product.
+    pub role: OperatorRole,
+    /// Which law makes the operator the responsible one.
+    pub basis: ResponsibilityBasis,
+}
+
+impl OperatorResponsibility {
+    /// This statement over `operator`, as the passport carries it. The role is
+    /// the statement's, whatever `operator` holds.
+    #[must_use]
+    pub fn of(&self, operator: ResponsibleOperator) -> ResponsibleOperatorSnapshot {
+        ResponsibleOperatorSnapshot {
+            operator: ResponsibleOperator {
+                role: self.role.clone(),
+                ..operator
+            },
+            basis: self.basis.clone(),
+        }
+    }
+
+    /// Whether the role can be the responsible operator under the basis, which
+    /// is a question core answers and this does not re-derive: only an Art. 4
+    /// basis has a closed set of roles, and the check lives with it.
+    ///
+    /// Advisory in core, because the conditions on a role ("established in the
+    /// Union") are facts about the operator it cannot see. Refused here, because
+    /// this is a statement the node would sign, and a role the basis cannot name
+    /// is wrong on its face.
+    ///
+    /// # Errors
+    /// A sentence naming the role and the basis when they do not fit.
+    pub fn check(&self) -> Result<(), String> {
+        // The snapshot is built only to ask core its question; none of what
+        // stands in for the operator is read.
+        let asked = self.of(ResponsibleOperator {
+            did: String::new(),
+            name: String::new(),
+            role: self.role.clone(),
+            eu_operator_id: None,
+            eu_operator_id_scheme: None,
+            identifier: None,
+            country: String::new(),
+            registered_trade_name: None,
+            postal_address: None,
+            electronic_address: None,
+        });
+        if asked.role_fits_basis() {
+            return Ok(());
+        }
+        Err(format!(
+            "the role `{}` cannot be the responsible operator under the basis `{}`: Art. 4(2) of \
+             Regulation (EU) 2019/1020 names a manufacturer, an importer, an authorised \
+             representative and a fulfilment service provider, and no other role",
+            wire_name(&self.role),
+            wire_name(&self.basis),
+        ))
+    }
+}
+
+impl From<&ResponsibleOperatorSnapshot> for OperatorResponsibility {
+    /// What a passport's statement was told: its role and its basis. Everything
+    /// else in it is the operator's own, and is read again where it is wanted.
+    fn from(snapshot: &ResponsibleOperatorSnapshot) -> Self {
+        Self {
+            role: snapshot.operator.role.clone(),
+            basis: snapshot.basis.clone(),
+        }
+    }
+}
+
+/// How a value is spelled on the wire, for a sentence that quotes it.
+fn wire_name<T: Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => name,
+        Ok(other) => other.to_string(),
+        Err(_) => "?".to_owned(),
+    }
+}
 
 /// Operator configuration as stored in the `operator_config` table.
 ///
@@ -72,6 +183,18 @@ pub struct OperatorConfig {
     /// size nobody declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enterprise_size: Option<EnterpriseSize>,
+    /// The role this operator answers in and the law that makes it answerable,
+    /// stated once for the node: what a passport says under ESPR Annex III
+    /// point (k) when its create request sends none of its own.
+    ///
+    /// `None` means not stated, and the node never fills one in. A passport can
+    /// state its own on its create request, which wins for that passport. One that
+    /// carries none and finds none here is refused at publish when its product
+    /// group's passport obligation is live, and any other publishes without the
+    /// statement and carries a lint notice saying so. See
+    /// [`OperatorResponsibility`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responsibility: Option<OperatorResponsibility>,
     /// Row creation timestamp.
     pub created_at: Option<DateTime<Utc>>,
     /// Last-update timestamp.
@@ -135,6 +258,10 @@ fn default_data_residency() -> String {
 /// lifetime, so their catalog value is an assumption rather than a citation.
 pub const MIN_RETENTION_DAYS: i64 = 3650;
 
+/// The most days of retention a config can hold: the column is an `INTEGER`, and
+/// a larger number would wrap to one below the floor if it were narrowed.
+pub const MAX_RETENTION_DAYS: i64 = i32::MAX as i64;
+
 fn default_retention_days() -> i64 {
     MIN_RETENTION_DAYS
 }
@@ -163,6 +290,7 @@ impl OperatorConfig {
             feature_flags: None,
             registry_verified_at: None,
             enterprise_size: None,
+            responsibility: None,
             created_at: None,
             updated_at: None,
         }
@@ -229,6 +357,137 @@ pub struct UpdateOperatorConfig {
     /// `large`), which decides whether the ESPR Art. 25(1) destruction ban
     /// reaches it. Set-only, like the rest of this patch type.
     pub enterprise_size: Option<EnterpriseSize>,
+    /// The role this operator answers in and the law that makes it answerable,
+    /// for the node as a whole. Set-only, like the rest of this patch type: both
+    /// halves travel together, because a role without its basis states nothing.
+    pub responsibility: Option<OperatorResponsibility>,
+}
+
+/// Two capital ASCII letters: the shape of an ISO 3166-1 alpha-2 code, and what
+/// the `CHAR(2)` column and the published schema (`^[A-Z]{2}$`) both hold. Not a
+/// check that the code is assigned.
+fn is_country_code(s: &str) -> bool {
+    s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// RFC 5321's mailbox in its common form: a dot-string local part (atoms of
+/// `atext` joined by single dots), `@`, and a domain of letter, digit and hyphen
+/// labels joined by dots, none starting or ending with a hyphen. What the
+/// published pattern for `contactEmail` states, and so what its `format: email`
+/// promises. A quoted local part and an address literal, which mail rarely
+/// carries, are refused. Not a check that the mailbox exists.
+fn is_plausible_email(s: &str) -> bool {
+    let atext = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b);
+    let Some((local, domain)) = s.split_once('@') else {
+        return false;
+    };
+    s.len() <= 254
+        && local
+            .split('.')
+            .all(|atom| !atom.is_empty() && atom.bytes().all(atext))
+        && domain.split('.').all(is_host_label)
+}
+
+/// A label of a host name: letters, digits and hyphens, neither first nor last a
+/// hyphen.
+fn is_host_label(label: &str) -> bool {
+    !label.is_empty()
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// What a did:web resolves to, in the W3C CCG did:web method's terms: `https`, a
+/// domain name, an optional port and an optional path. The method forbids an IP
+/// address, so the last label of the host must begin with a letter, as every
+/// top-level domain does: a URL parser reads a host that ends in a number, such
+/// as `192.0.2.1` or `0x7f.1`, as an IPv4 address, and a bracketed IPv6 literal
+/// has no labels at all. A did:web carries no user, query or fragment, so none is
+/// accepted. What the published pattern for `didWebUrl` states. Not a
+/// reachability check.
+fn is_did_web_url(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once("://") else {
+        return false;
+    };
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    scheme.eq_ignore_ascii_case("https")
+        && host.split('.').all(is_host_label)
+        && host
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.starts_with(|c: char| c.is_ascii_alphabetic()))
+        && port.is_none_or(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+        && uri_chars(path, b":@/")
+}
+
+/// An `http` or `https` URL whose host is a name, in the characters RFC 3986
+/// allows: non-ASCII is percent-encoded or punycode, a `%` is followed by two hex
+/// digits, and one `#` at most starts the fragment. What the published pattern
+/// for `brandLogoUrl` states, and so what its `format: uri` promises. A dotted
+/// IPv4 address has a name's characters and passes; a bracketed IP literal does
+/// not, since a pattern that states only valid IPv6 addresses runs to some 1,450
+/// characters, against some 260 for the rest of the URL. Not a reachability check.
+fn is_http_url(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let (userinfo, host_port) = authority.rsplit_once('@').unwrap_or(("", authority));
+    let (host, port) = host_port.split_once(':').unwrap_or((host_port, ""));
+    let (path_and_query, fragment) = tail.split_once('#').unwrap_or((tail, ""));
+
+    !host.is_empty()
+        && uri_chars(host, b"")
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && uri_chars(userinfo, b":")
+        && uri_chars(path_and_query, b":@/?")
+        && uri_chars(fragment, b":@/?")
+}
+
+/// Whether `s` holds only unreserved and sub-delimiter characters, the `extra`
+/// ones, and percent-escapes of two hex digits: the characters of RFC 3986.
+fn uri_chars(s: &str, extra: &[u8]) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            if !bytes
+                .get(i + 1..i + 3)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+            {
+                return false;
+            }
+            i += 3;
+        } else if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=".contains(&b) || extra.contains(&b)
+        {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether any string in `value`, a key or a member, holds a NUL.
+fn json_has_nul(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(s) => s.contains('\0'),
+        serde_json::Value::Array(items) => items.iter().any(json_has_nul),
+        serde_json::Value::Object(members) => members
+            .iter()
+            .any(|(key, member)| key.contains('\0') || json_has_nul(member)),
+        _ => false,
+    }
 }
 
 impl UpdateOperatorConfig {
@@ -237,15 +496,86 @@ impl UpdateOperatorConfig {
     /// # Errors
     /// Returns a message if `retention_policy_days` is present and below
     /// [`MIN_RETENTION_DAYS`] (the ESPR minimum-retention floor) — the config
-    /// must never silently drop below the documented minimum-retention guarantee.
+    /// must never silently drop below the documented minimum-retention guarantee
+    /// — or above [`MAX_RETENTION_DAYS`], or if a field holds what its published
+    /// shape forbids: a country that is not two capital letters, an email, a
+    /// did:web URL or an `http(s)` URL that is not one, control or bidirectional
+    /// characters in free text. The database would refuse the first and last kinds with an opaque
+    /// `500`; the others it would store, and the response schema would then call
+    /// its own answer malformed.
     pub fn validate(&self) -> Result<(), String> {
-        if let Some(days) = self.retention_policy_days
-            && days < MIN_RETENTION_DAYS
+        if let Some(days) = self.retention_policy_days {
+            if days < MIN_RETENTION_DAYS {
+                return Err(format!(
+                    "retentionPolicyDays must be at least {MIN_RETENTION_DAYS} \
+                     (ESPR minimum retention); got {days}"
+                ));
+            }
+            if days > MAX_RETENTION_DAYS {
+                return Err(format!(
+                    "retentionPolicyDays must be at most {MAX_RETENTION_DAYS}; got {days}"
+                ));
+            }
+        }
+        if let Some(country) = &self.country
+            && !is_country_code(country)
         {
-            return Err(format!(
-                "retentionPolicyDays must be at least {MIN_RETENTION_DAYS} \
-                 (ESPR minimum retention); got {days}"
-            ));
+            return Err("country must be an ISO 3166-1 alpha-2 code: two capital letters".into());
+        }
+        if let Some(email) = &self.contact_email
+            && !is_plausible_email(email)
+        {
+            return Err("contactEmail must be an email address".into());
+        }
+        // The column has a `CHECK` for exactly these two, and anything else is its
+        // refusal as a `500`.
+        if let Some(residency) = &self.data_residency
+            && !matches!(residency.as_str(), "EU" | "GLOBAL")
+        {
+            return Err("dataResidency must be EU or GLOBAL".into());
+        }
+        if let Some(url) = &self.did_web_url
+            && !is_did_web_url(url)
+        {
+            return Err(
+                "didWebUrl must be an https URL on a domain name, as a did:web is: \
+                 no IP address, user, query or fragment"
+                    .into(),
+            );
+        }
+        if let Some(url) = &self.brand_logo_url
+            && !is_http_url(url)
+        {
+            return Err("brandLogoUrl must be an http or https URL".into());
+        }
+        let free_text = [
+            ("legalName", self.legal_name.as_deref()),
+            ("tradeName", self.trade_name.as_deref()),
+            ("address", self.address.as_deref()),
+            ("brandPrimary", self.brand_primary.as_deref()),
+            ("brandSecondary", self.brand_secondary.as_deref()),
+            ("customDomain", self.custom_domain.as_deref()),
+        ];
+        for (field, value) in free_text {
+            if value.is_some_and(has_unsafe_text) {
+                return Err(format!(
+                    "{field} must not contain control or bidirectional characters"
+                ));
+            }
+        }
+        if self
+            .product_categories
+            .iter()
+            .flatten()
+            .any(|category| has_unsafe_text(category))
+        {
+            return Err(
+                "productCategories must not contain control or bidirectional characters".into(),
+            );
+        }
+        // A NUL inside a JSON string is what PostgreSQL's `jsonb` refuses.
+        if self.feature_flags.as_ref().is_some_and(json_has_nul) {
+            return Err("featureFlags must not contain a NUL character".into());
         }
         // Verification is an event that has already happened. A future date
         // would silently extend the three-year window derived from it, which is
@@ -256,6 +586,11 @@ impl UpdateOperatorConfig {
             return Err(format!(
                 "registryVerifiedAt cannot be in the future; got {at}"
             ));
+        }
+        if let Some(responsibility) = &self.responsibility {
+            responsibility
+                .check()
+                .map_err(|reason| format!("responsibility: {reason}"))?;
         }
         Ok(())
     }
@@ -309,6 +644,9 @@ impl UpdateOperatorConfig {
         }
         if let Some(v) = self.enterprise_size {
             cfg.enterprise_size = Some(v);
+        }
+        if let Some(ref v) = self.responsibility {
+            cfg.responsibility = Some(v.clone());
         }
     }
 }
@@ -376,6 +714,166 @@ pub trait OperatorConfigRepository: Send + Sync {
 }
 
 #[cfg(test)]
+mod responsibility_tests {
+    //! The statement an operator makes about who is answerable, and the one rule
+    //! it is held to before the node will sign it.
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn stating(role: OperatorRole, basis: ResponsibilityBasis) -> OperatorResponsibility {
+        OperatorResponsibility { role, basis }
+    }
+
+    fn other_union_law() -> ResponsibilityBasis {
+        ResponsibilityBasis::OtherUnionLaw {
+            citation: "Article 7 of Regulation (EU) 2017/745".to_owned(),
+        }
+    }
+
+    /// Art. 4(2) of Regulation (EU) 2019/1020 names four roles, and core says which.
+    #[test]
+    fn the_roles_art_4_names_can_hold_the_art_4_basis() {
+        for role in [
+            OperatorRole::Manufacturer,
+            OperatorRole::Importer,
+            OperatorRole::AuthorisedRepresentative,
+            OperatorRole::FulfilmentServiceProvider,
+        ] {
+            assert_eq!(
+                stating(role, ResponsibilityBasis::MarketSurveillanceArt4).check(),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn every_other_role_is_refused_under_that_basis_and_named_in_the_refusal() {
+        let others: Vec<_> = OperatorRole::ALL
+            .iter()
+            .filter(|role| !role.can_be_art_4_operator())
+            .collect();
+        assert!(!others.is_empty(), "core models roles Art. 4(2) does not");
+        for role in others {
+            let reason = stating(role.clone(), ResponsibilityBasis::MarketSurveillanceArt4)
+                .check()
+                .expect_err("a role Art. 4(2) does not name cannot hold the basis");
+            assert!(reason.contains(&wire_name(role)), "{reason}");
+            assert!(reason.contains("marketSurveillanceArt4"), "{reason}");
+        }
+    }
+
+    /// Only the Art. 4 limb has a closed set of roles. A distributor can be answerable
+    /// under another Union law's similar tasks, and this must not say otherwise.
+    #[test]
+    fn the_other_bases_do_not_narrow_the_role() {
+        for role in OperatorRole::ALL {
+            for basis in [ResponsibilityBasis::GeneralProductSafety, other_union_law()] {
+                assert_eq!(stating(role.clone(), basis).check(), Ok(()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_statement_is_read_and_written_in_core_s_wire_names() {
+        let read: OperatorResponsibility = serde_json::from_value(json!({
+            "role": "importer",
+            "basis": "generalProductSafety"
+        }))
+        .expect("a statement reads");
+        assert_eq!(
+            read,
+            stating(
+                OperatorRole::Importer,
+                ResponsibilityBasis::GeneralProductSafety
+            )
+        );
+
+        let law = stating(OperatorRole::Distributor, other_union_law());
+        let wire = serde_json::to_value(&law).expect("a statement writes");
+        assert_eq!(
+            wire,
+            json!({
+                "role": "distributor",
+                "basis": { "otherUnionLaw": { "citation": "Article 7 of Regulation (EU) 2017/745" } }
+            })
+        );
+    }
+
+    /// A role without its basis states nothing, and a member this build does not
+    /// know is not ignored: either would let a typo read as "not stated".
+    #[test]
+    fn half_a_statement_and_an_unknown_member_are_refused() {
+        assert!(
+            serde_json::from_value::<OperatorResponsibility>(json!({ "role": "importer" }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<OperatorResponsibility>(
+                json!({ "basis": "generalProductSafety" })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<OperatorResponsibility>(json!({
+                "role": "importer",
+                "basis": "generalProductSafety",
+                "rol": "importer"
+            }))
+            .is_err()
+        );
+    }
+
+    fn nothing() -> UpdateOperatorConfig {
+        serde_json::from_value(json!({})).expect("an empty patch reads")
+    }
+
+    #[test]
+    fn a_patch_with_a_role_the_basis_cannot_name_is_refused_before_it_is_applied() {
+        let patch = UpdateOperatorConfig {
+            responsibility: Some(stating(
+                OperatorRole::Recycler,
+                ResponsibilityBasis::MarketSurveillanceArt4,
+            )),
+            ..nothing()
+        };
+        let reason = patch
+            .validate()
+            .expect_err("a recycler is not an Art. 4 operator");
+        assert!(reason.starts_with("responsibility: "), "{reason}");
+    }
+
+    #[test]
+    fn a_patch_sets_the_statement_and_one_without_it_leaves_it_alone() {
+        let mut config = OperatorConfig::empty(STANDALONE_OPERATOR_ID);
+        assert_eq!(config.responsibility, None, "not stated until it is");
+
+        let stated = stating(
+            OperatorRole::Manufacturer,
+            ResponsibilityBasis::MarketSurveillanceArt4,
+        );
+        UpdateOperatorConfig {
+            responsibility: Some(stated.clone()),
+            ..nothing()
+        }
+        .apply(&mut config);
+        assert_eq!(config.responsibility, Some(stated.clone()));
+
+        UpdateOperatorConfig {
+            trade_name: Some("Acme".into()),
+            ..nothing()
+        }
+        .apply(&mut config);
+        assert_eq!(
+            config.responsibility,
+            Some(stated),
+            "an edit that does not carry it must not unstate it"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -429,6 +927,7 @@ mod tests {
             feature_flags: None,
             registry_verified_at: None,
             enterprise_size: None,
+            responsibility: None,
         }
     }
 
@@ -452,6 +951,294 @@ mod tests {
         );
         assert!(patch_with_retention(Some(5475)).validate().is_ok()); // ~15y
         assert!(patch_with_retention(None).validate().is_ok());
+    }
+
+    /// The column is an `INTEGER`: a larger number would wrap on narrowing, so it
+    /// is refused where the request is read and not where the row is written.
+    #[test]
+    fn validate_rejects_retention_the_column_cannot_hold() {
+        assert!(
+            patch_with_retention(Some(MAX_RETENTION_DAYS))
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            patch_with_retention(Some(MAX_RETENTION_DAYS + 1))
+                .validate()
+                .is_err()
+        );
+        assert!(
+            patch_with_retention(Some(5_502_218_502_133))
+                .validate()
+                .is_err()
+        );
+    }
+
+    fn patch_with(set: impl FnOnce(&mut UpdateOperatorConfig)) -> UpdateOperatorConfig {
+        let mut patch = patch_with_retention(None);
+        set(&mut patch);
+        patch
+    }
+
+    #[test]
+    fn a_country_is_two_capital_letters() {
+        for bad in ["", "D", "DEU", "de", "d!", "D E", "\u{1f1e9}\u{1f1ea}"] {
+            let patch = patch_with(|p| p.country = Some(bad.into()));
+            assert!(patch.validate().is_err(), "{bad:?} was accepted");
+        }
+        let patch = patch_with(|p| p.country = Some("DE".into()));
+        assert!(patch.validate().is_ok());
+    }
+
+    const BAD_EMAILS: &[&str] = &[
+        "",
+        "not-an-email",
+        "@example.eu",
+        "a@",
+        "a@b@c",
+        "a b@example.eu",
+        "a@ex\u{0}ample.eu",
+        "a<b@example.com",
+        "a..b@example.eu",
+        ".a@example.eu",
+        "a.@example.eu",
+        "\"a b\"@example.eu",
+        "caf\u{e9}@example.eu",
+        "a@-acme.example",
+        "a@acme-.example",
+        "a@acme..example",
+        "a@acme.example.",
+        "a@[192.0.2.1]",
+        "a@acme_corp.example",
+    ];
+
+    const GOOD_EMAILS: &[&str] = &[
+        "ops@acme.example",
+        "ops+tag@example.com",
+        "o'neil.ops@x-y.example",
+        "a!#$%&'*+-/=?^_`{|}~b@localhost",
+        "0@0",
+    ];
+
+    const BAD_URLS: &[&str] = &[
+        "",
+        "%%%",
+        "no scheme",
+        "acme.example",
+        "ftp://acme.example",
+        "https://",
+        "https:///x",
+        "https://a b.example",
+        "https://}8x.example",
+        "http://a%zz.example",
+        "http://a.example/%2",
+        "https://caf\u{e9}.example",
+        "http://[]",
+        "http://a[b].example",
+        "hTTp://q)%0fYZ%Baa%E0%D0%2ED%28U[",
+        "https://a.example/[x]",
+        "https://[xyz]/",
+        "HTTP://[0]",
+        "http://[1:2:3]/",
+        "https://a.example:port/",
+        "HTtPs://%9a%fa%F6%4ff%83:%AD",
+        "http://a:80:81/",
+        "https://[::1",
+        "https://[::1]x",
+        "http://user@/",
+        "https://example.com/#a#b",
+        "https://example.com/?q#a#",
+        "https://[2001:db8::1]:8443/",
+        "http://user:pw@[::1]/",
+    ];
+
+    const GOOD_URLS: &[&str] = &[
+        "https://acme.example",
+        "http://localhost:8001",
+        "HTTPS://Acme.example/logo.png?v=1",
+        "HTTP://0",
+        "https://a.example/p%20q?x=1&y=(2)#frag",
+        "http://a.example:8080/x",
+        "http://a.example:/",
+        "http://u:p@acme.example:8443/p?q=1&r=%7E#f",
+        "https://example.com/#a%23b",
+        "https://example.com/p?q=a?b#f/g?h:@",
+        "http://192.0.2.1:8080/",
+        "https://acme.example#",
+    ];
+
+    /// URLs an `http(s)` field takes and a did:web cannot be: plain `http`, an IP
+    /// address in each form a URL parser reads as one, a user, a query, a
+    /// fragment, an empty port, and host names no DNS label allows.
+    const BAD_DID_WEB_URLS: &[&str] = &[
+        "http://acme.example",
+        "https://192.0.2.1/",
+        "https://192.0.2.1:8443/did.json",
+        "https://127.1",
+        "https://0x7f.1/",
+        "https://acme.123",
+        "https://acme.example/did.json?v=1",
+        "https://acme.example/#key-1",
+        "https://acme.example#",
+        "https://ops@acme.example/",
+        "https://acme.example:",
+        "https://acme.example:/did.json",
+        "https://acme.example.",
+        "https://-acme.example",
+        "https://acme-.example",
+        "https://acme_corp.example",
+        "https://acme..example",
+        "https://[2001:db8::1]/",
+    ];
+
+    const GOOD_DID_WEB_URLS: &[&str] = &[
+        "https://acme.example",
+        "https://acme.example/.well-known/did.json",
+        "HTTPS://Acme.Example:8443/user/alice/did.json",
+        "https://localhost:8443",
+        "https://xn--p1ai.example/p%20q/did.json",
+        "https://1password.example/a:b@c/",
+        "https://a.b-c.d.example/",
+    ];
+
+    #[test]
+    fn a_contact_email_is_a_dot_string_at_a_host_name() {
+        for bad in BAD_EMAILS {
+            let patch = patch_with(|p| p.contact_email = Some((*bad).into()));
+            assert!(patch.validate().is_err(), "{bad:?} was accepted");
+        }
+        for good in GOOD_EMAILS {
+            let patch = patch_with(|p| p.contact_email = Some((*good).into()));
+            assert!(patch.validate().is_ok(), "{good:?} was refused");
+        }
+    }
+
+    #[test]
+    fn the_brand_logo_url_is_an_http_or_https_url_with_a_host_name() {
+        for bad in BAD_URLS {
+            let patch = patch_with(|p| p.brand_logo_url = Some((*bad).into()));
+            assert!(patch.validate().is_err(), "{bad:?} was accepted");
+        }
+        for good in GOOD_URLS {
+            let patch = patch_with(|p| p.brand_logo_url = Some((*good).into()));
+            assert!(patch.validate().is_ok(), "{good:?} was refused");
+        }
+    }
+
+    /// The did:web method forbids an IP address and resolves over `https` to a
+    /// host and a path, so the field that names the operator's did:web holds that
+    /// and no more, where the logo field takes any `http(s)` URL with a host name.
+    #[test]
+    fn the_did_web_url_is_https_on_a_domain_name_as_did_web_has_it() {
+        for bad in [BAD_URLS, BAD_DID_WEB_URLS].concat() {
+            let patch = patch_with(|p| p.did_web_url = Some(bad.into()));
+            assert!(patch.validate().is_err(), "{bad:?} was accepted");
+        }
+        for good in GOOD_DID_WEB_URLS {
+            let patch = patch_with(|p| p.did_web_url = Some((*good).into()));
+            assert!(patch.validate().is_ok(), "{good:?} was refused");
+        }
+    }
+
+    /// The published description, as the node serves it.
+    fn bundle() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../api/openapi.bundled.json"))
+            .expect("the bundled description is JSON")
+    }
+
+    /// The request schema states the limits `validate` enforces, value for value:
+    /// a client that checks a patch against the schema is never refused by the
+    /// node, and a generated request the schema calls malformed is never stored.
+    /// The two are written separately, a Rust predicate and a pattern, and agreed
+    /// only by hand until this test: the pattern once refused IPv6 hosts the node
+    /// accepted.
+    #[test]
+    fn the_request_schema_accepts_exactly_what_validate_accepts() {
+        let bundle = bundle();
+        let properties = &bundle["components"]["schemas"]["UpdateOperatorConfig"]["properties"];
+        type Set = fn(&mut UpdateOperatorConfig, String);
+        let emails = [BAD_EMAILS, GOOD_EMAILS].concat();
+        let urls = [BAD_URLS, GOOD_URLS, BAD_DID_WEB_URLS, GOOD_DID_WEB_URLS].concat();
+        let fields: [(&str, &[&str], Set); 3] = [
+            ("contactEmail", &emails, |p, v| p.contact_email = Some(v)),
+            ("didWebUrl", &urls, |p, v| p.did_web_url = Some(v)),
+            ("brandLogoUrl", &urls, |p, v| p.brand_logo_url = Some(v)),
+        ];
+        for (field, values, set) in fields {
+            let schema = jsonschema::validator_for(&properties[field])
+                .unwrap_or_else(|e| panic!("{field}'s schema compiles: {e}"));
+            for value in values {
+                let by_schema = schema.is_valid(&serde_json::json!(value));
+                let by_node = patch_with(|p| set(p, (*value).into())).validate().is_ok();
+                assert_eq!(
+                    by_schema, by_node,
+                    "{field} {value:?}: the schema says {by_schema}, the node says {by_node}"
+                );
+            }
+        }
+    }
+
+    /// A fresh node answers `GET /operator` with the empty config, and its empty
+    /// `contactEmail` is what the response schema allows there, with `format:
+    /// email` asserted as a client that checks formats asserts it. A malformed
+    /// address still fails it.
+    #[test]
+    fn a_fresh_nodes_empty_contact_email_is_what_the_response_schema_allows() {
+        let bundle = bundle();
+        let schema =
+            &bundle["components"]["schemas"]["OperatorConfig"]["properties"]["contactEmail"];
+        let validator = jsonschema::options()
+            .should_validate_formats(true)
+            .build(schema)
+            .expect("contactEmail's response schema compiles");
+
+        let fresh = OperatorConfig::empty("self_hosted").contact_email;
+        assert!(validator.is_valid(&serde_json::json!(fresh)), "{fresh:?}");
+        assert!(validator.is_valid(&serde_json::json!("ops@acme.example")));
+        assert!(!validator.is_valid(&serde_json::json!("not-an-email")));
+    }
+
+    /// `operator_config.data_residency` has a `CHECK` for these two values, and the
+    /// database's refusal of any other is a `500`. Case counts: it is compared as
+    /// stored.
+    #[test]
+    fn data_residency_is_one_of_the_two_the_column_allows() {
+        for bad in ["", "eu", "Global", "UK", "EU "] {
+            let patch = patch_with(|p| p.data_residency = Some(bad.into()));
+            assert!(patch.validate().is_err(), "{bad:?} was accepted");
+        }
+        for good in ["EU", "GLOBAL"] {
+            let patch = patch_with(|p| p.data_residency = Some(good.into()));
+            assert!(patch.validate().is_ok(), "{good:?} was refused");
+        }
+    }
+
+    /// A NUL byte is what turned these into a `500`: it reaches a text column or
+    /// a `jsonb` document, and PostgreSQL refuses both.
+    #[test]
+    fn control_characters_are_refused_in_free_text_and_feature_flags() {
+        let patch = patch_with(|p| p.legal_name = Some("Acme\0 GmbH".into()));
+        assert!(patch.validate().is_err());
+        let patch = patch_with(|p| p.address = Some("Hauptstr. 1\u{202e}".into()));
+        assert!(patch.validate().is_err());
+        let patch =
+            patch_with(|p| p.product_categories = Some(vec!["batteries".into(), "a\0b".into()]));
+        assert!(patch.validate().is_err());
+        let patch = patch_with(|p| {
+            p.feature_flags = Some(serde_json::json!({ "outer": [{ "k\0": true }] }));
+        });
+        assert!(patch.validate().is_err());
+        let patch = patch_with(|p| {
+            p.feature_flags = Some(serde_json::json!({ "outer": ["nul\0inside"] }));
+        });
+        assert!(patch.validate().is_err());
+
+        // What an address legitimately holds survives: a newline is not a control
+        // character here, as in a passport's free text.
+        let patch = patch_with(|p| p.address = Some("Hauptstr. 1\n10115 Berlin".into()));
+        assert!(patch.validate().is_ok());
+        let patch = patch_with(|p| p.feature_flags = Some(serde_json::json!({ "beta": true })));
+        assert!(patch.validate().is_ok());
     }
 }
 
@@ -533,6 +1320,7 @@ mod registry_verification_patch_tests {
             feature_flags: None,
             registry_verified_at: None,
             enterprise_size: None,
+            responsibility: None,
         }
     }
 

@@ -19,6 +19,7 @@
 same-name-other-kind	PassportScope	dpp-rules::PassportScope (enum)	pending: the CLI carries core's enum as a status string; use the enum
 same-name-other-value	IDEMPOTENCY_KEY_HEADER	dpp-registry::IDEMPOTENCY_KEY_HEADER	pending: one header defined twice, spelled differently
 same-shape	PersonalDataErasureReceipt	dpp-domain::ErasureReceipt	pending: needs serde (camelCase) on core's receipt, a core change
+same-shape	RecordState	dpp-domain::HeldRecord	the payload-less state of a held record, on purpose: core's enum carries the record with its data, or its tombstone, and the list answers only whether the content is still held, so that none can reach a response; the one conversion names the fields it keeps
 same-shape	LabelLevel	dpp-domain::CarrierQualifier	pending: needs a payload-less level on core's qualifier, a core change
 same-shape	PassportResponse	dpp-domain::Passport	pending: a documented anti-corruption mirror, 39 of 39 members; keep as an exception or retire
 same-shape	IdentityQuery	dpp-domain::ProductIdentity	the lookup is exact on a serial number that no passport this API creates carries (create sets serial_number to None until a delegated act fixes a granularity), so it takes none; when granularity lands this becomes core's ProductIdentity and gains a serialNumber parameter

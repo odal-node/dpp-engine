@@ -28,7 +28,12 @@ properties:
     example: DE
   contactEmail:
     type: string
-    format: email
+    description: >-
+      The operator's contact email. Empty on a node whose operator has not been
+      configured yet, which is what a read answers on a fresh install.
+    anyOf:
+      - format: email
+      - maxLength: 0
     example: contact@odal-node.io
   didWebUrl:
     type:
@@ -95,4 +100,16 @@ properties:
       as not exempt.
     anyOf:
       - $ref: ./EnterpriseSize.yaml
+      - type: 'null'
+  responsibility:
+    description: >-
+      The role this operator answers in and the law that makes it answerable,
+      stated once for the node (ESPR Annex III point (k)). Absent means not
+      stated, and the node never fills one in. A passport can state its own with
+      `responsibility` on its create request, and that wins for the passport. A
+      passport that carries none of its own and finds none here is refused at
+      publish for a product group whose passport obligation is live, and any
+      other publishes without a `responsibleOperator`.
+    anyOf:
+      - $ref: ./OperatorResponsibility.yaml
       - type: 'null'

@@ -414,6 +414,12 @@ const UNCHECKED: &[(&str, &str)] = &[
          authoritative description; duplicating them into OpenAPI would create a \
          second copy to drift",
     ),
+    (
+        "DiscardReceiverIdentifier",
+        "an externally-tagged `oneOf`; the generic object checker cannot union its \
+         EUID and other-scheme variants. `discard_receiver_identifier_variants_are_\
+         documented` serialises both core variants and checks their required keys",
+    ),
 ];
 
 fn object_cases() -> Vec<ObjectCase> {
@@ -555,6 +561,10 @@ fn object_cases() -> Vec<ObjectCase> {
         "CreateDiscardRecordRequest",
         fixtures::create_discard_record_request()
     );
+    case!("DiscardRecord", fixtures::discard_record());
+    case!("DiscardUnits", fixtures::discard_record().units);
+    case!("DiscardWeight", fixtures::discard_record().weight);
+    case!("DiscardReceiver", fixtures::discard_record().receiver);
     case!("StoredDiscardRecord", fixtures::stored_discard_record());
     case!("AttachedEvidence", fixtures::attached_evidence());
     case!("MissingEvidence", fixtures::missing_evidence());
@@ -574,10 +584,15 @@ fn object_cases() -> Vec<ObjectCase> {
     );
     case!("OperatorConfig", fixtures::operator_config());
     case!("UpdateOperatorConfig", fixtures::update_operator_config());
+    case!(
+        "OperatorResponsibility",
+        fixtures::operator_responsibility()
+    );
 
     // ── dpp-types: the evidence dossier ───────────────────────────────────
     case!("SignedLayer", fixtures::signed_layer());
     case!("DossierManifest", fixtures::dossier_manifest());
+    case!("EvidenceTransferChain", fixtures::transfer_chain());
     case!("EvidenceDossier", fixtures::dossier());
     case!("EvidenceDossierRecord", fixtures::dossier_record());
     case!("EvidenceDossierSummary", fixtures::dossier_summary());
@@ -597,6 +612,18 @@ fn object_cases() -> Vec<ObjectCase> {
     case!(
         "PersonalDataErasureReceipt",
         fixtures::personal_data_erasure_receipt()
+    );
+    case!(
+        "PersonalDataRecordSummary",
+        fixtures::personal_data_record_summary()
+    );
+    case!(
+        "PersonalDataRecordList",
+        fixtures::personal_data_record_list()
+    );
+    case!(
+        "StorePersonalDataRequest",
+        fixtures::store_personal_data_request()
     );
     case!("PassportListResponse", fixtures::passport_list_response());
     case!("WhoamiResponse", fixtures::whoami_response());
@@ -723,6 +750,16 @@ fn enum_cases() -> Vec<EnumCase> {
                 dpp_types::CreationDevice::DeclaresQualifiedDevice,
                 dpp_types::CreationDevice::NoQualifiedDevice,
                 dpp_types::CreationDevice::NotAQualifiedCertificate,
+            ]),
+        },
+        // Exhaustive by hand: a state a client has never been told of is one it
+        // cannot tell apart from an erased record, and that is the question the
+        // listing exists to answer.
+        EnumCase {
+            name: "PersonalDataRecordState",
+            variants: wire(&[
+                dpp_vault::handlers::personal_data::RecordState::Present,
+                dpp_vault::handlers::personal_data::RecordState::Erased,
             ]),
         },
         // These four read `ALL` off the core enum rather than a hand-written
@@ -1649,6 +1686,46 @@ fn every_schema_is_covered() {
         "these names are registered here but no longer exist in the spec: {}",
         joined(&stale)
     );
+}
+
+#[test]
+fn discard_receiver_identifier_variants_are_documented() {
+    let spec = spec();
+    let schema = &schemas(&spec)["DiscardReceiverIdentifier"];
+    let variants = schema["oneOf"]
+        .as_array()
+        .expect("receiver identifier has two schema variants");
+    let values = [
+        json!({ "type": "euid", "value": "DE123456789" }),
+        json!({ "type": "other", "scheme": "DE-EORI", "value": "DE123456789" }),
+    ];
+
+    for value in values {
+        let identifier: dpp_domain::unsold_goods::LegalEntityIdentifier =
+            serde_json::from_value(value).expect("identifier variant deserialises");
+        let wire = serde_json::to_value(identifier).expect("identifier variant serialises");
+        let kind = wire["type"].as_str().expect("identifier has a type tag");
+        let branch = variants
+            .iter()
+            .find(|branch| branch["properties"]["type"]["const"] == kind)
+            .unwrap_or_else(|| panic!("the schema has no `{kind}` variant"));
+        let documented: BTreeSet<String> = branch["properties"]
+            .as_object()
+            .expect("variant has properties")
+            .keys()
+            .cloned()
+            .collect();
+        let required: BTreeSet<String> = branch["required"]
+            .as_array()
+            .expect("variant has required fields")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+
+        assert_eq!(documented, wire_keys(&wire), "`{kind}` wire shape");
+        assert!(required.is_subset(&documented), "`{kind}` required fields");
+    }
 }
 
 // ── Documented bounds vs enforced bounds ───────────────────────────────────
@@ -3081,7 +3158,7 @@ mod fixtures {
             EvidenceDossierSummary, SignedLayer, VerificationReport,
         },
         node_signal::{Signal, SignalState},
-        operator::{OperatorConfig, UpdateOperatorConfig},
+        operator::{OperatorConfig, OperatorResponsibility, UpdateOperatorConfig},
         registry_identity::{
             CreateFacilityRequest, CreateOperatorIdentifierRequest, Facility,
             OperatorIdentifierRecord, RegistryIdentityAuditEntry,
@@ -3110,7 +3187,10 @@ mod fixtures {
             list::PassportListResponse,
             node_health::{NodeHealth, NodeSignal, RegistryOutboxHealth, signals_view},
             node_state::NodeState,
-            personal_data::PersonalDataErasureReceipt,
+            personal_data::{
+                PersonalDataErasureReceipt, PersonalDataRecordList, PersonalDataRecordSummary,
+                RecordState, StorePersonalDataRequest,
+            },
             registry_abandon::{AbandonRegistrationRequest, AbandonRegistrationResponse},
             registry_handle::{RecordHandleRequest, RecordHandleResponse},
             registry_status::{
@@ -3567,6 +3647,25 @@ mod fixtures {
         }
     }
 
+    pub fn discard_record() -> dpp_domain::unsold_goods::DiscardRecord {
+        serde_json::from_value(json!({
+            "discardedOn": "2026-08-01",
+            "cnCodes": ["420300"],
+            "description": "Jackets, unsold season stock",
+            "units": { "value": 1240, "estimated": false },
+            "weight": { "grams": 860500, "estimated": false },
+            "packagingIncluded": false,
+            "reason": "damagedOrContaminated",
+            "reasonLabel": "Seasonal damage",
+            "treatment": "recycling",
+            "receiver": {
+                "name": "Nord Recycling GmbH",
+                "identifier": { "type": "euid", "value": "DE123456789" }
+            }
+        }))
+        .expect("the discard-record fixture reads")
+    }
+
     pub fn stored_discard_record() -> dpp_types::StoredDiscardRecord {
         dpp_types::StoredDiscardRecord {
             id: uuid(),
@@ -3732,8 +3831,19 @@ mod fixtures {
             feature_flags: Some(json!({ "passthroughCompliance": true })),
             registry_verified_at: Some(ts()),
             enterprise_size: Some(EnterpriseSize::Large),
+            responsibility: Some(operator_responsibility()),
             created_at: Some(ts()),
             updated_at: Some(ts()),
+        }
+    }
+
+    /// Not the default of either field: an importer under the market-surveillance
+    /// basis, so the check compares the values against their schemas and does not
+    /// pass by emitting the key.
+    pub fn operator_responsibility() -> OperatorResponsibility {
+        OperatorResponsibility {
+            role: OperatorRole::Importer,
+            basis: ResponsibilityBasis::MarketSurveillanceArt4,
         }
     }
 
@@ -3755,6 +3865,7 @@ mod fixtures {
             feature_flags: Some(json!({ "passthroughCompliance": true })),
             registry_verified_at: Some(ts()),
             enterprise_size: Some(EnterpriseSize::Medium),
+            responsibility: Some(operator_responsibility()),
         }
     }
 
@@ -3782,6 +3893,17 @@ mod fixtures {
         }
     }
 
+    pub fn transfer_chain() -> TransferChain {
+        let mut record = transfer_record();
+        record.rejected_at = None;
+        record.cancelled_at = None;
+        let mut chain = TransferChain::new(record.passport_id, record.from_operator.clone());
+        chain
+            .initiate_transfer(record)
+            .expect("the fixture record opens a valid chain");
+        chain
+    }
+
     pub fn dossier() -> DossierV1 {
         let mut did_documents = BTreeMap::new();
         did_documents.insert(
@@ -3795,20 +3917,7 @@ mod fixtures {
             public_view: signed_layer(),
             did_documents,
             audit_entries: vec![audit_entry()],
-            transfer_chain: Some({
-                // `transfer_record` sets every outcome so the schema check sees
-                // every field, and a chain refuses a record with more than one,
-                // so the chain holds the completed one.
-                let mut record = transfer_record();
-                record.rejected_at = None;
-                record.cancelled_at = None;
-                let mut chain =
-                    TransferChain::new(record.passport_id, record.from_operator.clone());
-                chain
-                    .initiate_transfer(record)
-                    .expect("the fixture record opens a valid chain");
-                chain
-            }),
+            transfer_chain: Some(transfer_chain()),
             eol_event: Some(json!({ "kind": "recycled" })),
             checkpoint: Some(json!({})),
             calc_receipts: vec![json!({})],
@@ -3938,6 +4047,8 @@ mod fixtures {
             // value against `LifeStatus.yaml`. `Repurposed` also matches the
             // derivation edge beside it, so the fixture is internally coherent.
             life_status: Some(LifeStatus::Repurposed),
+            // Populated, for the same reason as the field above it.
+            responsibility: Some(operator_responsibility()),
             // Populated, for the same rule as the fields around it: an empty map
             // emits no key, and the schema check would pass without ever
             // comparing the field.
@@ -4179,6 +4290,7 @@ mod fixtures {
             // Absent on purpose: this fixture exists to pin the *minimum* a create
             // body needs, and omitting the status is lawful for every product group.
             life_status: None,
+            responsibility: None,
             personal_data: Default::default(),
             supersedes_id: None,
             manufacturer: manufacturer(),
@@ -4203,6 +4315,31 @@ mod fixtures {
             passport_id: uuid(),
             field: "usageHistory.negativeEvents".into(),
             erased_at: ts(),
+        }
+    }
+
+    /// Both instants are set, though no record has both: a maximal instance is
+    /// how the contract test sees every member the type can emit.
+    pub fn personal_data_record_summary() -> PersonalDataRecordSummary {
+        PersonalDataRecordSummary {
+            record: "0198f2c4-7a3e-7c1d-9b52-3e8f6a1d4c70".into(),
+            field: "usageHistory.negativeEvents".into(),
+            state: RecordState::Present,
+            stored_at: Some(ts()),
+            erased_at: Some(ts()),
+        }
+    }
+
+    pub fn personal_data_record_list() -> PersonalDataRecordList {
+        PersonalDataRecordList {
+            records: vec![personal_data_record_summary()],
+        }
+    }
+
+    pub fn store_personal_data_request() -> StorePersonalDataRequest {
+        StorePersonalDataRequest {
+            field: "usageHistory.negativeEvents".into(),
+            content: json!({ "note": "kept for the contract test" }),
         }
     }
 

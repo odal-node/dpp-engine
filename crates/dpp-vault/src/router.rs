@@ -13,7 +13,7 @@ use tower_http::{
 };
 
 use dpp_common::{
-    idempotency::idempotency_middleware,
+    idempotency::{idempotency_middleware, method_not_allowed},
     metrics::http_metrics_middleware,
     request_id::{UuidRequestId, inject_request_id},
 };
@@ -39,7 +39,10 @@ use crate::{
         node_state::node_state_handler,
         obligations::obligations_handler,
         operator::{operator_get_handler, operator_patch_handler},
-        personal_data::personal_data_erase_handler,
+        personal_data::{
+            personal_data_body_limit, personal_data_erase_handler, personal_data_list_handler,
+            personal_data_store_handler,
+        },
         plugins::install_plugin_handler,
         public_read::public_read_handler,
         public_read_by_gtin::public_read_by_gtin_handler,
@@ -185,9 +188,17 @@ pub fn build(state: AppState) -> Router {
         )
         .route("/api-keys/{id}", delete(api_keys_delete_handler))
         .route("/credentials", post(issue_credential_handler))
-        // Erases a record a passport's `personalData` statement names. The only
-        // route that touches the records: there is deliberately none that reads
-        // one, and nothing under `/public` or `/credential` reaches the store.
+        // The records a passport's `personalData` statements name: store one for
+        // a draft, list what is held, erase one. No route returns a record's
+        // content, and nothing under `/public` or `/credential` reaches the
+        // store. The store takes a body capped well below the node's, since what
+        // it holds is a note or a contact and not a document.
+        .route(
+            "/dpp/{dppId}/personal-data",
+            get(personal_data_list_handler)
+                .post(personal_data_store_handler)
+                .layer(personal_data_body_limit()),
+        )
         .route(
             "/personal-data/{record}",
             delete(personal_data_erase_handler),
@@ -256,10 +267,15 @@ pub fn build(state: AppState) -> Router {
     //
     // Mounted only when a store is wired — see `AppState::idempotency`.
     let authenticated = match &state.idempotency {
-        Some(store) => authenticated.route_layer(middleware::from_fn_with_state(
-            idempotency_state(store.clone()),
-            idempotency_middleware,
-        )),
+        Some(store) => authenticated
+            .route_layer(middleware::from_fn_with_state(
+                idempotency_state(store.clone()),
+                idempotency_middleware,
+            ))
+            // Lifts the router's own `405` out from under the layer just added, so a
+            // key sent with an unserved method is answered `405` and not refused as a
+            // key on the wrong route. Auth, added next, still wraps it.
+            .method_not_allowed_fallback(method_not_allowed),
         None => authenticated,
     };
 
@@ -277,10 +293,12 @@ pub fn build(state: AppState) -> Router {
     // so it runs first, and idempotency only sees a request whose peer has
     // already been verified.
     let internal = match &state.idempotency {
-        Some(store) => internal.route_layer(middleware::from_fn_with_state(
-            resolver_idempotency_state(store.clone()),
-            idempotency_middleware,
-        )),
+        Some(store) => internal
+            .route_layer(middleware::from_fn_with_state(
+                resolver_idempotency_state(store.clone()),
+                idempotency_middleware,
+            ))
+            .method_not_allowed_fallback(method_not_allowed),
         None => internal,
     };
 
