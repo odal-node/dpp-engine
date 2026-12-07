@@ -1001,7 +1001,7 @@ fn deactivation_reason_kinds() -> Vec<String> {
 /// Bump only after re-checking the enums listed below against the released
 /// crate. Bumping it to make a red build green is the one thing that breaks
 /// this gate.
-const CORE_VERSION_VERIFIED: &str = "0.24.0";
+const CORE_VERSION_VERIFIED: &str = "0.25.0";
 
 /// Enums whose variants this test cannot enumerate, and so cannot gate.
 ///
@@ -3397,6 +3397,8 @@ mod fixtures {
             OperatorRole::PreparerForReuse,
             OperatorRole::Repairer,
             OperatorRole::Recycler,
+            OperatorRole::ProducerResponsibilityOrganisation,
+            OperatorRole::WasteManagementOperator,
         ]
     }
 
@@ -4235,6 +4237,7 @@ mod fixtures {
             operator_id: "standalone".into(),
             passport_id: "019723f4-1a2b-7c3d-8e4f-5a6b7c8d9e0f".into(),
             payload: "eyJpZCI6IngifQ==".into(),
+            algorithm: Some(dpp_crypto::jws::KeyAlgorithm::EcdsaP256),
         }
     }
 
@@ -4259,6 +4262,7 @@ mod fixtures {
     pub fn rotate_request() -> InternalRotateKeyRequest {
         InternalRotateKeyRequest {
             operator_id: "standalone".into(),
+            algorithm: Some(dpp_crypto::jws::KeyAlgorithm::EcdsaP256),
         }
     }
 

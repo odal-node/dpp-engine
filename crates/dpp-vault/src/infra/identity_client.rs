@@ -273,7 +273,7 @@ mod tests {
             "identity-client-test-{}.json",
             uuid::Uuid::now_v7()
         ));
-        let store = dpp_crypto::keystore::KeyStore::open(path, "test").expect("open store");
+        let store = dpp_crypto::keystore::KeyStore::create(path, "test").expect("open store");
         store.generate_key("root").expect("provision key");
         let mock = Arc::new(MockIdentity {
             store,

@@ -6,7 +6,7 @@
 
 use anyhow::anyhow;
 use base64::Engine;
-use dpp_crypto::jws::{canonicalize, resolve_verification_key, verify_jws};
+use dpp_crypto::jws::{JwsError, PublicKey, canonicalize, resolve_verification_key, verify_jws};
 
 /// Resolve the public key to verify `jws` against, from a DID document.
 ///
@@ -15,7 +15,7 @@ use dpp_crypto::jws::{canonicalize, resolve_verification_key, verify_jws};
 /// `kid` that names none (revoked, rotated out, or simply wrong) returns `None`
 /// so the caller surfaces an accurate "kid does not resolve" diagnosis. So does a
 /// token with no `kid` at all: it is not checked against a key chosen for it.
-pub(crate) fn resolve_public_key(jws: &str, did_document: &serde_json::Value) -> Option<String> {
+pub(crate) fn resolve_public_key(jws: &str, did_document: &serde_json::Value) -> Option<PublicKey> {
     resolve_verification_key(did_document, jws)
 }
 
@@ -31,7 +31,7 @@ pub(crate) fn decode_payload_bytes(jws: &str) -> anyhow::Result<Vec<u8>> {
         .map_err(|e| anyhow!("payload base64: {e}"))
 }
 
-/// Verify both that `jws` is validly signed under `public_key_b64` **and**
+/// Verify both that `jws` is validly signed under `key` **and**
 /// that its embedded payload is exactly the JCS-canonical bytes of
 /// `expected`.
 ///
@@ -43,11 +43,14 @@ pub(crate) fn decode_payload_bytes(jws: &str) -> anyhow::Result<Vec<u8>> {
 /// signed JWS over the *wrong* content would incorrectly verify.
 pub(crate) fn verify_jws_content(
     jws: &str,
-    public_key_b64: &str,
+    key: &PublicKey,
     expected: &serde_json::Value,
 ) -> anyhow::Result<bool> {
-    if !verify_jws(jws, public_key_b64)? {
-        return Ok(false);
+    match verify_jws(jws, key) {
+        Ok(()) => {}
+        // The ordinary refusal: well formed, and not this key's signature.
+        Err(JwsError::SignatureDoesNotVerify) => return Ok(false),
+        Err(e) => return Err(e.into()),
     }
     let actual = decode_payload_bytes(jws)?;
     let expected_bytes = canonicalize(expected)?;

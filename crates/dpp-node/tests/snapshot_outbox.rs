@@ -136,8 +136,12 @@ impl StubSigner {
             key: ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]),
         }
     }
-    fn public_key_b64(&self) -> String {
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.key.verifying_key().to_bytes())
+    fn public_key(&self) -> dpp_crypto::jws::PublicKey {
+        dpp_crypto::jws::PublicKey::from_bytes(
+            dpp_crypto::jws::KeyAlgorithm::Ed25519,
+            &self.key.verifying_key().to_bytes(),
+        )
+        .expect("an Ed25519 verifying key is 32 bytes")
     }
 }
 
@@ -424,10 +428,8 @@ async fn a_stored_snapshot_states_and_signs_how_long_it_stands() {
     );
 
     let proof = v["snapshotJwsSignature"].as_str().expect("proof");
-    assert!(
-        dpp_crypto::jws::verify_jws(proof, &signer.public_key_b64()).unwrap(),
-        "the bound is not signed, so anyone holding a copy could extend it"
-    );
+    dpp_crypto::jws::verify_jws(proof, &signer.public_key())
+        .expect("the bound is not signed, so anyone holding a copy could extend it");
 
     // The unsigned echo on the object must agree with the signed claim inside
     // it, and must expire at the refresh cadence rather than the validity one —

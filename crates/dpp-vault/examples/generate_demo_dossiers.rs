@@ -65,7 +65,7 @@ struct Party {
     did: String,
     key: SigningKey,
     kid: String,
-    public_key: [u8; 32],
+    public_key: dpp_crypto::jws::PublicKey,
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
@@ -74,16 +74,17 @@ fn b64() -> base64::engine::GeneralPurpose {
 
 fn party(did: &str, seed: u8) -> Party {
     let key = SigningKey::from_bytes(&[seed; 32]);
-    let public_key = key.verifying_key().to_bytes();
+    let public_key = dpp_crypto::jws::PublicKey::from_bytes(
+        KeyAlgorithm::Ed25519,
+        &key.verifying_key().to_bytes(),
+    )
+    .expect("an Ed25519 verifying key is 32 bytes");
     Party {
         did: did.into(),
         // The absolute URL of the verification method, which is both the `kid`
         // a signature names its key by and the `id` the DID document gives it:
         // the DID, and the key's own RFC 7638 thumbprint in RFC 9278 URI form.
-        kid: format!(
-            "{did}#{}",
-            KeyAlgorithm::Ed25519.thumbprint_uri(&public_key)
-        ),
+        kid: format!("{did}#{}", public_key.thumbprint_uri()),
         public_key,
         key,
     }
@@ -97,7 +98,7 @@ fn did_doc(p: &Party) -> Value {
             "id": p.kid,
             "type": "JsonWebKey",
             "controller": p.did,
-            "publicKeyJwk": KeyAlgorithm::Ed25519.published_jwk(&p.public_key),
+            "publicKeyJwk": p.public_key.published_jwk(),
         }],
         "authentication": [p.kid],
         "assertionMethod": [p.kid],

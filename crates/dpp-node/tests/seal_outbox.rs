@@ -320,7 +320,7 @@ async fn publish_then_drain_seals_the_passport_end_to_end() {
     // and removed on drop — rather than a predictable path in the shared temp dir.
     let key_dir = tempfile::tempdir().expect("temp dir");
     let key_path = key_dir.path().join("keystore.json");
-    let store = dpp_crypto::keystore::KeyStore::open(&key_path, "test-pass").expect("keystore");
+    let store = dpp_crypto::keystore::KeyStore::create(&key_path, "test-pass").expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
         Arc::new(store),
@@ -489,7 +489,7 @@ async fn a_republish_needs_and_gets_its_own_seal() {
 
     let key_dir = tempfile::tempdir().expect("temp dir");
     let key_path = key_dir.path().join("keystore.json");
-    let store = dpp_crypto::keystore::KeyStore::open(&key_path, "test-pass").expect("keystore");
+    let store = dpp_crypto::keystore::KeyStore::create(&key_path, "test-pass").expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
         Arc::new(store),
@@ -668,7 +668,7 @@ async fn a_locally_sealed_passport_reports_that_no_provider_issued_it() {
 
     let key_dir = tempfile::tempdir().expect("temp dir");
     let key_path = key_dir.path().join("keystore.json");
-    let store = dpp_crypto::keystore::KeyStore::open(&key_path, "test-pass").expect("keystore");
+    let store = dpp_crypto::keystore::KeyStore::create(&key_path, "test-pass").expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
         Arc::new(store),
@@ -1028,7 +1028,7 @@ async fn a_seal_corrupted_at_rest_is_found_and_repaired() {
 
     let key_dir = tempfile::tempdir().expect("temp dir");
     let store =
-        dpp_crypto::keystore::KeyStore::open(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
             .expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
@@ -1545,7 +1545,7 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
 
     let key_dir = tempfile::tempdir().expect("temp dir");
     let store =
-        dpp_crypto::keystore::KeyStore::open(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
             .expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
@@ -1806,7 +1806,7 @@ async fn the_audit_renews_a_due_archive_timestamp_in_the_database() {
 
     let key_dir = tempfile::tempdir().expect("temp dir");
     let store =
-        dpp_crypto::keystore::KeyStore::open(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
             .expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(

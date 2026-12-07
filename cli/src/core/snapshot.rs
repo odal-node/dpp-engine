@@ -27,7 +27,9 @@
 //! question, so `Absent` is reported as unverifiable and never as valid.
 
 use anyhow::{Context, Result, anyhow};
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use dpp_crypto::jws::{KeyAlgorithm, PublicKey};
 use dpp_vc::SnapshotBound;
 
 /// Read the snapshot, resolve the key, and check the bound.
@@ -51,12 +53,13 @@ pub async fn action_snapshot_verify(
     // and core decides that before it reads one. Finding a key first would fetch
     // a DID document for a proof that is not there, then blame the document for
     // it: the proof's own `kid` is what picks the key, and no proof names none.
-    // Core keeps the rule; this only declines to look for a key it will not use.
+    // `verify_snapshot_bound` takes a key even here, where it never reads it, so
+    // the verdict is stated rather than a key made up to ask core for it.
     if document.get("snapshotJwsSignature").is_none() {
-        return Ok(dpp_vc::verify_snapshot_bound(&document, "", now));
+        return Ok(SnapshotBound::Absent);
     }
-    let key_b64 = resolve_key(&document, key, did_url).await?;
-    Ok(dpp_vc::verify_snapshot_bound(&document, &key_b64, now))
+    let key = resolve_key(&document, key, did_url).await?;
+    Ok(dpp_vc::verify_snapshot_bound(&document, &key, now))
 }
 
 /// The client both fetches use.
@@ -212,7 +215,10 @@ async fn load_document(target: &str) -> Result<serde_json::Value> {
     serde_json::from_slice(&bytes).with_context(|| format!("{target} is not JSON"))
 }
 
-/// The base64 public key to check the snapshot's proof under.
+/// The public key to check the snapshot's proof under.
+///
+/// `--key` is a base64url Ed25519 public key. A key of another algorithm comes
+/// from `--did-url`, where the document's JWK carries it.
 ///
 /// With `--did-url`, the proof's own `kid` picks the verification method, and a
 /// proof that names none resolves to no key. That matters across a key
@@ -223,9 +229,13 @@ async fn resolve_key(
     document: &serde_json::Value,
     key: Option<&str>,
     did_url: Option<&str>,
-) -> Result<String> {
+) -> Result<PublicKey> {
     if let Some(key) = key {
-        return Ok(key.to_owned());
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(key.trim())
+            .context("--key is not base64url")?;
+        return PublicKey::from_bytes(KeyAlgorithm::Ed25519, &raw)
+            .map_err(|e| anyhow!("--key is not an Ed25519 public key: {e}"));
     }
     let did_url = did_url.ok_or_else(|| anyhow!("no key source given: pass --key or --did-url"))?;
     let parsed = url::Url::parse(did_url).with_context(|| format!("{did_url} is not a URL"))?;
@@ -347,8 +357,8 @@ mod tests {
     fn keystore() -> (tempfile::TempDir, dpp_crypto::keystore::KeyStore, String) {
         let dir = tempfile::tempdir().expect("temp dir");
         let store =
-            dpp_crypto::keystore::KeyStore::open(dir.path().join("keystore.json"), "test-pass")
-                .expect("open keystore");
+            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test-pass")
+                .expect("create keystore");
         store.generate_key("root").expect("generate key");
         let did = dpp_vc::build_did_document(&store, "snapshot-test.example.com", "root")
             .expect("build did document");
@@ -357,6 +367,7 @@ mod tests {
             .expect("sign probe");
         let key = dpp_crypto::jws::resolve_verification_key(&did, &probe)
             .expect("did document carries the signing key");
+        let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.as_bytes());
         (dir, store, key)
     }
 

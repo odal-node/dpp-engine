@@ -21,7 +21,7 @@ curl -s http://localhost:8001/identity/.well-known/did.json
 
 ## Key custody
 
-The key store (`dpp-crypto`'s `KeyStore`) holds the Ed25519 key pair, encrypted at
+The key store (`dpp-crypto`'s `KeyStore`) holds the signing key pair (Ed25519 unless `SIGNING_KEY_ALGORITHM` says `ES256`), encrypted at
 rest with AES-256-GCM under a key derived from `KEY_STORE_PASSPHRASE` with Argon2id.
 Losing the passphrase means losing the ability to sign; there is no recovery path.
 
