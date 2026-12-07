@@ -349,9 +349,8 @@ fmt-check:
 debug-check:
     bash scripts/debug-check.sh
 
-# Hold the claim that suppresses RUSTSEC-2023-0071: `rsa` stays transitive and
-# verification-only. The advisory is a timing sidechannel in RSA *private key*
-# operations, and the suppression rests entirely on this workspace having none.
+# Keep RSA use verification-only: certificate validation needs public-key
+# verification, not private-key operations.
 no-rsa-private-key:
     bash scripts/no-rsa-private-key.sh
 

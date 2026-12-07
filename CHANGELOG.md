@@ -101,6 +101,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   now reads as a blank cell, where it used to fail the whole sheet, and a workbook
   carrying an Excel 4.0 macro sheet now opens, so a data sheet listed before it
   imports. (#758)
+- **`wasmtime` and `wasmtime-wasi` 50.0.3 → 50.0.4, `x509-verify` 0.4.8 →
+  0.4.10, and `serde_json` 1.0.154 → 1.0.157**, clearing the reported Wasmtime
+  advisories, RUSTSEC-2023-0071, and RUSTSEC-2026-0650. `rsa` moves from 0.9.10 to
+  the fixed 0.10.0 line. `dpp-seal` converts CMS signature inputs across the
+  verifier's updated X.509 types before checking public-key signatures. (#761)
 
 ## [0.17.0] - 2026-11-26
 
