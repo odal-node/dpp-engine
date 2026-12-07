@@ -46,7 +46,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   one keeps the algorithm of the key it replaces. The old key is archived and the
   new one installed in one write, and the DID document lists both, each in its own
   JWK shape. ECDSA signatures are malleable (a message has more than one valid
-  signature), so nothing in the engine is keyed on signature bytes.
+  signature). The two pins on a signature's bytes, a component reference's
+  `publicJwsHash` and a seal's digest, both cover the JWS as the node stored it, so
+  another valid signature over the same payload matches neither.
 - **`RULESET_PUBLISHER_PUBKEY` also takes a JWK (#610, #768).** The bare base64url form
   still means an Ed25519 key. A JWK carries its algorithm, so a publisher that signs
   under ES256 can be pinned, and a bundle signed under another algorithm than the

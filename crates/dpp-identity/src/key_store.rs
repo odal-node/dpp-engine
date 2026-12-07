@@ -72,12 +72,26 @@ pub fn offered_by_name(name: &str) -> Result<KeyAlgorithm, NotOffered> {
 ///
 /// # Errors
 ///
-/// [`NotOffered`] when it names an algorithm this node does not offer, so a typo
-/// stops the boot and does not quietly generate an Ed25519 key.
+/// [`NotOffered`] when it names an algorithm this node does not offer, or is set to
+/// a value that is not Unicode, so a typo stops the boot and does not quietly
+/// generate an Ed25519 key.
 pub fn signing_key_algorithm_from_env() -> Result<KeyAlgorithm, NotOffered> {
-    match std::env::var(SIGNING_KEY_ALGORITHM) {
-        Ok(name) if !name.trim().is_empty() => offered_by_name(&name),
-        _ => Ok(KeyAlgorithm::Ed25519),
+    signing_key_algorithm(std::env::var_os(SIGNING_KEY_ALGORITHM).as_deref())
+}
+
+/// [`signing_key_algorithm_from_env`] over the variable's raw value, `None` when it
+/// is unset. Only an unset or blank value means the default: a value that is set
+/// and cannot be read is refused like a name that is not offered.
+fn signing_key_algorithm(value: Option<&std::ffi::OsStr>) -> Result<KeyAlgorithm, NotOffered> {
+    let Some(value) = value else {
+        return Ok(KeyAlgorithm::Ed25519);
+    };
+    match value.to_str() {
+        Some(name) if name.trim().is_empty() => Ok(KeyAlgorithm::Ed25519),
+        Some(name) => offered_by_name(name),
+        None => Err(NotOffered {
+            requested: value.to_string_lossy().into_owned(),
+        }),
     }
 }
 
@@ -163,6 +177,27 @@ mod tests {
                 "{refused:?} must not be offered"
             );
         }
+    }
+
+    /// Only an unset or blank setting means Ed25519. A setting that is there and is
+    /// not Unicode is refused: read as unset, it would let a first start generate
+    /// and keep an Ed25519 key that the operator asked not to have.
+    #[cfg(unix)]
+    #[test]
+    fn a_setting_that_is_not_unicode_is_refused_not_read_as_unset() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        assert_eq!(signing_key_algorithm(None), Ok(KeyAlgorithm::Ed25519));
+        assert_eq!(
+            signing_key_algorithm(Some(OsStr::new("  "))),
+            Ok(KeyAlgorithm::Ed25519)
+        );
+        assert_eq!(
+            signing_key_algorithm(Some(OsStr::new("ES256"))),
+            Ok(KeyAlgorithm::EcdsaP256)
+        );
+        assert!(signing_key_algorithm(Some(OsStr::from_bytes(b"ES\xff256"))).is_err());
     }
 
     #[test]

@@ -367,8 +367,12 @@ Two things to know before choosing ES256:
   Once one exists, the node cannot be rolled back past the release that introduced it;
   take a backup of the key store first.
 - ECDSA signatures are malleable: the same message has more than one valid signature.
-  The node never keys anything on signature bytes, and neither should a verifier you
-  build; compare what was signed.
+  Two things pin a signature's bytes, and both pin the JWS as the node stored it: a
+  component reference's `publicJwsHash` is the SHA-256 of the component's compact JWS,
+  and a seal covers the SHA-256 of the passport's `jwsSignature`. Another valid
+  signature over the same payload matches neither, so it cannot stand in for the stored
+  one there. A verifier you build that does not pin bytes should compare what was
+  signed, not the signature.
 
 ### The DID domain is a trust root
 

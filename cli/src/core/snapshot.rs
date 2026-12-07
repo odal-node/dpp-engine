@@ -54,8 +54,15 @@ pub async fn action_snapshot_verify(
     // a DID document for a proof that is not there, then blame the document for
     // it: the proof's own `kid` is what picks the key, and no proof names none.
     // `verify_snapshot_bound` takes a key even here, where it never reads it, so
-    // the verdict is stated rather than a key made up to ask core for it.
-    if document.get("snapshotJwsSignature").is_none() {
+    // the verdict is stated rather than a key made up to ask core for it. Core
+    // decides a value that is not an object before the proof too: it is not a
+    // snapshot, so `Unproven`, and never `Absent`, which says a proof was stripped.
+    let Some(object) = document.as_object() else {
+        return Ok(SnapshotBound::Unproven(format!(
+            "{target} holds a JSON value that is not an object, so it is not a snapshot"
+        )));
+    };
+    if !object.contains_key("snapshotJwsSignature") {
         return Ok(SnapshotBound::Absent);
     }
     let key = resolve_key(&document, key, did_url).await?;
@@ -640,6 +647,33 @@ mod tests {
 
         assert_eq!(bound, SnapshotBound::Absent);
         assert_eq!(exit_code(&bound), 1);
+    }
+
+    /// A JSON value that is not an object is not a snapshot, so it is `Unproven`,
+    /// never `Absent`: `Absent` says a snapshot's proof is missing or was
+    /// stripped. Nothing is fetched for it either; the host does not resolve.
+    #[tokio::test]
+    async fn a_value_that_is_not_an_object_is_unproven_not_absent() {
+        for value in [serde_json::json!([]), serde_json::Value::Null] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let path = dir.path().join("public.json");
+            std::fs::write(&path, serde_json::to_vec(&value).expect("serialise")).expect("write");
+
+            let bound = action_snapshot_verify(
+                path.to_str().expect("utf-8"),
+                None,
+                Some("https://identity.invalid/.well-known/did.json"),
+                Utc::now(),
+            )
+            .await
+            .expect("a value that is not a snapshot is a verdict");
+
+            assert!(
+                matches!(bound, SnapshotBound::Unproven(_)),
+                "{value}: expected Unproven, got {bound:?}"
+            );
+            assert_eq!(exit_code(&bound), 1);
+        }
     }
 
     #[tokio::test]
