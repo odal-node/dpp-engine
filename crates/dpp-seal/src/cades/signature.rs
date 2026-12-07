@@ -14,6 +14,7 @@ use super::signed::Signed;
 use super::signed::malformed;
 use super::signed::parse;
 use crate::error::SealError;
+use x509_verify::der::Decode as _;
 
 /// The highest baseline level whose material is actually present in the seal.
 ///
@@ -222,24 +223,25 @@ pub(super) const RSA_ENCRYPTION: const_oid::ObjectIdentifier =
 pub(super) fn verifying_key(
     certificate: &Certificate,
 ) -> Result<x509_verify::VerifyingKey, SealError> {
-    let spki = &certificate.tbs_certificate.subject_public_key_info;
-    if spki.algorithm.oid != RSA_ENCRYPTION || spki.algorithm.parameters.is_some() {
-        return x509_verify::VerifyingKey::try_from(certificate)
-            .map_err(|e| malformed(format!("no verifier for this key: {e}")));
-    }
-
-    let mut normalised = spki.clone();
-    normalised.algorithm.parameters = Some(
-        der::Any::encode_from(&der::asn1::Null)
-            .map_err(|e| malformed(format!("cannot encode the NULL parameters: {e}")))?,
-    );
-    let der = normalised
+    let spki_der = certificate
+        .tbs_certificate
+        .subject_public_key_info
         .to_der()
         .map_err(|e| malformed(format!("cannot re-encode the public key: {e}")))?;
-    let reparsed = x509_cert::spki::SubjectPublicKeyInfoRef::from_der(&der)
+    let mut spki = x509_verify::spki::SubjectPublicKeyInfoOwned::from_der(&spki_der)
         .map_err(|e| malformed(format!("cannot re-read the public key: {e}")))?;
-    x509_verify::VerifyingKey::try_from(reparsed)
-        .map_err(|e| malformed(format!("no verifier for this RSA key: {e}")))
+    if spki.algorithm.oid.to_string() == RSA_ENCRYPTION.to_string()
+        && spki.algorithm.parameters.is_none()
+    {
+        spki.algorithm.parameters = Some(
+            x509_verify::der::Any::encode_from(&x509_verify::der::asn1::Null)
+                .map_err(|e| malformed(format!("cannot encode the NULL parameters: {e}")))?,
+        );
+        return x509_verify::VerifyingKey::try_from(spki)
+            .map_err(|e| malformed(format!("no verifier for this RSA key: {e}")));
+    }
+    x509_verify::VerifyingKey::try_from(spki)
+        .map_err(|e| malformed(format!("no verifier for this key: {e}")))
 }
 
 /// Whether this build can check signatures made by `certificate_der`'s key.
@@ -314,7 +316,7 @@ pub(super) fn signature_holds(signed: &Signed) -> Result<bool, SealError> {
     let to_verify = signed_attrs
         .to_der()
         .map_err(|e| malformed(format!("cannot re-encode the signed attributes: {e}")))?;
-    let algorithm = verification_algorithm(&signed.signer);
+    let algorithm = verifier_version_algorithm(&verification_algorithm(&signed.signer))?;
     let signature = x509_verify::SignatureRef::new(&algorithm, signed.signer.signature.as_bytes());
     match key.verify(x509_verify::VerifyInfo::new(
         x509_verify::MessageOwned::from(to_verify),
@@ -370,6 +372,18 @@ pub(super) fn verification_algorithm(
         // The RSA signature algorithms carry an explicit NULL (RFC 4055 §5).
         parameters: Some(der::Any::new(der::Tag::Null, [].as_slice()).expect("an empty NULL")),
     }
+}
+
+/// Convert an algorithm identifier from the CMS parser's SPKI version to the
+/// version used by `x509-verify`.
+pub(super) fn verifier_version_algorithm(
+    algorithm: &x509_cert::spki::AlgorithmIdentifierOwned,
+) -> Result<x509_verify::spki::AlgorithmIdentifierOwned, SealError> {
+    let der = algorithm
+        .to_der()
+        .map_err(|e| malformed(format!("cannot re-encode the signature algorithm: {e}")))?;
+    x509_verify::spki::AlgorithmIdentifierOwned::from_der(&der)
+        .map_err(|e| malformed(format!("cannot re-read the signature algorithm: {e}")))
 }
 
 /// `bytes` hashed under the algorithm `oid` names — for the SHA-2 family a

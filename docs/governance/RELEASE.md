@@ -130,10 +130,10 @@ docker cp tmp:/usr/local/bin/dpp-node ./dpp-node && docker rm tmp
 cargo audit bin ./dpp-node
 ```
 
-Run outside a checkout of this repository, that reports **RUSTSEC-2023-0071** (`rsa`,
-reached through `dpp-seal`'s certificate verification) and exits non-zero. Inside a
-checkout, `.cargo/audit.toml` suppresses it with the reason: the workspace performs no
-RSA private-key operation, which is all that advisory concerns.
+`dpp-seal`'s certificate verifier uses `x509-verify` 0.4.10 and `rsa` 0.10.0, so
+the Marvin Attack advisory (RUSTSEC-2023-0071) is fixed rather than suppressed.
+The audit register contains only the remaining advisories that still need an explicit,
+checked rationale.
 
 If an image were built without `cargo auditable`, it would still build, push and get an
 SBOM, and the SBOM would be missing every crate with nothing failing. Treat a change to

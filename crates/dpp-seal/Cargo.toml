@@ -44,9 +44,9 @@ rand         = { workspace = true }
 # signed by a self-signed key. Not qualified — the certificate is on no Trusted
 # List — but structurally the shape a provider returns, so the whole pipeline is
 # exercised without a provider account.
-# `default-features = false` keeps `rsa` out of the tree: the `builder` feature
-# pulls it in, we sign with P-256, and `rsa` 0.9 carries RUSTSEC-2023-0071 (Marvin
-# timing sidechannel) with no fixed upgrade available.
+# `default-features = false` keeps the CMS builder features off; this backend
+# signs with P-256. RSA remains enabled separately in `x509-verify` for
+# certificate verification, now on the fixed 0.10 line.
 # EU Trusted Lists are XML, and this parses them. A read-only DOM rather than a
 # pull parser: the TS 119 612 shape is deeply nested with optional branches
 # (`TSPService` -> `ServiceInformation` plus an optional `ServiceHistory` of
@@ -154,7 +154,7 @@ rcgen        = "0.14"
 # algorithm this cannot verify reports an unverified path rather than a pass,
 # which is the safe direction, and `ca_key_survey` fails if a Member State ever
 # lists a key algorithm outside RSA and EC.
-x509-verify  = { version = "0.4.8", default-features = false, features = [
+x509-verify  = { version = "0.4.10", default-features = false, features = [
     "x509", "rsa", "p256", "p384", "p521", "sha2",
 ] }
 
