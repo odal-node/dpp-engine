@@ -652,9 +652,20 @@ mod tests {
     /// An ES256 publisher: its store, key id, and the JWK a node would be
     /// configured with (`RULESET_PUBLISHER_PUBKEY`).
     fn es256_publisher() -> (KeyStore, String, String, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let store =
-            KeyStore::create(dir.path().join("publisher.enc"), "test-passphrase").expect("store");
+        // The passphrase is the directory's own random name: a fresh one per
+        // fixture, and not a literal in the source.
+        let dir = tempfile::Builder::new()
+            .prefix("odal-publisher-")
+            .rand_bytes(24)
+            .tempdir()
+            .expect("temp dir");
+        let passphrase = dir
+            .path()
+            .file_name()
+            .expect("a named directory")
+            .to_string_lossy()
+            .into_owned();
+        let store = KeyStore::create(dir.path().join("publisher.enc"), &passphrase).expect("store");
         let entry = store
             .generate_key_with("publisher", KeyAlgorithm::EcdsaP256)
             .expect("generate key");

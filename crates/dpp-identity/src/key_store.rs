@@ -135,6 +135,23 @@ pub fn provision(store: &KeyStore, key_id: &str, algorithm: KeyAlgorithm) -> any
 mod tests {
     use super::*;
 
+    /// A directory for a throwaway store, and its passphrase: the directory's
+    /// own random name, fresh per test and not a literal in the source.
+    fn store_dir() -> (tempfile::TempDir, String) {
+        let dir = tempfile::Builder::new()
+            .prefix("odal-keystore-")
+            .rand_bytes(24)
+            .tempdir()
+            .expect("temp dir");
+        let passphrase = dir
+            .path()
+            .file_name()
+            .expect("a named directory")
+            .to_string_lossy()
+            .into_owned();
+        (dir, passphrase)
+    }
+
     #[test]
     fn ed25519_and_es256_are_offered_and_the_other_curves_are_not() {
         assert_eq!(offered_by_name("EdDSA"), Ok(KeyAlgorithm::Ed25519));
@@ -150,10 +167,10 @@ mod tests {
 
     #[test]
     fn a_store_is_made_only_where_there_is_none() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let (dir, passphrase) = store_dir();
         let path = dir.path().join("keystore.enc");
 
-        let first = open_or_create(&path, "test-pass").expect("a first start makes the store");
+        let first = open_or_create(&path, &passphrase).expect("a first start makes the store");
         assert!(provision(&first, "root", KeyAlgorithm::Ed25519).expect("provision"));
         let thumbprint = first
             .public_key("root")
@@ -163,7 +180,7 @@ mod tests {
         drop(first);
 
         // A second start opens what is there: the same key, not a new identity.
-        let second = open_or_create(&path, "test-pass").expect("a restart opens the store");
+        let second = open_or_create(&path, &passphrase).expect("a restart opens the store");
         assert!(
             !provision(&second, "root", KeyAlgorithm::EcdsaP256).expect("provision"),
             "a key that exists is never generated over"
@@ -180,12 +197,12 @@ mod tests {
 
     #[test]
     fn a_wrong_passphrase_is_not_mistaken_for_a_missing_store() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let (dir, passphrase) = store_dir();
         let path = dir.path().join("keystore.enc");
-        drop(open_or_create(&path, "right").expect("make the store"));
+        drop(open_or_create(&path, &passphrase).expect("make the store"));
 
         assert!(
-            open_or_create(&path, "wrong").is_err(),
+            open_or_create(&path, &format!("{passphrase}-wrong")).is_err(),
             "a store that exists is never replaced by a new one"
         );
         assert!(path.exists());
@@ -193,8 +210,8 @@ mod tests {
 
     #[test]
     fn es256_is_generated_when_it_is_asked_for() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let store = open_or_create(dir.path().join("keystore.enc"), "test-pass").expect("store");
+        let (dir, passphrase) = store_dir();
+        let store = open_or_create(dir.path().join("keystore.enc"), &passphrase).expect("store");
         assert!(provision(&store, "root", KeyAlgorithm::EcdsaP256).expect("provision"));
         let info = store.public_key("root").expect("key");
         assert_eq!(

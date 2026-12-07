@@ -13,7 +13,7 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 ### Breaking
 
 - **The node is built on dpp-core 0.25.0, and a node that creates an ES256 key
-  cannot be rolled back past this release (#610).** dpp-core's key store now holds
+  cannot be rolled back past this release (#610, #768).** dpp-core's key store now holds
   P-256 keys as well as Ed25519 ones, and a build from before that change refuses
   a store with an EC key in it rather than reading it wrong. A node that keeps its
   Ed25519 key, which is the default, opens the same store as before and signs what
@@ -38,7 +38,7 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 ### Added
 
 - **ES256 is an opt-in signing algorithm, at key generation and at rotation
-  (#610).** `SIGNING_KEY_ALGORITHM=ES256` makes the key a node generates the first
+  (#610, #768).** `SIGNING_KEY_ALGORITHM=ES256` makes the key a node generates the first
   time its key store has none a P-256 key; the default stays Ed25519, and the
   variable never changes a key that exists. `POST /internal/keys/rotate` and
   `POST /internal/sign` on the identity service take an optional `algorithm`
@@ -47,12 +47,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   new one installed in one write, and the DID document lists both, each in its own
   JWK shape. ECDSA signatures are malleable (a message has more than one valid
   signature), so nothing in the engine is keyed on signature bytes.
-- **`RULESET_PUBLISHER_PUBKEY` also takes a JWK (#610).** The bare base64url form
+- **`RULESET_PUBLISHER_PUBKEY` also takes a JWK (#610, #768).** The bare base64url form
   still means an Ed25519 key. A JWK carries its algorithm, so a publisher that signs
   under ES256 can be pinned, and a bundle signed under another algorithm than the
   pinned key's is refused.
 - **A transfer or a responsibility statement may name a producer responsibility
-  organisation or a waste management operator (#610).** dpp-core 0.25.0 adds the
+  organisation or a waste management operator (#610, #768).** dpp-core 0.25.0 adds the
   two roles of Regulation (EU) 2023/1542, Art. 3(49) and 3(56), which take over a
   waste battery's Art. 77(4) obligations under Art. 77(7), and the API's
   `OperatorRole` now lists them as `producerResponsibilityOrganisation` and
