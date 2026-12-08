@@ -201,7 +201,11 @@ impl WasmPluginHost {
         )
         .map_err(|e| {
             let _ = std::fs::remove_dir_all(&staging);
-            PluginInstallError::Rejected(e.to_string())
+            // The loader names the file it refused, here a staged copy under the
+            // node's plugins directory. The loader logs that path; the caller
+            // gets the file's own name, which is the product group's.
+            let staged_dir = format!("{}{}", staging.display(), std::path::MAIN_SEPARATOR);
+            PluginInstallError::Rejected(e.to_string().replace(&staged_dir, ""))
         })?;
 
         // Promote the verified artifact into the live directory, then swap.

@@ -12,7 +12,8 @@
 //! 1. It reuses the verification path core already has —
 //!    [`authenticate_access_credential_with_reason`]: the `kid` names a verification method
 //!    in the issuer's DID document, the signature is checked against that key
-//!    with EdDSA pinned and `alg:none` rejected, and the token must be typed
+//!    under the key's own algorithm (the header's `alg` must name it, and
+//!    `alg:none` is rejected), and the token must be typed
 //!    `vc+jwt` so another signature of the same key cannot pass for a credential.
 //! 2. One canonicalisation scheme (JCS) rather than two. A second signing scheme
 //!    would be a permanent review burden on the most security-sensitive code here.
@@ -384,7 +385,14 @@ fn rejection_detail(result: &dpp_vc::VerificationResult) -> &'static str {
     use dpp_vc::VerificationResult as V;
     match result {
         V::Expired { .. } => "Credential has expired.",
-        V::Revoked => "Credential has been revoked, or its revocation status could not be checked.",
+        // Core now keeps a status it cannot answer apart from a bit that is set, and
+        // this node still does not: the holder is told one sentence for both, because an
+        // attacker who can make a status endpoint unreachable must not learn it worked.
+        V::Revoked | V::RevocationIndeterminate => {
+            "Credential has been revoked, or its revocation status could not be checked."
+        }
+        // The holder knows its own `validFrom`; nothing from the credential is echoed.
+        V::NotYetValid { .. } => "Credential is not yet valid.",
         V::UntrustedIssuer { .. } => "Credential issuer is not trusted by this node.",
         V::OutOfScope { .. } => "Credential does not cover the requested product.",
         // Not reachable from here — authentication has its own sentence per
@@ -1236,13 +1244,19 @@ mod tests {
                 expired_at: Utc::now(),
             },
             V::Revoked,
+            V::RevocationIndeterminate,
+            V::NotYetValid {
+                valid_from: Utc::now(),
+            },
             V::UntrustedIssuer {
                 issuer_did: "did:web:attacker-chosen.example".to_owned(),
             },
             V::OutOfScope {
                 reason: "Credential covers product_groups [\"<script>\"]".to_owned(),
             },
-            V::MalformedCredential("attacker text".to_owned()),
+            V::MalformedCredential(dpp_vc::MalformedCredentialReason::UnreadablePayload {
+                reason: "attacker text".to_owned(),
+            }),
         ];
 
         for result in cases {
@@ -1266,12 +1280,16 @@ mod tests {
     }
 
     /// Revocation and an unfetchable status list share one message on purpose:
-    /// core maps both to `Revoked`, and an attacker who can make a status
-    /// endpoint unreachable must not learn from the response that it worked.
+    /// core answers the second as `RevocationIndeterminate`, and an attacker who can
+    /// make a status endpoint unreachable must not learn from the response that it
+    /// worked.
     #[test]
     fn a_blocked_status_endpoint_is_indistinguishable_from_revocation() {
         use dpp_vc::VerificationResult as V;
-        assert_eq!(rejection_detail(&V::Revoked), rejection_detail(&V::Revoked));
+        assert_eq!(
+            rejection_detail(&V::Revoked),
+            rejection_detail(&V::RevocationIndeterminate)
+        );
         assert!(rejection_detail(&V::Revoked).contains("could not be checked"));
     }
 

@@ -12,6 +12,21 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **The node is built on dpp-core 0.25.0, and a node that creates an ES256 key
+  cannot be rolled back past this release (#610, #768).** dpp-core's key store now holds
+  P-256 keys as well as Ed25519 ones, and a build from before that change refuses
+  a store with an EC key in it rather than reading it wrong. A node that keeps its
+  Ed25519 key, which is the default, opens the same store as before and signs what
+  it signed before. A node whose operator generates an ES256 key, at first start
+  or by a rotation, writes a store that an older release cannot open: **take a
+  backup of the key store before choosing ES256, and treat the choice as one-way
+  for the release.**
+  **Migration:** none for a node that stays on Ed25519. A key store path with no
+  file is no longer filled with a new identity by the first key generated into it,
+  as core now refuses to open it: the node makes the store at first start and logs
+  that it did, and a running node whose path has lost its file still comes up with a
+  new signing identity, so keep `KEY_STORE_PATH` on a volume.
+
 - **The OpenAPI schema `OperatorIdentifier` is renamed `OperatorIdentifierRecord`.**
   The node's stored identifier (id, scheme, value, label, primary flag) shared a name
   with dpp-core's `OperatorIdentifier`, the registry's submission identifier, which
@@ -19,6 +34,173 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   the description, and so the type name in a client generated from it.
   **Migration:** regenerate the client from the description, and replace references
   to `OperatorIdentifier` with `OperatorIdentifierRecord`. (#717)
+
+### Added
+
+- **ES256 is an opt-in signing algorithm, at key generation and at rotation
+  (#610, #768).** `SIGNING_KEY_ALGORITHM=ES256` makes the key a node generates the first
+  time its key store has none a P-256 key; the default stays Ed25519, and the
+  variable never changes a key that exists. `POST /internal/keys/rotate` and
+  `POST /internal/sign` on the identity service take an optional `algorithm`
+  (`EdDSA` or `ES256`; ES384 and ES512 are refused with `422`). A rotation without
+  one keeps the algorithm of the key it replaces. The old key is archived and the
+  new one installed in one write, and the DID document lists both, each in its own
+  JWK shape. ECDSA signatures are malleable (a message has more than one valid
+  signature). The two pins on a signature's bytes, a component reference's
+  `publicJwsHash` and a seal's digest, both cover the JWS as the node stored it, so
+  another valid signature over the same payload matches neither.
+- **`RULESET_PUBLISHER_PUBKEY` also takes a JWK (#610, #768).** The bare base64url form
+  still means an Ed25519 key. A JWK carries its algorithm, so a publisher that signs
+  under ES256 can be pinned, and a bundle signed under another algorithm than the
+  pinned key's is refused.
+- **A transfer or a responsibility statement may name a producer responsibility
+  organisation or a waste management operator (#610, #768).** dpp-core 0.25.0 adds the
+  two roles of Regulation (EU) 2023/1542, Art. 3(49) and 3(56), which take over a
+  waste battery's Art. 77(4) obligations under Art. 77(7), and the API's
+  `OperatorRole` now lists them as `producerResponsibilityOrganisation` and
+  `wasteManagementOperator`. `odal transfer` does not accept them yet (#755).
+
+- **A nightly Schemathesis run of the node's API (#637).** It generates requests
+  from the OpenAPI description against a node started in the job and checks each
+  response. `docs/guides/SCHEMATHESIS.md` records the measured baseline, what the
+  run leaves out and why, and the findings still open. `just schemathesis` runs
+  the same check locally, against a debug build on a throwaway database (#760).
+
+### Changed
+
+- **`GET /integrator/api/v1/templates/{productGroup}` answers `406` for any format
+  but `csv` (#637).** `?format=xlsx` answered `501`. A malformed query on that
+  route, a duplicated `asOf` on `/versions`, and a failed bearer check on
+  `/imports/{job_id}` answer RFC 9457 problem documents, as the rest of the API
+  does.
+- **`odal passport lint` reads the findings as dpp-core states them.** The CLI kept
+  its own copy of the finding and dropped core's `code`, and typed the severity as
+  a free string. It now reads the node's `lintResult` with core's type, so each
+  finding carries its `code` in `--json` and the severity is core's `WARNING` or
+  `NOTICE`. A `lintResult` core cannot read is an error and no longer prints as "No
+  findings". A publish blocker is reported as the field and message the node sends,
+  and no longer as a finding with a made-up `blocking` severity. (#717)
+- **`odal passport lint` says what the passport-scope status means from dpp-core's
+  own answer.** The CLI kept a table of its own for the status. It labelled
+  `voluntary`, which the node had stopped sending, and printed the raw word for
+  `notCovered`, `belowThreshold`, `capacityUnknown` and `notYetBinding`. It now reads
+  core's `PassportScope` and says what each outcome means. The node serves the same
+  words, taken from core's enum and no longer translated by hand, so an outcome core
+  adds later is reported under core's name, where it used to be reported as
+  `required`; the content gate still treats it as in scope. (#718)
+
+### Fixed
+
+- **A `supersedesId` that names no stored passport is a `422`, and a NUL byte in
+  a lookup filter is a `400` (#637).** `POST /vault/api/v1/dpp` let the insert
+  fail on its foreign key and answered `500`, and the dry run,
+  `POST /vault/api/v1/dpp/validate`, passed the body. Both now refuse it. The
+  passport list, the identity lookup and the public GTIN lookup passed a NUL byte
+  in a filter to PostgreSQL, which refused it, and answered `500`.
+- **An `Idempotency-Key` sent with a method the path does not serve is a `405`,
+  not a `400` (#637).** A served method that is not keyed still refuses the key.
+- **An API key named like an existing one is a `422` (#741).** The unique
+  constraint on the name answered `500`, as the insert's failure.
+- **`PATCH /vault/api/v1/operator` refuses what the database would answer `500`
+  for, and what its response schema calls malformed (#742).** A country that is
+  not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a
+  retention period the column cannot hold, a NUL byte in a text field or in
+  `featureFlags`, an email that is not a dot-string at a host name, a
+  `didWebUrl` that is not an `https` URL on a domain name, as did:web has it (no
+  IP address, user, query or fragment), and a `brandLogoUrl` that is not an
+  `http(s)` URL or names its host in brackets are a `400`. A NUL
+  byte, a country longer than two characters, a retention period the column
+  cannot hold and another `dataResidency` answered `500`. A malformed email, a
+  malformed URL and a country of two characters or fewer that is not two
+  capitals, such as `d!`, were stored and served back, and reached the
+  responsible-operator statement of a passport.
+- **`POST /vault/api/v1/plugins` no longer names a path on the node in a refusal
+  (#743).** The answer carried the staged copy of the plugin under the plugins
+  directory. It now names the file as the product group's, and the log keeps the
+  path.
+- **The API description lists the `415` every JSON route answers for another
+  media type, and the `422` for JSON of the wrong shape (#744).** Fourteen
+  operations lacked the first and two the second. JSON that does not parse is a
+  `400`, which all of them listed.
+- **`curve25519-dalek` 5.0.0 → 5.1.0, `sad-rsa` 0.10.4 → 0.10.6, and `async-nats`
+  without its `nkeys` feature**, clearing RUSTSEC-2026-0620, -0621 and -0622,
+  published on 28 and 29 November:
+  - `curve25519-dalek`'s AVX-512 backend could compute a scalar multiplication on an
+    attacker-chosen point wrongly. The node's own Ed25519 keys reach 5.0.0 through
+    `dpp-crypto`. A second copy, 4.1.3, came only through the NKey support of
+    `async-nats` and has no fixed release. The node never authenticates to NATS with
+    an NKey, so that feature is now off, and the copy is gone with `nkeys`,
+    `ed25519-dalek` 2 and `signatory`;
+  - `sad-rsa`, which `xml-sec` uses for the seal crate's trusted-list signature
+    checks, could panic verifying an RSASSA-PSS signature with an automatic salt
+    length under a small public key, and its decryption took time that depended on
+    the result. The node holds no RSA private key, so only the first was reachable.
+
+  `pin-project-lite` moves 0.2.17 → 0.2.19, since 0.2.15 to 0.2.18 were yanked.
+  Apart from the `async-nats` feature, only the lockfile changes. (#740)
+- **`calamine` 0.38.0 → 0.39.0**, clearing RUSTSEC-2026-0628, published 24 November.
+  A crafted `.xls`, `.xlsb` or `.ods` file could make calamine's legacy and
+  OpenDocument readers panic or allocate without bound. The bulk import constructs
+  calamine's XLSX reader only, so none of those three readers is reachable from an
+  upload. `zip` moves to the 9.1 requirement that calamine 0.39 declares. Two
+  calamine changes reach the XLSX import: a cell error value calamine does not name
+  now reads as a blank cell, where it used to fail the whole sheet, and a workbook
+  carrying an Excel 4.0 macro sheet now opens, so a data sheet listed before it
+  imports. (#758)
+- **`wasmtime` and `wasmtime-wasi` 50.0.3 → 50.0.4, `x509-verify` 0.4.8 →
+  0.4.10, and `serde_json` 1.0.154 → 1.0.157**, clearing the reported Wasmtime
+  advisories, RUSTSEC-2023-0071, and RUSTSEC-2026-0650. `rsa` moves from 0.9.10 to
+  the fixed 0.10.0 line. `dpp-seal` converts CMS signature inputs across the
+  verifier's updated X.509 types before checking public-key signatures.
+  `serde_json` 1.0.157 also clears RUSTSEC-2026-0649, and `crypto-bigint` 0.5
+  leaves the dependency tree, which clears RUSTSEC-2026-0387. (#761)
+
+## [0.17.0] - 2026-11-26
+
+### Breaking
+
+- **A passport states its responsible operator, and publish refuses a product
+  group with a live passport obligation that cannot (#256).** ESPR Annex III
+  point (k) asks for the name, contact details and unique operator identifier of
+  the economic operator responsible for the tasks of Art. 4 of Regulation (EU)
+  2019/1020 and its counterparts. `responsibleOperator` was served on every
+  passport and written by nothing, so it was always absent.
+  It is now stated from what the node holds (the legal name, the trade name where
+  it differs, the address, the contact email, the country, the primary operator
+  identifier with its scheme, and the node's DID) and from the two facts the node
+  cannot know: the **role** the operator answers in and the **law** that makes it
+  answerable. The operator states those once for the node, as `responsibility` on
+  `PATCH /vault/api/v1/operator` (migration 0053), and may send its own with a
+  create request for one passport, because core ties the basis to the pairing of
+  operator and product, so one value for the node would make an operator with
+  products under different laws sign one of them wrongly.
+  **Role and basis are never defaulted.** A guessed basis is a false claim and
+  not a missing one, and a published passport is corrected by a successor, not
+  an edit. A draft states the operator at create when it can, and again at
+  publish, so it takes the operator as it stands then and keeps the role and
+  basis it was told. Where the product group's passport obligation is live (the
+  test `missing_registry_identity` already uses), a statement that cannot be made
+  is refused at publish with `422`, naming what the node lacks, and counted as
+  `missing_responsible_operator` on `passport_publish_rejected_total`. A draft
+  stated at create is stated again at publish from the operator as it stands, and
+  one whose operator has since lost its name or country is refused by the route's
+  incomplete-identity `422`, as before. The primary
+  identifier is read once per create and once per publish and is the one the
+  statement and `operatorIdentifier` both name. `POST /vault/api/v1/dpp/validate`
+  refuses a body whose `responsibility` the node cannot state, as create does. Any other
+  product group publishes without one, and its lint result carries the notice
+  `operator.responsible_operator_unstated`. A role the basis cannot name is
+  refused (under `marketSurveillanceArt4` only a manufacturer, an importer, an
+  authorised representative or a fulfilment service provider can be named):
+  `400` on the configuration, `422` on a create and on the dry run that
+  previews it.
+  **Migration:** state the role and basis once, before publishing a passport of a
+  product group with a live passport obligation (a battery, for one):
+  `PATCH /vault/api/v1/operator` with
+  `{"responsibility": {"role": "manufacturer", "basis": "marketSurveillanceArt4"}}`.
+  The basis is `marketSurveillanceArt4`, `generalProductSafety`, or
+  `{"otherUnionLaw": {"citation": "..."}}`. A draft created before the statement
+  existed takes it at publish. (#256, #722)
 
 - **A battery CSV row without `placedOnMarketDate` is refused at import** wherever
   core's publish gate would refuse it: an EV or LMT battery, or an industrial battery
@@ -84,12 +266,7 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   under `unsold-goods` still reads, as an unknown product group with its payload
   as written, and `passport_doc_compat` keeps its frozen document to hold that.
   The fixture capture for the group is removed. The unsold-goods disclosure route
-  is unchanged until #597 replaces it. (#600, #616)
-
-- **`dpp-core` 0.24.0: the resolver's authority view no longer carries
-  `jwsSignature`.** Core's whole-passport filter now drops the root proofs for
-  every audience, since none of them covers the filtered body beside it. Whether
-  the authority view should carry a proof that covers it is open on #600. (#600, #616)
+  is replaced in the same release, by the entry below. (#600, #616)
 
 - **The unsold-goods disclosure line is replaced by discard records (#597, #632).**
   `POST /vault/api/v1/unsold-goods` and `GET /vault/api/v1/unsold-goods` are
@@ -102,6 +279,38 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   `odal.unsold_goods_report`, which this release neither reads nor writes.
 
 ### Added
+
+- **An admin credential can store a record of personal data for a draft passport,
+  and list what is held for any passport (#482).** The records a `held: outside`
+  statement names could be erased but not created or found: nothing in the node
+  called the store, so content could not get in through the API, and a record
+  whose statement was never written, or whose identifier was lost, had no way to
+  be found.
+  `POST /vault/api/v1/dpp/{dppId}/personal-data` takes `{"field", "content"}`,
+  holds the content and answers `201` with the record's identifier, field and when
+  it was stored. `GET` on the same path lists every record held for the passport,
+  present or erased, oldest first: identifier, field, state and the instant. No
+  route returns a record's content, and neither logs it. A client creates the
+  draft, stores the record, then patches the statement that names it into the
+  draft.
+  The store refuses a passport that is not a draft (`409`), a `field` the
+  product group schema does not mark as able to hold personal data (`422`, naming
+  the ones it marks: a statement could never name a record for it), `null` content
+  (`422`) and a body over 64 KiB (`413`). A passport this node does not hold is
+  `404` on both routes, which a listing with nothing in it (`200`) tells apart.
+  The store judges the passport before it reads the body, so an unknown passport
+  is `404` and one that is not a draft is `409` whatever the body holds, a body
+  that is not the JSON object described included.
+  Both are admin-scoped, like the erase route: the identifiers relate to whoever
+  owns the item (GDPR Recital 26).
+  **The store takes no `Idempotency-Key`**, and a key sent to it is refused
+  `400`. The key store keeps a SHA-256 of the raw request body, which here is the
+  personal data, so a hash of it would outlive the record's erasure. A retry
+  stores a second record, and the listing finds the first. (#711)
+  The refusal of a key on an unkeyed route used to say that repeating the request
+  reaches the same state and to retry it directly, which is false for this route.
+  It now says only that a key records nothing and that a retry is not protected
+  by one.
 
 - **Battery CSV templates carry the placing date and the due diligence columns.**
   Every battery template gains `placedOnMarketDate` (now required; see
@@ -146,26 +355,18 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Changed
 
-- **`odal passport lint` says what the passport-scope status means from dpp-core's
-  own answer.** The CLI kept a table of its own for the status. It labelled
-  `voluntary`, which the node had stopped sending, and printed the raw word for
-  `notCovered`, `belowThreshold`, `capacityUnknown` and `notYetBinding`. It now reads
-  core's `PassportScope` and says what each outcome means. The node serves the same
-  words, taken from core's enum and no longer translated by hand, so an outcome core
-  adds later is reported under core's name, where it used to be reported as
-  `required`; the content gate still treats it as in scope. (#718)
-- **`odal passport lint` reads the findings as dpp-core states them.** The CLI kept
-  its own copy of the finding and dropped core's `code`, and typed the severity as
-  a free string. It now reads the node's `lintResult` with core's type, so each
-  finding carries its `code` in `--json` and the severity is core's `WARNING` or
-  `NOTICE`. A `lintResult` core cannot read is an error and no longer prints as "No
-  findings". A publish blocker is reported as the field and message the node sends,
-  and no longer as a finding with a made-up `blocking` severity. (#717)
 - **A credential may be narrowed to a product category an earlier schema version
   allowed.** The category check now reads core's
   `ProductGroup::product_category_values_any_version`, so a credential narrowed
   to a withdrawn value such as electronics `laptop` is issued, matching the stored
   passports that state it. (#600, #616)
+- **`dpp-core` 0.24.0: its whole-passport filter drops the root proofs for every
+  audience, and no view this node serves changes.** Core removes them because none
+  of them covers the filtered body beside it. The resolver serves the public view
+  alone and re-attaches `publicJwsSignature`, the proof over it. A credentialed
+  read, an authority's included, already carried neither `jwsSignature` nor
+  `publicJwsSignature` and carries `disclosureJwsSignature`, the proof over the
+  view it serves. (#600, #616)
 - **The QR error-correction level is named, not left to the library default.**
   Both carrier renderers, the passport page's SVG and the resolver's PNG route,
   now pass M explicitly through one constant beside the quiet-zone constant. The

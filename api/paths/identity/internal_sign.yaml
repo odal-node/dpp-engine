@@ -6,7 +6,8 @@ post:
   summary: Sign a payload (internal, mTLS)
   description: |
     Signs a base64-encoded canonical-JSON payload with the operator's
-    Ed25519 key (auto-provisioned on first use). Returns a compact JWS.
+    key, auto-provisioned on first use (Ed25519 unless the request names `ES256`).
+    Returns a compact JWS.
     Service-to-service only: gated by mTLS (`CN=odal-vault`).
   tags:
     - Identity (internal)

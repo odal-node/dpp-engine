@@ -7,7 +7,7 @@ use dpp_types::{
     ValidityWindow, WindowStanding,
 };
 
-use super::signature::verifying_key;
+use super::signature::{verifier_version_algorithm, verifying_key};
 use super::signed::Signed;
 use super::signed::malformed;
 use super::signed::parse;
@@ -303,7 +303,25 @@ pub(super) fn revocation_from(signed: &Signed) -> RevocationStanding {
                 continue;
             }
         };
-        if let Err(e) = key.verify(crl) {
+        let verified = (|| {
+            let tbs = crl
+                .tbs_cert_list
+                .to_der()
+                .map_err(|e| format!("the CRL's signed data cannot be encoded: {e}"))?;
+            let algorithm =
+                verifier_version_algorithm(&crl.signature_algorithm).map_err(|e| e.to_string())?;
+            let signature_bytes = crl
+                .signature
+                .as_bytes()
+                .ok_or_else(|| "the CRL carries no signature bits".to_owned())?;
+            let signature = x509_verify::SignatureRef::new(&algorithm, signature_bytes);
+            key.verify(x509_verify::VerifyInfo::new(
+                x509_verify::MessageOwned::from(tbs),
+                signature,
+            ))
+            .map_err(|e| e.to_string())
+        })();
+        if let Err(e) = verified {
             last_problem = Some(format!("the CRL's own signature does not verify: {e}"));
             continue;
         }

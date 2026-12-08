@@ -3,7 +3,7 @@
 use der::{Decode as _, Encode as _};
 use x509_cert::Certificate;
 
-use super::signature::verifying_key;
+use super::signature::{verifier_version_algorithm, verifying_key};
 use super::signed::Signed;
 use super::signed::parse;
 use crate::error::SealError;
@@ -299,7 +299,26 @@ pub(super) fn verified_under(
         return IssuerCheck::NotSignedByThisIssuer;
     }
 
-    match key.verify(certificate) {
+    let tbs = match certificate.tbs_certificate.to_der() {
+        Ok(tbs) => tbs,
+        Err(e) => {
+            return IssuerCheck::Unverifiable(format!(
+                "the certificate's signed data cannot be encoded: {e}"
+            ));
+        }
+    };
+    let algorithm = match verifier_version_algorithm(&certificate.signature_algorithm) {
+        Ok(algorithm) => algorithm,
+        Err(e) => return IssuerCheck::Unverifiable(e.to_string()),
+    };
+    let Some(signature_bytes) = certificate.signature.as_bytes() else {
+        return IssuerCheck::Unverifiable("the certificate carries no signature bits".to_owned());
+    };
+    let signature = x509_verify::SignatureRef::new(&algorithm, signature_bytes);
+    match key.verify(x509_verify::VerifyInfo::new(
+        x509_verify::MessageOwned::from(tbs),
+        signature,
+    )) {
         Ok(()) => IssuerCheck::Verified,
         // `verify` folds "does not verify" and "cannot verify this algorithm"
         // into one error type, so the signature-level one is named explicitly

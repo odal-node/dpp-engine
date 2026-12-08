@@ -15,3 +15,13 @@ properties:
   payload:
     type: string
     description: Base64-encoded canonical JSON of the payload to sign.
+  algorithm:
+    type: string
+    enum:
+      - EdDSA
+      - ES256
+    description: |
+      The algorithm of the key this request provisions, `EdDSA` when absent. Read
+      only when the operator has no key and this request makes one; a key that
+      exists signs as it is, and moving it to another algorithm is a rotation.
+      `ES384` and `ES512` are not offered and are a `422`.

@@ -1,17 +1,13 @@
 #!/usr/bin/env bash
-# Enforces the claim that suppresses RUSTSEC-2023-0071.
+# Keeps the workspace's RSA use limited to public-key verification.
 #
-# The `rsa` crate carries the Marvin Attack advisory, for which no fix exists
-# or is expected: it is a timing sidechannel in RSA **private key** operations,
-# recovering a key by timing an attacker's decryption or signing queries. The
-# entry in `.cargo/audit.toml` suppresses it on one ground — this workspace
-# holds no RSA private key and performs no RSA private-key operation, so there
-# is nothing to recover and no oracle to time.
+# RSA is needed to verify certificate-authority signatures in trusted lists.
+# The workspace must not acquire RSA private-key operations as a side effect of
+# that verification-only use.
 #
-# That is a claim about the code, and the audit register's own header says a
-# prose claim rots silently without something re-checking it. Its `anchor`
-# field can only grep for a symbol; it cannot see a private key arriving three
-# crates away. This can.
+# That is a claim about the code, and a prose claim rots silently without
+# something re-checking it. A symbol search cannot see a private key arriving
+# three crates away. This can.
 #
 # Two things are checked, matching how such a key could actually appear:
 #
@@ -20,9 +16,8 @@
 #      a direct dependency is how a signing or decryption path starts.
 #   2. No workspace source names an RSA private-key type or operation.
 #
-# If either fires, the suppression is void: delete the ignore entry in
-# `.cargo/audit.toml` and deal with the advisory on its merits, or remove the
-# private key. Do not widen this script to accommodate the new code.
+# If either fires, reassess whether RSA private-key operations belong here.
+# Do not widen this script to accommodate the new code.
 #
 # ── This gate proves it can fail, every time it runs ────────────────────────
 #
@@ -113,9 +108,8 @@ check_tree() {
     )
     if ! scan "the direct-dependency check" "$root/crates" "$root/cli" "$root/Cargo.toml"; then
         echo "ERROR: a workspace crate depends on \`rsa\` directly." >&2
-        echo "       RUSTSEC-2023-0071 is suppressed in .cargo/audit.toml on the ground that" >&2
-        echo "       this workspace performs no RSA private-key operation. A direct dependency" >&2
-        echo "       is how one starts. Re-argue the suppression or drop the dependency." >&2
+        echo "       RSA is used here for public-key certificate verification only." >&2
+        echo "       Reassess the verification-only policy before adding a direct dependency." >&2
         status=1
     fi
 
@@ -125,8 +119,7 @@ check_tree() {
     while IFS= read -r p; do roots+=("$p"); done < <(source_roots "$root")
     if ! scan "the source check" "${roots[@]}"; then
         echo "ERROR: RSA private-key material or a private-key operation in workspace source." >&2
-        echo "       This voids the RUSTSEC-2023-0071 suppression in .cargo/audit.toml, whose" >&2
-        echo "       whole ground is that no such key or operation exists here." >&2
+        echo "       This violates the workspace's verification-only RSA policy." >&2
         status=1
     fi
 

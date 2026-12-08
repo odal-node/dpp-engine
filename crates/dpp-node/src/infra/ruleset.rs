@@ -1,7 +1,7 @@
 //! Compliance Current — signed, versioned ruleset bundles.
 //!
 //! Rulesets ship as versioned bundles whose
-//! manifest is signed (compact EdDSA JWS) by an **offline publisher key**,
+//! manifest is signed (a compact JWS, EdDSA or ES256) by an **offline publisher key**,
 //! distinct from any operator key. The node pins the publisher public key,
 //! verifies **fail-closed**, and hot-swaps the active bundle without a restart.
 //! "Provably more current than a fork" becomes a wire artifact a customer or
@@ -66,16 +66,17 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use dpp_common::event_codes;
 use dpp_common::ruleset_admin::{RulesetAdmin, RulesetReload, RulesetReloadError};
-use dpp_crypto::jws;
+use dpp_crypto::jws::{self, JwsError, KeyAlgorithm, PublicKey};
 use dpp_crypto::keystore::KeyStore;
-use dpp_rules::bundle::JwsVerify;
 pub use dpp_rules::bundle::{
     AcceptancePolicy, RulesetAcceptance, RulesetError, RulesetManifest, RulesetProvenance,
     SignedBundle, content_hash, verify_bundle,
 };
+use dpp_rules::bundle::{JwsVerify, PinnedKey};
 use dpp_types::node_signal::{NodeSignals, Outcome, Signal};
 
 /// How often the poller re-reads the channel when `RULESET_POLL_INTERVAL_SECS`
@@ -84,13 +85,79 @@ use dpp_types::node_signal::{NodeSignals, Outcome, Signal};
 /// correction, not about latency.
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(300);
 
-/// Wires `dpp_rules::bundle`'s injected EdDSA check to `dpp-crypto`'s JWS
+/// Wires `dpp_rules::bundle`'s injected signature check to `dpp-crypto`'s JWS
 /// verifier — the one production implementation of [`JwsVerify`].
 struct DppCryptoVerifier;
 
 impl JwsVerify for DppCryptoVerifier {
-    fn verify_eddsa(&self, jws: &str, public_key_b64: &str) -> Result<bool, RulesetError> {
-        jws::verify_jws(jws, public_key_b64).map_err(|e| RulesetError::Malformed(e.to_string()))
+    fn verify(&self, jws: &str, key: &PinnedKey<'_>) -> Result<bool, RulesetError> {
+        let algorithm = KeyAlgorithm::from_jose_alg(key.alg).ok_or_else(|| {
+            RulesetError::Malformed(format!(
+                "the publisher key is pinned under {:?}, an algorithm this node does not verify",
+                key.alg
+            ))
+        })?;
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(key.public_key_b64)
+            .map_err(|e| {
+                RulesetError::Malformed(format!("the publisher key is not base64url: {e}"))
+            })?;
+        let public_key = PublicKey::from_bytes(algorithm, &bytes)
+            .map_err(|e| RulesetError::Malformed(format!("the publisher key is unusable: {e}")))?;
+        match jws::verify_jws(jws, &public_key) {
+            Ok(()) => Ok(true),
+            // A well-formed token that is not this key's, a header that names
+            // another algorithm included: the trait's `Ok(false)`.
+            Err(JwsError::SignatureDoesNotVerify | JwsError::HeaderRefused(_)) => Ok(false),
+            Err(e) => Err(RulesetError::Malformed(e.to_string())),
+        }
+    }
+}
+
+/// The publisher key a node is configured with, as `dpp_rules::bundle` pins it.
+///
+/// `RULESET_PUBLISHER_PUBKEY` holds one of two forms. A **JWK** (a JSON object)
+/// carries its own key type and curve, so the algorithm it is pinned under is the
+/// key's own: `EdDSA` for an Ed25519 key, `ES256` for a P-256 one. The **bare
+/// form**, a base64url Ed25519 public key, is what the variable held before JWKs
+/// were accepted and keeps meaning `EdDSA`, so a node configured the old way
+/// goes on verifying the bundles it did. Reading the JWK is core's
+/// (`PublicKey::from_jwk`), so a key that is not a point on its curve, or on a
+/// curve the key store does not use, is refused here exactly as it is there.
+struct PublisherPin {
+    alg: &'static str,
+    public_key_b64: String,
+}
+
+impl PublisherPin {
+    fn parse(configured: &str) -> Result<Self, RulesetError> {
+        let configured = configured.trim();
+        if !configured.starts_with('{') {
+            return Ok(Self {
+                alg: KeyAlgorithm::Ed25519.jose_alg(),
+                public_key_b64: configured.to_owned(),
+            });
+        }
+        let jwk: serde_json::Value = serde_json::from_str(configured)
+            .map_err(|e| RulesetError::Malformed(format!("the publisher key is not a JWK: {e}")))?;
+        let key = PublicKey::from_jwk(&jwk).ok_or_else(|| {
+            RulesetError::Malformed(
+                "the publisher key is a JWK this node does not read: an Ed25519 (`OKP`) or \
+                 P-256 / P-384 / P-521 (`EC`) public key on its curve"
+                    .to_owned(),
+            )
+        })?;
+        Ok(Self {
+            alg: key.algorithm().jose_alg(),
+            public_key_b64: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.as_bytes()),
+        })
+    }
+
+    fn pinned(&self) -> PinnedKey<'_> {
+        PinnedKey {
+            alg: self.alg,
+            public_key_b64: &self.public_key_b64,
+        }
     }
 }
 
@@ -215,6 +282,8 @@ impl RulesetSource for FileRulesetSource {
 /// that accepts anything, which is the one thing this design refuses.
 struct Channel {
     source: Box<dyn RulesetSource>,
+    /// `RULESET_PUBLISHER_PUBKEY` as configured: a bare base64url Ed25519 key or a
+    /// JWK. Read by [`PublisherPin::parse`] each time a bundle is checked.
     publisher_pubkey: String,
 }
 
@@ -264,16 +333,16 @@ impl ActiveRuleset {
     }
 
     /// A baseline node with a signed channel wired: bundles arrive from
-    /// `source` and must verify under `publisher_pubkey_b64`.
+    /// `source` and must verify under `publisher_pubkey`.
     #[must_use]
     pub fn with_channel(
         mut self,
         source: Box<dyn RulesetSource>,
-        publisher_pubkey_b64: impl Into<String>,
+        publisher_pubkey: impl Into<String>,
     ) -> Self {
         self.channel = Some(Channel {
             source,
-            publisher_pubkey: publisher_pubkey_b64.into(),
+            publisher_pubkey: publisher_pubkey.into(),
         });
         self
     }
@@ -326,10 +395,10 @@ impl ActiveRuleset {
     pub fn load_and_swap(
         &self,
         bundle: &SignedBundle,
-        publisher_pubkey_b64: &str,
+        publisher_pubkey: &str,
     ) -> Result<String, RulesetError> {
         Ok(self
-            .verify_and_install(bundle, publisher_pubkey_b64)?
+            .verify_and_install(bundle, publisher_pubkey)?
             .ruleset_version)
     }
 
@@ -340,7 +409,7 @@ impl ActiveRuleset {
     fn verify_and_install(
         &self,
         bundle: &SignedBundle,
-        publisher_pubkey_b64: &str,
+        publisher_pubkey: &str,
     ) -> Result<RulesetReload, RulesetError> {
         let _swapping = self.swap.lock().expect("ruleset swap lock poisoned");
 
@@ -352,7 +421,8 @@ impl ActiveRuleset {
                 RulesetProvenance::LocalBaseline => None,
             },
         };
-        let accepted = verify_bundle(bundle, publisher_pubkey_b64, &DppCryptoVerifier, &policy)?;
+        let pin = PublisherPin::parse(publisher_pubkey)?;
+        let accepted = verify_bundle(bundle, &pin.pinned(), &DppCryptoVerifier, &policy)?;
 
         // "Changed" is decided on the *signed* manifest: a republish at the same
         // effective date is accepted as a correction, so version alone would
@@ -563,12 +633,162 @@ mod tests {
     /// did neither, and left an Ed25519 private key behind on every run.
     fn publisher() -> (KeyStore, String, String, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("temp dir");
-        let store = KeyStore::open_and_migrate(dir.path().join("publisher.enc"), "test-passphrase")
+        let store = KeyStore::create(dir.path().join("publisher.enc"), "test-passphrase")
             .expect("open keystore");
         let entry = store.generate_key("publisher").expect("generate key");
         let pubkey_b64 =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(entry.verifying_key.as_bytes());
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(entry.public_key().as_bytes());
         (store, "publisher".to_owned(), pubkey_b64, dir)
+    }
+
+    /// The pin a bare `RULESET_PUBLISHER_PUBKEY` makes: EdDSA, as before JWKs.
+    fn eddsa(public_key_b64: &str) -> PinnedKey<'_> {
+        PinnedKey {
+            alg: "EdDSA",
+            public_key_b64,
+        }
+    }
+
+    /// An ES256 publisher: its store, key id, and the JWK a node would be
+    /// configured with (`RULESET_PUBLISHER_PUBKEY`).
+    fn es256_publisher() -> (KeyStore, String, String, tempfile::TempDir) {
+        // The passphrase is the directory's own random name: a fresh one per
+        // fixture, and not a literal in the source.
+        let dir = tempfile::Builder::new()
+            .prefix("odal-publisher-")
+            .rand_bytes(24)
+            .tempdir()
+            .expect("temp dir");
+        let passphrase = dir
+            .path()
+            .file_name()
+            .expect("a named directory")
+            .to_string_lossy()
+            .into_owned();
+        let store = KeyStore::create(dir.path().join("publisher.enc"), &passphrase).expect("store");
+        let entry = store
+            .generate_key_with("publisher", KeyAlgorithm::EcdsaP256)
+            .expect("generate key");
+        let jwk = entry.public_key().jwk().to_string();
+        (store, "publisher".to_owned(), jwk, dir)
+    }
+
+    /// The JWK of an Ed25519 key, as an operator who wants the key to say what it
+    /// is would configure it.
+    fn ed25519_jwk(public_key_b64: &str) -> String {
+        serde_json::json!({ "kty": "OKP", "crv": "Ed25519", "x": public_key_b64 }).to_string()
+    }
+
+    fn verify_under(
+        configured: &str,
+        bundle: &SignedBundle,
+    ) -> Result<RulesetAcceptance, RulesetError> {
+        let pin = PublisherPin::parse(configured)?;
+        verify_bundle(bundle, &pin.pinned(), &DppCryptoVerifier, &accepts_any())
+    }
+
+    /// B2: a JWK carries its curve, so an ES256 bundle verifies under a node
+    /// configured with the publisher's P-256 JWK, and the swap path takes it too.
+    #[test]
+    fn a_jwk_pin_verifies_an_es256_bundle() {
+        let (store, kid, jwk, _dir) = es256_publisher();
+        let b = bundle(&store, &kid, "2026-Q3.1", 5);
+        let header = b.manifest_jws.split('.').next().expect("a header");
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(header)
+            .expect("base64url header");
+        let header: serde_json::Value = serde_json::from_slice(&header).expect("JSON header");
+        assert_eq!(header["alg"], "ES256", "the bundle is signed under ES256");
+
+        let accepted = verify_under(&jwk, &b).expect("an ES256 bundle verifies under its JWK");
+        assert_eq!(accepted.version(), "2026-Q3.1");
+
+        let active = ActiveRuleset::baseline();
+        assert_eq!(
+            active.load_and_swap(&b, &jwk).expect("swap"),
+            "2026-Q3.1",
+            "the hot-swap path reads the same pin"
+        );
+    }
+
+    /// B2: the bare form, a base64url Ed25519 key, is what the variable held before
+    /// JWKs and keeps meaning EdDSA, so a node configured the old way verifies the
+    /// bundles it did. An Ed25519 JWK says the same thing and verifies the same bundle.
+    #[test]
+    fn the_bare_form_still_verifies_an_eddsa_bundle() {
+        let (store, kid, pubkey, _dir) = publisher();
+        let b = bundle(&store, &kid, "2026-Q3.1", 5);
+        verify_under(&pubkey, &b).expect("the bare form means EdDSA");
+        verify_under(&ed25519_jwk(&pubkey), &b).expect("an Ed25519 JWK means EdDSA too");
+
+        let active = ActiveRuleset::baseline();
+        active
+            .load_and_swap(&b, &pubkey)
+            .expect("the bare form is taken by the swap path");
+    }
+
+    /// B2: the pin decides the algorithm and the bundle does not. A bundle under
+    /// one algorithm is refused by a pin under the other, whichever way round, and
+    /// the refusal is the signature one.
+    #[test]
+    fn a_pin_under_another_algorithm_refuses_the_bundle() {
+        let (ed_store, ed_kid, ed_pubkey, _d1) = publisher();
+        let (ec_store, ec_kid, ec_jwk, _d2) = es256_publisher();
+        let eddsa_bundle = bundle(&ed_store, &ed_kid, "2026-Q3.1", 5);
+        let es256_bundle = bundle(&ec_store, &ec_kid, "2026-Q3.1", 5);
+
+        assert!(
+            matches!(
+                verify_under(&ec_jwk, &eddsa_bundle),
+                Err(RulesetError::BadSignature)
+            ),
+            "an EdDSA bundle under an ES256 pin"
+        );
+        assert!(
+            matches!(
+                verify_under(&ed_pubkey, &es256_bundle),
+                Err(RulesetError::BadSignature)
+            ),
+            "an ES256 bundle under the bare (EdDSA) pin"
+        );
+        assert!(
+            matches!(
+                verify_under(&ed25519_jwk(&ed_pubkey), &es256_bundle),
+                Err(RulesetError::BadSignature)
+            ),
+            "an ES256 bundle under an Ed25519 JWK"
+        );
+        // And another publisher's key under the same algorithm is the same refusal.
+        let (_other_store, _kid, other_jwk, _d3) = es256_publisher();
+        assert!(matches!(
+            verify_under(&other_jwk, &es256_bundle),
+            Err(RulesetError::BadSignature)
+        ));
+    }
+
+    /// A configured value that is neither a base64url key nor a JWK this node reads
+    /// is refused, and the active ruleset is left as it was.
+    #[test]
+    fn a_pin_that_is_no_key_is_refused_and_the_ruleset_is_unchanged() {
+        let (store, kid, _pubkey, _dir) = publisher();
+        let b = bundle(&store, &kid, "2026-Q3.1", 5);
+        for configured in [
+            "{not json",
+            r#"{"kty":"RSA","n":"AQAB","e":"AQAB"}"#,
+            r#"{"kty":"EC","crv":"P-256","x":"AAAA","y":"AAAA"}"#,
+            r#"{"kty":"OKP","crv":"Ed25519","x":"AAAA"}"#,
+        ] {
+            assert!(
+                matches!(
+                    verify_under(configured, &b),
+                    Err(RulesetError::Malformed(_))
+                ),
+                "{configured} must be refused as unusable"
+            );
+        }
+        let active = ActiveRuleset::baseline();
+        assert!(active.load_and_swap(&b, "{not json").is_err());
+        assert_eq!(active.version(), "baseline");
     }
 
     fn bundle(store: &KeyStore, key_id: &str, version: &str, threshold: i64) -> SignedBundle {
@@ -619,8 +839,8 @@ mod tests {
     fn signed_bundle_verifies_and_carries_version() {
         let (store, kid, pubkey, _dir) = publisher();
         let b = bundle(&store, &kid, "2026-Q3.1", 5);
-        let v =
-            verify_bundle(&b, &pubkey, &DppCryptoVerifier, &accepts_any()).expect("must verify");
+        let v = verify_bundle(&b, &eddsa(&pubkey), &DppCryptoVerifier, &accepts_any())
+            .expect("must verify");
         assert_eq!(v.version(), "2026-Q3.1");
         assert_eq!(v.content()["textileFibreThreshold"], 5);
     }
@@ -641,7 +861,7 @@ mod tests {
         chars[idx] = if chars[idx] == 'A' { 'B' } else { 'A' };
         b.manifest_jws = chars.into_iter().collect();
         assert!(matches!(
-            verify_bundle(&b, &pubkey, &DppCryptoVerifier, &accepts_any()),
+            verify_bundle(&b, &eddsa(&pubkey), &DppCryptoVerifier, &accepts_any()),
             Err(RulesetError::BadSignature)
         ));
     }
@@ -653,7 +873,7 @@ mod tests {
         // Change the content without re-signing the manifest.
         b.content = serde_json::json!({ "textileFibreThreshold": 999 });
         assert!(matches!(
-            verify_bundle(&b, &pubkey, &DppCryptoVerifier, &accepts_any()),
+            verify_bundle(&b, &eddsa(&pubkey), &DppCryptoVerifier, &accepts_any()),
             Err(RulesetError::ContentHashMismatch)
         ));
     }
@@ -664,7 +884,12 @@ mod tests {
         let (_other_store, _oid, other_pubkey, _dir) = publisher();
         let b = bundle(&store, &kid, "2026-Q3.1", 5);
         assert!(matches!(
-            verify_bundle(&b, &other_pubkey, &DppCryptoVerifier, &accepts_any()),
+            verify_bundle(
+                &b,
+                &eddsa(&other_pubkey),
+                &DppCryptoVerifier,
+                &accepts_any()
+            ),
             Err(RulesetError::BadSignature)
         ));
     }
