@@ -356,7 +356,8 @@ to the key store, so no state is saved in which the archive exists and the new k
 not.
 
 The new key keeps the algorithm of the one it replaces, unless the request names one:
-`"algorithm": "ES256"` on `POST /internal/keys/rotate` moves an Ed25519 node to ES256.
+`"algorithm": "ES256"` on `POST /internal/keys/rotate` (the standalone identity service)
+or on `POST /vault/api/v1/signing-key/rotate` (the node) moves an Ed25519 node to ES256.
 The old key stays published under its own algorithm, so the DID document lists both,
 each in its own JWK shape (`OKP`/`Ed25519` and `EC`/`P-256`), and every earlier
 signature still verifies. ES384 and ES512 are refused.
@@ -373,6 +374,54 @@ Two things to know before choosing ES256:
   signature over the same payload matches neither, so it cannot stand in for the stored
   one there. A verifier you build that does not pin bytes should compare what was
   signed, not the signature.
+
+#### Rotating the key of a running node
+
+An operator with an admin API key rotates the key a node signs with from the CLI:
+
+```bash
+odal key rotate                    # a new Ed25519 key
+odal key rotate --algorithm es256  # a new ES256 key
+```
+
+`odal key` otherwise manages API keys. This command rotates the key the node signs
+passports and credentials with, and touches no API key. It calls
+`POST /vault/api/v1/signing-key/rotate`, which rotates in the node's own process, so
+the node still serves no signing endpoint: the identity service's `/internal/keys/rotate`
+is not mounted on it. Only an admin-scoped key may call the route.
+
+Without `--algorithm` the command asks for `eddsa`. A node that chose ES256 and
+rotates for hygiene therefore passes `--algorithm es256` each time, or its new key is
+Ed25519. (Calling the route without an `algorithm` keeps the current key's algorithm;
+the CLI always names one.)
+
+Before:
+
+1. Back up the key store file, and the passphrase separately. This is the one step you
+   cannot take afterwards.
+2. If you are choosing ES256, accept that it is one-way for this release. Once the key
+   store holds an EC key, even an archived one, a build from before dpp-core 0.25.0
+   refuses to open it, and rotating back to Ed25519 does not remove the archived key.
+   The command prints this when the store holds an EC key.
+
+After:
+
+1. Fetch `/.well-known/did.json`. It lists the new key first and the replaced one after
+   it, each in its own JWK shape. Record both thumbprints (see below).
+2. Read a passport published before the rotation: its proof names the replaced key and
+   still verifies. Publish one now: its proof names the new key.
+3. The node logs the rotation with the event code `SIGNING_KEY_ROTATED`, naming who
+   asked and the old and new key ids. A rotation nobody asked for is the one to alert
+   on.
+
+A rotation cannot be undone, and a retry rotates again. If the answer was lost (a
+timeout, a dropped connection), check the DID document before running the command
+again, or run it with `--idempotency-key <value>`: a retry under the same value replays
+the first answer and does not rotate twice.
+
+A passport being signed while the rotation lands is signed by the old key and names it,
+or by the new key and names that. Either way the key is listed in the DID document, so
+no passport is left naming a key the document omits.
 
 ### The DID domain is a trust root
 

@@ -425,6 +425,16 @@ async fn main() -> anyhow::Result<()> {
         // force at the moment it is asked, and `POST /ruleset/reload` reaches
         // the same channel this booted from.
         ruleset_admin: Some(active_ruleset.clone()),
+        // The same key store the signer and the DID document read, so a rotation
+        // moves all three together. Rotated in this process: the identity
+        // service's own rotation endpoint is deliberately not mounted.
+        signing_key_admin: Some(Arc::new(
+            dpp_node::infra::signing_key_admin::KeyStoreSigningKeyAdmin::new(
+                key_store.clone(),
+                ISSUER_KEY_ID.to_owned(),
+                cfg.did_web_base_url.clone(),
+            ),
+        )),
         obligation_notices: db.obligation_notices.clone(),
         obligation_schedule: obligation_schedule.clone(),
         idempotency: Some(db.idempotency.clone()),

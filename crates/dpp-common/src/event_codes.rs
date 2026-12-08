@@ -90,6 +90,13 @@ pub const TRANSFER_SIGNATURE_INVALID: &str = "TRANSFER_SIGNATURE_INVALID";
 /// tampered with.  Must page; never scroll past.
 pub const KEYSTORE_INTEGRITY_FAIL: &str = "KEYSTORE_INTEGRITY_FAIL";
 
+/// An admin rotated the node's signing key. The old key is archived and stays
+/// published, so this is a record of the act rather than an alarm; a rotation
+/// nobody asked for is the one to alert on. Carries who asked (`actor`,
+/// `api_key_id`) and the old and new key ids and algorithms. Fires in
+/// `dpp-vault::handlers::signing_key`.
+pub const SIGNING_KEY_ROTATED: &str = "SIGNING_KEY_ROTATED";
+
 // ─── Cross-service passport-mutability contract ──────────────────────────────
 
 /// Passport JSON fields that legitimately change after the initial signing

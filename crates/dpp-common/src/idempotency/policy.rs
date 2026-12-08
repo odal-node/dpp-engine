@@ -127,6 +127,17 @@ const KEYED: &[(Method, &str, RoutePolicy)] = &[
         "/vault/api/v1/credentials",
         RoutePolicy::verbatim(),
     ),
+    // Rotating the node's signing key creates nothing a caller can look up, and
+    // it spends something that cannot be un-spent: each rotation archives the key
+    // it replaces, and an archived key stays published for as long as anything it
+    // signed is live, so a replay leaves one more key in the DID document for good
+    // and moves the current key off the one the first answer named. `verbatim`:
+    // the answer carries key ids and algorithms and no secret.
+    (
+        Method::POST,
+        "/vault/api/v1/signing-key/rotate",
+        RoutePolicy::verbatim(),
+    ),
     // ── Creates whose response carries a once-only secret ────────────────────
     (
         Method::POST,
@@ -207,6 +218,13 @@ mod tests {
         assert!(policy_for(&Method::GET, "/vault/api/v1/dpp").is_none());
     }
 
+    /// A rotation of the signing key is not a create, and a replay of it is the
+    /// worst kind: it rotates again and archives the key the first call installed.
+    #[test]
+    fn rotating_the_signing_key_is_keyed_because_a_replay_would_rotate_again() {
+        assert!(policy_for(&Method::POST, "/vault/api/v1/signing-key/rotate").is_some());
+    }
+
     /// A route that takes personal data creates a thing and is still not keyed.
     ///
     /// The store keeps a SHA-256 of the raw request body for a day. For this route
@@ -242,12 +260,12 @@ mod tests {
     /// and `dpp-node`'s `idempotency_policy` suite asserts every template here
     /// is a route the assembled node actually serves.
     ///
-    /// Ten creates plus the additive scan ingest — the full set the design note
-    /// first counted, now that `POST /credentials` and `POST /discard-records`
-    /// have both landed.
+    /// Ten creates, the additive scan ingest and the signing-key rotation — the
+    /// set the design note first counted, now that `POST /credentials` and
+    /// `POST /discard-records` have both landed, and one irreversible act more.
     #[test]
-    fn the_keyed_set_is_eleven_routes() {
-        assert_eq!(KEYED.len(), 11);
+    fn the_keyed_set_is_twelve_routes() {
+        assert_eq!(KEYED.len(), 12);
     }
 
     /// Two entries for the same operation would make `policy_for` depend on

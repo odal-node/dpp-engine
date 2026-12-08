@@ -6,7 +6,8 @@ use serde_json::json;
 
 use super::types::{
     ApiKeyEntry, BootstrapParams, BootstrapResult, KeyCreateParams, KeyCreateResult,
-    KeyRevokeParams, NodeState, OperatorUpdateParams, WhoAmI,
+    KeyRevokeParams, NodeState, OperatorUpdateParams, SigningKeyRotateParams, SigningKeyRotation,
+    WhoAmI,
 };
 use crate::{
     config::Config,
@@ -278,6 +279,51 @@ pub async fn action_key_list(client: &OdalClient, cfg: &Config) -> Result<Vec<Ap
 }
 
 /// Revoke an API key by id.
+/// Rotate the key the node signs with. Not an API key: those are `/api-keys`.
+///
+/// Sent as a keyed request, so a retry of one invocation under `--idempotency-key`
+/// gets the first answer and not a second rotation.
+pub async fn action_signing_key_rotate(
+    params: &SigningKeyRotateParams,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<SigningKeyRotation> {
+    let url = format!("{}/api/v1/signing-key/rotate", cfg.vault_url);
+    let (status, body) = client
+        .post_json_creating(&url, &json!({ "algorithm": params.algorithm }))
+        .await?;
+    if !status.is_success() {
+        bail!(
+            "signing key rotation failed: {}",
+            describe_error(status, &body)
+        );
+    }
+    // The node has rotated by now. An answer this cannot read must not read as a
+    // refusal, or the operator reruns the command and rotates twice.
+    let unreadable = "the node answered, but not in a form this CLI reads. The signing key may \
+                      have been rotated: check the node's DID document before running this again";
+    let parsed: serde_json::Value = serde_json::from_str(&body).context(unreadable)?;
+    let text = |field: &str| -> Result<String> {
+        parsed
+            .get(field)
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+            .with_context(|| format!("the node's answer has no `{field}`. {unreadable}"))
+    };
+    Ok(SigningKeyRotation {
+        key_id: text("keyId")?,
+        algorithm: text("algorithm")?,
+        previous_key_id: text("previousKeyId")?,
+        previous_algorithm: text("previousAlgorithm")?,
+        key_store_holds_ec_key: parsed
+            .get("keyStoreHoldsEcKey")
+            .and_then(|v| v.as_bool())
+            .with_context(|| {
+                format!("the node's answer has no `keyStoreHoldsEcKey`. {unreadable}")
+            })?,
+    })
+}
+
 pub async fn action_key_revoke(
     params: &KeyRevokeParams,
     client: &OdalClient,

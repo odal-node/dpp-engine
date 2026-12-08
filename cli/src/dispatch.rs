@@ -22,7 +22,7 @@ use crate::commands::{
     import::run_import,
     init::run_init,
     inspect::{run_eol, run_find, run_lint, run_tree},
-    key::{run_key_create, run_key_list, run_key_revoke, run_key_use},
+    key::{run_key_create, run_key_list, run_key_revoke, run_key_rotate, run_key_use},
     lifecycle::{run_amend, run_history, run_retire, run_supersede, run_suspend},
     list::run_passport_list,
     operator::{run_operator_set, run_operator_show},
@@ -163,6 +163,9 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
         Commands::Key {
             command: KeyCommands::Revoke { id },
         } => run_key_revoke(&id).await,
+        Commands::Key {
+            command: KeyCommands::Rotate { algorithm },
+        } => run_key_rotate(&algorithm).await,
         Commands::Key {
             command: KeyCommands::Use { secret },
         } => run_key_use(&resolve_api_secret(secret)?).await,

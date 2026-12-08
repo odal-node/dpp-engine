@@ -15,6 +15,7 @@ pub mod s3_snapshot;
 pub mod seal;
 pub mod seal_drain;
 pub mod seal_renewal;
+pub mod signing_key_admin;
 pub mod snapshot_drain;
 pub mod snapshot_store;
 pub mod transfer_drain;

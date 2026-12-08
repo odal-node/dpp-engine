@@ -83,6 +83,10 @@
       "description": "The signed, versioned ruleset channel. Re-read it and hot-swap a verified bundle without a node restart (admin-only)."
     },
     {
+      "name": "Signing key",
+      "description": "The key the node signs passports with, not an API key. Rotate it without a restart; the old key stays published so earlier signatures verify (admin-only)."
+    },
+    {
       "name": "Node",
       "description": "Node setup state, and what credential the caller presented. `/whoami` reports only what the request already carried; it is not a lookup."
     },
@@ -4173,6 +4177,89 @@
           },
           "503": {
             "description": "The channel could not be read at all: the bundle file is missing or unreadable, or what arrived was not a bundle. Transport-level; retry once the drop is fixed."
+          }
+        }
+      }
+    },
+    "/vault/api/v1/signing-key/rotate": {
+      "post": {
+        "operationId": "rotateSigningKey",
+        "summary": "Rotate the node's signing key",
+        "description": "Replaces the key this node signs passports and access credentials with.\n**This is the node's signing key, not an API key.** API keys (`/api-keys`)\nare untouched and keep working.\n\nThe current key is archived, not revoked, and the new one is installed in one\nwrite to the key store, so no state is saved in which one exists without the\nother. The node's DID document then lists the new key first and every\narchived key after it, each in its own JWK shape (`OKP`/`Ed25519` and\n`EC`/`P-256`). A passport signed before the rotation still verifies against\nthe key that signed it; one published afterwards is signed by the new key.\nA signature being made while the rotation lands is made by the old key and\nnames it, or by the new key and names that, and both are published.\n\n`algorithm` is `EdDSA` or `ES256`. Absent, the new key has the algorithm of\nthe key it replaces, so a node that never chose another one stays on\nEd25519. `ES384` and `ES512` are not offered and are a `422`.\n\n**Choosing `ES256` is one-way for this release.** Once the key store holds an\nEC key, even an archived one, a build from before dpp-core 0.25.0 refuses to\nopen it, so the node cannot be rolled back to one. Back up the key store\nfirst. `keyStoreHoldsEcKey` in the answer says whether the store now holds\none.\n\n**Retry with an `Idempotency-Key`.** A rotation cannot be undone, because\nevery key it archives stays published, and a retry without a key rotates\nagain. A retry under the same key replays the first answer.\n\nRequires an admin-scoped key.\n",
+        "tags": [
+          "Signing key"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateSigningKeyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The key was rotated; the node signs with the new one from now on.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatedSigningKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotentRequestInFlight"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "The `algorithm` is not one this node offers (`ES384`, `ES512`, or a name that is not an algorithm), or the body names a member the route does not take or gives `algorithm` as anything but a string. The key is unchanged.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "501": {
+            "description": "This deployment holds no signing key of its own to rotate: the standalone vault signs through the identity service, which rotates its own key.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -12682,6 +12769,68 @@
           "changed": {
             "type": "boolean",
             "description": "Whether this call actually replaced the ruleset. `false` means the channel re-offered the bundle already in force: the ordinary answer on a quiet channel, and a success rather than an error.",
+            "example": true
+          }
+        }
+      },
+      "RotateSigningKeyRequest": {
+        "type": "object",
+        "description": "What to rotate the node's signing key to. Not an API key: those are under `/api-keys`.",
+        "additionalProperties": false,
+        "properties": {
+          "algorithm": {
+            "type": "string",
+            "enum": [
+              "EdDSA",
+              "ES256"
+            ],
+            "description": "The algorithm of the new key. Absent, the new key has the algorithm of the key\nit replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).\nThe replaced key is archived under its own algorithm and stays published.\n`ES384` and `ES512` are not offered and are a `422`.\n",
+            "example": "ES256"
+          }
+        }
+      },
+      "RotatedSigningKey": {
+        "type": "object",
+        "description": "The node's signing key after a rotation, and the key it replaced.",
+        "required": [
+          "keyId",
+          "algorithm",
+          "previousKeyId",
+          "previousAlgorithm",
+          "keyStoreHoldsEcKey"
+        ],
+        "properties": {
+          "keyId": {
+            "type": "string",
+            "description": "The new key's verification-method id in the node's DID document: the DID, `#`, and the key's own thumbprint URI. It is the `kid` of every signature the node makes from now on.",
+            "example": "did:web:node.example.com#urn:ietf:params:oauth:jwk-thumbprint:sha-256:NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
+          },
+          "algorithm": {
+            "type": "string",
+            "enum": [
+              "EdDSA",
+              "ES256"
+            ],
+            "description": "The new key's algorithm.",
+            "example": "ES256"
+          },
+          "previousKeyId": {
+            "type": "string",
+            "description": "The replaced key's verification-method id. It stays published, so what it signed still verifies.",
+            "example": "did:web:node.example.com#urn:ietf:params:oauth:jwk-thumbprint:sha-256:0Xi5aXQ7s8mC2m5l1VnQZ0kq0m1xH4k9bZpL3rW8yAc"
+          },
+          "previousAlgorithm": {
+            "type": "string",
+            "enum": [
+              "EdDSA",
+              "ES256"
+            ],
+            "description": "The replaced key's algorithm.",
+            "example": "EdDSA"
+          },
+          "keyStoreHoldsEcKey": {
+            "type": "boolean",
+            "description": "Whether the key store now holds a key that is not Ed25519: the new key, the replaced one, or an earlier archived one. A store that holds one does not open in a build from before dpp-core 0.25.0, so `true` means the node cannot be rolled back past that release.",
             "example": true
           }
         }

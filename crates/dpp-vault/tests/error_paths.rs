@@ -1456,3 +1456,213 @@ async fn create_and_publish(client: &TestClient) -> String {
         .await;
     id
 }
+
+// ── The node's own signing key: `POST /api/v1/signing-key/rotate` ───────────
+
+use dpp_common::signing_key_admin::{RotatedSigningKey, SigningKeyAdmin, SigningKeyRotationError};
+
+/// A rotator that answers as told and records what it was asked for.
+struct StubSigningKeyAdmin {
+    answer: fn(Option<&str>) -> Result<RotatedSigningKey, SigningKeyRotationError>,
+    asked: std::sync::Mutex<Vec<Option<String>>>,
+}
+
+impl StubSigningKeyAdmin {
+    fn new(
+        answer: fn(Option<&str>) -> Result<RotatedSigningKey, SigningKeyRotationError>,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            answer,
+            asked: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn asked(&self) -> Vec<Option<String>> {
+        self.asked.lock().expect("the stub is not poisoned").clone()
+    }
+}
+
+impl SigningKeyAdmin for StubSigningKeyAdmin {
+    fn rotate(
+        &self,
+        algorithm: Option<&str>,
+    ) -> Result<RotatedSigningKey, SigningKeyRotationError> {
+        self.asked
+            .lock()
+            .expect("the stub is not poisoned")
+            .push(algorithm.map(str::to_owned));
+        (self.answer)(algorithm)
+    }
+}
+
+fn rotated_to_es256(_: Option<&str>) -> Result<RotatedSigningKey, SigningKeyRotationError> {
+    Ok(RotatedSigningKey {
+        key_id: "did:web:node.example#new".into(),
+        algorithm: "ES256".into(),
+        previous_key_id: "did:web:node.example#old".into(),
+        previous_algorithm: "EdDSA".into(),
+        key_store_holds_ec_key: true,
+    })
+}
+
+async fn vault_rotating_with(
+    pg: &helpers::PgContainer,
+    admin: &std::sync::Arc<StubSigningKeyAdmin>,
+) -> String {
+    start_vault_with_ports(
+        pg.dal.clone(),
+        OptionalPorts {
+            signing_key_admin: Some(admin.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deployment_with_no_signing_key_of_its_own_answers_501_to_a_rotation() {
+    let pg = start_postgres().await;
+    let base = start_vault(pg.dal.clone()).await;
+    let admin = TestClient::new(&base, make_jwt(&op()));
+
+    let detail = refused(
+        call(&admin, "POST", "/api/v1/signing-key/rotate").await,
+        501,
+        "POST /signing-key/rotate",
+    )
+    .await;
+
+    assert!(
+        detail.contains("holds no signing key of its own"),
+        "{detail}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_is_not_admin_is_refused_before_the_signing_key_is_touched() {
+    let pg = start_postgres().await;
+    let stub = StubSigningKeyAdmin::new(rotated_to_es256);
+    let base = vault_rotating_with(&pg, &stub).await;
+
+    for scope in ["read", "write"] {
+        let client = TestClient::new(&base, make_jwt_scoped(&op(), scope));
+        refused(
+            client
+                .post_json(
+                    "/api/v1/signing-key/rotate",
+                    serde_json::json!({ "algorithm": "ES256" }),
+                )
+                .await,
+            403,
+            &format!("POST /signing-key/rotate as {scope}"),
+        )
+        .await;
+    }
+
+    assert!(
+        stub.asked().is_empty(),
+        "a refused caller reached the key store"
+    );
+}
+
+/// `422` is the algorithm the node does not offer, and a failed write is the node's
+/// fault: `500`, and the store's own words stay in the log.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_algorithm_the_node_does_not_offer_is_422_and_a_failed_rotation_is_500() {
+    let pg = start_postgres().await;
+    let not_offered = StubSigningKeyAdmin::new(|asked| {
+        Err(SigningKeyRotationError::NotOffered(format!(
+            "{asked:?} is not a signing algorithm this node offers"
+        )))
+    });
+    let broken = StubSigningKeyAdmin::new(|_| {
+        Err(SigningKeyRotationError::Failed(
+            "write /secret/path/keystore.json: disk full".into(),
+        ))
+    });
+    let body = serde_json::json!({ "algorithm": "ES384" });
+
+    let base = vault_rotating_with(&pg, &not_offered).await;
+    let admin = TestClient::new(&base, make_jwt(&op()));
+    let detail = refused(
+        admin
+            .post_json("/api/v1/signing-key/rotate", body.clone())
+            .await,
+        422,
+        "POST /signing-key/rotate, ES384",
+    )
+    .await;
+    assert!(detail.contains("ES384"), "{detail}");
+
+    let base = vault_rotating_with(&pg, &broken).await;
+    let admin = TestClient::new(&base, make_jwt(&op()));
+    let detail = refused(
+        admin.post_json("/api/v1/signing-key/rotate", body).await,
+        500,
+        "POST /signing-key/rotate, failing store",
+    )
+    .await;
+    assert!(
+        !detail.contains("secret"),
+        "the store's path is not the caller's to read: {detail}"
+    );
+}
+
+/// A body the route cannot read is refused in a problem document, as the
+/// description says, before the key store is asked anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_the_route_cannot_read_is_a_problem_document_and_rotates_nothing() {
+    let pg = start_postgres().await;
+    let stub = StubSigningKeyAdmin::new(rotated_to_es256);
+    let base = vault_rotating_with(&pg, &stub).await;
+    let admin = TestClient::new(&base, make_jwt(&op()));
+
+    for body in [
+        serde_json::json!({ "algorithm": "ES256", "keyId": "root" }),
+        serde_json::json!({ "algorithm": 256 }),
+    ] {
+        let resp = admin
+            .post_json("/api/v1/signing-key/rotate", body.clone())
+            .await;
+        assert_eq!(resp.status(), 422, "{body}");
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/problem+json"),
+            "{body}"
+        );
+    }
+
+    assert!(
+        stub.asked().is_empty(),
+        "an unreadable body reached the key store"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_requested_algorithm_reaches_the_port_as_written_and_the_answer_is_camel_case() {
+    let pg = start_postgres().await;
+    let stub = StubSigningKeyAdmin::new(rotated_to_es256);
+    let base = vault_rotating_with(&pg, &stub).await;
+    let admin = TestClient::new(&base, make_jwt(&op()));
+
+    let named = admin
+        .post_json(
+            "/api/v1/signing-key/rotate",
+            serde_json::json!({ "algorithm": "ES256" }),
+        )
+        .await;
+    assert_eq!(named.status(), 200);
+    let answer: serde_json::Value = named.json().await.unwrap();
+    assert_eq!(answer["keyId"], "did:web:node.example#new", "{answer}");
+    assert_eq!(answer["previousAlgorithm"], "EdDSA", "{answer}");
+    assert_eq!(answer["keyStoreHoldsEcKey"], true, "{answer}");
+
+    let unnamed = admin
+        .post_json("/api/v1/signing-key/rotate", serde_json::json!({}))
+        .await;
+    assert_eq!(unnamed.status(), 200);
+
+    assert_eq!(stub.asked(), vec![Some("ES256".to_owned()), None]);
+}

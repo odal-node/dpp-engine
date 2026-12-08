@@ -1,0 +1,142 @@
+//! `odal key rotate` rotates the node's signing key, and says that is what it did.
+//!
+//! `odal key` otherwise manages API keys, so the command, its help and its output
+//! each have to say that this one is the key the node signs passports with. These
+//! suites pin what the CLI sends and what it tells the operator; that the node
+//! then does it is pinned in `dpp-node`'s `smoke` suite.
+
+mod helpers;
+use helpers::{home_with_node, odal, odal_env, recording_server};
+
+use std::time::Duration;
+
+const ROTATED_TO_ES256: &str = r#"{"keyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:NEWKEY","algorithm":"ES256","previousKeyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:OLDKEY","previousAlgorithm":"EdDSA","keyStoreHoldsEcKey":true}"#;
+
+const ROTATED_TO_EDDSA: &str = r#"{"keyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:NEWKEY","algorithm":"EdDSA","previousKeyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:OLDKEY","previousAlgorithm":"EdDSA","keyStoreHoldsEcKey":false}"#;
+
+/// Run `odal key rotate <extra>` against a node that answers `status` and `body`,
+/// and return the run with the one request the node received.
+fn rotate(
+    extra: &[&str],
+    status: &'static str,
+    body: &'static str,
+) -> (helpers::Run, helpers::Recorded) {
+    let (origin, received) = recording_server(status, body);
+    let home = home_with_node(&origin);
+    let mut args = vec!["key", "rotate"];
+    args.extend_from_slice(extra);
+    let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", "odal_sk_test")]);
+    let sent = received
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_else(|_| panic!("the node was never asked: {}", run.output()));
+    (run, sent)
+}
+
+#[test]
+fn a_rotation_without_a_flag_asks_the_node_for_an_eddsa_key() {
+    let (run, sent) = rotate(&[], "200 OK", ROTATED_TO_EDDSA);
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    assert_eq!(sent.method, "POST");
+    assert_eq!(sent.path, "/vault/api/v1/signing-key/rotate");
+    assert_eq!(sent.authorization.as_deref(), Some("Bearer odal_sk_test"));
+    let body: serde_json::Value = serde_json::from_slice(&sent.body).expect("a JSON body");
+    assert_eq!(
+        body["algorithm"], "EdDSA",
+        "the help names the default, so the request must not leave it to the node: {body}"
+    );
+}
+
+#[test]
+fn a_rotation_to_es256_asks_for_es256_and_says_what_it_costs() {
+    let (run, sent) = rotate(&["--algorithm", "es256"], "200 OK", ROTATED_TO_ES256);
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    let body: serde_json::Value = serde_json::from_slice(&sent.body).expect("a JSON body");
+    assert_eq!(body["algorithm"], "ES256", "{body}");
+    let out = run.output();
+    assert!(out.contains("NEWKEY"), "the new key is named: {out}");
+    assert!(out.contains("OLDKEY"), "the replaced key is named: {out}");
+    assert!(
+        out.contains("cannot be rolled back"),
+        "an EC key in the store ends the rollback: {out}"
+    );
+    assert!(
+        out.contains("from before dpp-core 0.25.0"),
+        "the output says which builds can no longer open the store: {out}"
+    );
+}
+
+#[test]
+fn a_rotation_that_leaves_no_ec_key_in_the_store_does_not_warn_about_rollback() {
+    let (run, _) = rotate(&[], "200 OK", ROTATED_TO_EDDSA);
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    assert!(
+        !run.output().contains("rolled back"),
+        "nothing ended the rollback: {}",
+        run.output()
+    );
+}
+
+#[test]
+fn the_output_says_the_node_signing_key_was_rotated_and_no_api_key_was() {
+    let (run, _) = rotate(&["--algorithm", "eddsa"], "200 OK", ROTATED_TO_EDDSA);
+
+    let out = run.output();
+    assert!(out.contains("signing key"), "{out}");
+    assert!(
+        out.contains("API keys are unchanged"),
+        "an operator who read `key` as API keys must be told none was touched: {out}"
+    );
+}
+
+#[test]
+fn the_help_says_this_is_the_signing_key_and_names_the_default() {
+    let home = tempfile::TempDir::new().unwrap();
+    let run = odal(home.path(), &["key", "rotate", "--help"]);
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    let out = run.output();
+    assert!(out.to_lowercase().contains("signing key"), "{out}");
+    assert!(out.contains("not an API key"), "{out}");
+    assert!(out.contains("--algorithm"), "{out}");
+    assert!(out.contains("[default: eddsa]"), "{out}");
+    assert!(out.contains("es256"), "{out}");
+    assert!(
+        !out.contains("es384") && !out.contains("es512"),
+        "the node does not offer them, so the help must not: {out}"
+    );
+    assert!(out.contains("rolled back"), "{out}");
+}
+
+#[test]
+fn an_algorithm_the_node_does_not_offer_is_refused_before_any_request() {
+    let home = tempfile::TempDir::new().unwrap();
+    for refused in ["es384", "es512", "rs256"] {
+        let run = odal(home.path(), &["key", "rotate", "--algorithm", refused]);
+
+        assert_eq!(run.code, 2, "{refused}: {}", run.output());
+    }
+}
+
+#[test]
+fn a_node_that_refuses_the_rotation_is_an_error_that_says_why() {
+    let (run, _) = rotate(
+        &[],
+        "403 Forbidden",
+        r#"{"type":"about:blank","title":"Forbidden","status":403,"detail":"This operation requires an admin-scoped credential."}"#,
+    );
+
+    assert_ne!(run.code, 0, "{}", run.output());
+    assert!(
+        run.output().contains("admin-scoped"),
+        "the node's reason reaches the operator: {}",
+        run.output()
+    );
+    assert!(
+        !run.output().contains("rotated"),
+        "a refused rotation must not read as a done one: {}",
+        run.output()
+    );
+}

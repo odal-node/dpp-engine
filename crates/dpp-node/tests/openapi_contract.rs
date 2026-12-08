@@ -654,6 +654,11 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("SealSummaryResponse", fixtures::seal_summary_response());
     case!("InstalledPlugin", fixtures::installed_plugin());
     case!("RulesetReload", fixtures::ruleset_reload());
+    case!("RotatedSigningKey", fixtures::rotated_signing_key());
+    case!(
+        "RotateSigningKeyRequest",
+        fixtures::rotate_signing_key_request()
+    );
     case!("WebhookSubscription", fixtures::webhook_subscription());
     case!("CreateWebhookRequest", fixtures::new_webhook_subscription());
     case!(
@@ -2687,6 +2692,7 @@ mod handler_sources {
         include_str!("../../dpp-vault/src/handlers/ruleset.rs"),
         include_str!("../../dpp-vault/src/handlers/scan_ingest.rs"),
         include_str!("../../dpp-vault/src/handlers/seal.rs"),
+        include_str!("../../dpp-vault/src/handlers/signing_key.rs"),
         include_str!("../../dpp-vault/src/handlers/stats.rs"),
         include_str!("../../dpp-vault/src/handlers/supersede.rs"),
         include_str!("../../dpp-vault/src/handlers/suspend.rs"),
@@ -3123,6 +3129,7 @@ mod fixtures {
         plugin_admin::InstalledPlugin,
         ruleset_admin::RulesetReload,
         scan::{QrRenderBatchEntry, ScanBatch, ScanBatchEntry, ScanVariant},
+        signing_key_admin::RotatedSigningKey,
     };
     use dpp_domain::{
         compliance::{ComplianceFinding, ComplianceResult, ComplianceStatus},
@@ -4909,6 +4916,25 @@ mod fixtures {
         RulesetReload {
             ruleset_version: "2026-Q3.2".into(),
             changed: true,
+        }
+    }
+
+    pub fn rotated_signing_key() -> RotatedSigningKey {
+        RotatedSigningKey {
+            key_id: "did:web:node.example.com#urn:ietf:params:oauth:jwk-thumbprint:sha-256:new"
+                .into(),
+            algorithm: "ES256".into(),
+            previous_key_id:
+                "did:web:node.example.com#urn:ietf:params:oauth:jwk-thumbprint:sha-256:old".into(),
+            previous_algorithm: "EdDSA".into(),
+            key_store_holds_ec_key: true,
+        }
+    }
+
+    pub fn rotate_signing_key_request() -> dpp_vault::handlers::signing_key::RotateSigningKeyRequest
+    {
+        dpp_vault::handlers::signing_key::RotateSigningKeyRequest {
+            algorithm: Some("ES256".into()),
         }
     }
 
