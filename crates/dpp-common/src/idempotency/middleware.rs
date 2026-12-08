@@ -99,6 +99,29 @@ impl std::fmt::Debug for IdempotencyLayerState {
     }
 }
 
+/// The answer for a method a path does not serve: `405` as an RFC 9457 problem
+/// document, with the `Allow` header axum adds for the methods the path does
+/// serve.
+///
+/// Mount it with `Router::method_not_allowed_fallback`, straight after the
+/// `route_layer` that mounts [`idempotency_middleware`] and before any layer that
+/// should still see such a request (authentication does).
+///
+/// A `route_layer` wraps the router's own `405` as well as the handlers, so
+/// without this the middleware reads the key a client sent along with an
+/// unserved method, finds no policy for it, and answers `400` "key not accepted
+/// here" — the method is the first thing wrong with that request, and RFC 9110
+/// §15.5.6 says the answer is `405`. Replacing the fallback lifts only that
+/// answer out from under the middleware: a *served* method with no policy is
+/// still refused.
+pub async fn method_not_allowed() -> Response {
+    problem(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "Method Not Allowed",
+        "This path does not serve that method.",
+    )
+}
+
 /// Enforce idempotency keys on the routes [`policy_for`] names.
 ///
 /// A request with no `Idempotency-Key` passes straight through, keyed route or
@@ -140,9 +163,9 @@ pub async fn idempotency_middleware(
             StatusCode::BAD_REQUEST,
             "Idempotency Key Not Accepted Here",
             &format!(
-                "`{} {template}` does not accept an `Idempotency-Key`. It is idempotent by \
-                 shape — repeating it reaches the same state — so a key would record nothing. \
-                 Retry it directly.",
+                "`{} {template}` does not accept an `Idempotency-Key`, so a key would record \
+                 nothing and a retry is not protected by one. What a repeat of this request \
+                 does is stated for the route in the API description.",
                 request.method()
             ),
         );

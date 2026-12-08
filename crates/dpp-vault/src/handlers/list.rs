@@ -11,7 +11,7 @@ use dpp_domain::status::PassportStatus;
 
 use crate::{middleware::auth::AuthContext, state::AppState};
 
-use super::error::internal_error;
+use super::error::{bad_request_error, internal_error};
 use crate::extract::{Json, Query};
 
 /// One page of passports, with the totals a caller needs to page through them.
@@ -22,7 +22,7 @@ use crate::extract::{Json, Query};
 #[serde(rename_all = "camelCase")]
 pub struct PassportListResponse {
     /// This page of passports, in the repository's order.
-    pub dpps: Vec<crate::api::PassportResponse>,
+    pub dpps: Vec<dpp_domain::passport::Passport>,
     /// Total matching the filter, across every page — not the length of `dpps`.
     pub total: u64,
     /// The page size actually applied, after clamping.
@@ -55,6 +55,15 @@ pub async fn list_handler(
     Extension(_auth): Extension<AuthContext>,
     Query(query): Query<ListQuery>,
 ) -> impl IntoResponse {
+    if query.q.as_deref().is_some_and(|value| value.contains('\0'))
+        || query
+            .facility_id
+            .as_deref()
+            .is_some_and(|value| value.contains('\0'))
+    {
+        return bad_request_error("Query parameters must not contain NUL bytes.");
+    }
+
     let limit = query.limit.unwrap_or(20).min(100);
     let offset = query.skip.unwrap_or(0);
     let status = query.status;
@@ -76,10 +85,7 @@ pub async fn list_handler(
     (
         StatusCode::OK,
         Json(PassportListResponse {
-            dpps: passports
-                .iter()
-                .map(crate::api::PassportResponse::from)
-                .collect(),
+            dpps: passports,
             total,
             limit,
             skip: offset,

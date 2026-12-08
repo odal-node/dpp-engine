@@ -44,6 +44,8 @@ dpp-domain${T}struct${T}FieldErr${T}dpp_domain::FieldErr${T}
 dpp-domain${T}struct${T}Token${T}dpp_domain::Token${T}
 dpp-domain${T}const${T}MAX_RETRIES${T}dpp_domain::MAX_RETRIES${T}
 dpp-domain${T}struct${T}Aliased${T}dpp_domain::Aliased${T}
+dpp-domain${T}enum${T}Hue${T}dpp_domain::Hue${T}
+dpp-domain${T}const${T}LOW_VALUE${T}dpp_domain::LOW_VALUE${T}
 EOF
 
 cat >"$TMP/core.tsv" <<EOF
@@ -56,6 +58,8 @@ dpp-domain${T}struct${T}FieldErr${T}f.rs:50${T}field,message
 dpp-domain${T}struct${T}Token${T}f.rs:60${T}
 dpp-domain${T}const${T}MAX_RETRIES${T}f.rs:70${T}10
 dpp-domain${T}struct${T}Aliased${T}f.rs:90${T}red=crimson,blue
+dpp-domain${T}enum${T}Hue${T}f.rs:100${T}Red=Crimson,Blue
+dpp-domain${T}const${T}LOW_VALUE${T}f.rs:110${T}"ab"
 EOF
 
 cat >"$TMP/engine.tsv" <<EOF
@@ -73,6 +77,7 @@ struct${T}Lopsided${T}e.rs:80${T}field,hint
 struct${T}Token${T}e.rs:90${T}
 const${T}MAX_RETRIES${T}e.rs:100${T}3
 struct${T}AliasPair${T}e.rs:110${T}red,crimson
+enum${T}Shade${T}e.rs:120${T}Red,Crimson
 EOF
 
 join_shadows "$TMP/public.tsv" "$TMP/core.tsv" "$TMP/engine.tsv" >"$TMP/found.tsv"
@@ -95,10 +100,11 @@ expect "same-value URN URN_PREFIX" "a constant with a value core already names i
 refuse "Unrelated" "a type that shares nothing is not a finding"
 refuse "Duplicate" "a copy of a type core does not publish is not a finding"
 refuse "Small" "two variants of three is below the line"
-refuse "SHORT" "a short constant value is too common to mean anything"
+refuse "SHORT" "a short constant value is too common to mean anything, though core holds one"
 expect "same-shape Blocker FieldErr" "a two-member type that is exactly core's is a finding"
 refuse "Lopsided" "two members of which one is core's is not"
 refuse "AliasPair" "two members that both answer to one of core's, with core's other member unmatched, are not a copy"
+refuse "Shade" "two variants that both answer to one of core's, with core's other variant unmatched, are not a copy"
 expect "same-name Token Token" "a tuple struct with core's name is a finding, though it has no named member"
 expect "same-name-other-value MAX_RETRIES MAX_RETRIES" "a short value does not hide a name core owns with another value"
 
@@ -133,7 +139,9 @@ mod tests {
 }
 RS
 
-read_source="$(printf '%s\n' "$TMP/sample.rs" | shapes | awk -F'\t' '{ print $1 " " $2 " [" $4 "]" }')"
+# The engine's tests begin at the first `#[cfg(test)]`, by the repository's
+# convention, so `shapes tests-last` stops there.
+read_source="$(printf '%s\n' "$TMP/sample.rs" | shapes tests-last | awk -F'\t' '{ print $1 " " $2 " [" $4 "]" }')"
 
 source_has() {
   if grep -qxF "$1" <<<"$read_source"; then ok "$2"; else bad "$2 (wanted: $1; read: $read_source)"; fi
@@ -145,6 +153,56 @@ source_has "struct Wire [variant=kind,plain_name]" "a serde rename is read as th
 source_has "enum Choice [A,B=bee]" "variants are read, with a rename"
 source_has 'const NAME ["a-long-enough-value"]' "a literal constant is read with its value"
 if grep -q "InTest" <<<"$read_source"; then bad "a type after #[cfg(test)] was read"; else ok "a type after #[cfg(test)] is not read"; fi
+
+# Core's tests are not by convention last: a public type can follow a gated
+# `use`, and only the gated item is left out.
+cat >"$TMP/gated.rs" <<'RS'
+pub struct Before {
+    pub a: u8,
+}
+
+#[cfg(test)]
+use crate::test_support;
+
+#[cfg(test)]
+mod tests {
+    pub struct InTest {
+        pub x: u8,
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct Helper {
+    y: u8,
+}
+
+pub struct After {
+    pub b: u8,
+}
+RS
+
+gated_core="$(printf '%s\n' "$TMP/gated.rs" | shapes | awk -F'\t' '{ print $2 }' | paste -sd, -)"
+gated_engine="$(printf '%s\n' "$TMP/gated.rs" | shapes tests-last | awk -F'\t' '{ print $2 }' | paste -sd, -)"
+if [[ "$gated_core" == "Before,After" ]]; then
+  ok "in core, a type after a gated item is read and the gated items are not"
+else
+  bad "in core, a type after a gated item: wanted Before,After; read: $gated_core"
+fi
+if [[ "$gated_engine" == "Before" ]]; then
+  ok "in the engine, nothing after the first #[cfg(test)] is read"
+else
+  bad "in the engine, wanted Before; read: $gated_engine"
+fi
+
+# A checkout, or a cargo home, may sit under a path with a space in it.
+mkdir -p "$TMP/a dir"
+printf 'pub struct Spaced {\n    pub x: u8,\n}\n' >"$TMP/a dir/spaced.rs"
+if [[ "$(printf '%s\n' "$TMP/a dir/spaced.rs" | shapes tests-last | awk -F'\t' '{ print $2 }')" == "Spaced" ]]; then
+  ok "a file under a path with a space is read"
+else
+  bad "a file under a path with a space was not read"
+fi
 
 # ── The words an enum puts on a wire ─────────────────────────────────────────
 #
@@ -302,6 +360,19 @@ lit_lacks "in-comment" "a literal in a line comment is not read"
 lit_lacks "in-block" "a literal in a block comment is not read"
 lit_lacks "in-test" "a literal after #[cfg(test)] is not read"
 
+# Both readers take a file under a path with a space in it, as `shapes` does.
+cp "$TMP/words.rs" "$TMP/lits.rs" "$TMP/a dir/"
+if printf '%s\n' "$TMP/a dir/words.rs" | wire_words | grep -q $'^Camel\tFirstThing\t'; then
+  ok "a core file under a path with a space is read for its words"
+else
+  bad "a core file under a path with a space was not read for its words"
+fi
+if printf '%s\n' "$TMP/a dir/lits.rs" | literals | awk -F'\t' '{ print $2 }' | grep -qx 'draft'; then
+  ok "an engine file under a path with a space is read for its literals"
+else
+  bad "an engine file under a path with a space was not read for its literals"
+fi
+
 # ── The join ─────────────────────────────────────────────────────────────────
 
 # `crate type variant file:line word via`, as the words are handed to the join.
@@ -393,6 +464,21 @@ if [[ "$(verdict "$TMP/noreason.allow")" == reject ]] && grep -q '^NO REASON:' "
   ok "a record with no reason is refused"
 else
   bad "a record with no reason was accepted"
+fi
+
+# With nothing found, a record that cannot be read must not pass for an empty one.
+: >"$TMP/none.tsv"
+if compare_shadows "$TMP/none.tsv" "$TMP/no-such.allow" 2>"$TMP/stderr"; then
+  bad "an unreadable record was accepted"
+elif grep -q '^UNREADABLE:' "$TMP/stderr"; then
+  ok "a record that cannot be read is refused, even with nothing found"
+else
+  bad "an unreadable record was refused for another reason"
+fi
+if compare_shadows "$TMP/none.tsv" "$TMP/empty.allow" 2>/dev/null; then
+  ok "a comment-only record passes when nothing is found"
+else
+  bad "a comment-only record was refused"
 fi
 
 # A cluster is held to the same record as a shadow, under its own relation, with the

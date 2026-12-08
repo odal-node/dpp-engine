@@ -229,6 +229,22 @@ openapi-bundle:
 openapi-html:
     npx --yes @redocly/cli@{{ REDOCLY_VERSION }} build-docs api/openapi.bundled.yaml -o api/openapi.html
 
+# A debug build of the node on a throwaway PostgreSQL container, bootstrapped
+# and seeded as the nightly's is, checked with the nightly's flags
+# (scripts/schemathesis.sh holds both). It reads no `.env` and leaves the dev
+# database alone; its node listens on 18001.
+#
+# Needs Docker, and checks api/openapi.bundled.yaml as it stands: after editing
+# api/, run `just openapi-bundle` first. Reports, the run's log and the node's
+# log land in target/schemathesis/. Exits non-zero while the run finds failures,
+# which it does today: docs/guides/SCHEMATHESIS.md lists the open ones. SEED
+# defaults to the measured run's 3; a nightly's seed is its run number:
+#   just schemathesis 42
+#
+# Run the nightly Schemathesis check locally (Docker; ~2 min after the build)
+schemathesis SEED='3':
+    bash scripts/schemathesis.sh local '{{SEED}}'
+
 # Validate .coderabbit.yaml against CodeRabbit's published schema (needs Node
 # and the network; no install — npx fetches on demand).
 #
@@ -333,9 +349,8 @@ fmt-check:
 debug-check:
     bash scripts/debug-check.sh
 
-# Hold the claim that suppresses RUSTSEC-2023-0071: `rsa` stays transitive and
-# verification-only. The advisory is a timing sidechannel in RSA *private key*
-# operations, and the suppression rests entirely on this workspace having none.
+# Keep RSA use verification-only: certificate validation needs public-key
+# verification, not private-key operations.
 no-rsa-private-key:
     bash scripts/no-rsa-private-key.sh
 
@@ -428,8 +443,8 @@ ci-guard-check:
 core-shadows:
     #!/usr/bin/env bash
     set -euo pipefail
-    if ! rustup toolchain list 2>/dev/null | grep -q '^nightly'; then
-        echo "core-shadows: no nightly toolchain — skipped (CI runs it)."
+    if ! cargo +nightly --version >/dev/null 2>&1; then
+        echo "core-shadows: no 'nightly' toolchain (a dated one is not it) — skipped (CI runs it)."
         exit 0
     fi
     bash scripts/core-api.sh check

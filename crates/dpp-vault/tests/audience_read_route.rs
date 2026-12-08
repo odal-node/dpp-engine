@@ -715,14 +715,12 @@ async fn get_as_of(
 /// Check a served non-public view the way a reader would: the attached proof
 /// verifies against the operator's key, and covers exactly the body it arrived
 /// with.
-fn assert_proof_verifies(body: &Value, public_key: &str) {
+fn assert_proof_verifies(body: &Value, public_key: &dpp_crypto::jws::PublicKey) {
     let proof = body["disclosureJwsSignature"]
         .as_str()
         .expect("a non-public view carries its proof");
-    assert!(
-        dpp_crypto::jws::verify_jws(proof, public_key).expect("the verifier ran"),
-        "the proof does not verify against the operator's key"
-    );
+    dpp_crypto::jws::verify_jws(proof, public_key)
+        .expect("the proof does not verify against the operator's key");
 
     let mut payload = body.clone();
     let obj = payload.as_object_mut().expect("a view is an object");

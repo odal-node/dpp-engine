@@ -1,18 +1,20 @@
-//! `POST /internal/keys/rotate` — rotate the Ed25519 signing key for an operator.
+//! `POST /internal/keys/rotate` — rotate the signing key for an operator.
 //!
 //! Accessible only behind the mTLS middleware (`CN=odal-vault`).
 //!
 //! Before rotating a production operator's key, follow the custody procedure
 //! in `docs/ops/PRODUCTION-RUNBOOK.md`'s key-rotation section — it covers the
-//! archive-then-generate ordering this handler performs and what to verify
+//! archive-and-install rotation this handler performs and what to verify
 //! before and after.
 
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use dpp_common::http_problem;
+use dpp_crypto::jws::KeyAlgorithm;
 use serde::{Deserialize, Serialize};
 
 use dpp_vc::did_builder;
 
+use crate::key_store;
 use crate::state::AppState;
 
 /// Request body for the key rotation endpoint.
@@ -20,6 +22,13 @@ use crate::state::AppState;
 pub struct InternalRotateKeyRequest {
     /// The operator whose active signing key is to be rotated.
     pub operator_id: String,
+    /// The algorithm of the new key: `EdDSA` or `ES256`. Absent, the new key has the
+    /// algorithm the key it replaces has, so a node that never chose another one
+    /// stays on Ed25519. The key it replaces is archived under its own algorithm and
+    /// stays published, so a rotation across algorithms keeps every earlier
+    /// signature verifiable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<KeyAlgorithm>,
 }
 
 /// Response body for the key rotation endpoint.
@@ -41,17 +50,18 @@ pub struct InternalRotateKeyResponse {
     pub did_document: serde_json::Value,
 }
 
-/// Rotate the Ed25519 signing key for an operator.
+/// Rotate the signing key for an operator.
 ///
 /// Workflow:
-///   1. Archive the existing key under a timestamped entry (so old signatures
-///      remain verifiable after the rotation).
-///   2. Generate and persist a new key pair.
-///   3. Rebuild the DID document: the new key is the first `authentication`
+///   1. Archive the existing key and install a new key pair of the requested
+///      algorithm, as one write (so old signatures remain verifiable after the
+///      rotation, and no state is saved in which the archive exists and the new key
+///      does not).
+///   2. Rebuild the DID document: the new key is the first `authentication`
 ///      method; archived keys stay under `assertionMethod`, each named by its own
 ///      thumbprint so a name never moves to another key, and historical passport
 ///      signatures remain verifiable.
-///   4. Return the new key's method id, its fingerprint and the updated DID
+///   3. Return the new key's method id, its fingerprint and the updated DID
 ///      document.
 pub async fn rotate_key_handler(
     State(state): State<AppState>,
@@ -64,18 +74,26 @@ pub async fn rotate_key_handler(
         .into_response();
     }
 
-    // Archive first — and ABORT if it fails. Generating a new key overwrites the
-    // current record, so proceeding without a successful archive would destroy
-    // the old key with no backup and permanently invalidate every JWS it signed.
-    if let Err(e) = state.store.archive_key(&body.operator_id) {
-        tracing::error!(operator_id = %body.operator_id, error = %e, "aborting rotation — could not archive the current signing key");
-        return http_problem::internal_error(
-            "could not archive the current signing key; rotation aborted to avoid losing it",
-        )
-        .into_response();
-    }
+    // Which algorithms may be chosen is this node's to say, not core's: core signs
+    // under more than it offers.
+    let algorithm = match body.algorithm.map(key_store::offered).transpose() {
+        Ok(algorithm) => algorithm,
+        Err(e) => return http_problem::unprocessable(e.to_string()).into_response(),
+    };
 
-    let new_key = match state.store.generate_key(&body.operator_id) {
+    // One write that archives the current key and installs the new one. The old
+    // two-step (archive, then generate over it) could be interrupted between the
+    // steps, and a generate that replaced a key with no archive would destroy it and
+    // invalidate every JWS it signed. A rotation that fails before the key store file
+    // is replaced changes nothing. One whose directory sync fails after the file is
+    // replaced is in effect: the new key signs from then on, and the 500 below carries
+    // core's error, which says that a crash before the directory is synced may bring
+    // back the store it replaced.
+    let rotated = match algorithm {
+        Some(algorithm) => state.store.rotate_key_to(&body.operator_id, algorithm),
+        None => state.store.rotate_key(&body.operator_id),
+    };
+    let new_key = match rotated {
         Ok(k) => k,
         Err(e) => {
             tracing::error!(operator_id = %body.operator_id, error = %e, "key rotation failed");
@@ -145,8 +163,9 @@ mod tests {
     /// Ed25519 private keys, throwaway or not.
     fn temp_store() -> (dpp_crypto::keystore::KeyStore, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("temp dir");
-        let store = dpp_crypto::keystore::KeyStore::open(dir.path().join("keystore.json"), "test")
-            .expect("open store");
+        let store =
+            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test")
+                .expect("create store");
         (store, dir)
     }
 
@@ -162,6 +181,7 @@ mod tests {
             State(state.clone()),
             Json(InternalRotateKeyRequest {
                 operator_id: "../etc".into(),
+                algorithm: None,
             }),
         )
         .await
@@ -214,6 +234,7 @@ mod tests {
             State(state.clone()),
             Json(InternalRotateKeyRequest {
                 operator_id: "op1".into(),
+                algorithm: None,
             }),
         )
         .await
@@ -233,10 +254,8 @@ mod tests {
         // The pre-rotation key must still resolve by the kid it signed under...
         let archived_key = verifier::resolve_verification_key(&did_document, &jws_before)
             .expect("archived key still resolvable by kid after rotation");
-        assert!(
-            verifier::verify_jws(&jws_before, &archived_key).expect("verify_jws parses cleanly"),
-            "JWS signed before rotation must still verify against the archived key"
-        );
+        verifier::verify_jws(&jws_before, &archived_key)
+            .expect("JWS signed before rotation must still verify against the archived key");
 
         // ...and it must genuinely be the archived key, not the new primary —
         // otherwise this test would pass even if archival were broken. The new
@@ -262,5 +281,150 @@ mod tests {
             archived_key, new_primary,
             "archived key must differ from the new primary"
         );
+    }
+
+    async fn rotate(
+        state: &AppState,
+        operator: &str,
+        algorithm: Option<&str>,
+    ) -> (StatusCode, serde_json::Value) {
+        let algorithm = algorithm
+            .map(|a| serde_json::from_value::<KeyAlgorithm>(json!(a)).expect("a name core reads"));
+        let resp = rotate_key_handler(
+            State(state.clone()),
+            Json(InternalRotateKeyRequest {
+                operator_id: operator.into(),
+                algorithm,
+            }),
+        )
+        .await
+        .into_response();
+        let status = resp.status();
+        let body = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .expect("response body"),
+        )
+        .expect("response is JSON");
+        (status, body)
+    }
+
+    fn state_with_ed25519_key(operator: &str) -> (AppState, tempfile::TempDir) {
+        let (store, dir) = temp_store();
+        store.generate_key(operator).expect("provision initial key");
+        (
+            AppState {
+                store: Arc::new(store),
+                did_web_base_url: "http://localhost".into(),
+            },
+            dir,
+        )
+    }
+
+    /// An operator rotates an Ed25519 key to ES256. The DID document then lists
+    /// both keys, each in its own JWK shape, and what the Ed25519 key signed before
+    /// the rotation still verifies, as does what the ES256 key signs after it.
+    #[tokio::test]
+    async fn rotating_to_es256_publishes_both_keys_each_in_its_own_jwk_shape() {
+        let (state, _dir) = state_with_ed25519_key("op1");
+        let payload = json!({"id": "dpp:test:1"});
+        let kid_before = state.verification_method_url("op1").expect("name the key");
+        let jws_before = signer::sign(&state.store, "op1", &payload, &kid_before).expect("sign");
+
+        let (status, rotated) = rotate(&state, "op1", Some("ES256")).await;
+        assert_eq!(status, StatusCode::OK, "{rotated}");
+
+        let document = &rotated["did_document"];
+        let methods = document["verificationMethod"].as_array().expect("methods");
+        let jwk_shapes: Vec<(&str, &str)> = methods
+            .iter()
+            .map(|m| {
+                let jwk = &m["publicKeyJwk"];
+                (
+                    jwk["kty"].as_str().unwrap_or(""),
+                    jwk["crv"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert!(jwk_shapes.contains(&("OKP", "Ed25519")), "{jwk_shapes:?}");
+        assert!(jwk_shapes.contains(&("EC", "P-256")), "{jwk_shapes:?}");
+        assert_eq!(methods.len(), 2, "the current key and the one it replaced");
+
+        let old_key = verifier::resolve_verification_key(document, &jws_before)
+            .expect("the Ed25519 key is still published under its own name");
+        verifier::verify_jws(&jws_before, &old_key).expect("signed before the rotation");
+
+        let kid_after = state.verification_method_url("op1").expect("name the key");
+        let jws_after = signer::sign(&state.store, "op1", &payload, &kid_after).expect("sign");
+        let new_key = verifier::resolve_verification_key(document, &jws_after)
+            .expect("the ES256 key resolves by the kid a token signed now names");
+        assert_eq!(new_key.algorithm(), KeyAlgorithm::EcdsaP256);
+        verifier::verify_jws(&jws_after, &new_key).expect("signed after the rotation");
+        assert_eq!(rotated["new_key_id"], kid_after);
+    }
+
+    /// Ed25519 stays the default: a rotation that names no algorithm gives an
+    /// Ed25519 key its Ed25519 successor, and an ES256 key its ES256 successor,
+    /// since only an operator who chose ES256 has one.
+    #[tokio::test]
+    async fn a_rotation_naming_no_algorithm_keeps_the_keys_own() {
+        let (state, _dir) = state_with_ed25519_key("op1");
+        let (status, _) = rotate(&state, "op1", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let algorithm = |s: &AppState| {
+            s.store
+                .public_key("op1")
+                .expect("key")
+                .public_key()
+                .expect("a key")
+                .algorithm()
+        };
+        assert_eq!(algorithm(&state), KeyAlgorithm::Ed25519);
+
+        let (status, _) = rotate(&state, "op1", Some("ES256")).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = rotate(&state, "op1", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(algorithm(&state), KeyAlgorithm::EcdsaP256);
+
+        let (status, _) = rotate(&state, "op1", Some("EdDSA")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(algorithm(&state), KeyAlgorithm::Ed25519);
+    }
+
+    /// ES384 and ES512 are core's, not this node's offer: refused as unprocessable,
+    /// and the key is left as it was.
+    #[tokio::test]
+    async fn es384_and_es512_are_refused_and_nothing_is_rotated() {
+        let (state, _dir) = state_with_ed25519_key("op1");
+        let before = state.verification_method_url("op1").expect("name the key");
+        for refused in ["ES384", "ES512"] {
+            let (status, problem) = rotate(&state, "op1", Some(refused)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+            assert!(
+                problem["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains(refused)),
+                "the problem names what was refused: {problem}"
+            );
+        }
+        assert_eq!(
+            state.verification_method_url("op1").expect("name the key"),
+            before,
+            "a refused algorithm rotates nothing"
+        );
+    }
+
+    /// An algorithm core does not know never reaches the handler: the body is not
+    /// a request.
+    #[test]
+    fn an_unknown_algorithm_is_not_a_request() {
+        for unknown in ["RS256", "none", "ed25519"] {
+            let body = json!({"operator_id": "op1", "algorithm": unknown});
+            assert!(
+                serde_json::from_value::<InternalRotateKeyRequest>(body).is_err(),
+                "{unknown:?} must not deserialise"
+            );
+        }
     }
 }

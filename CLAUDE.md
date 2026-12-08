@@ -365,7 +365,7 @@ Router nesting:
 
 ### Database
 
-**PostgreSQL** accessed via `sqlx` through `PgDal` (connection pool). The app role (`odal_app`) cannot run DDL, and can DELETE only from the tables listed under "The DELETE set" in `ops/pg/README.md` — read the set there rather than a count restated here, which is how this line came to claim "one sanctioned exception" while three tables carried the grant. The README is the one home because `just grants-check` gates it against the actual grants; a migration cannot be, since the set spans several (`0010` and `0025` today) and an applied migration cannot be edited when a grant changes. Single-tenant: no Row-Level Security — one operator per node, so there is no in-process isolation boundary to enforce.
+**PostgreSQL** accessed via `sqlx` through `PgDal` (connection pool). The app role (`odal_app`) cannot run DDL, and can DELETE only from the tables listed under "The DELETE set" in `ops/pg/README.md` — read the set there rather than a count restated here, which is how this line came to claim "one sanctioned exception" while three tables carried the grant. The README is the one home because `just grants-check` gates it against the actual grants; a migration cannot be, since the set spans several (`0010`, `0025` and `0036` today) and an applied migration cannot be edited when a grant changes. Single-tenant: no Row-Level Security — one operator per node, so there is no in-process isolation boundary to enforce.
 
 **Schema:** `ops/pg/*.sql` — a clean, FK-ordered, append-only migration set (see the directory for the current range; new migrations are only ever added, never renumbered), applied via `PgDal::migrate(url)` at boot using a privileged role, or pre-applied by ops tooling. No RLS (single-tenant).
 
@@ -473,6 +473,8 @@ unprotected one. Read the table in the code.
 | GET | `/vault/api/v1/dpp/by-identity` | Bearer | Find by (product group, product identifier, batch) — backs the import delta-matcher |
 | GET | `/vault/api/v1/dpp/{dppId}/verify-tree` | Bearer | Walk and verify the component (BOM) graph |
 | GET | `/vault/api/v1/dpp/{dppId}/registry` | Bearer | EU-registry sync status for one passport |
+| POST | `/vault/api/v1/dpp/{dppId}/registry/handle` | Bearer **(admin)** | Record by hand the correlation identifier of a registry submission whose handle the node lost and could not recover itself |
+| POST | `/vault/api/v1/dpp/{dppId}/registry/abandon` | Bearer **(admin)** | End a registration the registry never accepted. Refuses unless the registry's whole task list was read and none of it reports this passport's identifier; an abandoned row answers `200` with `alreadyAbandoned: true` |
 | GET | `/vault/api/v1/registry` | Bearer | EU-registry sync rollup |
 | GET | `/vault/api/v1/dpp/{dppId}/history` | Bearer | Audit trail |
 | GET | `/vault/api/v1/dpp/{dppId}/versions` | Bearer | Archived historical versions of the passport, oldest first; `?asOf=<RFC 3339>` returns the one current at that instant (as a one-element array), `404` when none covers it. **Not the `retired` lifecycle status** — this is EN 18221 clause 4.2's sense of the word, the history of a passport that is still live |
@@ -488,9 +490,10 @@ unprotected one. Read the table in the code.
 | POST | `/vault/api/v1/evidence/{id}/verify` | Bearer | Verify a stored dossier |
 | POST | `/vault/api/v1/evidence/verify` | Bearer | Verify an uploaded dossier document |
 | GET | `/vault/api/v1/node/state` | Bearer | Node setup state (claimed / configured) |
+| GET | `/vault/api/v1/node/health` | Bearer | What a monitor needs where `/metrics` cannot be scraped: each kept signal (signing, ruleset load) and whether it is failing now, and the registry outbox counts. The signals live in `odal.node_signal`, so a restart does not clear them |
 | GET | `/vault/api/v1/whoami` | Bearer | The presented credential's `userId`, `scope` and `keyId`. Every scope, including `read` — that is the scope that most needs to discover it is read-only. `keyId` is the key's row id, never the token, and is absent for local Basic auth |
 | GET | `/vault/api/v1/operator` | Bearer | Get operator config |
-| PATCH | `/vault/api/v1/operator` | Bearer (admin) | Update operator branding |
+| PATCH | `/vault/api/v1/operator` | Bearer (admin) | Update the operator configuration: branding, enterprise size and `responsibility`, the role and legal basis a passport states for ESPR Annex III point (k). Never defaulted; a role the basis cannot name is `400` |
 | GET | `/vault/api/v1/api-keys` | Bearer (admin) | List API keys |
 | POST | `/vault/api/v1/api-keys` | Bearer (admin) | Create API key |
 | DELETE | `/vault/api/v1/api-keys/{id}` | Bearer (admin) | Revoke API key |
@@ -500,7 +503,9 @@ unprotected one. Read the table in the code.
 | GET | `/vault/api/v1/discard-records/{id}/missing-evidence` | Bearer (admin) | The evidence a record still lacks, read against the operator's enterprise size |
 | GET | `/vault/api/v1/obligations` | Bearer | Dated obligations taking effect in `from`..`to` (at most 3660 days), each with its notices and whether and when the node announced them, and the calendar's `conflicts`. Reads the same calendar and ledger the `dpp.obligation.*` webhooks come from |
 | POST | `/vault/api/v1/credentials` | Bearer (admin) | Issue a DPP access credential signed with this node's key. **Legitimate-interest roles only** — an authority's standing is conferred by a member state, so the three authority roles are refused. No revocation list is published, so the lifetime is capped |
-| DELETE | `/vault/api/v1/personal-data/{record}` | Bearer (admin) | Erase a record a passport's `personalData` statement names, keeping a tombstone, and answer the receipt. Idempotent: a retry gets the first receipt; `404` for a record this node never held. Touches neither the passport nor its statement. **No route reads a record** — they are in `odal.personal_data_record` (migration 0043) only, never in the passport, archive or back-up copy |
+| POST | `/vault/api/v1/dpp/{dppId}/personal-data` | Bearer (admin) | Hold personal data related to one marked field of a **draft** passport, outside the passport, and answer the record's id (`201`). `404` unknown passport, `409` not a draft, `422` a field the schema does not mark or `null` content, `413` over 64 KiB. **Unkeyed on purpose**: the key store hashes the raw body, which is the personal data, so a retry stores a second record that the listing finds |
+| GET | `/vault/api/v1/dpp/{dppId}/personal-data` | Bearer (admin) | Every record held for the passport, present or erased, oldest first: id, field, state and instants. Never the content |
+| DELETE | `/vault/api/v1/personal-data/{record}` | Bearer (admin) | Erase a record a passport's `personalData` statement names, keeping a tombstone, and answer the receipt. Idempotent: a retry gets the first receipt; `404` for a record this node never held. Touches neither the passport nor its statement. **No route returns a record's content** — it is in `odal.personal_data_record` (migration 0043) only, never in the passport, archive or back-up copy |
 | POST | `/vault/api/v1/plugins` | Bearer (admin) | Install a **signed** product group plugin and hot-swap it |
 | POST | `/vault/api/v1/ruleset/reload` | Bearer (admin) | Re-read the **signed** compliance-ruleset channel and hot-swap a verified bundle |
 | GET | `/vault/api/v1/webhooks` | Bearer (admin) | List webhook subscriptions |

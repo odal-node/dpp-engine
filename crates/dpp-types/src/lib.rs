@@ -33,6 +33,7 @@ pub mod node_signal;
 pub mod obligation_notice;
 pub mod operator;
 pub mod passport_request;
+pub mod passport_scope;
 pub mod qualification;
 pub mod registry_identity;
 pub mod registry_sync;
@@ -42,6 +43,7 @@ pub mod seal;
 pub mod snapshot;
 pub mod state_change;
 pub mod successor;
+pub mod text;
 pub mod transfer;
 pub mod trust;
 pub mod unsold_goods;
@@ -61,7 +63,8 @@ pub use evidence::{
 };
 pub use obligation_notice::{AnnouncedNotice, NoticeRecord, ObligationNoticeStore};
 pub use operator::{
-    OperatorConfig, OperatorConfigRepository, STANDALONE_OPERATOR_ID, UpdateOperatorConfig,
+    OperatorConfig, OperatorConfigRepository, OperatorResponsibility, STANDALONE_OPERATOR_ID,
+    UpdateOperatorConfig,
 };
 pub use passport_request::{CreatePassportRequest, carrier_serial_problem};
 pub use qualification::{IssuerStanding, SealQualification, TimestampStanding, UncheckedTerritory};
@@ -93,6 +96,7 @@ pub use snapshot::{
 };
 pub use state_change::{PassportWrite, StateChange, StateChangeLog, WebhookEvent};
 pub use successor::SuccessorLookup;
+pub use text::has_unsafe_text;
 pub use transfer::{TransferStore, VersionedChain};
 pub use trust::{NodeProfile, NodeTrustReport, TrustMode, TrustPort};
 pub use unsold_goods::{

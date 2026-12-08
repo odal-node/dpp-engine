@@ -16,11 +16,11 @@ use dpp_common::{
     event::{EventBus, NoOpEventBus},
     event_codes,
 };
-use dpp_crypto::keystore::KeyStore;
 use dpp_domain::{
     ports::backup::BackupCopyPort, ports::compliance::ComplianceRegistry,
     ports::registry_sync::RegistrySyncPort,
 };
+use dpp_identity_service::key_store as signing_keys;
 use dpp_identity_service::state::AppState as IdentityState;
 use dpp_integrator::{infra::vault_client::VaultHttpClient, state::AppState as IntegratorState};
 use dpp_types::trust::{NodeProfile, TrustMode};
@@ -87,7 +87,7 @@ async fn main() -> anyhow::Result<()> {
 
     // ── Identity (in-process signing) ─────────────────────────────────────────
     let key_store = Arc::new(
-        KeyStore::open_and_migrate(&cfg.key_store_path, &cfg.key_store_passphrase)
+        signing_keys::open_or_create(&cfg.key_store_path, &cfg.key_store_passphrase)
             .map_err(|e| {
                 tracing::error!(
                     code = event_codes::KEYSTORE_INTEGRITY_FAIL,
@@ -98,11 +98,12 @@ async fn main() -> anyhow::Result<()> {
             })
             .context("Failed to open key store")?,
     );
-    if !key_store.has_key(ISSUER_KEY_ID) {
-        key_store
-            .generate_key(ISSUER_KEY_ID)
-            .context("Failed to provision issuer signing key")?;
-    }
+    // Only where there is none: generating a key replaces the one that is there, and
+    // every signature it made stops verifying. Ed25519 unless the operator chose ES256.
+    let signing_algorithm =
+        signing_keys::signing_key_algorithm_from_env().context("Invalid SIGNING_KEY_ALGORITHM")?;
+    signing_keys::provision(&key_store, ISSUER_KEY_ID, signing_algorithm)
+        .context("Failed to provision issuer signing key")?;
     let identity_state = IdentityState {
         store: key_store.clone(),
         did_web_base_url: cfg.did_web_base_url.clone(),

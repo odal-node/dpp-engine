@@ -11,3 +11,5 @@ enum:
   - preparerForReuse
   - repairer
   - recycler
+  - producerResponsibilityOrganisation
+  - wasteManagementOperator

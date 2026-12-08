@@ -302,7 +302,7 @@ mod tests {
     use chrono::{DateTime, Days};
     use dpp_common::event::NoOpEventBus;
     use dpp_domain::{DateBasis, InstrumentCatalog, ObligationDate, PassportObligation};
-    use dpp_rules::bundle::JwsVerify;
+    use dpp_rules::bundle::{JwsVerify, PinnedKey};
     use dpp_types::AnnouncedNotice;
     use std::sync::Mutex;
 
@@ -497,7 +497,7 @@ mod tests {
     fn verified(content: serde_json::Value) -> RulesetAcceptance {
         struct AcceptAll;
         impl JwsVerify for AcceptAll {
-            fn verify_eddsa(&self, _: &str, _: &str) -> Result<bool, RulesetError> {
+            fn verify(&self, _: &str, _: &PinnedKey<'_>) -> Result<bool, RulesetError> {
                 Ok(true)
             }
         }
@@ -512,13 +512,16 @@ mod tests {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(&manifest).unwrap());
         let bundle = SignedBundle {
-            manifest_jws: format!("e30.{payload}.sig"),
+            manifest_jws: format!("eyJhbGciOiJFZERTQSJ9.{payload}.sig"),
             content,
         };
         let now: DateTime<Utc> = "2026-11-17T00:00:00Z".parse().unwrap();
         verify_bundle(
             &bundle,
-            "publisher-key",
+            &PinnedKey {
+                alg: "EdDSA",
+                public_key_b64: "publisher-key",
+            },
             &AcceptAll,
             &AcceptancePolicy {
                 now,

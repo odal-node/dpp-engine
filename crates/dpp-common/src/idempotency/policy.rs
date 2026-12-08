@@ -16,10 +16,9 @@
 //!
 //! # A key on an unkeyed route is refused
 //!
-//! [`policy_for`] returning `None` is not "ignore the header". The middleware
-//! answers `400`. Accepting and discarding the key would tell a client its
-//! retry is protected when it is not, which is the one failure mode worse than
-//! having no keys at all.
+//! [`policy_for`] returning `None` on a routed operation is not "ignore the
+//! header". The middleware answers `400`. A method not served for a keyed path
+//! is left to the router, which answers `405` instead.
 
 use axum::http::Method;
 
@@ -206,6 +205,21 @@ mod tests {
         assert!(policy_for(&Method::POST, "/vault/api/v1/dpp/validate").is_none());
         // Method matters: GET on a keyed path is not keyed.
         assert!(policy_for(&Method::GET, "/vault/api/v1/dpp").is_none());
+    }
+
+    /// A route that takes personal data creates a thing and is still not keyed.
+    ///
+    /// The store keeps a SHA-256 of the raw request body for a day. For this route
+    /// the body is the personal data, so the hash would outlive the erasure of the
+    /// record it was made from, and the hash of a short or guessable value is not
+    /// anonymous. A retry stores a second record, which the passport's listing
+    /// finds. Adding the route to [`KEYED`] fails here, and the reason is above.
+    #[test]
+    fn a_route_that_takes_personal_data_is_never_keyed() {
+        assert!(
+            policy_for(&Method::POST, "/vault/api/v1/dpp/{dppId}/personal-data").is_none(),
+            "the idempotency store would keep a hash of the personal data"
+        );
     }
 
     #[test]

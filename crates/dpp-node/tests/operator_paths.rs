@@ -399,6 +399,17 @@ async fn a_fresh_node_is_onboarded_with_odal() {
         "529900T8BM49AURSDO55",
         "--primary",
     ]);
+    // Who is answerable for the product, which the node cannot know and never
+    // defaults: a battery's passport obligation is live, and publish is refused
+    // without it.
+    odal.ok(&[
+        "operator",
+        "set",
+        "--responsible-role",
+        "manufacturer",
+        "--responsible-basis",
+        "marketSurveillanceArt4",
+    ]);
 
     // The key it minted runs the core flow: create and publish a passport.
     let demo = manifest_dir().join("../../ops/demo/passports/01-battery-industrial-nmc.json");
@@ -420,6 +431,16 @@ async fn a_fresh_node_is_onboarded_with_odal() {
         .await;
     assert_eq!(status, StatusCode::OK, "{published}");
     assert_eq!(published["status"], "active");
+    // What `odal operator set` stated is what the passport says, beside the
+    // operator's own details.
+    assert_eq!(
+        published["responsibleOperator"]["operator"]["role"], "manufacturer",
+        "{published}"
+    );
+    assert_eq!(
+        published["responsibleOperator"]["basis"], "marketSurveillanceArt4",
+        "{published}"
+    );
 
     // A second bootstrap would mint a key nobody asked for.
     let again = odal.run(&bootstrap_args());
@@ -626,13 +647,16 @@ fn verified_key(release: &str, did: &Value, what: &str, jws: &str) -> String {
             "{release}: the DID document the upgraded node serves names no key for {what}: {did}"
         )
     });
-    let verifies = dpp_crypto::jws::verify_jws(jws, &key)
-        .unwrap_or_else(|e| panic!("{release}: {what} cannot be verified: {e}"));
-    assert!(
-        verifies,
-        "{release}: {what} does not verify against the DID document the upgraded node serves"
-    );
-    key
+    dpp_crypto::jws::verify_jws(jws, &key).unwrap_or_else(|e| {
+        panic!(
+            "{release}: {what} does not verify against the DID document the upgraded node \
+             serves: {e}"
+        )
+    });
+    base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        key.as_bytes(),
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -648,6 +672,11 @@ async fn v0_15_0_upgrades_to_this_build() {
 #[tokio::test(flavor = "multi_thread")]
 async fn v0_16_0_upgrades_to_this_build() {
     upgrade_from(&fixture("v0.16.0")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v0_17_0_upgrades_to_this_build() {
+    upgrade_from(&fixture("v0.17.0")).await;
 }
 
 async fn upgrade_from(fixture: &Path) {
@@ -709,6 +738,21 @@ async fn upgrade_from(fixture: &Path) {
         Some(_) => Some(StoredSigner::of(&node, release, &stored_signatures).await),
         None => None,
     };
+
+    // Booting must leave every stored signature as the release wrote it: the
+    // check above verifies the strings read before the boot, so a boot that
+    // cleared or rewrote one would otherwise go unseen.
+    let after_boot: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id::text, doc->>'jwsSignature' FROM odal.passport \
+         WHERE retention_locked AND doc->>'jwsSignature' IS NOT NULL ORDER BY id",
+    )
+    .fetch_all(&admin)
+    .await
+    .expect("re-read the stored signatures after boot");
+    assert_eq!(
+        after_boot, stored_signatures,
+        "{release}: booting this build leaves every stored signature as the release wrote it"
+    );
 
     let applied: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
         .fetch_one(&admin)
@@ -855,7 +899,26 @@ async fn upgrade_from(fixture: &Path) {
 ///   is a VAT or EORI number makes an LEI primary. Its passports keep the
 ///   identifier they were signed with; a draft, an amendment's successor
 ///   among them, is published under the LEI.
+/// - A passport states who is answerable for it, from a role and legal basis
+///   the operator states once and the node never defaults, so an operator
+///   whose product group has a live passport obligation states them.
+///   A draft stored before the upgrade takes the statement when it is published.
 async fn apply_documented_migrations(node: &Node, release: &str) -> String {
+    let (code, body) = node
+        .admin(
+            Method::PATCH,
+            "/vault/api/v1/operator",
+            Some(json!({
+                "responsibility": { "role": "manufacturer", "basis": "marketSurveillanceArt4" }
+            })),
+        )
+        .await;
+    assert_eq!(
+        code,
+        StatusCode::OK,
+        "{release}: state the role and legal basis: {body}"
+    );
+
     const PATH: &str = "/vault/api/v1/operator-identifiers";
     let (code, identifiers) = node.admin(Method::GET, PATH, None).await;
     assert_eq!(

@@ -177,10 +177,9 @@ impl LocalIdentity {
         use p256::ecdsa::signature::Signer as _;
 
         // Assembled from `cms`'s own types rather than its `builder` feature.
-        // That feature depends unconditionally on `rsa`, which carries
-        // RUSTSEC-2023-0071 with no fixed upgrade; we sign with P-256 and have
-        // no use for RSA, so the dependency would be pure advisory surface on
-        // the one crate that produces seals.
+        // That feature enables RSA signing support; this backend signs with
+        // P-256, while RSA verification is enabled separately for trusted lists.
+        // Keeping the builder off avoids enabling a signing path we do not use.
         //
         // Detached: `eContent` is absent, so what was signed travels separately
         // from the signature — the arrangement a provider returns. The *digest*

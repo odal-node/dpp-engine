@@ -13,7 +13,7 @@ use dpp_domain::{product::ProductIdentity, product_group::ProductGroup};
 
 use crate::{middleware::auth::AuthContext, state::AppState};
 
-use super::error::internal_error;
+use super::error::{bad_request_error, internal_error};
 use crate::extract::{Json, Query};
 
 /// Query parameters for the identity-lookup endpoint.
@@ -34,6 +34,16 @@ pub async fn find_by_identity_handler(
     Extension(_auth): Extension<AuthContext>,
     Query(query): Query<IdentityQuery>,
 ) -> impl IntoResponse {
+    if query.product_group.catalog_key().contains('\0')
+        || query.identifier.contains('\0')
+        || query
+            .batch_id
+            .as_deref()
+            .is_some_and(|value| value.contains('\0'))
+    {
+        return bad_request_error("Query parameters must not contain NUL bytes.");
+    }
+
     let identity = ProductIdentity {
         product_group: query.product_group,
         identifier: query.identifier,
@@ -45,9 +55,7 @@ pub async fn find_by_identity_handler(
     };
 
     match state.service.find_by_identity(&identity).await {
-        Ok(Some(p)) => {
-            (StatusCode::OK, Json(crate::api::PassportResponse::from(&p))).into_response()
-        }
+        Ok(Some(p)) => (StatusCode::OK, Json(&p)).into_response(),
         Ok(None) => dpp_common::http_problem::not_found("No passport matches that identity.")
             .into_response(),
         Err(e) => internal_error(e),
