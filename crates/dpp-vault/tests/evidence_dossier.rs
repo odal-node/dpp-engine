@@ -203,7 +203,7 @@ async fn build_service() -> (PassportService, Arc<InMemoryEvidenceRepo>, String)
     // behind on every run.
     let key_dir = tempfile::tempdir().expect("temp dir");
     let store =
-        dpp_crypto::keystore::KeyStore::open(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
             .expect("open keystore");
     store.generate_key("root").expect("generate key");
     let base_url = "evidence-test.example.com".to_owned();

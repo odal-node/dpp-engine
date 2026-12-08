@@ -1,0 +1,257 @@
+//! Opening the key store, and which algorithms an operator may choose a key under.
+//!
+//! Both binaries that hold a key store (the fused node and the standalone identity
+//! service) open it and provision the `root` key the same way, so the two steps
+//! live here once.
+
+use std::path::Path;
+
+use anyhow::Context;
+use dpp_crypto::jws::KeyAlgorithm;
+use dpp_crypto::keystore::{KeyStore, KeyStoreMissing};
+
+/// The environment variable naming the algorithm a key is **generated** under when
+/// the node provisions its signing key: `EdDSA` (the default) or `ES256`.
+///
+/// It decides the key a store gets the first time it has none. It does not change
+/// a key that exists: moving a node to another algorithm is a rotation.
+pub const SIGNING_KEY_ALGORITHM: &str = "SIGNING_KEY_ALGORITHM";
+
+/// A key algorithm this node does not offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotOffered {
+    /// What was asked for, as written.
+    pub requested: String,
+}
+
+impl std::fmt::Display for NotOffered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?} is not a signing algorithm this node offers: use \"EdDSA\" (the default) or \
+             \"ES256\"",
+            self.requested
+        )
+    }
+}
+
+impl std::error::Error for NotOffered {}
+
+/// The algorithms an operator may choose, and the one that is chosen when none is.
+///
+/// Ed25519 is the default. ES256 is opt-in. Core also signs under ES384 and ES512,
+/// and they are not offered here: adding them later is a line in this function.
+///
+/// # Errors
+///
+/// [`NotOffered`] for any other algorithm.
+pub fn offered(algorithm: KeyAlgorithm) -> Result<KeyAlgorithm, NotOffered> {
+    match algorithm {
+        KeyAlgorithm::Ed25519 | KeyAlgorithm::EcdsaP256 => Ok(algorithm),
+        other => Err(NotOffered {
+            requested: other.jose_alg().to_owned(),
+        }),
+    }
+}
+
+/// [`offered`], read from a JOSE `alg` name as an operator writes it.
+///
+/// # Errors
+///
+/// [`NotOffered`] for a name core does not know and for one it knows and this node
+/// does not offer.
+pub fn offered_by_name(name: &str) -> Result<KeyAlgorithm, NotOffered> {
+    KeyAlgorithm::from_jose_alg(name.trim())
+        .ok_or_else(|| NotOffered {
+            requested: name.to_owned(),
+        })
+        .and_then(offered)
+}
+
+/// The algorithm [`SIGNING_KEY_ALGORITHM`] names, or Ed25519 when it is unset or blank.
+///
+/// # Errors
+///
+/// [`NotOffered`] when it names an algorithm this node does not offer, or is set to
+/// a value that is not Unicode, so a typo stops the boot and does not quietly
+/// generate an Ed25519 key.
+pub fn signing_key_algorithm_from_env() -> Result<KeyAlgorithm, NotOffered> {
+    signing_key_algorithm(std::env::var_os(SIGNING_KEY_ALGORITHM).as_deref())
+}
+
+/// [`signing_key_algorithm_from_env`] over the variable's raw value, `None` when it
+/// is unset. Only an unset or blank value means the default: a value that is set
+/// and cannot be read is refused like a name that is not offered.
+fn signing_key_algorithm(value: Option<&std::ffi::OsStr>) -> Result<KeyAlgorithm, NotOffered> {
+    let Some(value) = value else {
+        return Ok(KeyAlgorithm::Ed25519);
+    };
+    match value.to_str() {
+        Some(name) if name.trim().is_empty() => Ok(KeyAlgorithm::Ed25519),
+        Some(name) => offered_by_name(name),
+        None => Err(NotOffered {
+            requested: value.to_string_lossy().into_owned(),
+        }),
+    }
+}
+
+/// Open the key store at `path`, making an empty one only where there is none.
+///
+/// Core refuses to open a path with no file, because a store that came up empty
+/// was filled with a new identity by the first key generated into it. The first
+/// start of a node is the one place that is wanted, so this makes the store there
+/// and says so loudly; every other failure to open is returned as it is.
+///
+/// # Errors
+///
+/// The store could not be opened (a wrong passphrase, a lock held by another
+/// handle, a failed integrity check) or, where there was none, could not be made.
+pub fn open_or_create(path: impl AsRef<Path>, passphrase: &str) -> anyhow::Result<KeyStore> {
+    let path = path.as_ref();
+    match KeyStore::open_and_migrate(path, passphrase) {
+        Ok(store) => Ok(store),
+        Err(e) if e.downcast_ref::<KeyStoreMissing>().is_some() => {
+            tracing::warn!(
+                path = %path.display(),
+                "no key store at the configured path: making a new, empty one. On a first start \
+                 that is right; on a node that has signed before it is a new signing identity, \
+                 and a volume that did not mount looks exactly like this"
+            );
+            KeyStore::create(path, passphrase)
+                .with_context(|| format!("make a key store at {}", path.display()))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Generate `key_id` under `algorithm` only where the store holds no such key.
+///
+/// `KeyStore::generate_key_with` replaces a key that is there without archiving
+/// it, and every signature the replaced key made stops verifying, so this is the
+/// one way to provision a key at start.
+///
+/// Returns whether a key was generated.
+///
+/// # Errors
+///
+/// The key could not be generated or the store could not be written.
+pub fn provision(store: &KeyStore, key_id: &str, algorithm: KeyAlgorithm) -> anyhow::Result<bool> {
+    if store.has_key(key_id) {
+        return Ok(false);
+    }
+    store
+        .generate_key_with(key_id, algorithm)
+        .with_context(|| format!("generate the {key_id} signing key"))?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A directory for a throwaway store, and its passphrase: the directory's
+    /// own random name, fresh per test and not a literal in the source.
+    fn store_dir() -> (tempfile::TempDir, String) {
+        let dir = tempfile::Builder::new()
+            .prefix("odal-keystore-")
+            .rand_bytes(24)
+            .tempdir()
+            .expect("temp dir");
+        let passphrase = dir
+            .path()
+            .file_name()
+            .expect("a named directory")
+            .to_string_lossy()
+            .into_owned();
+        (dir, passphrase)
+    }
+
+    #[test]
+    fn ed25519_and_es256_are_offered_and_the_other_curves_are_not() {
+        assert_eq!(offered_by_name("EdDSA"), Ok(KeyAlgorithm::Ed25519));
+        assert_eq!(offered_by_name("Ed25519"), Ok(KeyAlgorithm::Ed25519));
+        assert_eq!(offered_by_name(" ES256 "), Ok(KeyAlgorithm::EcdsaP256));
+        for refused in ["ES384", "ES512", "RS256", "none", "", "es256"] {
+            assert!(
+                offered_by_name(refused).is_err(),
+                "{refused:?} must not be offered"
+            );
+        }
+    }
+
+    /// Only an unset or blank setting means Ed25519. A setting that is there and is
+    /// not Unicode is refused: read as unset, it would let a first start generate
+    /// and keep an Ed25519 key that the operator asked not to have.
+    #[cfg(unix)]
+    #[test]
+    fn a_setting_that_is_not_unicode_is_refused_not_read_as_unset() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        assert_eq!(signing_key_algorithm(None), Ok(KeyAlgorithm::Ed25519));
+        assert_eq!(
+            signing_key_algorithm(Some(OsStr::new("  "))),
+            Ok(KeyAlgorithm::Ed25519)
+        );
+        assert_eq!(
+            signing_key_algorithm(Some(OsStr::new("ES256"))),
+            Ok(KeyAlgorithm::EcdsaP256)
+        );
+        assert!(signing_key_algorithm(Some(OsStr::from_bytes(b"ES\xff256"))).is_err());
+    }
+
+    #[test]
+    fn a_store_is_made_only_where_there_is_none() {
+        let (dir, passphrase) = store_dir();
+        let path = dir.path().join("keystore.enc");
+
+        let first = open_or_create(&path, &passphrase).expect("a first start makes the store");
+        assert!(provision(&first, "root", KeyAlgorithm::Ed25519).expect("provision"));
+        let thumbprint = first
+            .public_key("root")
+            .expect("key")
+            .thumbprint_uri()
+            .expect("thumbprint");
+        drop(first);
+
+        // A second start opens what is there: the same key, not a new identity.
+        let second = open_or_create(&path, &passphrase).expect("a restart opens the store");
+        assert!(
+            !provision(&second, "root", KeyAlgorithm::EcdsaP256).expect("provision"),
+            "a key that exists is never generated over"
+        );
+        assert_eq!(
+            second
+                .public_key("root")
+                .expect("key")
+                .thumbprint_uri()
+                .expect("thumbprint"),
+            thumbprint
+        );
+    }
+
+    #[test]
+    fn a_wrong_passphrase_is_not_mistaken_for_a_missing_store() {
+        let (dir, passphrase) = store_dir();
+        let path = dir.path().join("keystore.enc");
+        drop(open_or_create(&path, &passphrase).expect("make the store"));
+
+        assert!(
+            open_or_create(&path, &format!("{passphrase}-wrong")).is_err(),
+            "a store that exists is never replaced by a new one"
+        );
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn es256_is_generated_when_it_is_asked_for() {
+        let (dir, passphrase) = store_dir();
+        let store = open_or_create(dir.path().join("keystore.enc"), &passphrase).expect("store");
+        assert!(provision(&store, "root", KeyAlgorithm::EcdsaP256).expect("provision"));
+        let info = store.public_key("root").expect("key");
+        assert_eq!(
+            info.public_key().expect("a key").algorithm(),
+            KeyAlgorithm::EcdsaP256
+        );
+    }
+}

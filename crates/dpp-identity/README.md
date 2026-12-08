@@ -21,8 +21,11 @@ curl -s http://localhost:8001/identity/.well-known/did.json
 
 ## Key custody
 
-The key store (`dpp-crypto`'s `KeyStore`) holds the Ed25519 key pair, encrypted at
+The key store (`dpp-crypto`'s `KeyStore`) holds the signing key pair, encrypted at
 rest with AES-256-GCM under a key derived from `KEY_STORE_PASSPHRASE` with Argon2id.
+`SIGNING_KEY_ALGORITHM` (`EdDSA`, the default, or `ES256`) picks the algorithm only of
+a key generated where the store has none. It never changes a key that exists: moving
+one to another algorithm is a rotation.
 Losing the passphrase means losing the ability to sign; there is no recovery path.
 
 ## mTLS model (standalone only)

@@ -112,8 +112,9 @@ pub fn signed_snapshot(
     valid_until: chrono::DateTime<chrono::Utc>,
 ) -> SnapshotFixture {
     let dir = tempfile::tempdir().expect("temp dir");
-    let store = dpp_crypto::keystore::KeyStore::open(dir.path().join("keystore.json"), "test-pass")
-        .expect("open keystore");
+    let store =
+        dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test-pass")
+            .expect("create keystore");
     store.generate_key("root").expect("generate key");
 
     let rfc3339 =
@@ -139,8 +140,12 @@ pub fn signed_snapshot(
 
     let did_document = dpp_vc::build_did_document(&store, "snapshot-test.example.com", "root")
         .expect("build did document");
-    let key_b64 = dpp_crypto::jws::resolve_verification_key(&did_document, &proof)
+    let key = dpp_crypto::jws::resolve_verification_key(&did_document, &proof)
         .expect("did document carries the signing key");
+    let key_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        key.as_bytes(),
+    );
 
     SnapshotFixture {
         _dir: dir,

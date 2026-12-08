@@ -210,10 +210,15 @@ async fn allow_anonymous_reads(client: &aws_sdk_s3::Client, s3: &S3Server) {
 fn signed_snapshot(
     as_of: chrono::DateTime<Utc>,
     valid_until: chrono::DateTime<Utc>,
-) -> (tempfile::TempDir, serde_json::Value, String) {
+) -> (
+    tempfile::TempDir,
+    serde_json::Value,
+    dpp_crypto::jws::PublicKey,
+) {
     let dir = tempfile::tempdir().expect("temp dir");
-    let store = dpp_crypto::keystore::KeyStore::open(dir.path().join("keystore.json"), "test-pass")
-        .expect("open keystore");
+    let store =
+        dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test-pass")
+            .expect("open keystore");
     store.generate_key("root").expect("generate key");
 
     let rfc3339 = |t: chrono::DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);

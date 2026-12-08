@@ -194,6 +194,7 @@ refused, since a limit that was never exceeded is untested.
 | `KEY_STORE_PASSPHRASE` | Yes | Generated; kept in a password manager and in a sealed offline copy. Losing it loses the signing identity |
 | `DID_WEB_BASE_URL` | Yes | `https://api.operator.example` |
 | `RESOLVER_BASE_URL` | Yes | `https://dpp.operator.example` |
+| `SIGNING_KEY_ALGORITHM` | No | `EdDSA` (default) or `ES256`: the algorithm of the key the node generates the first time its key store has none. It never changes an existing key; use a rotation. A key store that holds an ES256 key does not open in a build from before dpp-core 0.25.0, so choosing ES256 ends the option of rolling the node back past that release |
 | `KEY_STORE_PATH` | Set by Compose | Leave it on the `node-data` volume; anywhere else, a container recreate generates a new key |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | For onboarding | Remove them once API keys exist, unless you want the recovery path available |
 | `ODAL_VERSION` | Yes | A release number without the tag's `v` (tag `v0.14.0` is image `0.14.0`). Never `latest`. Record the image digest you deploy, and pin the PostgreSQL image digest too |
@@ -203,7 +204,7 @@ refused, since a limit that was never exceeded is untested.
 | `CACHE_TTL_SECS` | No | The resolver's cache lifetime in seconds, default 30. It is also the longest a suspension or recall takes to reach a scanner, so raise it only knowing that |
 | `METRICS_ADDR` | No | The node's listener only; keep it on loopback. The Compose file fixes the resolver's own. See [METRICS-PLAN.md](METRICS-PLAN.md) |
 | `PLUGINS_DIR` | Set by Compose (`/plugins`) | Put the signed product group `.wasm` files and their `.sig` files on the `node-plugins` volume, and set `PLUGIN_SIGNING_KEY` |
-| `RULESET_BUNDLE_PATH`, `RULESET_PUBLISHER_PUBKEY` | No | Both or neither. A bad bundle keeps the last good one and increments `ruleset_load_failures_total`. A new bundle is taken within `RULESET_POLL_INTERVAL_SECS` (default 300), or at once with `odal ruleset reload` |
+| `RULESET_BUNDLE_PATH`, `RULESET_PUBLISHER_PUBKEY` | No | Both or neither. The key is bare base64url for an Ed25519 publisher, or a JWK that carries its algorithm for one that signs under ES256; a bundle signed under another algorithm than the pinned key's is refused. A bad bundle keeps the last good one and increments `ruleset_load_failures_total`. A new bundle is taken within `RULESET_POLL_INTERVAL_SECS` (default 300), or at once with `odal ruleset reload` |
 | `DATABASE_MIGRATE_URL` | No | With it, migrations run at every start. For a stricter setup, start once with it set to apply migrations, then remove it so the long-running node holds only the application role |
 | `CORS_ALLOWED_ORIGINS` | No | Only a browser front end's origin |
 | `SEAL_*` | No | Sealing is experimental. Leave it unset, or use `SEAL_PROVIDER=local` to exercise the seal paths with clearly unqualified seals |
@@ -350,8 +351,28 @@ The identity service rotates keys without breaking old signatures. Each key is n
 its own thumbprint, and a JWS's `kid` is the absolute URL of the verification method that
 signed it, so `dpp-crypto` resolves archived keys by `kid` as well as the current one.
 The test `signature_signed_before_rotation_still_verifies_after` in `dpp-identity`
-covers this. Follow the archive-then-generate order documented on
-`rotate_key_handler`.
+covers this. A rotation archives the old key and installs the new one in a single write
+to the key store, so no state is saved in which the archive exists and the new key does
+not.
+
+The new key keeps the algorithm of the one it replaces, unless the request names one:
+`"algorithm": "ES256"` on `POST /internal/keys/rotate` moves an Ed25519 node to ES256.
+The old key stays published under its own algorithm, so the DID document lists both,
+each in its own JWK shape (`OKP`/`Ed25519` and `EC`/`P-256`), and every earlier
+signature still verifies. ES384 and ES512 are refused.
+
+Two things to know before choosing ES256:
+
+- A key store that holds an EC key does not open in a build from before dpp-core 0.25.0.
+  Once one exists, the node cannot be rolled back past the release that introduced it;
+  take a backup of the key store first.
+- ECDSA signatures are malleable: the same message has more than one valid signature.
+  Two things pin a signature's bytes, and both pin the JWS as the node stored it: a
+  component reference's `publicJwsHash` is the SHA-256 of the component's compact JWS,
+  and a seal covers the SHA-256 of the passport's `jwsSignature`. Another valid
+  signature over the same payload matches neither, so it cannot stand in for the stored
+  one there. A verifier you build that does not pin bytes should compare what was
+  signed, not the signature.
 
 ### The DID domain is a trust root
 

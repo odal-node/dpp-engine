@@ -463,10 +463,13 @@ pub(crate) mod tests {
             }
         }
 
-        /// The verifying key, base64url-encoded for `dpp_crypto::jws::verify_jws`.
-        pub(crate) fn public_key_b64(&self) -> String {
-            base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .encode(self.key.verifying_key().to_bytes())
+        /// The verifying key, as `dpp_crypto::jws::verify_jws` takes it.
+        pub(crate) fn public_key(&self) -> dpp_crypto::jws::PublicKey {
+            dpp_crypto::jws::PublicKey::from_bytes(
+                dpp_crypto::jws::KeyAlgorithm::Ed25519,
+                &self.key.verifying_key().to_bytes(),
+            )
+            .expect("an Ed25519 verifying key is 32 bytes")
         }
     }
 
@@ -546,10 +549,8 @@ pub(crate) mod tests {
             .as_str()
             .expect("the snapshot carries its own proof")
             .to_owned();
-        assert!(
-            dpp_crypto::jws::verify_jws(&proof, &signer.public_key_b64()).unwrap(),
-            "the snapshot proof does not verify against the signing key"
-        );
+        dpp_crypto::jws::verify_jws(&proof, &signer.public_key())
+            .expect("the snapshot proof does not verify against the signing key");
 
         // Content binding: what the proof covers is the document minus itself,
         // timestamps and publish-time proof included.

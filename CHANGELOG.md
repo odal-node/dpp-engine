@@ -12,6 +12,21 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **The node is built on dpp-core 0.25.0, and a node that creates an ES256 key
+  cannot be rolled back past this release (#610, #768).** dpp-core's key store now holds
+  P-256 keys as well as Ed25519 ones, and a build from before that change refuses
+  a store with an EC key in it rather than reading it wrong. A node that keeps its
+  Ed25519 key, which is the default, opens the same store as before and signs what
+  it signed before. A node whose operator generates an ES256 key, at first start
+  or by a rotation, writes a store that an older release cannot open: **take a
+  backup of the key store before choosing ES256, and treat the choice as one-way
+  for the release.**
+  **Migration:** none for a node that stays on Ed25519. A key store path with no
+  file is no longer filled with a new identity by the first key generated into it,
+  as core now refuses to open it: the node makes the store at first start and logs
+  that it did, and a running node whose path has lost its file still comes up with a
+  new signing identity, so keep `KEY_STORE_PATH` on a volume.
+
 - **The OpenAPI schema `OperatorIdentifier` is renamed `OperatorIdentifierRecord`.**
   The node's stored identifier (id, scheme, value, label, primary flag) shared a name
   with dpp-core's `OperatorIdentifier`, the registry's submission identifier, which
@@ -21,6 +36,29 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   to `OperatorIdentifier` with `OperatorIdentifierRecord`. (#717)
 
 ### Added
+
+- **ES256 is an opt-in signing algorithm, at key generation and at rotation
+  (#610, #768).** `SIGNING_KEY_ALGORITHM=ES256` makes the key a node generates the first
+  time its key store has none a P-256 key; the default stays Ed25519, and the
+  variable never changes a key that exists. `POST /internal/keys/rotate` and
+  `POST /internal/sign` on the identity service take an optional `algorithm`
+  (`EdDSA` or `ES256`; ES384 and ES512 are refused with `422`). A rotation without
+  one keeps the algorithm of the key it replaces. The old key is archived and the
+  new one installed in one write, and the DID document lists both, each in its own
+  JWK shape. ECDSA signatures are malleable (a message has more than one valid
+  signature). The two pins on a signature's bytes, a component reference's
+  `publicJwsHash` and a seal's digest, both cover the JWS as the node stored it, so
+  another valid signature over the same payload matches neither.
+- **`RULESET_PUBLISHER_PUBKEY` also takes a JWK (#610, #768).** The bare base64url form
+  still means an Ed25519 key. A JWK carries its algorithm, so a publisher that signs
+  under ES256 can be pinned, and a bundle signed under another algorithm than the
+  pinned key's is refused.
+- **A transfer or a responsibility statement may name a producer responsibility
+  organisation or a waste management operator (#610, #768).** dpp-core 0.25.0 adds the
+  two roles of Regulation (EU) 2023/1542, Art. 3(49) and 3(56), which take over a
+  waste battery's Art. 77(4) obligations under Art. 77(7), and the API's
+  `OperatorRole` now lists them as `producerResponsibilityOrganisation` and
+  `wasteManagementOperator`. `odal transfer` does not accept them yet (#755).
 
 - **A nightly Schemathesis run of the node's API (#637).** It generates requests
   from the OpenAPI description against a node started in the job and checks each
@@ -105,7 +143,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   0.4.10, and `serde_json` 1.0.154 → 1.0.157**, clearing the reported Wasmtime
   advisories, RUSTSEC-2023-0071, and RUSTSEC-2026-0650. `rsa` moves from 0.9.10 to
   the fixed 0.10.0 line. `dpp-seal` converts CMS signature inputs across the
-  verifier's updated X.509 types before checking public-key signatures. (#761)
+  verifier's updated X.509 types before checking public-key signatures.
+  `serde_json` 1.0.157 also clears RUSTSEC-2026-0649, and `crypto-bigint` 0.5
+  leaves the dependency tree, which clears RUSTSEC-2026-0387. (#761)
 
 ## [0.17.0] - 2026-11-26
 

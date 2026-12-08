@@ -178,7 +178,7 @@ async fn build_service() -> (
     PassportService,
     InMemorySnapshotOutbox,
     Arc<dpp_vc::LocalIdentityService>,
-    String,
+    dpp_crypto::jws::PublicKey,
     tempfile::TempDir,
 ) {
     // `tempfile` creates the directory with restrictive permissions and removes
@@ -186,7 +186,7 @@ async fn build_service() -> (
     // behind on every run.
     let key_dir = tempfile::tempdir().expect("temp dir");
     let store =
-        dpp_crypto::keystore::KeyStore::open(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
             .expect("open keystore");
     store.generate_key("root").expect("generate key");
     let did_document = dpp_vc::build_did_document(&store, "snapshot-test.example.com", "root")

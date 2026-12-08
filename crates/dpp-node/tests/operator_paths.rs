@@ -647,13 +647,16 @@ fn verified_key(release: &str, did: &Value, what: &str, jws: &str) -> String {
             "{release}: the DID document the upgraded node serves names no key for {what}: {did}"
         )
     });
-    let verifies = dpp_crypto::jws::verify_jws(jws, &key)
-        .unwrap_or_else(|e| panic!("{release}: {what} cannot be verified: {e}"));
-    assert!(
-        verifies,
-        "{release}: {what} does not verify against the DID document the upgraded node serves"
-    );
-    key
+    dpp_crypto::jws::verify_jws(jws, &key).unwrap_or_else(|e| {
+        panic!(
+            "{release}: {what} does not verify against the DID document the upgraded node \
+             serves: {e}"
+        )
+    });
+    base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        key.as_bytes(),
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]

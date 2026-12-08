@@ -121,8 +121,8 @@ pub async fn verify_passport_jws(
 
     // 1) Signature must verify against the operator key.
     match jws::verify_jws(jws, &pub_key) {
-        Ok(true) => {}
-        Ok(false) => {
+        Ok(()) => {}
+        Err(dpp_crypto::jws::JwsError::SignatureDoesNotVerify) => {
             metrics::counter!("jws_verify_total", "outcome" => "tampered").increment(1);
             tracing::warn!(
                 code = event_codes::JWS_TAMPER,

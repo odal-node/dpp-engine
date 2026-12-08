@@ -1,12 +1,14 @@
-//! `POST /internal/sign` — Ed25519 JWS signing for passport payloads.
+//! `POST /internal/sign` — JWS signing for passport payloads.
 //!
 //! Accessible only behind the mTLS middleware (`CN=odal-vault`).
 
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use base64::Engine;
 use dpp_common::http_problem;
+use dpp_crypto::jws::KeyAlgorithm;
 use serde::{Deserialize, Serialize};
 
+use crate::key_store;
 use crate::state::AppState;
 
 /// Whether `operator_id` is a well-formed identifier safe to key the on-disk
@@ -31,6 +33,12 @@ pub struct InternalSignRequest {
     pub passport_id: String,
     /// Base64-encoded canonical JSON of the payload to sign.
     pub payload: String,
+    /// The algorithm of the key this request provisions: `EdDSA` (the default) or
+    /// `ES256`. Read only when the operator has no key and this request makes one;
+    /// a key that exists signs as it is, and moving it to another algorithm is a
+    /// rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<KeyAlgorithm>,
 }
 
 /// Response body for the signing endpoint.
@@ -49,7 +57,7 @@ pub struct InternalSignResponse {
     pub jws_signature: String,
 }
 
-/// `POST /internal/sign` — sign a base64-encoded payload with the operator's Ed25519 key.
+/// `POST /internal/sign` — sign a base64-encoded payload with the operator's key.
 ///
 /// Auto-provisions a signing key for `operator_id` if one does not yet exist.
 /// Returns `{ "jws_signature": "<compact JWS>" }` on success.
@@ -82,10 +90,14 @@ pub async fn sign_handler(
         }
     };
 
-    // Auto-provision key for new operators
-    if !state.store.has_key(&body.operator_id)
-        && let Err(e) = state.store.generate_key(&body.operator_id)
-    {
+    // Auto-provision key for new operators, under the algorithm the request asks
+    // for (Ed25519 when it asks for none). A refused algorithm is refused before
+    // anything is made.
+    let algorithm = match body.algorithm.map(key_store::offered).transpose() {
+        Ok(algorithm) => algorithm.unwrap_or(KeyAlgorithm::Ed25519),
+        Err(e) => return http_problem::unprocessable(e.to_string()).into_response(),
+    };
+    if let Err(e) = key_store::provision(&state.store, &body.operator_id, algorithm) {
         tracing::error!(operator_id = %body.operator_id, error = %e, "failed to generate operator key");
         return http_problem::internal_error("failed to provision signing key").into_response();
     }
@@ -116,7 +128,7 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
-    use super::{StatusCode, is_valid_operator_id, sign_handler};
+    use super::{KeyAlgorithm, StatusCode, is_valid_operator_id, sign_handler};
     use crate::state::AppState;
 
     /// A router with only the signing route, over a throwaway keystore.
@@ -143,8 +155,8 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         let store = Arc::new(
-            dpp_crypto::keystore::KeyStore::open(dir.path().join("keystore.json"), &passphrase)
-                .expect("open store"),
+            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), &passphrase)
+                .expect("create store"),
         );
         let state = AppState {
             store: Arc::clone(&store),
@@ -279,6 +291,97 @@ mod tests {
             !store.has_key("op"),
             "no key for a request that was refused"
         );
+    }
+
+    async fn sign_ok(app: &Router, body: Value) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/internal/sign")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 100_000)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn algorithm_of(store: &dpp_crypto::keystore::KeyStore, operator: &str) -> KeyAlgorithm {
+        store
+            .public_key(operator)
+            .expect("a key")
+            .public_key()
+            .expect("a key")
+            .algorithm()
+    }
+
+    /// A first signing request names ES256 and the key it makes is ES256, and the
+    /// token it gets back says so. A second request that names the other algorithm
+    /// does not change the key: only a rotation does.
+    #[tokio::test]
+    async fn a_first_request_can_provision_an_es256_key_and_a_later_one_cannot_change_it() {
+        let (app, store, _dir) = sign_app();
+        let payload = payload_b64(&json!({"id": "dpp:1"}));
+
+        let (status, body) = sign_ok(
+            &app,
+            json!({"operator_id": "op", "passport_id": "dpp:1", "payload": payload, "algorithm": "ES256"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(algorithm_of(&store, "op"), KeyAlgorithm::EcdsaP256);
+        let jws = body["jws_signature"].as_str().expect("a token");
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(jws.split('.').next().unwrap())
+            .unwrap();
+        let header: Value = serde_json::from_slice(&header).unwrap();
+        assert_eq!(header["alg"], "ES256");
+
+        let (status, body) = sign_ok(
+            &app,
+            json!({"operator_id": "op", "passport_id": "dpp:1", "payload": payload, "algorithm": "EdDSA"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            algorithm_of(&store, "op"),
+            KeyAlgorithm::EcdsaP256,
+            "a key that exists is not replaced by a request that names another algorithm"
+        );
+    }
+
+    /// No algorithm named is Ed25519, which is what every request before this one
+    /// got; ES384 is refused with no key made.
+    #[tokio::test]
+    async fn ed25519_is_the_default_and_es384_is_refused_without_a_key() {
+        let (app, store, _dir) = sign_app();
+        let payload = payload_b64(&json!({"id": "dpp:1"}));
+
+        let (status, problem) = sign_problem(
+            &app,
+            json!({"operator_id": "refused", "passport_id": "dpp:1", "payload": payload, "algorithm": "ES384"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            problem["detail"]
+                .as_str()
+                .is_some_and(|d| d.contains("ES384"))
+        );
+        assert!(
+            !store.has_key("refused"),
+            "a refused algorithm makes no key"
+        );
+
+        let (status, body) = sign_ok(
+            &app,
+            json!({"operator_id": "plain", "passport_id": "dpp:1", "payload": payload}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(algorithm_of(&store, "plain"), KeyAlgorithm::Ed25519);
     }
 
     #[test]

@@ -5,8 +5,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use tokio::net::TcpListener;
 
-use dpp_crypto::keystore::KeyStore;
-use dpp_identity_service::{config::Config, router, state::AppState};
+use dpp_identity_service::{config::Config, key_store, router, state::AppState};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -20,8 +19,15 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!(path = %cfg.key_store_path, "opening key store");
 
-    let store = KeyStore::open_and_migrate(&cfg.key_store_path, &cfg.key_store_passphrase)
+    let store = key_store::open_or_create(&cfg.key_store_path, &cfg.key_store_passphrase)
         .context("Failed to open key store")?;
+
+    // The DID document this service serves names the `root` key, and building it no
+    // longer makes one, so a store that has none gets it here, under the algorithm the
+    // operator chose (Ed25519 unless `SIGNING_KEY_ALGORITHM` says ES256).
+    let algorithm =
+        key_store::signing_key_algorithm_from_env().context("Invalid SIGNING_KEY_ALGORITHM")?;
+    key_store::provision(&store, "root", algorithm)?;
 
     let state = AppState {
         store: Arc::new(store),

@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod handlers;
+pub mod key_store;
 pub mod middleware;
 pub mod router;
 pub mod state;
