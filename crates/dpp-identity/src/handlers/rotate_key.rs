@@ -84,7 +84,11 @@ pub async fn rotate_key_handler(
     // One write that archives the current key and installs the new one. The old
     // two-step (archive, then generate over it) could be interrupted between the
     // steps, and a generate that replaced a key with no archive would destroy it and
-    // invalidate every JWS it signed; a failed rotation changes nothing.
+    // invalidate every JWS it signed. A rotation that fails before the key store file
+    // is replaced changes nothing. One whose directory sync fails after the file is
+    // replaced is in effect: the new key signs from then on, and the 500 below carries
+    // core's error, which says that a crash before the directory is synced may bring
+    // back the store it replaced.
     let rotated = match algorithm {
         Some(algorithm) => state.store.rotate_key_to(&body.operator_id, algorithm),
         None => state.store.rotate_key(&body.operator_id),
