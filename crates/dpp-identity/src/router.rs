@@ -88,8 +88,9 @@ mod tests {
     /// Ed25519 private keys, throwaway or not.
     fn temp_store() -> (dpp_crypto::keystore::KeyStore, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("temp dir");
-        let store = dpp_crypto::keystore::KeyStore::open(dir.path().join("keystore.json"), "test")
-            .expect("open store");
+        let store =
+            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test")
+                .expect("open store");
         (store, dir)
     }
 

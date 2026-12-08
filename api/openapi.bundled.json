@@ -5149,7 +5149,7 @@
       "post": {
         "operationId": "internalSign",
         "summary": "Sign a payload (internal, mTLS)",
-        "description": "Signs a base64-encoded canonical-JSON payload with the operator's\nEd25519 key (auto-provisioned on first use). Returns a compact JWS.\nService-to-service only: gated by mTLS (`CN=odal-vault`).\n",
+        "description": "Signs a base64-encoded canonical-JSON payload with the operator's\nkey, auto-provisioned on first use (Ed25519 unless the request names `ES256`).\nReturns a compact JWS.\nService-to-service only: gated by mTLS (`CN=odal-vault`).\n",
         "tags": [
           "Identity (internal)"
         ],
@@ -5244,7 +5244,7 @@
       "post": {
         "operationId": "internalRotateKey",
         "summary": "Rotate an operator signing key (internal, mTLS)",
-        "description": "Archives the current key (so prior signatures still verify), generates\na new primary key, and rebuilds the DID document. Service-to-service\nonly: gated by mTLS (`CN=odal-vault`).\n",
+        "description": "Archives the current key (so prior signatures still verify), installs\na new primary key in the same write (`EdDSA` or `ES256`; see the request),\nand rebuilds the DID document. Service-to-service\nonly: gated by mTLS (`CN=odal-vault`).\n",
         "tags": [
           "Identity (internal)"
         ],
@@ -8473,7 +8473,9 @@
           "repurposer",
           "preparerForReuse",
           "repairer",
-          "recycler"
+          "recycler",
+          "producerResponsibilityOrganisation",
+          "wasteManagementOperator"
         ]
       },
       "ResponsibilityBasis": {
@@ -11055,6 +11057,14 @@
           "payload": {
             "type": "string",
             "description": "Base64-encoded canonical JSON of the payload to sign."
+          },
+          "algorithm": {
+            "type": "string",
+            "enum": [
+              "EdDSA",
+              "ES256"
+            ],
+            "description": "The algorithm of the key this request provisions, `EdDSA` when absent. Read\nonly when the operator has no key and this request makes one; a key that\nexists signs as it is, and moving it to another algorithm is a rotation.\n`ES384` and `ES512` are not offered and are a `422`.\n"
           }
         }
       },
@@ -11114,6 +11124,14 @@
           "operator_id": {
             "type": "string",
             "example": "self_hosted"
+          },
+          "algorithm": {
+            "type": "string",
+            "enum": [
+              "EdDSA",
+              "ES256"
+            ],
+            "description": "The algorithm of the new key. Absent, the new key has the algorithm of the key\nit replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).\nThe replaced key is archived under its own algorithm and stays published, so\na rotation from `EdDSA` to `ES256` keeps every earlier signature verifiable and\nthe DID document lists both keys, each in its own JWK shape. `ES384` and\n`ES512` are not offered and are a `422`.\n"
           }
         }
       },

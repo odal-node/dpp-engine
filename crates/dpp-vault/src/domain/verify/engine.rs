@@ -549,7 +549,7 @@ fn input_fidelity_check(raw: &serde_json::Value, parsed: &DossierV1) -> CheckRes
 
 fn layer_check(
     name: &'static str,
-    issuer_key: &Option<String>,
+    issuer_key: &Option<dpp_crypto::jws::PublicKey>,
     issuer_did: &str,
     jws: &str,
     payload: &serde_json::Value,

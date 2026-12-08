@@ -116,6 +116,16 @@ async fn start_node_with_ruleset(
     dal: PgDal,
     ruleset: Arc<dpp_node::infra::ruleset::ActiveRuleset>,
 ) -> String {
+    start_node_with_root_key(dal, ruleset, dpp_crypto::jws::KeyAlgorithm::Ed25519).await
+}
+
+/// As [`start_node_with_ruleset`], with the node's `root` signing key generated
+/// under `algorithm`, as a node started with `SIGNING_KEY_ALGORITHM` would hold it.
+async fn start_node_with_root_key(
+    dal: PgDal,
+    ruleset: Arc<dpp_node::infra::ruleset::ActiveRuleset>,
+    algorithm: dpp_crypto::jws::KeyAlgorithm,
+) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind failed");
@@ -144,11 +154,11 @@ async fn start_node_with_ruleset(
     // behind on every run.
     let ks_dir = tempfile::tempdir().expect("temp dir");
     let key_store = Arc::new(
-        KeyStore::open(ks_dir.path().join("keystore.json"), "test-passphrase")
+        KeyStore::create(ks_dir.path().join("keystore.json"), "test-passphrase")
             .expect("open key store"),
     );
     key_store
-        .generate_key("root")
+        .generate_key_with("root", algorithm)
         .expect("provision root issuer key");
     let did_web_base_url = "test.example.com".to_owned();
 
@@ -527,11 +537,11 @@ async fn a_running_node_adopts_a_newly_published_ruleset_without_a_restart() {
     // A throwaway publisher, exactly as `ruleset.rs`'s own tests build one: the
     // node pins the public half and never sees the private key.
     let key_dir = tempfile::tempdir().expect("temp dir");
-    let publisher = KeyStore::open_and_migrate(key_dir.path().join("publisher.enc"), "test-pass")
+    let publisher = KeyStore::create(key_dir.path().join("publisher.enc"), "test-pass")
         .expect("open publisher keystore");
     let entry = publisher.generate_key("publisher").expect("generate key");
     let pubkey =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(entry.verifying_key.as_bytes());
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(entry.public_key().as_bytes());
 
     let drop_dir = tempfile::tempdir().expect("temp dir");
     let bundle_path = drop_dir.path().join("ruleset.json");
@@ -3224,6 +3234,80 @@ async fn a_credential_this_node_issued_unlocks_data_on_this_node() {
         view["productGroupData"].get("stateOfHealthPct").is_some(),
         "a credential this node signed must unlock individual-class data on \
          this node, got {view}"
+    );
+}
+
+/// A node whose `root` key is ES256 is a whole node, not one that only boots: it
+/// publishes, serves the proof, and reads back a credential it signed.
+///
+/// Nothing in the vault, the verify path or the credential reader names an
+/// algorithm, so this is the test that would fail if one did. The credential read
+/// goes through the issuer's DID document, which publishes the key in its EC JWK
+/// shape, and the signature is checked under the key's own algorithm.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_signing_under_es256_publishes_and_honours_its_own_credential() {
+    let pg = start_pg().await;
+    let base = start_node_with_root_key(
+        pg.dal.clone(),
+        Arc::new(dpp_node::infra::ruleset::ActiveRuleset::baseline()),
+        dpp_crypto::jws::KeyAlgorithm::EcdsaP256,
+    )
+    .await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000099");
+    let client = reqwest::Client::new();
+
+    // The DID document the node serves names an EC key, in its own shape.
+    let did_document: serde_json::Value = client
+        .get(format!("{base}/identity/.well-known/did.json"))
+        .send()
+        .await
+        .expect("GET the DID document failed")
+        .json()
+        .await
+        .expect("the DID document must be JSON");
+    let jwk = &did_document["verificationMethod"][0]["publicKeyJwk"];
+    assert_eq!(jwk["kty"], "EC", "got {did_document}");
+    assert_eq!(jwk["crv"], "P-256", "got {did_document}");
+
+    // A passport published under it carries an ES256 proof.
+    let id = publish_layered_battery(&base, &token, &client).await;
+    let public: serde_json::Value = client
+        .get(format!("{base}/vault/public/dpp/{id}"))
+        .send()
+        .await
+        .expect("public read failed")
+        .json()
+        .await
+        .unwrap();
+    let proof = public["publicJwsSignature"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a published passport carries a public proof, got {public}"));
+    let header = proof.split('.').next().expect("a JWS has a header");
+    let header: serde_json::Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(header)
+            .expect("the header is base64url"),
+    )
+    .expect("the header is JSON");
+    assert_eq!(header["alg"], "ES256", "got {header}");
+
+    // The key the document publishes is the one that verifies it.
+    let key = dpp_crypto::jws::PublicKey::from_jwk(jwk).expect("the published JWK is a key");
+    dpp_crypto::jws::verify_jws(proof, &key).expect("the proof verifies under the published key");
+
+    // And honours a credential it signed under that key.
+    let jws = issue_repairer_credential(&base, &token, &client).await;
+    let resp = client
+        .get(format!("{base}/vault/credential/dpp/{id}"))
+        .header("X-DPP-Credential", &jws)
+        .send()
+        .await
+        .expect("credentialed read failed");
+    assert_eq!(resp.status(), 200);
+    let view: serde_json::Value = resp.json().await.unwrap();
+    assert!(
+        view["productGroupData"].get("stateOfHealthPct").is_some(),
+        "a credential signed under ES256 must unlock individual-class data, got {view}"
     );
 }
 

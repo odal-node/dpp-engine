@@ -160,8 +160,11 @@ fn the_key_can_come_from_a_separately_hosted_did_document() {
 /// `a_current_snapshot_exits_zero_and_says_so`, whose key is freshly generated
 /// each run — so the suite passed until a run happened to generate one. The key
 /// here is a **fixed** wrong-but-hyphen-leading value so the parse is exercised
-/// every time; the verdict is `UNVERIFIABLE` because it is not the signing key,
-/// which is exactly the point: the argument has to reach the verifier at all.
+/// every time. It is a point on the curve that is not the signing key, because a
+/// value that is not a point is refused as a key before it reaches the verifier
+/// (`a_key_that_is_not_an_ed25519_public_key_is_a_usage_error`). The verdict is
+/// `UNVERIFIABLE` because it is not the signing key, which is exactly the point:
+/// the argument has to reach the verifier at all.
 #[test]
 fn a_key_beginning_with_a_hyphen_is_parsed_as_a_value() {
     let home = TempDir::new().unwrap();
@@ -176,7 +179,7 @@ fn a_key_beginning_with_a_hyphen_is_parsed_as_a_value() {
             "verify",
             &path,
             "--key",
-            "-Sm1bW9ja19rZXlfdGhhdF9zdGFydHNfd2l0aF9hX2h5cGhlbg",
+            "-AACAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
         ],
     );
 
@@ -189,6 +192,30 @@ fn a_key_beginning_with_a_hyphen_is_parsed_as_a_value() {
     assert_eq!(run.code, 1, "got: {}", run.output());
     assert!(
         run.output().contains("UNVERIFIABLE"),
+        "got: {}",
+        run.output()
+    );
+}
+
+/// A `--key` that is valid base64url but not an Ed25519 public key (here, six
+/// bytes) is refused as a usage error, naming the key, rather than reaching the
+/// verifier to be told it does not verify. Core builds the key before it checks
+/// anything with it.
+#[test]
+fn a_key_that_is_not_an_ed25519_public_key_is_a_usage_error() {
+    let home = TempDir::new().unwrap();
+    let as_of = Utc::now();
+    let fixture = signed_snapshot(as_of, as_of + Duration::days(7));
+    let path = snapshot_file(&home, &fixture.document);
+
+    let run = odal(
+        home.path(),
+        &["snapshot", "verify", &path, "--key", "AAAAAAAA"],
+    );
+
+    assert_eq!(run.code, 2, "got: {}", run.output());
+    assert!(
+        run.output().contains("--key is not an Ed25519 public key"),
         "got: {}",
         run.output()
     );

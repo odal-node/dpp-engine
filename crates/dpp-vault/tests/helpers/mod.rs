@@ -293,8 +293,8 @@ impl IdentityPort for MockIdentity {
 pub struct RealSigner {
     pub identity: Arc<dpp_vc::LocalIdentityService>,
     /// The key as a verifier gets it: resolved from the DID document by the
-    /// `kid` a token this signer made names, base64url.
-    pub public_key: String,
+    /// `kid` a token this signer made names.
+    pub public_key: dpp_crypto::jws::PublicKey,
     /// Returned and held, not dropped: the key store lives in it, and
     /// `CLAUDE.md` asks that a test keystore's directory outlive the store.
     _key_dir: tempfile::TempDir,
@@ -303,7 +303,7 @@ pub struct RealSigner {
 pub async fn real_signer() -> RealSigner {
     let key_dir = tempfile::tempdir().expect("temp dir");
     let store =
-        dpp_crypto::keystore::KeyStore::open(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
             .expect("open keystore");
     store.generate_key("root").expect("generate key");
     let did_document = dpp_vc::build_did_document(&store, "signer-test.example.com", "root")
