@@ -453,8 +453,9 @@ pub struct KeyRevokeParams {
 // ── The node's signing key ───────────────────────────────────────────────────
 
 pub struct SigningKeyRotateParams {
-    /// `EdDSA` or `ES256`, as the node spells them.
-    pub algorithm: String,
+    /// `EdDSA` or `ES256`, as the node spells them. `None` asks for none, and the
+    /// new key keeps the algorithm of the key it replaces.
+    pub algorithm: Option<String>,
 }
 
 /// What the node reported after rotating the key it signs with.

@@ -380,8 +380,9 @@ Two things to know before choosing ES256:
 An operator with an admin API key rotates the key a node signs with from the CLI:
 
 ```bash
-odal key rotate                    # a new Ed25519 key
+odal key rotate                    # a new key under the current key's algorithm
 odal key rotate --algorithm es256  # a new ES256 key
+odal key rotate --algorithm eddsa  # a new Ed25519 key
 ```
 
 `odal key` otherwise manages API keys. This command rotates the key the node signs
@@ -390,10 +391,10 @@ passports and credentials with, and touches no API key. It calls
 the node still serves no signing endpoint: the identity service's `/internal/keys/rotate`
 is not mounted on it. Only an admin-scoped key may call the route.
 
-Without `--algorithm` the command asks for `eddsa`. A node that chose ES256 and
-rotates for hygiene therefore passes `--algorithm es256` each time, or its new key is
-Ed25519. (Calling the route without an `algorithm` keeps the current key's algorithm;
-the CLI always names one.)
+Without `--algorithm` the command names no algorithm, and the new key keeps the
+current key's: a node that never chose stays on Ed25519, and a node that moved to
+ES256 stays on ES256 when it rotates for hygiene. The algorithm changes only when the
+flag names one.
 
 Before:
 

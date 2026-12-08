@@ -61,10 +61,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   `wasteManagementOperator`. `odal transfer` does not accept them yet (#755).
 - **`odal key rotate` rotates the node's signing key (#610, #772).** `odal key` managed
   API keys only; this subcommand rotates the key the node signs passports and
-  credentials with, and touches no API key. `--algorithm eddsa` (the default) or
-  `es256` calls the new admin route `POST /vault/api/v1/signing-key/rotate`, which
-  rotates in the node's own process: the identity service's `/internal/keys/rotate`
-  is still not mounted on the node. The old key is archived and stays in the DID
+  credentials with, and touches no API key. `--algorithm eddsa` or `es256` chooses
+  the new key's algorithm; without it the new key keeps the current key's. It calls
+  the new admin route `POST /vault/api/v1/signing-key/rotate`, which rotates in the
+  node's own process: the identity service's `/internal/keys/rotate` is still not
+  mounted on the node. The old key is archived and stays in the DID
   document, so every earlier signature still verifies. ES384 and ES512 are refused
   with `422`. The answer says whether the key store now holds an EC key, which a
   build from before dpp-core 0.25.0 cannot open, and the command prints that. The

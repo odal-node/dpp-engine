@@ -289,9 +289,11 @@ pub async fn action_signing_key_rotate(
     cfg: &Config,
 ) -> Result<SigningKeyRotation> {
     let url = format!("{}/api/v1/signing-key/rotate", cfg.vault_url);
-    let (status, body) = client
-        .post_json_creating(&url, &json!({ "algorithm": params.algorithm }))
-        .await?;
+    let request = match &params.algorithm {
+        Some(algorithm) => json!({ "algorithm": algorithm }),
+        None => json!({}),
+    };
+    let (status, body) = client.post_json_creating(&url, &request).await?;
     if !status.is_success() {
         bail!(
             "signing key rotation failed: {}",

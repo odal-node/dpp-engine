@@ -710,9 +710,10 @@ pub enum KeyCommands {
     /// Needs an admin key. A retry after a lost answer rotates again unless the
     /// invocation carries --idempotency-key.
     Rotate {
-        /// The algorithm of the new key
-        #[arg(long, value_parser = ["eddsa", "es256"], default_value = "eddsa")]
-        algorithm: String,
+        /// The algorithm of the new key. Without it, the new key keeps the
+        /// algorithm of the key it replaces
+        #[arg(long, value_parser = ["eddsa", "es256"])]
+        algorithm: Option<String>,
     },
     /// Adopt an existing API key secret as this profile's active credential.
     ///

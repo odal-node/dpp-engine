@@ -68,17 +68,20 @@ pub async fn run_key_revoke(id: &str) -> Result<()> {
 /// No confirmation prompt, like `key revoke` and every other one-shot command: the
 /// node refuses a caller that is not admin, and the output says what the rotation
 /// cost.
-pub async fn run_key_rotate(algorithm: &str) -> Result<()> {
+pub async fn run_key_rotate(algorithm: Option<&str>) -> Result<()> {
     let (client, cfg) = crate::http::load_client()?;
     let rotated = action_signing_key_rotate(
         &SigningKeyRotateParams {
             // The flag is spelled for a shell; the node reads core's JOSE names.
-            algorithm: match algorithm {
-                "es256" => KeyAlgorithm::EcdsaP256,
-                _ => KeyAlgorithm::Ed25519,
-            }
-            .jose_alg()
-            .to_owned(),
+            // No flag names no algorithm, and the node keeps the current key's.
+            algorithm: algorithm.map(|flag| {
+                match flag {
+                    "es256" => KeyAlgorithm::EcdsaP256,
+                    _ => KeyAlgorithm::Ed25519,
+                }
+                .jose_alg()
+                .to_owned()
+            }),
         },
         &client,
         &cfg,

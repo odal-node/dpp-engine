@@ -165,7 +165,7 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
         } => run_key_revoke(&id).await,
         Commands::Key {
             command: KeyCommands::Rotate { algorithm },
-        } => run_key_rotate(&algorithm).await,
+        } => run_key_rotate(algorithm.as_deref()).await,
         Commands::Key {
             command: KeyCommands::Use { secret },
         } => run_key_use(&resolve_api_secret(secret)?).await,

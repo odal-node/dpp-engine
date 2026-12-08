@@ -32,8 +32,11 @@ fn rotate(
     (run, sent)
 }
 
+/// No flag names no algorithm, so the node keeps the current key's: a node on
+/// ES256 that rotates for hygiene stays on ES256, and one that never chose stays on
+/// Ed25519.
 #[test]
-fn a_rotation_without_a_flag_asks_the_node_for_an_eddsa_key() {
+fn a_rotation_without_a_flag_names_no_algorithm_so_the_node_keeps_the_current_one() {
     let (run, sent) = rotate(&[], "200 OK", ROTATED_TO_EDDSA);
 
     assert_eq!(run.code, 0, "{}", run.output());
@@ -41,10 +44,16 @@ fn a_rotation_without_a_flag_asks_the_node_for_an_eddsa_key() {
     assert_eq!(sent.path, "/vault/api/v1/signing-key/rotate");
     assert_eq!(sent.authorization.as_deref(), Some("Bearer odal_sk_test"));
     let body: serde_json::Value = serde_json::from_slice(&sent.body).expect("a JSON body");
-    assert_eq!(
-        body["algorithm"], "EdDSA",
-        "the help names the default, so the request must not leave it to the node: {body}"
-    );
+    assert_eq!(body, serde_json::json!({}), "{body}");
+}
+
+#[test]
+fn a_rotation_back_to_eddsa_names_it() {
+    let (run, sent) = rotate(&["--algorithm", "eddsa"], "200 OK", ROTATED_TO_EDDSA);
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    let body: serde_json::Value = serde_json::from_slice(&sent.body).expect("a JSON body");
+    assert_eq!(body["algorithm"], "EdDSA", "{body}");
 }
 
 #[test]
@@ -92,7 +101,7 @@ fn the_output_says_the_node_signing_key_was_rotated_and_no_api_key_was() {
 }
 
 #[test]
-fn the_help_says_this_is_the_signing_key_and_names_the_default() {
+fn the_help_says_this_is_the_signing_key_and_what_no_flag_keeps() {
     let home = tempfile::TempDir::new().unwrap();
     let run = odal(home.path(), &["key", "rotate", "--help"]);
 
@@ -101,7 +110,14 @@ fn the_help_says_this_is_the_signing_key_and_names_the_default() {
     assert!(out.to_lowercase().contains("signing key"), "{out}");
     assert!(out.contains("not an API key"), "{out}");
     assert!(out.contains("--algorithm"), "{out}");
-    assert!(out.contains("[default: eddsa]"), "{out}");
+    assert!(
+        out.contains("keeps the algorithm of the key it replaces"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("[default:"),
+        "no algorithm is chosen for the operator: {out}"
+    );
     assert!(out.contains("es256"), "{out}");
     assert!(
         !out.contains("es384") && !out.contains("es512"),
