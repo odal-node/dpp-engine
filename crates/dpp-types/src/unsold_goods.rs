@@ -18,13 +18,24 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use dpp_domain::{
     DppError,
-    unsold_goods::{DiscardRecord, EvidenceKind, FinancialYear},
+    unsold_goods::{DeliveryFigure, DiscardRecord, EvidenceKind, FinancialYear},
 };
 use serde::Serialize;
 use uuid::Uuid;
 
 /// The largest document one evidence file may be: 25 MiB.
 pub const EVIDENCE_FILE_MAX_BYTES: usize = 25 * 1024 * 1024;
+
+/// What happened when a delivery figure was first stated for an evidence file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FigureStated {
+    /// This call set the file's figure.
+    Stored,
+    /// The file already held this same figure.
+    Same,
+    /// The file already held a different figure.
+    Differs(DeliveryFigure),
+}
 
 /// A stored discard record, with the passports it names.
 #[derive(Debug, Clone, Serialize)]
@@ -100,4 +111,22 @@ pub trait EvidenceStore: Send + Sync {
     /// # Errors
     /// Database failures.
     async fn put(&self, sha256: &str, bytes: &[u8]) -> Result<bool, DppError>;
+
+    /// The delivery figure stated for this content hash, if any.
+    ///
+    /// # Errors
+    /// Database failures or a stored figure that cannot be read as core models it.
+    async fn figure(&self, sha256: &str) -> Result<Option<DeliveryFigure>, DppError>;
+
+    /// Set a file's delivery figure once. A later call with the same figure is
+    /// `Same`; one with a different figure returns the figure already held.
+    /// Figures that state nothing are never stored.
+    ///
+    /// # Errors
+    /// Database failures or a figure that cannot be represented in the store.
+    async fn state_figure(
+        &self,
+        sha256: &str,
+        figure: DeliveryFigure,
+    ) -> Result<FigureStated, DppError>;
 }

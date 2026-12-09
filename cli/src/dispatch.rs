@@ -240,9 +240,13 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
             UnsoldGoodsCommands::List { start, end, json } => {
                 run_discard_list(&start, &end, json).await
             }
-            UnsoldGoodsCommands::Attach { record, kind, file } => {
-                run_discard_attach(&record, &kind, &file).await
-            }
+            UnsoldGoodsCommands::Attach {
+                record,
+                kind,
+                file,
+                units,
+                grams,
+            } => run_discard_attach(&record, &kind, &file, units, grams).await,
             UnsoldGoodsCommands::Missing { record } => run_discard_missing(&record).await,
         },
         Commands::Webhook {

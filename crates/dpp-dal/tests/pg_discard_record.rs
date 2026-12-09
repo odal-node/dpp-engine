@@ -11,9 +11,9 @@ use dpp_dal::pg::{PgDiscardRecordRepo, PgEvidenceFileRepo};
 use dpp_dal::test_harness::{sqlstate, start_pg};
 use dpp_domain::{
     DppError,
-    unsold_goods::{DiscardRecord, EvidenceKind, FinancialYear},
+    unsold_goods::{DeliveryFigure, DiscardRecord, EvidenceKind, FinancialYear},
 };
-use dpp_types::{DiscardRecordStore, EvidenceStore};
+use dpp_types::{DiscardRecordStore, EvidenceStore, FigureStated};
 use uuid::Uuid;
 
 /// A discard on `day`, in the shape core's discard-record schema admits.
@@ -292,6 +292,96 @@ async fn every_evidence_kind_reads_back_as_the_kind_stored() {
     held.sort_by_key(|k| format!("{k:?}"));
     expected.sort_by_key(|k| format!("{k:?}"));
     assert_eq!(held, expected);
+}
+
+fn delivery_figure(units: Option<u64>, grams: Option<u64>) -> DeliveryFigure {
+    serde_json::from_value(serde_json::json!({"units": units, "grams": grams}))
+        .expect("a delivery figure")
+}
+
+#[tokio::test]
+async fn a_file_holds_its_first_delivery_figure() {
+    let pg = start_pg().await;
+    let files = PgEvidenceFileRepo::new(pg.dal.clone());
+    let sha = "e".repeat(64);
+    files.put(&sha, b"delivery note").await.expect("a put");
+
+    assert!(files.figure(&sha).await.expect("a figure read").is_none());
+    assert_eq!(
+        files
+            .state_figure(&sha, delivery_figure(Some(12), Some(8600)))
+            .await
+            .expect("state the first figure"),
+        FigureStated::Stored
+    );
+    assert_eq!(
+        files
+            .state_figure(&sha, delivery_figure(Some(12), Some(8600)))
+            .await
+            .expect("state the same figure"),
+        FigureStated::Same
+    );
+    match files
+        .state_figure(&sha, delivery_figure(Some(13), Some(8600)))
+        .await
+        .expect("state a different figure")
+    {
+        FigureStated::Differs(held) => assert_eq!(
+            serde_json::to_value(held).expect("serialize the held figure"),
+            serde_json::json!({"units": 12, "grams": 8600})
+        ),
+        outcome => panic!("expected the held figure, got {outcome:?}"),
+    }
+    assert_eq!(
+        serde_json::to_value(files.figure(&sha).await.expect("a read").unwrap())
+            .expect("serialize the stored figure"),
+        serde_json::json!({"units": 12, "grams": 8600})
+    );
+}
+
+#[tokio::test]
+async fn an_empty_delivery_figure_is_not_stored() {
+    let pg = start_pg().await;
+    let files = PgEvidenceFileRepo::new(pg.dal.clone());
+    let sha = "f".repeat(64);
+
+    assert!(matches!(
+        files.state_figure(&sha, delivery_figure(None, None)).await,
+        Err(DppError::Internal(_))
+    ));
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM odal.evidence_file_figure")
+        .fetch_one(pg.dal.pool())
+        .await
+        .expect("a figure count");
+    assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn a_delivery_figure_is_append_only_even_for_the_superuser() {
+    let pg = start_pg().await;
+    let files = PgEvidenceFileRepo::new(pg.dal.clone());
+    let sha = "a".repeat(64);
+    files.put(&sha, b"delivery note").await.expect("a put");
+    files
+        .state_figure(&sha, delivery_figure(Some(12), None))
+        .await
+        .expect("state a figure");
+    let admin = sqlx::PgPool::connect(&pg.admin_url)
+        .await
+        .expect("admin connect");
+
+    for sql in [
+        "UPDATE odal.evidence_file_figure SET units = 13 WHERE evidence_sha256 = $1",
+        "DELETE FROM odal.evidence_file_figure WHERE evidence_sha256 = $1",
+    ] {
+        let error = sqlx::query(sql)
+            .bind(&sha)
+            .execute(&admin)
+            .await
+            .expect_err("the append-only trigger refuses the change");
+        assert!(error.to_string().contains("append-only"), "{error}");
+    }
+    assert!(files.figure(&sha).await.expect("a read").is_some());
 }
 
 /// The app role has no DELETE on a discard record, so a delete is refused by

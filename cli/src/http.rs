@@ -418,20 +418,27 @@ impl OdalClient {
         Ok((status, body))
     }
 
-    /// Attach a document to a discard record: a `kind` part naming the evidence
-    /// kind, then the `file` part. Carries no idempotency key, for the reason
-    /// [`Self::upload_file`] gives: a fresh boundary per request.
+    /// Attach a document to a discard record: a `kind` part, optional `units`
+    /// and `grams` counts, then the `file` part. Carries no idempotency key, for
+    /// the reason [`Self::upload_file`] gives: a fresh boundary per request.
     pub async fn upload_evidence(
         &self,
         url: &str,
         kind: &str,
         filename: &str,
         bytes: Vec<u8>,
+        units: Option<u64>,
+        grams: Option<u64>,
     ) -> Result<(StatusCode, String)> {
         let part = reqwest::multipart::Part::bytes(bytes).file_name(filename.to_owned());
-        let form = reqwest::multipart::Form::new()
-            .text("kind", kind.to_owned())
-            .part("file", part);
+        let mut form = reqwest::multipart::Form::new().text("kind", kind.to_owned());
+        if let Some(units) = units {
+            form = form.text("units", units.to_string());
+        }
+        if let Some(grams) = grams {
+            form = form.text("grams", grams.to_string());
+        }
+        let form = form.part("file", part);
         let resp = self
             .inner
             .post(url)

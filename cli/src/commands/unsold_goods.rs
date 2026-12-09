@@ -43,8 +43,8 @@ pub async fn run_discard_list(start: &str, end: &str, json: bool) -> Result<()> 
         return Ok(());
     }
     println!(
-        "{:<36}  {:<10}  {:<18}  {:>10}",
-        "ID", "DISCARDED", "TREATMENT", "GRAMS"
+        "{:<36}  {:<10}  {:<18}  {:>10}  {:>8}",
+        "ID", "DISCARDED", "TREATMENT", "GRAMS", "LINT"
     );
     for r in &records {
         let record = r.get("record");
@@ -59,8 +59,12 @@ pub async fn run_discard_list(start: &str, end: &str, json: bool) -> Result<()> 
             .and_then(|v| v.pointer("/weight/grams"))
             .and_then(Value::as_u64)
             .map_or_else(|| "-".to_owned(), |g| g.to_string());
+        let lint_count = r
+            .get("lint")
+            .and_then(Value::as_array)
+            .map_or_else(|| "-".to_owned(), |findings| findings.len().to_string());
         println!(
-            "{:<36}  {:<10}  {:<18}  {grams:>10}",
+            "{:<36}  {:<10}  {:<18}  {grams:>10}  {lint_count:>8}",
             r.get("id").and_then(Value::as_str).unwrap_or("-"),
             text("discardedOn"),
             text("treatment"),
@@ -70,12 +74,22 @@ pub async fn run_discard_list(start: &str, end: &str, json: bool) -> Result<()> 
     Ok(())
 }
 
-/// `odal unsold-goods attach` — attach a document to a discard record.
-pub async fn run_discard_attach(record_id: &str, kind: &str, file: &Path) -> Result<()> {
+/// `odal unsold-goods attach` — attach a document and its stated delivery figure.
+pub async fn run_discard_attach(
+    record_id: &str,
+    kind: &str,
+    file: &Path,
+    units: Option<u64>,
+    grams: Option<u64>,
+) -> Result<()> {
     let (client, cfg) = crate::http::load_client()?;
-    let attached = action_discard_attach(record_id, kind, file, &client, &cfg).await?;
+    let attached =
+        action_discard_attach(record_id, kind, file, units, grams, &client, &cfg).await?;
     let sha = attached_sha256(&attached)?;
     println!("Attached {} as {kind} (sha256 {sha}).", file.display());
+    if let Some(figure) = attached.get("figure") {
+        println!("Delivery figure: {}", serde_json::to_string(figure)?);
+    }
     Ok(())
 }
 

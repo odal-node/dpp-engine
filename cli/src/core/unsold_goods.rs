@@ -73,6 +73,8 @@ pub async fn action_discard_attach(
     record_id: &str,
     kind: &str,
     path: &Path,
+    units: Option<u64>,
+    grams: Option<u64>,
     client: &OdalClient,
     cfg: &Config,
 ) -> Result<Value> {
@@ -83,7 +85,9 @@ pub async fn action_discard_attach(
         .unwrap_or("evidence")
         .to_owned();
     let url = record_url(&cfg.vault_url, record_id, Some("evidence"))?;
-    let (status, response) = client.upload_evidence(&url, kind, &filename, bytes).await?;
+    let (status, response) = client
+        .upload_evidence(&url, kind, &filename, bytes, units, grams)
+        .await?;
     if !status.is_success() {
         anyhow::bail!(
             "attaching the document failed: {}",
