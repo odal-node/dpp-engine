@@ -94,6 +94,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   `NOTICE`. A `lintResult` core cannot read is an error and no longer prints as "No
   findings". A publish blocker is reported as the field and message the node sends,
   and no longer as a finding with a made-up `blocking` severity. (#717)
+- **`odal passport lint` says what the passport-scope status means from dpp-core's
+  own answer.** The CLI kept a table of its own for the status. It labelled
+  `voluntary`, which the node had stopped sending, and printed the raw word for
+  `notCovered`, `belowThreshold`, `capacityUnknown` and `notYetBinding`. It now reads
+  core's `PassportScope` and says what each outcome means. The node serves the same
+  words, taken from core's enum and no longer translated by hand, so an outcome core
+  adds later is reported under core's name, where it used to be reported as
+  `required`; the content gate still treats it as in scope. (#718)
 
 ### Fixed
 

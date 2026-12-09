@@ -7,6 +7,13 @@
 # line is deleted, and the list only shrinks. Read the finding's detail with
 # `scripts/core-api.sh shadows`.
 #
+# A `same-words` record is of another kind: a file that writes two or more of one
+# core enum's words as strings, at least one where it decides on them (a match
+# pattern, a comparison, a list element, the value of an arm). Its engine-type is
+# the file path, and it is one record for the file and the enum however many words
+# there are. Read the words, and the one-word hits that are not gated, with
+# `scripts/core-api.sh literals`.
+#
 # One tab-separated record per line:
 #
 #   relation  engine-type  core-crate::core-type  reason
@@ -16,12 +23,9 @@
 # adapter that delegates to core, a request body that deliberately holds less than
 # core's type, a name that core happens to use for another thing. Do not record a
 # copy to make the check pass. Use core's item, or change core so it can be used.
-same-name-other-kind	PassportScope	dpp-rules::PassportScope (enum)	pending: the CLI carries core's enum as a status string; use the enum
-same-name-other-value	IDEMPOTENCY_KEY_HEADER	dpp-registry::IDEMPOTENCY_KEY_HEADER	pending: one header defined twice, spelled differently
-same-shape	PersonalDataErasureReceipt	dpp-domain::ErasureReceipt	pending: needs serde (camelCase) on core's receipt, a core change
 same-shape	RecordState	dpp-domain::HeldRecord	the payload-less state of a held record, on purpose: core's enum carries the record with its data, or its tombstone, and the list answers only whether the content is still held, so that none can reach a response; the one conversion names the fields it keeps
 same-shape	RecordState	dpp-domain::HeldSummary	the payload-less state of a held record, on purpose: core's summary carries the record's identifier, passport, field and instants, or its tombstone, and has no serde, while the list answers only whether the content is still held; the one conversion names the fields it keeps
-same-shape	PassportResponse	dpp-domain::Passport	pending: a documented anti-corruption mirror, 39 of 39 members; keep as an exception or retire
+same-name-other-value	IDEMPOTENCY_KEY_HEADER	dpp-registry::IDEMPOTENCY_KEY_HEADER	the header name is fixed by the IETF idempotency-key draft, not by core: the engine reads it on inbound requests, and core spells the same standard name for its own outbound registry calls. Sharing one string would make the shared middleware crate depend on the registry connector
 same-shape	IdentityQuery	dpp-domain::ProductIdentity	the lookup is exact on a serial number that no passport this API creates carries (create sets serial_number to None until a delegated act fixes a granularity), so it takes none; when granularity lands this becomes core's ProductIdentity and gains a serialNumber parameter
 same-shape	CreateOperatorIdentifierRequest	dpp-registry::ProductIdentifier	a request body for an operator identifier (Art. 13): its scheme, value and label coincide with the registry's product identifier, but the concept is the operator's and the primary flag is the node's, so core's type would be the wrong thing to reuse
 same-shape	OperatorIdCreateParams	dpp-registry::ProductIdentifier	CLI parameters for the request above, as typed on the command line
@@ -29,6 +33,24 @@ same-shape	FacilityCreateParams	dpp-registry::FacilityIdentifier	CLI parameters 
 same-shape	KeyStoreCredentialIssuer	dpp-vc::LocalIdentityService	an adapter, not a copy: it holds the three inputs core's local identity service holds because it needs them, but it signs a credential, which that service's passport port cannot, and the signing itself is core's sign_access_credential
 same-shape	KeyStoreSigningKeyAdmin	dpp-vc::LocalIdentityService	an adapter, not a copy: it holds the three inputs core's local identity service holds because it rotates the key that service signs with, which the service cannot (it reads the key through `KeyBackend`, which has no rotation); the rotation itself is core's KeyStore::rotate_key_to, and its fourth member only serialises rotations
 same-shape	PublisherPin	dpp-rules::PinnedKey	the owned form of core's borrowed pin: it holds the algorithm and the base64url key that `PinnedKey` borrows, because the key it pins is read from a configured string (a bare Ed25519 key or a JWK) and the borrow has to outlive that parse; every field it hands to core goes through `PinnedKey`
-same-shape	ObligationDateView	dpp-domain::ObligationDate	pending: a documented transcription of core's date and basis; core's type is already serialisable, so the view can go
-same-shape	PublishBlocker	dpp-domain::FieldError	pending: core's field error under another name, in the node and in the CLI; needs serde on core's FieldError, a core change
 same-shape	ProblemFieldError	dpp-domain::FieldError	an RFC 9457 field error: dpp-common is the shared infrastructure crate and carries no dependency on the domain crate, so it declares the two members it puts in a problem document itself. The CLI's copy only reads that document
+same-words	cli/src/cli_args.rs	dpp-domain::OperatorRole	pending: the role list of the clap argument is core's OperatorRole::ALL, spelt as its wire form
+same-words	cli/src/cli_args.rs	dpp-domain::TransferReason	pending: the reason list of the clap argument is core's TransferReason::ALL, spelt by its wire_str
+same-words	cli/src/console/menu/passports.rs	dpp-domain::PassportStatus	pending: the menu colours a status string; read it as core's PassportStatus and match the variant
+same-words	cli/src/core/credential.rs	dpp-vc::CredentialRole	pending: a role is named or custom by asking core's CredentialRole to read it, not by a list kept here; the authority roles stay named so the node refuses them with its reason
+same-words	cli/src/stateless/render.rs	dpp-domain::SubmissionReport	pending: the registry outcome is read as a string; read it with core's SubmissionReport
+same-words	cli/src/stateless/render.rs	dpp-registry::RegistryStatusCode	two words in common, neither of them the registry's status: `registered` is the submission outcome recorded under SubmissionReport, and `pending` is the seal outbox's own count
+same-words	crates/dpp-integrator/src/domain/battery_fields.rs	dpp-domain::BatteryStatus	pending: a hand-written parse of a CSV cell into core's BatteryStatus, which derives Deserialize; read the cell with it
+same-words	crates/dpp-integrator/src/domain/battery_template.rs	dpp-domain::BatteryType	pending: BatteryCategory is the three battery types a template exists for, spelt here; hold core's BatteryType and spell it with core's wire form
+same-words	crates/dpp-integrator/src/domain/validate/battery.rs	dpp-rules::MissingFact	the names of passport data fields read from a CSV row; core's MissingFact names a missing fact by the same field, and the import is not writing that enum out
+same-words	crates/dpp-integrator/src/domain/validate/mod.rs	dpp-domain::ProductGroup	pending: the integrator switches on product group names typed here; core keys a group by string and lists them in ProductGroupCatalog, so the columns and templates follow the catalog, not a list kept here
+same-words	crates/dpp-integrator/src/handlers/templates.rs	dpp-domain::ProductGroup	pending: the template routes are a list of product groups typed here; take them from core's ProductGroupCatalog
+same-words	crates/dpp-plugin-host/src/host.rs	dpp-plugin-traits::AbiResult	the values of the outcome label on the plugin_invocations_total metric; they name what the host observed of a call, not the ABI's result type, and a metric label is not a wire word
+same-words	crates/dpp-render/src/carrier.rs	dpp-domain::ProductIdentifier	pending: reads the scheme keys of a signed view as untyped JSON (such a view cannot be rewritten); the key names should come from core's ProductIdentifier, so only the reading stays here
+same-words	crates/dpp-render/src/sections/electronics.rs	dpp-domain::DeviceType	pending: a label for each device type, matched on its wire string; read the string as core's DeviceType and match the variant
+same-words	crates/dpp-render/src/sections/mod.rs	dpp-domain::ProductGroup	pending: the page sections are chosen by matching product group names typed here; follow core's ProductGroupCatalog
+same-words	crates/dpp-resolver/src/router.rs	dpp-digital-link::DppMediaType	pending: compares the negotiated media type with strings core's DppMediaType already names; parse it with DppMediaType::parse and compare the type
+same-words	crates/dpp-types/src/registry_sync.rs	dpp-domain::PassportStatus	RegistryStatusIntent is the status change owed to the registry, held in the status_intent column: suspended, or deactivated for a retired or end-of-life passport. It is not a passport status, and its words are stored data, spelt as the column holds them
+same-words	crates/dpp-types/src/registry_sync.rs	dpp-registry::RegistryStatusCode	pending: decide. The node's own sync state, spelt as the status column's CHECK spells it, adds submitted and abandoned that core has no code for; its four other words are the registry's status codes, so they could come from RegistryStatusCode instead of being spelt again, or the state is recorded as the node's own
+same-words	crates/dpp-types/src/registry_transfer.rs	dpp-registry::RegistryStatusCode	pending: decide. The queue state of a transfer notification, spelt as the status column's CHECK spells it, adds notified that core has no code for; pending and rejected are two of the registry's status codes. Same question as the sync state
+same-words	crates/dpp-vault/src/domain/service/transfer.rs	dpp-domain::TransferStatus	pending: the phase of a transfer event is written as a string; serialise core's TransferStatus, which derives it
