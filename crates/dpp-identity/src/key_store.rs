@@ -7,8 +7,9 @@
 use std::path::Path;
 
 use anyhow::Context;
+use dpp_common::event_codes;
 use dpp_crypto::jws::KeyAlgorithm;
-use dpp_crypto::keystore::{KeyStore, KeyStoreMissing};
+use dpp_crypto::keystore::{KeyStore, KeyStoreLocked, KeyStoreMissing};
 
 /// The environment variable naming the algorithm a key is **generated** under when
 /// the node provisions its signing key: `EdDSA` (the default), `ES256`, `ES384` or
@@ -150,6 +151,45 @@ pub fn open_or_create(path: impl AsRef<Path>, passphrase: &str) -> anyhow::Resul
     }
 }
 
+/// The event code for a failure to open the key store.
+///
+/// A store another handle holds is `KEYSTORE_LOCKED`, which does not page: nothing is
+/// wrong with the store, and the other process only has to let go. Every other failure
+/// may be an integrity failure (tampering, or a wrong passphrase, which the store cannot
+/// tell apart from tampering), so it is `KEYSTORE_INTEGRITY_FAIL`. The two are told
+/// apart by the typed `KeyStoreLocked` that core returns, not by the message text.
+pub fn open_failure_code(error: &anyhow::Error) -> &'static str {
+    if error.downcast_ref::<KeyStoreLocked>().is_some() {
+        event_codes::KEYSTORE_LOCKED
+    } else {
+        event_codes::KEYSTORE_INTEGRITY_FAIL
+    }
+}
+
+/// Log a failure to open the key store under the code [`open_failure_code`] gives it.
+/// Built for `Result::inspect_err`, so the caller keeps the error it returns.
+pub fn report_open_failure(error: &anyhow::Error) {
+    let code = open_failure_code(error);
+    if code == event_codes::KEYSTORE_LOCKED {
+        let lock_path = error
+            .downcast_ref::<KeyStoreLocked>()
+            .map(|locked| locked.lock_path.display().to_string());
+        tracing::error!(
+            code,
+            lock_path = lock_path.as_deref().unwrap_or_default(),
+            "key store is held by another process: another handle on the same store has its lock, \
+             typically an overlapping restart or a second node on the same volume"
+        );
+    } else {
+        tracing::error!(
+            code,
+            error = %format!("{error:#}"),
+            "key store failed to open: its integrity check failed (tampering, or a wrong \
+             passphrase), or its file could not be read"
+        );
+    }
+}
+
 /// Generate `key_id` under `algorithm` only where the store holds no such key.
 ///
 /// `KeyStore::generate_key_with` replaces a key that is there without archiving
@@ -284,6 +324,33 @@ mod tests {
                 .thumbprint_uri()
                 .expect("thumbprint"),
             thumbprint
+        );
+    }
+
+    #[test]
+    fn a_store_held_open_elsewhere_is_reported_as_locked_not_as_tampered() {
+        let (dir, passphrase) = store_dir();
+        let path = dir.path().join("keystore.enc");
+        let _held = open_or_create(&path, &passphrase).expect("make the store");
+
+        let Err(err) = open_or_create(&path, &passphrase) else {
+            panic!("a store another handle holds is refused");
+        };
+        assert_eq!(open_failure_code(&err), event_codes::KEYSTORE_LOCKED);
+    }
+
+    #[test]
+    fn a_wrong_passphrase_is_reported_as_an_integrity_failure() {
+        let (dir, passphrase) = store_dir();
+        let path = dir.path().join("keystore.enc");
+        drop(open_or_create(&path, &passphrase).expect("make the store"));
+
+        let Err(err) = open_or_create(&path, &format!("{passphrase}-wrong")) else {
+            panic!("a wrong passphrase is refused");
+        };
+        assert_eq!(
+            open_failure_code(&err),
+            event_codes::KEYSTORE_INTEGRITY_FAIL
         );
     }
 

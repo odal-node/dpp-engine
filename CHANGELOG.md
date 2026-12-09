@@ -113,6 +113,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **A key store held by another process is logged as locked, not as tampered (#789).**
+  A node that could not open its key store logged every failure under
+  `KEYSTORE_INTEGRITY_FAIL`, which pages, including a store that another process still
+  held open during a restart or on a second replica, and the standalone identity service
+  logged no event code at all. A lock is now logged under `KEYSTORE_LOCKED`, which does
+  not page; any other failure to open is logged under `KEYSTORE_INTEGRITY_FAIL` in both
+  binaries, the identity service included.
 - **`odal snapshot verify --key` reads an EC key (#776, #779).** The operator may
   supply a JWK for Ed25519 or an EC key on P-256, P-384 or P-521; a bare
   base64url key still means Ed25519, and one given for an EC-signed snapshot is

@@ -20,6 +20,7 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(path = %cfg.key_store_path, "opening key store");
 
     let store = key_store::open_or_create(&cfg.key_store_path, &cfg.key_store_passphrase)
+        .inspect_err(key_store::report_open_failure)
         .context("Failed to open key store")?;
 
     // The DID document this service serves names the `root` key, and building it no

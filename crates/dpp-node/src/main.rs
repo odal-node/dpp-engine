@@ -12,10 +12,7 @@ use axum::{Router, routing::get};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use tokio::net::TcpListener;
 
-use dpp_common::{
-    event::{EventBus, NoOpEventBus},
-    event_codes,
-};
+use dpp_common::event::{EventBus, NoOpEventBus};
 use dpp_domain::{
     ports::backup::BackupCopyPort, ports::compliance::ComplianceRegistry,
     ports::registry_sync::RegistrySyncPort,
@@ -88,14 +85,7 @@ async fn main() -> anyhow::Result<()> {
     // ── Identity (in-process signing) ─────────────────────────────────────────
     let key_store = Arc::new(
         signing_keys::open_or_create(&cfg.key_store_path, &cfg.key_store_passphrase)
-            .map_err(|e| {
-                tracing::error!(
-                    code = event_codes::KEYSTORE_INTEGRITY_FAIL,
-                    error = %e,
-                    "key store failed to open — possible integrity failure"
-                );
-                e
-            })
+            .inspect_err(signing_keys::report_open_failure)
             .context("Failed to open key store")?,
     );
     // Only where there is none: generating a key replaces the one that is there, and
