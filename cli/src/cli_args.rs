@@ -94,7 +94,7 @@ pub enum Commands {
         #[command(subcommand)]
         command: OperatorCommands,
     },
-    /// Manage API keys
+    /// Manage API keys, and rotate the node's signing key
     Key {
         #[command(subcommand)]
         command: KeyCommands,
@@ -693,6 +693,27 @@ pub enum KeyCommands {
     Revoke {
         /// API key id
         id: String,
+    },
+    /// Rotate this node's SIGNING key (not an API key)
+    ///
+    /// Replaces the key the node signs passports and credentials with. API keys
+    /// are not touched and keep working. The old key is archived, not revoked: the
+    /// node's DID document keeps listing it, so every passport signed before the
+    /// rotation still verifies, and passports published afterwards are signed by
+    /// the new key.
+    ///
+    /// Choosing es256 is one-way for this release. Once the key store holds an EC
+    /// key, even an archived one, the node cannot be rolled back to a build from
+    /// before dpp-core 0.25.0, because that build refuses the store. Back up the
+    /// key store first. Rotating back to eddsa does not undo it.
+    ///
+    /// Needs an admin key. A retry after a lost answer rotates again unless the
+    /// invocation carries --idempotency-key.
+    Rotate {
+        /// The algorithm of the new key. Without it, the new key keeps the
+        /// algorithm of the key it replaces
+        #[arg(long, value_parser = ["eddsa", "es256"])]
+        algorithm: Option<String>,
     },
     /// Adopt an existing API key secret as this profile's active credential.
     ///

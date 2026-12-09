@@ -356,7 +356,8 @@ to the key store, so no state is saved in which the archive exists and the new k
 not.
 
 The new key keeps the algorithm of the one it replaces, unless the request names one:
-`"algorithm": "ES256"` on `POST /internal/keys/rotate` moves an Ed25519 node to ES256.
+`"algorithm": "ES256"` on `POST /internal/keys/rotate` (the standalone identity service)
+or on `POST /vault/api/v1/signing-key/rotate` (the node) moves an Ed25519 node to ES256.
 The old key stays published under its own algorithm, so the DID document lists both,
 each in its own JWK shape (`OKP`/`Ed25519` and `EC`/`P-256`), and every earlier
 signature still verifies. ES384 and ES512 are refused.
@@ -373,6 +374,66 @@ Two things to know before choosing ES256:
   signature over the same payload matches neither, so it cannot stand in for the stored
   one there. A verifier you build that does not pin bytes should compare what was
   signed, not the signature.
+
+#### Rotating the key of a running node
+
+An operator with an admin API key rotates the key a node signs with from the CLI:
+
+```bash
+odal key rotate                    # a new key under the current key's algorithm
+odal key rotate --algorithm es256  # a new ES256 key
+odal key rotate --algorithm eddsa  # a new Ed25519 key
+```
+
+`odal key` otherwise manages API keys. This command rotates the key the node signs
+passports and credentials with, and touches no API key. It calls
+`POST /vault/api/v1/signing-key/rotate`, which rotates in the node's own process, so
+the node still serves no signing endpoint: the identity service's `/internal/keys/rotate`
+is not mounted on it. Only an admin-scoped key may call the route.
+
+Without `--algorithm` the command names no algorithm, and the new key keeps the
+current key's: a node that never chose stays on Ed25519, and a node that moved to
+ES256 stays on ES256 when it rotates for hygiene. The algorithm changes only when the
+flag names one.
+
+Before:
+
+1. Back up the key store file, and the passphrase separately. This is the one step you
+   cannot take afterwards.
+2. If you are choosing ES256, accept that it is one-way for this release. Once the key
+   store holds an EC key, even an archived one, a build from before dpp-core 0.25.0
+   refuses to open it, and rotating back to Ed25519 does not remove the archived key.
+   The command prints this when the store holds an EC key.
+
+After:
+
+1. Fetch `/.well-known/did.json`. It lists the new key first and the replaced one after
+   it, each in its own JWK shape. Record both thumbprints (see below).
+2. Read a passport published before the rotation: its proof names the replaced key and
+   still verifies. Publish one now: its proof names the new key.
+3. The node logs the rotation with the event code `SIGNING_KEY_ROTATED`, naming who
+   asked and the old and new key ids. A rotation nobody asked for is the one to alert
+   on.
+
+A rotation cannot be undone, and running the command again rotates again. Give the
+first run a key: `odal key rotate --idempotency-key <value>`, with the flag you need.
+If its answer is lost (a timeout, a dropped connection), run the same command with the
+same value and the same arguments within 24 hours: the node replays the first answer
+and does not rotate twice. Past 24 hours the node no longer holds the key, and a key
+added only on the retry is a new request, so either retry rotates again: check the DID
+document before running the command again. The replay also needs the node to have
+recorded its first answer. If the node logs "the write committed but its idempotency
+record did not; a retry may duplicate" for the rotation, the key is free again a minute
+later and a retry under it rotates again: check the DID document there too.
+
+If the node logs that the key store's directory could not be synced, the rotation is in
+effect and was answered as one, but a crash before the store is next written may bring
+back the store as it was before it. Find out why the directory could not be synced, and
+check the DID document after any restart.
+
+A passport being signed while the rotation lands is signed by the old key and names it,
+or by the new key and names that. Either way the key is listed in the DID document, so
+no passport is left naming a key the document omits.
 
 ### The DID domain is a trust root
 

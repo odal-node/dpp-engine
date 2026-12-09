@@ -447,6 +447,25 @@ pub struct KeyRevokeParams {
     pub id: String,
 }
 
+// ── The node's signing key ───────────────────────────────────────────────────
+
+pub struct SigningKeyRotateParams {
+    /// `EdDSA` or `ES256`, as the node spells them. `None` asks for none, and the
+    /// new key keeps the algorithm of the key it replaces.
+    pub algorithm: Option<String>,
+}
+
+/// What the node reported after rotating the key it signs with.
+pub struct SigningKeyRotation {
+    pub key_id: String,
+    pub algorithm: String,
+    pub previous_key_id: String,
+    pub previous_algorithm: String,
+    /// Whether the node's key store now holds a key that is not Ed25519, which
+    /// ends the option of rolling the node back past dpp-core 0.25.0.
+    pub key_store_holds_ec_key: bool,
+}
+
 // ── Schema ───────────────────────────────────────────────────────────────────
 
 /// What `odal schema check` could actually read from the node.

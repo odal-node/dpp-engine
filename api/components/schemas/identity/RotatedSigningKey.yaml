@@ -1,0 +1,45 @@
+type: object
+description: >-
+  The node's signing key after a rotation, and the key it replaced.
+required:
+  - keyId
+  - algorithm
+  - previousKeyId
+  - previousAlgorithm
+  - keyStoreHoldsEcKey
+properties:
+  keyId:
+    type: string
+    description: >-
+      The new key's verification-method id in the node's DID document: the DID,
+      `#`, and the key's own thumbprint URI. It is the `kid` of every signature the
+      node makes from now on.
+    example: did:web:node.example.com#urn:ietf:params:oauth:jwk-thumbprint:sha-256:NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs
+  algorithm:
+    type: string
+    enum:
+      - EdDSA
+      - ES256
+    description: The new key's algorithm.
+    example: ES256
+  previousKeyId:
+    type: string
+    description: >-
+      The replaced key's verification-method id. It stays published, so what it
+      signed still verifies.
+    example: did:web:node.example.com#urn:ietf:params:oauth:jwk-thumbprint:sha-256:0Xi5aXQ7s8mC2m5l1VnQZ0kq0m1xH4k9bZpL3rW8yAc
+  previousAlgorithm:
+    type: string
+    enum:
+      - EdDSA
+      - ES256
+    description: The replaced key's algorithm.
+    example: EdDSA
+  keyStoreHoldsEcKey:
+    type: boolean
+    description: >-
+      Whether the key store now holds a key that is not Ed25519: the new key, the
+      replaced one, or an earlier archived one. A store that holds one does not
+      open in a build from before dpp-core 0.25.0, so `true` means the node cannot
+      be rolled back past that release.
+    example: true

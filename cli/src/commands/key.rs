@@ -1,15 +1,18 @@
 //! `odal key create | list | revoke | use` — manage API keys via the node API.
 
 use anyhow::{Result, bail};
+use dpp_crypto::jws::KeyAlgorithm;
 
 use crate::{
     config::Config,
     core::{
-        onboarding::{action_key_create, action_key_list, action_key_revoke},
-        types::{KeyCreateParams, KeyRevokeParams},
+        onboarding::{
+            action_key_create, action_key_list, action_key_revoke, action_signing_key_rotate,
+        },
+        types::{KeyCreateParams, KeyRevokeParams, SigningKeyRotateParams},
     },
     http::OdalClient,
-    stateless::render::{render_key_create, render_key_list},
+    stateless::render::{render_key_create, render_key_list, render_signing_key_rotated},
 };
 
 pub async fn run_key_create(name: &str, scope: &str, activate: bool) -> Result<()> {
@@ -57,6 +60,34 @@ pub async fn run_key_revoke(id: &str) -> Result<()> {
     let (client, cfg) = crate::http::load_client()?;
     action_key_revoke(&KeyRevokeParams { id: id.to_owned() }, &client, &cfg).await?;
     println!("API key {id} revoked.");
+    Ok(())
+}
+
+/// `odal key rotate` — rotate the key the node signs with. Not an API key.
+///
+/// No confirmation prompt, like `key revoke` and every other one-shot command: the
+/// node refuses a caller that is not admin, and the output says what the rotation
+/// cost.
+pub async fn run_key_rotate(algorithm: Option<&str>) -> Result<()> {
+    let (client, cfg) = crate::http::load_client()?;
+    let rotated = action_signing_key_rotate(
+        &SigningKeyRotateParams {
+            // The flag is spelled for a shell; the node reads core's JOSE names.
+            // No flag names no algorithm, and the node keeps the current key's.
+            algorithm: algorithm.map(|flag| {
+                match flag {
+                    "es256" => KeyAlgorithm::EcdsaP256,
+                    _ => KeyAlgorithm::Ed25519,
+                }
+                .jose_alg()
+                .to_owned()
+            }),
+        },
+        &client,
+        &cfg,
+    )
+    .await?;
+    render_signing_key_rotated(&rotated);
     Ok(())
 }
 

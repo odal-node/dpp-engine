@@ -6,7 +6,8 @@ use serde_json::json;
 
 use super::types::{
     ApiKeyEntry, BootstrapParams, BootstrapResult, KeyCreateParams, KeyCreateResult,
-    KeyRevokeParams, NodeState, OperatorUpdateParams, WhoAmI,
+    KeyRevokeParams, NodeState, OperatorUpdateParams, SigningKeyRotateParams, SigningKeyRotation,
+    WhoAmI,
 };
 use crate::{
     config::Config,
@@ -275,6 +276,74 @@ pub async fn action_key_list(client: &OdalClient, cfg: &Config) -> Result<Vec<Ap
             is_active: k.get("isActive").and_then(|v| v.as_bool()).unwrap_or(false),
         })
         .collect())
+}
+
+/// Rotate the key the node signs with. Not an API key: those are `/api-keys`.
+///
+/// Sent as a keyed request, so a retry of one invocation under `--idempotency-key`
+/// gets the first answer and not a second rotation.
+pub async fn action_signing_key_rotate(
+    params: &SigningKeyRotateParams,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<SigningKeyRotation> {
+    let url = format!("{}/api/v1/signing-key/rotate", cfg.vault_url);
+    let request = match &params.algorithm {
+        Some(algorithm) => json!({ "algorithm": algorithm }),
+        None => json!({}),
+    };
+    // No answer is not a refusal. Unless the connection was never made, the node may
+    // have rotated before the answer was lost, and a second run without the first
+    // one's key rotates again.
+    let (status, body) = client
+        .post_json_creating(&url, &request)
+        .await
+        .map_err(|e| {
+            if !crate::http::may_have_reached_the_node(&e) {
+                return e;
+            }
+            let next = if crate::http::idempotency_key_given() {
+                "Run the same command with the same --idempotency-key within 24 hours: the \
+                 node answers it with the first answer and does not rotate twice. Past 24 \
+                 hours, check the node's DID document first: the node no longer holds the key"
+            } else {
+                "Check the node's DID document before running this again: another run \
+                 rotates again"
+            };
+            e.context(format!(
+                "no answer came back, so the signing key may have been rotated. {next}"
+            ))
+        })?;
+    if !status.is_success() {
+        bail!(
+            "signing key rotation failed: {}",
+            describe_error(status, &body)
+        );
+    }
+    // The node has rotated by now. An answer this cannot read must not read as a
+    // refusal, or the operator reruns the command and rotates twice.
+    let unreadable = "the node answered, but not in a form this CLI reads. The signing key may \
+                      have been rotated: check the node's DID document before running this again";
+    let parsed: serde_json::Value = serde_json::from_str(&body).context(unreadable)?;
+    let text = |field: &str| -> Result<String> {
+        parsed
+            .get(field)
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+            .with_context(|| format!("the node's answer has no `{field}`. {unreadable}"))
+    };
+    Ok(SigningKeyRotation {
+        key_id: text("keyId")?,
+        algorithm: text("algorithm")?,
+        previous_key_id: text("previousKeyId")?,
+        previous_algorithm: text("previousAlgorithm")?,
+        key_store_holds_ec_key: parsed
+            .get("keyStoreHoldsEcKey")
+            .and_then(|v| v.as_bool())
+            .with_context(|| {
+                format!("the node's answer has no `keyStoreHoldsEcKey`. {unreadable}")
+            })?,
+    })
 }
 
 /// Revoke an API key by id.

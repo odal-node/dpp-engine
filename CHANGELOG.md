@@ -59,6 +59,20 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   waste battery's Art. 77(4) obligations under Art. 77(7), and the API's
   `OperatorRole` now lists them as `producerResponsibilityOrganisation` and
   `wasteManagementOperator`. `odal transfer` does not accept them yet (#755).
+- **`odal key rotate` rotates the node's signing key (#610, #772).** `odal key` managed
+  API keys only; this subcommand rotates the key the node signs passports and
+  credentials with, and touches no API key. `--algorithm eddsa` or `es256` chooses
+  the new key's algorithm; without it the new key keeps the current key's. It calls
+  the new admin route `POST /vault/api/v1/signing-key/rotate`, which rotates in the
+  node's own process: the identity service's `/internal/keys/rotate` is still not
+  mounted on the node. The old key is archived and stays in the DID
+  document, so every earlier signature still verifies. ES384 and ES512 are refused
+  with `422`. The answer says whether the key store now holds an EC key, which a
+  build from before dpp-core 0.25.0 cannot open, and the command prints that. The
+  route is keyed (`Idempotency-Key`), because a replay would rotate again, and the
+  node logs each rotation under the event code `SIGNING_KEY_ROTATED`. The
+  [production runbook](docs/ops/PRODUCTION-RUNBOOK.md) says what to do before and
+  after.
 
 - **A nightly Schemathesis run of the node's API (#637).** It generates requests
   from the OpenAPI description against a node started in the job and checks each

@@ -14,7 +14,7 @@ use crate::config::{Config, EnvKind};
 use crate::core::types::{
     ApiKeyEntry, BootstrapResult, DryRunVerdict, ExportResult, ImportSummary, KeyCreateResult,
     NodeState, PassportAuditEntry, PassportPage, PublishSummary, SchemaCheckResult, ServiceStatus,
-    StatusReport, ValidationReport, WhoAmI,
+    SigningKeyRotation, StatusReport, ValidationReport, WhoAmI,
 };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -712,6 +712,33 @@ pub fn render_key_create(result: &KeyCreateResult) {
         result.name, result.scope
     );
     println!("  {}", result.secret);
+}
+
+/// What a signing-key rotation did, and what it cost.
+///
+/// `odal key` is otherwise about API keys, so the first line says which kind this
+/// was and that no API key was touched.
+pub fn render_signing_key_rotated(rotated: &SigningKeyRotation) {
+    println!(
+        "Rotated this node's signing key, the one it signs passports with. API keys are unchanged."
+    );
+    println!("  new key:   {} ({})", rotated.key_id, rotated.algorithm);
+    println!(
+        "  replaced:  {} ({})",
+        rotated.previous_key_id, rotated.previous_algorithm
+    );
+    println!(
+        "The replaced key stays in the node's DID document, so passports signed before this \
+         still verify."
+    );
+    if rotated.key_store_holds_ec_key {
+        println!();
+        println!(
+            "The node's key store now holds an EC key (ES256). This node cannot be rolled back \
+             to a build from before dpp-core 0.25.0, which refuses such a key store. Keep a \
+             backup of the key store."
+        );
+    }
 }
 
 pub fn render_key_list(keys: &[ApiKeyEntry]) {

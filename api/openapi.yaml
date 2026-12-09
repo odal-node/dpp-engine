@@ -502,6 +502,8 @@ paths:
     $ref: paths/vault/vault_api_v1_plugins.yaml
   /vault/api/v1/ruleset/reload:
     $ref: paths/vault/vault_api_v1_ruleset_reload.yaml
+  /vault/api/v1/signing-key/rotate:
+    $ref: paths/vault/vault_api_v1_signing-key_rotate.yaml
   /vault/api/v1/node/state:
     $ref: paths/vault/vault_api_v1_node_state.yaml
   /vault/api/v1/node/health:
@@ -626,6 +628,11 @@ tags:
     description: >-
       The signed, versioned ruleset channel. Re-read it and
       hot-swap a verified bundle without a node restart (admin-only).
+  - name: Signing key
+    description: >-
+      The key the node signs passports with, not an API key. Rotate it without a
+      restart; the old key stays published so earlier signatures verify
+      (admin-only).
   - name: Node
     description: >-
       Node setup state, and what credential the caller presented. `/whoami`

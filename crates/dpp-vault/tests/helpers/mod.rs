@@ -557,6 +557,9 @@ type CredentialWiring = (
 pub struct OptionalPorts {
     /// The runtime plugin installer. `None` is a node with no plugin host.
     pub plugin_admin: Option<Arc<dyn dpp_common::plugin_admin::PluginAdmin>>,
+    /// The rotator of the node's own signing key. `None` is a deployment that
+    /// holds no key of its own.
+    pub signing_key_admin: Option<Arc<dyn dpp_common::signing_key_admin::SigningKeyAdmin>>,
     /// The signer of access credentials. `None` is a node with no key in reach.
     pub credential_issuer: Option<Arc<dyn dpp_vault::state::CredentialIssuer>>,
     /// What the service reads the operator's configuration, facility and
@@ -729,6 +732,7 @@ async fn start_vault_wired(
         // honest answer rather than a clean one nothing produced.
         seal_audit: None,
         ruleset_admin: None,
+        signing_key_admin: ports.signing_key_admin,
         // Off by default: these suites exercise handlers, not retry semantics.
         // `dpp-common`'s `idempotency_flow` suite drives the middleware itself.
         idempotency: None,
