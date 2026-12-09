@@ -29,7 +29,7 @@
 use anyhow::{Context, Result, anyhow};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use dpp_crypto::jws::{KeyAlgorithm, PublicKey};
+use dpp_crypto::jws::{HeaderRefusal, KeyAlgorithm, PublicKey};
 use dpp_vc::SnapshotBound;
 
 /// Read the snapshot, resolve the key, and check the bound.
@@ -224,8 +224,9 @@ async fn load_document(target: &str) -> Result<serde_json::Value> {
 
 /// The public key to check the snapshot's proof under.
 ///
-/// `--key` is a base64url Ed25519 public key. A key of another algorithm comes
-/// from `--did-url`, where the document's JWK carries it.
+/// `--key` is a base64url Ed25519 public key or a JWK for Ed25519 or EC on
+/// P-256, P-384 or P-521. A key supplied through `--did-url` comes from the
+/// document's JWK.
 ///
 /// With `--did-url`, the proof's own `kid` picks the verification method, and a
 /// proof that names none resolves to no key. That matters across a key
@@ -238,8 +239,33 @@ async fn resolve_key(
     did_url: Option<&str>,
 ) -> Result<PublicKey> {
     if let Some(key) = key {
+        let key = key.trim();
+        if key.starts_with('{') {
+            let jwk: serde_json::Value = serde_json::from_str(key).map_err(|_| {
+                anyhow!("--key must be a JWK for OKP/Ed25519 or EC on P-256, P-384 or P-521")
+            })?;
+            return PublicKey::from_jwk(&jwk).ok_or_else(|| {
+                anyhow!("--key must be a JWK for OKP/Ed25519 or EC on P-256, P-384 or P-521")
+            });
+        }
+        // A bare key is Ed25519. A proof made under another algorithm cannot verify
+        // under it, and "does not verify" would read as a tampered copy, so the
+        // mismatch is named before anything is checked.
+        let signed_with = document
+            .get("snapshotJwsSignature")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|proof| dpp_crypto::jws::header_refusal(proof, KeyAlgorithm::Ed25519));
+        if let Some(HeaderRefusal::Algorithm { found: Some(alg) }) = signed_with
+            && KeyAlgorithm::from_jose_alg(&alg).is_some()
+        {
+            return Err(anyhow!(
+                "the snapshot's proof is signed with {alg}, and a bare --key is read as an \
+                 Ed25519 key: pass the operator's key as a JWK (the `publicKeyJwk` in its DID \
+                 document)"
+            ));
+        }
         let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(key.trim())
+            .decode(key)
             .context("--key is not base64url")?;
         return PublicKey::from_bytes(KeyAlgorithm::Ed25519, &raw)
             .map_err(|e| anyhow!("--key is not an Ed25519 public key: {e}"));
