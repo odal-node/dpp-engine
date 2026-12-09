@@ -1,9 +1,10 @@
 //! Compliance Current — signed, versioned ruleset bundles.
 //!
 //! Rulesets ship as versioned bundles whose
-//! manifest is signed (a compact JWS, EdDSA or ES256) by an **offline publisher key**,
-//! distinct from any operator key. The node pins the publisher public key,
-//! verifies **fail-closed**, and hot-swaps the active bundle without a restart.
+//! manifest is signed (a compact JWS, EdDSA or ECDSA on P-256, P-384 or P-521)
+//! by an **offline publisher key**, distinct from any operator key. The node
+//! pins the publisher public key, verifies **fail-closed**, and hot-swaps the
+//! active bundle without a restart.
 //! "Provably more current than a fork" becomes a wire artifact a customer or
 //! auditor can verify, not a consulting promise.
 //!
@@ -118,9 +119,10 @@ impl JwsVerify for DppCryptoVerifier {
 ///
 /// `RULESET_PUBLISHER_PUBKEY` holds one of two forms. A **JWK** (a JSON object)
 /// carries its own key type and curve, so the algorithm it is pinned under is the
-/// key's own: `EdDSA` for an Ed25519 key, `ES256` for a P-256 one. The **bare
-/// form**, a base64url Ed25519 public key, is what the variable held before JWKs
-/// were accepted and keeps meaning `EdDSA`, so a node configured the old way
+/// key's own: `EdDSA` for an Ed25519 key, `ES256` for P-256, `ES384` for P-384,
+/// or `ES512` for P-521. The **bare form** is a base64url Ed25519 public key,
+/// which is what the variable held before JWKs were accepted and keeps meaning
+/// `EdDSA`, so a node configured the old way
 /// goes on verifying the bundles it did. Reading the JWK is core's
 /// (`PublicKey::from_jwk`), so a key that is not a point on its curve, or on a
 /// curve the key store does not use, is refused here exactly as it is there.
@@ -649,9 +651,9 @@ mod tests {
         }
     }
 
-    /// An ES256 publisher: its store, key id, and the JWK a node would be
+    /// An EC publisher: its store, key id, and the JWK a node would be
     /// configured with (`RULESET_PUBLISHER_PUBKEY`).
-    fn es256_publisher() -> (KeyStore, String, String, tempfile::TempDir) {
+    fn ec_publisher(algorithm: KeyAlgorithm) -> (KeyStore, String, String, tempfile::TempDir) {
         // The passphrase is the directory's own random name: a fresh one per
         // fixture, and not a literal in the source.
         let dir = tempfile::Builder::new()
@@ -667,10 +669,14 @@ mod tests {
             .into_owned();
         let store = KeyStore::create(dir.path().join("publisher.enc"), &passphrase).expect("store");
         let entry = store
-            .generate_key_with("publisher", KeyAlgorithm::EcdsaP256)
+            .generate_key_with("publisher", algorithm)
             .expect("generate key");
         let jwk = entry.public_key().jwk().to_string();
         (store, "publisher".to_owned(), jwk, dir)
+    }
+
+    fn es256_publisher() -> (KeyStore, String, String, tempfile::TempDir) {
+        ec_publisher(KeyAlgorithm::EcdsaP256)
     }
 
     /// The JWK of an Ed25519 key, as an operator who wants the key to say what it
@@ -709,6 +715,36 @@ mod tests {
             "2026-Q3.1",
             "the hot-swap path reads the same pin"
         );
+    }
+
+    #[test]
+    fn a_jwk_pin_verifies_an_es384_bundle() {
+        let (store, kid, jwk, _dir) = ec_publisher(KeyAlgorithm::EcdsaP384);
+        let b = bundle(&store, &kid, "2026-Q3.1", 5);
+        let header = b.manifest_jws.split('.').next().expect("a header");
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(header)
+            .expect("base64url header");
+        let header: serde_json::Value = serde_json::from_slice(&header).expect("JSON header");
+        assert_eq!(header["alg"], "ES384", "the bundle is signed under ES384");
+
+        let accepted = verify_under(&jwk, &b).expect("an ES384 bundle verifies under its JWK");
+        assert_eq!(accepted.version(), "2026-Q3.1");
+    }
+
+    #[test]
+    fn a_jwk_pin_verifies_an_es512_bundle() {
+        let (store, kid, jwk, _dir) = ec_publisher(KeyAlgorithm::EcdsaP521);
+        let b = bundle(&store, &kid, "2026-Q3.1", 5);
+        let header = b.manifest_jws.split('.').next().expect("a header");
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(header)
+            .expect("base64url header");
+        let header: serde_json::Value = serde_json::from_slice(&header).expect("JSON header");
+        assert_eq!(header["alg"], "ES512", "the bundle is signed under ES512");
+
+        let accepted = verify_under(&jwk, &b).expect("an ES512 bundle verifies under its JWK");
+        assert_eq!(accepted.version(), "2026-Q3.1");
     }
 
     /// B2: the bare form, a base64url Ed25519 key, is what the variable held before
@@ -758,8 +794,20 @@ mod tests {
             ),
             "an ES256 bundle under an Ed25519 JWK"
         );
+
+        let (p384_store, p384_kid, _p384_jwk, _d3) = ec_publisher(KeyAlgorithm::EcdsaP384);
+        let (_p521_store, _p521_kid, p521_jwk, _d4) = ec_publisher(KeyAlgorithm::EcdsaP521);
+        let p384_bundle = bundle(&p384_store, &p384_kid, "2026-Q3.1", 5);
+        assert!(
+            matches!(
+                verify_under(&p521_jwk, &p384_bundle),
+                Err(RulesetError::BadSignature)
+            ),
+            "a P-384 bundle under a P-521 pin"
+        );
+
         // And another publisher's key under the same algorithm is the same refusal.
-        let (_other_store, _kid, other_jwk, _d3) = es256_publisher();
+        let (_other_store, _kid, other_jwk, _d5) = es256_publisher();
         assert!(matches!(
             verify_under(&other_jwk, &es256_bundle),
             Err(RulesetError::BadSignature)
