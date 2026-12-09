@@ -1,0 +1,3 @@
+oneOf:
+  - $ref: ./UnsoldGoodsReportPublishRequest.yaml
+  - $ref: ./UnsoldGoodsSustainabilityPublishRequest.yaml

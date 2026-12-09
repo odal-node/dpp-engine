@@ -1,0 +1,15 @@
+type: object
+description: Publish a link to the operator's sustainability report instead of a computed report.
+required:
+  - financialYear
+  - sustainabilityReport
+additionalProperties: false
+properties:
+  financialYear:
+    $ref: ./UnsoldGoodsFinancialYear.yaml
+  sustainabilityReport:
+    $ref: ./UnsoldGoodsSustainabilityReport.yaml
+  supersedes:
+    type: [string, 'null']
+    format: uuid
+    description: The latest stored version of this financial year being corrected.

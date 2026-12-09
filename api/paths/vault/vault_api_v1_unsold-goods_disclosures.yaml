@@ -1,0 +1,79 @@
+get:
+  operationId: listUnsoldGoodsDisclosures
+  summary: List published unsold-goods disclosure versions
+  description: |
+    Lists all published versions, newest financial year first and newest version
+    first within a year. Report rows contain the report decoded from its stored
+    JWS, never the JWS itself. `changedSincePublication` appears only on each
+    year's latest version and is true when a discard record was added after the
+    publication snapshot.
+  tags:
+    - Unsold goods
+  security:
+    - BearerApiKey: []
+    - BasicAuth: []
+  responses:
+    '200':
+      description: All immutable disclosure versions.
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: ../../components/schemas/unsold-goods/UnsoldGoodsDisclosureView.yaml
+    '401':
+      $ref: ../../components/responses/Unauthorized.yaml
+    '403':
+      $ref: ../../components/responses/Forbidden.yaml
+
+post:
+  operationId: publishUnsoldGoodsDisclosure
+  summary: Publish the next version of a financial year's disclosure
+  description: |
+    Publishes either a core-assembled report or a link to the operator's
+    sustainability report. A report that fails core's versioned schema is
+    refused with `422`; advisory lint does not prevent publication. Later
+    versions must name the current latest version in `supersedes`.
+
+    This append-only operation accepts an `Idempotency-Key`: replaying the same
+    request under the same key returns the original publication, while a
+    different request under that key is refused with `422`. A missing or
+    first-version `supersedes` is `422`; a stale version is `409`.
+  tags:
+    - Unsold goods
+  security:
+    - BearerApiKey: []
+    - BasicAuth: []
+  parameters:
+    - $ref: ../../components/parameters/IdempotencyKey.yaml
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../../components/schemas/unsold-goods/UnsoldGoodsDisclosurePublishRequest.yaml
+  responses:
+    '201':
+      description: The immutable publication; report payloads are decoded from their JWS.
+      content:
+        application/json:
+          schema:
+            $ref: ../../components/schemas/unsold-goods/UnsoldGoodsDisclosureView.yaml
+    '400':
+      $ref: ../../components/responses/BadRequest.yaml
+    '401':
+      $ref: ../../components/responses/Unauthorized.yaml
+    '403':
+      $ref: ../../components/responses/Forbidden.yaml
+    '409':
+      description: The supplied supersedes id is not the latest version, or an earlier request is still in flight.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml
+    '422':
+      description: Invalid publication form, supersedes on a first version, or a core-invalid report.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml

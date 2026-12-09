@@ -427,6 +427,19 @@ const UNCHECKED: &[(&str, &str)] = &[
          report against core's authoritative schema rather than maintaining a \
          second copy of the entity union here",
     ),
+    (
+        "UnsoldGoodsDisclosurePublishRequest",
+        "a `oneOf` of two strict publication forms, not an object schema; the report \
+         and sustainability request variants are checked against their concrete \
+         Rust structs in `object_cases`, and both are exercised end-to-end by \
+         `sustainability_links_are_one_of_the_two_strict_publication_forms`",
+    ),
+    (
+        "UnsoldGoodsDisclosureView",
+        "a `oneOf` whose report and sustainability variants both serialize from \
+         `UnsoldGoodsDisclosureView`; `object_cases` checks the same Rust response \
+         type against each concrete form schema",
+    ),
 ];
 
 fn object_cases() -> Vec<ObjectCase> {
@@ -471,6 +484,7 @@ fn object_cases() -> Vec<ObjectCase> {
     .expect("a core disclosure line fixture");
     let record_id =
         uuid::Uuid::parse_str("0198f000-0000-7000-8000-000000000001").expect("a record id");
+    let published_on = NaiveDate::from_ymd_opt(2027, 1, 2).expect("a publication date");
     let line_description = dpp_vault::handlers::unsold_goods_disclosure::LineDescriptionInput {
         cn_categories: vec!["42".to_owned()],
         description: "Clothing".to_owned(),
@@ -502,6 +516,11 @@ fn object_cases() -> Vec<ObjectCase> {
             units: Some(figure.clone()),
             weight: None,
             conflicting_documents: Vec::new(),
+        };
+    let sustainability_report =
+        dpp_vault::handlers::unsold_goods_disclosure::SustainabilityReportReference {
+            url: "https://reports.example.test/2026".to_owned(),
+            published_on,
         };
 
     // ── the passport as served, and the core parts it embeds ──────────────
@@ -751,6 +770,57 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("UnsoldGoodsUndocumentedDerogation", undocumented.clone());
     case!("UnsoldGoodsFigureComparison", figure);
     case!("UnsoldGoodsDeliveryComparison", delivery_comparison.clone());
+    case!(
+        "UnsoldGoodsSustainabilityReport",
+        sustainability_report.clone()
+    );
+    case!(
+        "UnsoldGoodsReportPublishRequest",
+        dpp_vault::handlers::unsold_goods_disclosure::ReportPublishRequest {
+            financial_year,
+            entity: entity.clone(),
+            line_descriptions: vec![line_description.clone()],
+            measures_taken: "Measures taken.".to_owned(),
+            measures_planned: "Measures planned.".to_owned(),
+            supersedes: Some(record_id),
+        }
+    );
+    case!(
+        "UnsoldGoodsSustainabilityPublishRequest",
+        dpp_vault::handlers::unsold_goods_disclosure::SustainabilityPublishRequest {
+            financial_year,
+            sustainability_report: sustainability_report.clone(),
+            supersedes: Some(record_id),
+        }
+    );
+    case!(
+        "UnsoldGoodsDisclosureReportView",
+        dpp_vault::handlers::unsold_goods_disclosure::UnsoldGoodsDisclosureView {
+            id: record_id,
+            financial_year,
+            version: 2,
+            supersedes: Some(record_id),
+            published_on,
+            form: dpp_types::UnsoldGoodsDisclosureForm::Report,
+            report: Some(json!({ "lines": [] })),
+            sustainability_report: None,
+            changed_since_publication: Some(false),
+        }
+    );
+    case!(
+        "UnsoldGoodsDisclosureSustainabilityView",
+        dpp_vault::handlers::unsold_goods_disclosure::UnsoldGoodsDisclosureView {
+            id: record_id,
+            financial_year,
+            version: 2,
+            supersedes: Some(record_id),
+            published_on,
+            form: dpp_types::UnsoldGoodsDisclosureForm::SustainabilityReport,
+            report: None,
+            sustainability_report: Some(sustainability_report),
+            changed_since_publication: Some(false),
+        }
+    );
     case!(
         "UnsoldGoodsDraftResponse",
         dpp_vault::handlers::unsold_goods_disclosure::UnsoldGoodsDraftResponse {
