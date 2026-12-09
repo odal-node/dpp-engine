@@ -31,8 +31,10 @@ post:
     **Send an `Idempotency-Key` with the first request.** A rotation cannot be
     undone, because every key it archives stays published, and a retry without
     a key rotates again. A retry under the same key within 24 hours replays the
-    first answer. Past 24 hours, or under a key added only on the retry, it is a
-    new request and rotates again: read the DID document first.
+    first answer, if the node recorded it. Past 24 hours, under a key added only
+    on the retry, or a minute after a rotation whose answer the node could not
+    record (it logs that a retry may duplicate), the retry is a new request and
+    rotates again: read the DID document first.
 
     Requires an admin-scoped key.
   tags:
