@@ -115,7 +115,8 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 - **`odal snapshot verify --key` reads an EC key (#776, #779).** The operator may
   supply a JWK for Ed25519 or an EC key on P-256, P-384 or P-521; a bare
-  base64url key still means Ed25519.
+  base64url key still means Ed25519, and one given for an EC-signed snapshot is
+  refused before any check, saying to pass a JWK, not reported as a failed proof.
 - **A `supersedesId` that names no stored passport is a `422`, and a NUL byte in
   a lookup filter is a `400` (#637).** `POST /vault/api/v1/dpp` let the insert
   fail on its foreign key and answered `500`, and the dry run,

@@ -72,6 +72,30 @@ fn an_ed25519_jwk_still_verifies() {
     assert_current_snapshot_verifies_from_jwk(dpp_crypto::jws::KeyAlgorithm::Ed25519);
 }
 
+/// A bare key is Ed25519, so it can never check an EC node's snapshot. Said as a
+/// mismatch of key and proof, before any check, and not as "does not verify",
+/// which would send the operator looking for a tampered copy.
+#[test]
+fn a_bare_key_on_an_ec_snapshot_says_to_pass_a_jwk() {
+    let home = TempDir::new().unwrap();
+    let as_of = Utc::now();
+    let ec = signed_snapshot_with(
+        dpp_crypto::jws::KeyAlgorithm::EcdsaP256,
+        as_of,
+        as_of + Duration::days(7),
+    );
+    let bare = signed_snapshot(as_of, as_of + Duration::days(7)).key_b64;
+    let path = snapshot_file(&home, &ec.document);
+
+    let run = odal(home.path(), &["snapshot", "verify", &path, "--key", &bare]);
+
+    assert_eq!(run.code, 2, "the check did not happen: {}", run.output());
+    let out = run.output();
+    assert!(out.contains("signed with ES256"), "{out}");
+    assert!(out.contains("JWK"), "{out}");
+    assert!(!out.contains("UNVERIFIABLE"), "{out}");
+}
+
 #[test]
 fn an_expired_snapshot_exits_one_and_is_not_called_tampered() {
     let home = TempDir::new().unwrap();
