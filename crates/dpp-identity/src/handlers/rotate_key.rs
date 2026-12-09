@@ -8,7 +8,7 @@
 //! before and after.
 
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
-use dpp_common::http_problem;
+use dpp_common::{http_problem, json_body::JsonObject};
 use dpp_crypto::jws::KeyAlgorithm;
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,7 @@ use crate::state::AppState;
 
 /// Request body for the key rotation endpoint.
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct InternalRotateKeyRequest {
     /// The operator whose active signing key is to be rotated.
     pub operator_id: String,
@@ -27,7 +28,11 @@ pub struct InternalRotateKeyRequest {
     /// stays on Ed25519. The key it replaces is archived under its own algorithm and
     /// stays published, so a rotation across algorithms keeps every earlier
     /// signature verifiable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "dpp_common::json_body::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub algorithm: Option<KeyAlgorithm>,
 }
 
@@ -65,7 +70,7 @@ pub struct InternalRotateKeyResponse {
 ///      document.
 pub async fn rotate_key_handler(
     State(state): State<AppState>,
-    Json(body): Json<InternalRotateKeyRequest>,
+    Json(JsonObject(body)): Json<JsonObject<InternalRotateKeyRequest>>,
 ) -> impl IntoResponse {
     if !super::sign::is_valid_operator_id(&body.operator_id) {
         return http_problem::unprocessable(
@@ -179,10 +184,10 @@ mod tests {
 
         let resp = rotate_key_handler(
             State(state.clone()),
-            Json(InternalRotateKeyRequest {
+            Json(JsonObject(InternalRotateKeyRequest {
                 operator_id: "../etc".into(),
                 algorithm: None,
-            }),
+            })),
         )
         .await
         .into_response();
@@ -232,10 +237,10 @@ mod tests {
 
         let resp = rotate_key_handler(
             State(state.clone()),
-            Json(InternalRotateKeyRequest {
+            Json(JsonObject(InternalRotateKeyRequest {
                 operator_id: "op1".into(),
                 algorithm: None,
-            }),
+            })),
         )
         .await
         .into_response();
@@ -292,10 +297,10 @@ mod tests {
             .map(|a| serde_json::from_value::<KeyAlgorithm>(json!(a)).expect("a name core reads"));
         let resp = rotate_key_handler(
             State(state.clone()),
-            Json(InternalRotateKeyRequest {
+            Json(JsonObject(InternalRotateKeyRequest {
                 operator_id: operator.into(),
                 algorithm,
-            }),
+            })),
         )
         .await
         .into_response();
@@ -464,6 +469,46 @@ mod tests {
             assert!(
                 serde_json::from_value::<InternalRotateKeyRequest>(body).is_err(),
                 "{unknown:?} must not deserialise"
+            );
+        }
+    }
+
+    /// Through the route, a body the route cannot read is refused with `422` and
+    /// rotates nothing: a rotation cannot be undone.
+    #[tokio::test]
+    async fn a_body_the_route_cannot_read_is_refused_and_rotates_nothing() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use tower::ServiceExt;
+
+        let (state, _dir) = state_with_ed25519_key("op1");
+        let kid_before = state.verification_method_url("op1").expect("name the key");
+        let app = axum::Router::new()
+            .route(
+                "/internal/keys/rotate",
+                axum::routing::post(rotate_key_handler),
+            )
+            .with_state(state.clone());
+
+        for body in [
+            r#"{"operator_id":"op1","algorithm":null}"#,
+            r#"{"operator_id":"op1","algoritm":"ES256"}"#,
+            r#"["op1","ES256"]"#,
+        ] {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/internal/keys/rotate")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .expect("request");
+            let resp = app.clone().oneshot(req).await.expect("route answers");
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(
+                state.verification_method_url("op1").expect("name the key"),
+                kid_before,
+                "{body} rotated the key"
             );
         }
     }

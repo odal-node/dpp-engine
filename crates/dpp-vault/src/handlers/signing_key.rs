@@ -14,7 +14,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use dpp_common::{event_codes, signing_key_admin::SigningKeyRotationError};
+use dpp_common::{event_codes, json_body::JsonObject, signing_key_admin::SigningKeyRotationError};
 use serde::{Deserialize, Serialize};
 
 use crate::{extract::Json, middleware::scope::RequireAdmin, state::AppState};
@@ -22,49 +22,18 @@ use crate::{extract::Json, middleware::scope::RequireAdmin, state::AppState};
 use super::error::{api_error, internal_error};
 
 /// Request body of `POST /api/v1/signing-key/rotate`.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RotateSigningKeyRequest {
     /// The algorithm of the new key: `EdDSA`, `ES256`, `ES384` or `ES512`. Absent,
     /// the new key has the algorithm of the key it replaces, so a node that never
     /// chose another one stays on Ed25519.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "dpp_common::json_body::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub algorithm: Option<String>,
-}
-
-/// The members a body may hold, read only from an object: see the `Deserialize`
-/// impl of [`RotateSigningKeyRequest`].
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Members {
-    #[serde(default, deserialize_with = "present_string")]
-    algorithm: Option<String>,
-}
-
-/// The body is an object. Serde's derived reader also takes an array, member by
-/// member in order, so `["ES256"]` would rotate to ES256 and `[]` would rotate
-/// under the current algorithm: neither is the body the API describes.
-impl<'de> Deserialize<'de> for RotateSigningKeyRequest {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct ObjectOnly;
-        impl<'de> serde::de::Visitor<'de> for ObjectOnly {
-            type Value = Members;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a JSON object")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Members, A::Error> {
-                Members::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-            }
-        }
-        let Members { algorithm } = d.deserialize_map(ObjectOnly)?;
-        Ok(Self { algorithm })
-    }
-}
-
-/// An `algorithm` member that is there is a string. Serde calls this only for a member
-/// the body holds, so `null` reaches `String`'s own reader and is refused: read as
-/// absent, it would rotate the key, and a body naming `null` did not ask for that.
-fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(d).map(Some)
 }
 
 /// `POST /api/v1/signing-key/rotate` — replace the key the node signs with.
@@ -80,7 +49,7 @@ pub async fn rotate_signing_key_handler(
     // Before the body extractor, so a caller below `admin` is refused without the
     // body being read.
     RequireAdmin(auth): RequireAdmin,
-    Json(body): Json<RotateSigningKeyRequest>,
+    Json(JsonObject(body)): Json<JsonObject<RotateSigningKeyRequest>>,
 ) -> Response {
     let Some(admin) = state.signing_key_admin.clone() else {
         return api_error(
@@ -181,7 +150,7 @@ mod tests {
     #[test]
     fn an_array_is_not_a_body_even_one_listing_an_algorithm() {
         for body in [serde_json::json!([]), serde_json::json!(["ES256"])] {
-            let error = serde_json::from_value::<RotateSigningKeyRequest>(body.clone())
+            let error = serde_json::from_value::<JsonObject<RotateSigningKeyRequest>>(body.clone())
                 .expect_err("an array is not the object the route takes");
             assert!(
                 error.to_string().contains("a JSON object"),
