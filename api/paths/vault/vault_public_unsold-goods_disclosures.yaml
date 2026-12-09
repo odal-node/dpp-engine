@@ -1,0 +1,29 @@
+get:
+  operationId: publicListUnsoldGoodsDisclosures
+  summary: View published unsold-goods disclosures
+  description: >-
+    Unauthenticated HTML page of every published financial year, newest first.
+    Each year shows its latest Annex I report or sustainability-report link,
+    with earlier report versions and their JSON/JWS artifacts linked below.
+  tags:
+    - Public (Vault)
+  security: []
+  responses:
+    '200':
+      description: Public disclosure page, including an empty page when none have been published.
+      headers:
+        Cache-Control:
+          description: Short-lived public cache, matching the public passport page.
+          schema:
+            type: string
+          example: public, max-age=30, stale-while-revalidate=15
+      content:
+        text/html:
+          schema:
+            type: string
+    '500':
+      description: Stored publication could not be read or rendered.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml

@@ -49,3 +49,7 @@ api/openapi.bundled.yaml:
     # cannot produce, which is worse than the warning.
     - '#/paths/~1integrator~1api~1v1~1product-groups/get/responses'
     - '#/paths/~1integrator~1api~1v1~1schemas/get/responses'
+    # The public unsold-goods disclosure page takes no parameter and no
+    # credential, so a caller cannot cause a failure: it answers `200`, or `500`
+    # when a stored publication cannot be read.
+    - '#/paths/~1vault~1public~1unsold-goods~1disclosures/get/responses'

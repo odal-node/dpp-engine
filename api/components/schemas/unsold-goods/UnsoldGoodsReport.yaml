@@ -1,0 +1,6 @@
+type: object
+description: >-
+  dpp-core 0.25.0's v2.1.0 versioned unsold-goods report schema. The vault
+  validates the complete document against this core schema at publication and
+  serves its signed payload unchanged; the node deliberately does not copy the
+  document's fields or validation rules into OpenAPI.

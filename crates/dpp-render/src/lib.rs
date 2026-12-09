@@ -24,6 +24,8 @@ mod fields;
 mod page;
 mod remainder;
 mod sections;
+mod unsold_goods;
 
 pub use carrier::{QR_ERROR_CORRECTION, QR_QUIET_ZONE_MODULES, carrier_uri};
 pub use page::{SnapshotNotice, build_qr_svg, render_page};
+pub use unsold_goods::{DisclosurePagePublication, disclosure_page, disclosure_table};
