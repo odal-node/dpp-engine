@@ -418,9 +418,10 @@ After:
 A rotation cannot be undone, and running the command again rotates again. Give the
 first run a key: `odal key rotate --idempotency-key <value>`, with the flag you need.
 If its answer is lost (a timeout, a dropped connection), run the same command with the
-same value and the same arguments: the node replays the first answer and does not
-rotate twice. A key added only on the retry is a new request, so a run that had none
-cannot be retried safely: check the DID document before running the command again.
+same value and the same arguments within 24 hours: the node replays the first answer
+and does not rotate twice. Past 24 hours the node no longer holds the key, and a key
+added only on the retry is a new request, so either retry rotates again: check the DID
+document before running the command again.
 
 If the node logs that the key store's directory could not be synced, the rotation is in
 effect and was answered as one, but a crash before the store is next written may bring

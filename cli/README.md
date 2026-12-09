@@ -154,7 +154,7 @@ directory and each parent, so they work from anywhere inside the deployment.
 | `odal key create <name> [--scope read\|write\|admin] [--use]` | Mint an API key. The secret is printed once. Without `--scope` the key is an admin key | admin |
 | `odal key list` | List API keys by prefix | admin |
 | `odal key revoke <id>` | Revoke an API key | admin |
-| `odal key rotate [--algorithm eddsa\|es256]` | Rotate the key the **node signs passports with**, not an API key (no API key is touched). The old key stays published, so earlier passports still verify. Without `--algorithm` the new key keeps the current key's algorithm. `es256` is one-way for this release: a key store holding an EC key does not open in a build from before dpp-core 0.25.0. Pass `--idempotency-key` on the first run, so a retry under the same key is safe | admin |
+| `odal key rotate [--algorithm eddsa\|es256]` | Rotate the key the **node signs passports with**, not an API key (no API key is touched). The old key stays published, so earlier passports still verify. Without `--algorithm` the new key keeps the current key's algorithm. `es256` is one-way for this release: a key store holding an EC key does not open in a build from before dpp-core 0.25.0. Pass `--idempotency-key` on the first run, so a retry under the same key within 24 hours is safe; after that, check the DID document first | admin |
 | `odal key use [<secret> \| -]` | Save an existing `odal_sk_…` secret as this profile's key. Reads stdin for `-`, else `ODAL_API_SECRET`, else prompts | none |
 
 ### Facilities and operator identifiers
@@ -289,7 +289,7 @@ and signature check.
 | Option | Effect |
 |---|---|
 | `--profile <name>` | Run one command against another profile |
-| `--idempotency-key <key>` | Sent as `Idempotency-Key` on commands that create something. Re-running the same command with the same key returns the first result instead of creating a second resource. Use it when retrying after a network error |
+| `--idempotency-key <key>` | Sent as `Idempotency-Key` on commands that create something. Re-running the same command with the same key within 24 hours returns the first result instead of creating a second resource; after that the key starts a new request. Use it when retrying after a network error |
 | `--reconfigure` | Reopen guided setup |
 
 ## See also

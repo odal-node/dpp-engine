@@ -183,7 +183,10 @@ fn a_lost_answer_says_the_key_may_have_been_rotated_and_how_to_retry() {
     assert_ne!(keyed.code, 0, "{}", keyed.output());
     let out = keyed.output();
     assert!(out.contains("may have been rotated"), "{out}");
-    assert!(out.contains("same --idempotency-key"), "{out}");
+    assert!(
+        out.contains("same --idempotency-key within 24 hours"),
+        "{out}"
+    );
 }
 
 /// A node nothing listens on was never asked, so nothing can have been rotated.
