@@ -429,6 +429,48 @@ cluster_lacks "c.rs" "two words that stand only as a JSON key and a value are no
 cluster_lacks "d.rs" "one word read twice is still one word"
 cluster_has "e.rs dpp-domain::Granularity 3 e.rs:2" "words in a list, a comparison and a bare place are one finding for the file and the enum"
 
+# A match pattern is often wrapped, and the place reader must still see a pattern:
+# a file that only matches `Some("draft") =>` and its siblings is retyping the enum.
+# `file:line word candidates pre post`, as `join_literals` hands the hits on.
+cat >"$TMP/rank.hits" <<EOF
+w.rs:3${T}draft${T}dpp-domain::PassportStatus::Draft${T}        Some(${T}) => 1,
+w.rs:4${T}suspended${T}dpp-domain::PassportStatus::Suspended${T}        Some(${T}) | Some("retired") => 2,
+w.rs:4${T}retired${T}dpp-domain::PassportStatus::Retired${T}        Some("suspended") | Some(${T}) => 2,
+v.rs:5${T}draft${T}dpp-domain::PassportStatus::Draft${T}    Some(Some(${T})) => 1,
+v.rs:6${T}active${T}dpp-domain::PassportStatus::Published${T}    Some(Some(${T})) => 2,
+x.rs:7${T}draft${T}dpp-domain::PassportStatus::Draft${T}    s.starts_with(${T}) || s.starts_with("active")
+x.rs:7${T}active${T}dpp-domain::PassportStatus::Published${T}    s.starts_with("draft") || s.starts_with(${T})
+EOF
+ranked="$(rank_literals "$TMP/rank.hits")"
+placed_as() {
+  if awk -F'\t' -v at="$1" -v w="$2" -v want="$3" '$3 == at && $4 == w && $2 == want { f = 1 } END { exit !f }' <<<"$ranked"; then
+    ok "$4"
+  else
+    bad "$4 (wanted $1 $2 as $3; got: $ranked)"
+  fi
+}
+placed_as "w.rs:3" "draft" "pattern" "a literal wrapped in a match pattern is a pattern"
+placed_as "w.rs:4" "suspended" "pattern" "a wrapped literal joined to the next by | is a pattern"
+placed_as "v.rs:5" "draft" "pattern" "a literal wrapped twice is a pattern"
+placed_as "x.rs:7" "draft" "other" "a call joined by || is not a pattern"
+clusters="$(rank_literals "$TMP/rank.hits" | literal_clusters /dev/stdin | awk -F'\t' '{ print $4 " " $6 "::" $7 " " $8 " " $5 }')"
+cluster_has "w.rs dpp-domain::PassportStatus 3 w.rs:3" "words matched only as wrapped patterns are a finding"
+cluster_has "v.rs dpp-domain::PassportStatus 2 v.rs:5" "words matched only as patterns wrapped twice are a finding"
+cluster_lacks "x.rs" "words joined only by || are not a finding"
+
+# A word two enums share counts for the enum the file writes most words of, so a file
+# that writes one vocabulary out again is one finding and one record, not one more
+# for each enum that shares some of its words.
+cat >"$TMP/overlap.hits" <<EOF
+o.rs:1${T}manufacturer${T}dpp-domain::OperatorRole::Manufacturer${T}        ${T} => 1,
+o.rs:2${T}importer${T}dpp-domain::OperatorRole::Importer${T}        ${T} => 2,
+o.rs:3${T}distributor${T}dpp-domain::OperatorRole::Distributor dpp-vc::CredentialRole::Distributor${T}        ${T} => 3,
+o.rs:4${T}recycler${T}dpp-domain::OperatorRole::Recycler dpp-vc::CredentialRole::Recycler${T}        ${T} => 4,
+EOF
+clusters="$(rank_literals "$TMP/overlap.hits" | literal_clusters /dev/stdin | awk -F'\t' '{ print $4 " " $6 "::" $7 " " $8 " " $5 }')"
+cluster_has "o.rs dpp-domain::OperatorRole 4 o.rs:1" "a file that writes one vocabulary out is one finding, under the enum it writes most words of"
+cluster_lacks "o.rs dpp-vc::CredentialRole" "an enum whose words the file writes only as words of a larger one is not a second finding"
+
 # ── The record ───────────────────────────────────────────────────────────────
 
 one="same-shape${T}0.75${T}struct${T}Mirror${T}e.rs:1${T}dpp-domain${T}Foo${T}3${T}${T}"

@@ -876,11 +876,19 @@ literal_report() {
   LC_ALL=C sort -u -o "$out/words.core" "$out/words.core"
 
   join_literals "$out/public.tsv" "$out/words.core" "$out/literals.engine" >"$out/literal.hits"
+  rank_literals "$out/literal.hits" | sort -t$'\t' -k1,1 -k2,2 -k3,3 >"$out/literals.report"
+}
+
+# The hits `join_literals` found, each as a `literals.report` row: its tier, the
+# place it stands in, and the enum the file writes most words of. Reads the hits
+# twice, the first time to count those words.
+rank_literals() {
   awk -F'\t' -v OFS='\t' '
     function everyday(w) { return !(w ~ /[-_A-Z0-9]/ || length(w) >= 8) }
-    # Where the literal stands, from the line around it.
+    # Where the literal stands, from the line around it. A pattern may be wrapped:
+    # `Some("draft") =>`, `Some("a") | Some("b")`. `f("a") || g` is not one.
     function place(pre, post) {
-      if (post ~ /^[[:space:]]*(=>|\|)/) return "pattern"
+      if (post ~ /^[[:space:]]*\)*[[:space:]]*(=>|\|([^|]|$))/) return "pattern"
       if (pre ~ /=>[[:space:]]*$/) return "arm-value"
       if (pre ~ /(==|!=)[[:space:]]*$/ || post ~ /^[[:space:]]*(==|!=)/) return "compare"
       if (post ~ /^[[:space:]]*:([^:]|$)/) return "key"
@@ -900,7 +908,7 @@ literal_report() {
       for (i = 1; i <= n; i++) { split(cs[i], p, "::"); k = file SUBSEP p[1] "::" p[2]; if (distinct[k] > best) { best = distinct[k]; bestc = cs[i] } }
       tier = (best >= 2) ? "A" : (everyday($2) ? "C" : "B")
       print tier, place($4, $5), $1, $2, bestc, n
-    }' "$out/literal.hits" "$out/literal.hits" | sort -t$'\t' -k1,1 -k2,2 -k3,3 >"$out/literals.report"
+    }' "$1" "$1"
 }
 
 cmd_literals() {
