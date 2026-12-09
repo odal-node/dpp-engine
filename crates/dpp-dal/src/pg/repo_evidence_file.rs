@@ -22,42 +22,27 @@ impl PgEvidenceFileRepo {
     }
 }
 
-fn figure_columns(figure: &DeliveryFigure) -> Result<(Option<i64>, Option<i64>), DppError> {
-    if figure.states_nothing() {
-        return Err(DppError::Internal(
-            "cannot store an empty delivery figure".into(),
-        ));
-    }
-    let value = serde_json::to_value(figure)
-        .map_err(|e| DppError::Internal(format!("serialize delivery figure: {e}")))?;
-    let count = |field: &str| -> Result<Option<i64>, DppError> {
-        let Some(value) = value.get(field) else {
-            return Ok(None);
-        };
-        if value.is_null() {
-            return Ok(None);
-        }
-        let count = value.as_u64().ok_or_else(|| {
-            DppError::Internal(format!(
-                "delivery figure `{field}` is not a non-negative integer"
-            ))
-        })?;
-        i64::try_from(count)
-            .map(Some)
-            .map_err(|_| DppError::Internal(format!("delivery figure `{field}` exceeds BIGINT")))
-    };
-    Ok((count("units")?, count("grams")?))
+/// A count of core's figure as its `BIGINT` column holds it: one past `i64::MAX` is
+/// refused rather than wrapped.
+fn to_column(field: &str, count: Option<u64>) -> Result<Option<i64>, DppError> {
+    count
+        .map(|count| {
+            i64::try_from(count).map_err(|_| {
+                DppError::Internal(format!("delivery figure `{field}` exceeds BIGINT"))
+            })
+        })
+        .transpose()
 }
 
-fn figure_from_value(value: serde_json::Value) -> Result<DeliveryFigure, DppError> {
-    let figure: DeliveryFigure = serde_json::from_value(value)
-        .map_err(|e| DppError::Internal(format!("stored delivery figure does not read: {e}")))?;
-    if figure.states_nothing() {
-        return Err(DppError::Internal(
-            "stored delivery figure states nothing".into(),
-        ));
-    }
-    Ok(figure)
+/// A count read back from its column, which a `CHECK` keeps non-negative.
+fn from_column(field: &str, column: Option<i64>) -> Result<Option<u64>, DppError> {
+    column
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                DppError::Internal(format!("stored delivery figure `{field}` is negative"))
+            })
+        })
+        .transpose()
 }
 
 #[async_trait]
@@ -77,15 +62,20 @@ impl EvidenceStore for PgEvidenceFileRepo {
     }
 
     async fn figure(&self, sha256: &str) -> Result<Option<DeliveryFigure>, DppError> {
-        let value: Option<serde_json::Value> = sqlx::query_scalar(
-            "SELECT jsonb_build_object('units', units, 'grams', grams)
-             FROM odal.evidence_file_figure WHERE evidence_sha256 = $1",
+        let row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT units, grams FROM odal.evidence_file_figure WHERE evidence_sha256 = $1",
         )
         .bind(sha256)
         .fetch_optional(self.dal.pool())
         .await
         .map_err(db_err)?;
-        value.map(figure_from_value).transpose()
+        row.map(|(units, grams)| {
+            Ok(DeliveryFigure {
+                units: from_column("units", units)?,
+                grams: from_column("grams", grams)?,
+            })
+        })
+        .transpose()
     }
 
     async fn state_figure(
@@ -93,7 +83,13 @@ impl EvidenceStore for PgEvidenceFileRepo {
         sha256: &str,
         figure: DeliveryFigure,
     ) -> Result<FigureStated, DppError> {
-        let (units, grams) = figure_columns(&figure)?;
+        if figure.states_nothing() {
+            return Err(DppError::Internal(
+                "cannot store an empty delivery figure".into(),
+            ));
+        }
+        let units = to_column("units", figure.units)?;
+        let grams = to_column("grams", figure.grams)?;
         let inserted = sqlx::query(
             "INSERT INTO odal.evidence_file_figure (evidence_sha256, units, grams)
              VALUES ($1, $2, $3)
@@ -112,14 +108,10 @@ impl EvidenceStore for PgEvidenceFileRepo {
         let held = self.figure(sha256).await?.ok_or_else(|| {
             DppError::Internal("delivery figure conflicted but no figure was found".into())
         })?;
-        let held_value = serde_json::to_value(held)
-            .map_err(|e| DppError::Internal(format!("serialize stored delivery figure: {e}")))?;
-        let requested_value = serde_json::to_value(figure)
-            .map_err(|e| DppError::Internal(format!("serialize delivery figure: {e}")))?;
-        if held_value == requested_value {
-            Ok(FigureStated::Same)
+        Ok(if held == figure {
+            FigureStated::Same
         } else {
-            Ok(FigureStated::Differs(held))
-        }
+            FigureStated::Differs(held)
+        })
     }
 }
