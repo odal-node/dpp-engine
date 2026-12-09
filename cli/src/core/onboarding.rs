@@ -303,8 +303,9 @@ pub async fn action_signing_key_rotate(
                 return e;
             }
             let next = if crate::http::idempotency_key_given() {
-                "Run the same command with the same --idempotency-key: the node answers it \
-                 with the first answer and does not rotate twice"
+                "Run the same command with the same --idempotency-key within 24 hours: the \
+                 node answers it with the first answer and does not rotate twice. Past 24 \
+                 hours, check the node's DID document first: the node no longer holds the key"
             } else {
                 "Check the node's DID document before running this again: another run \
                  rotates again"
