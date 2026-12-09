@@ -332,6 +332,8 @@ lines";
     let e = "a\"b";
     let c = '\''; let v = "after-char";
     match x { "pattern" => 1, _ => 0 }
+    /* outer /* inner */ "in-nested" */ let w = "after-nested";
+    let y = [br#"raw-bytes"#, b"bytes"];
 }
 #[cfg(test)]
 mod tests {
@@ -342,7 +344,7 @@ RS
 lits_of="$(printf '%s\n' "$TMP/lits.rs" | literals | awk -F'\t' '{ print $2 }' | tr '\n' '~')"
 
 lit_has() {
-  if grep -qF "$1" <<<"$lits_of"; then ok "$2"; else bad "$2 (wanted: $1; read: $lits_of)"; fi
+  if grep -qF "$1" <<<"~$lits_of"; then ok "$2"; else bad "$2 (wanted: $1; read: $lits_of)"; fi
 }
 lit_lacks() {
   if grep -qF "$1" <<<"$lits_of"; then bad "$2 (found: $1)"; else ok "$2"; fi
@@ -351,7 +353,7 @@ lit_has "draft~" "a plain literal is read"
 lit_has "after-quote~" "a quote character literal does not open a string"
 lit_has 'raw "inner" text~' "a raw string keeps the quotes inside it"
 lit_has "after-block~" "a literal after a block comment on the same line is read"
-lit_has "two"$'\n'"lines~" "a literal over two lines is one"
+lit_has '~two\nlines~' "a literal over two lines is one record, the whole of it"
 lit_has 'a\"b~' "an escaped quote does not end a literal"
 lit_has "after-char~" "an escaped quote character literal does not open a string"
 lit_has "pattern~" "a match pattern is read"
@@ -359,6 +361,32 @@ lit_lacks "in-attribute" "a literal in an attribute is not read"
 lit_lacks "in-comment" "a literal in a line comment is not read"
 lit_lacks "in-block" "a literal in a block comment is not read"
 lit_lacks "in-test" "a literal after #[cfg(test)] is not read"
+lit_lacks "in-nested" "a literal in a nested block comment is not read"
+lit_has "~after-nested~" "a literal after a nested block comment closes is read"
+lit_has "~raw-bytes~" "a raw byte string is read"
+lit_has "~bytes~" "a byte string is read"
+
+# What stands before a literal starts before its prefix, and the bracket it is in
+# is told apart: an element of `[...]`, an argument of a call.
+cat >"$TMP/in.rs" <<'RS'
+fn f() {
+    let y = [br#"raw-el"#, b"byte-el"];
+    call(
+        "arg",
+    );
+    let v = vec![
+        "elem",
+    ];
+}
+RS
+in_of="$(printf '%s\n' "$TMP/in.rs" | literals | awk -F'\t' '{ print $2 " [" $3 "] " $5 }')"
+in_has() {
+  if grep -qxF "$1" <<<"$in_of"; then ok "$2"; else bad "$2 (wanted: $1; read: $in_of)"; fi
+}
+in_has "raw-el [    let y = [] [" "a raw byte string's prefix is not text before it, and it is in a list"
+in_has "byte-el [ [br#\"raw-el\"#, ] [" "a byte string's prefix is not text before it"
+in_has "arg [        ] (" "a literal on a line of its own in a call is in the call"
+in_has "elem [        ] [" "a literal on a line of its own in vec![...] is in the list"
 
 # Both readers take a file under a path with a space in it, as `shapes` does.
 cp "$TMP/words.rs" "$TMP/lits.rs" "$TMP/a dir/"
@@ -402,18 +430,18 @@ if grep -q 'other' <<<"$joined"; then bad "a literal that is no enum's word was 
 # enum, where one of them is a place the file decides on. A rule too loose fails the
 # build for `ok`; one too tight lets a copy of an enum through.
 
-# `tier place file:line word candidate n`, as `literal_report` writes it.
+# `tier place file:line word candidate n candidates`, as `literal_report` writes it.
 cat >"$TMP/report.tsv" <<EOF
-A${T}pattern${T}a.rs:10${T}draft${T}dpp-domain::PassportStatus::Draft${T}1
-A${T}value${T}a.rs:4${T}active${T}dpp-domain::PassportStatus::Published${T}1
-C${T}pattern${T}b.rs:7${T}draft${T}dpp-domain::PassportStatus::Draft${T}1
-A${T}value${T}c.rs:1${T}draft${T}dpp-domain::PassportStatus::Draft${T}1
-A${T}key${T}c.rs:2${T}active${T}dpp-domain::PassportStatus::Published${T}1
-A${T}list${T}d.rs:3${T}draft${T}dpp-domain::PassportStatus::Draft${T}1
-A${T}list${T}d.rs:3${T}draft${T}dpp-domain::PassportStatus::Draft${T}1
-A${T}list${T}e.rs:5${T}model${T}dpp-domain::Granularity::Model${T}1
-A${T}compare${T}e.rs:9${T}batch${T}dpp-domain::Granularity::Batch${T}1
-A${T}other${T}e.rs:2${T}item${T}dpp-domain::Granularity::Item${T}1
+A${T}pattern${T}a.rs:10${T}draft${T}dpp-domain::PassportStatus::Draft${T}1${T}dpp-domain::PassportStatus::Draft
+A${T}value${T}a.rs:4${T}active${T}dpp-domain::PassportStatus::Published${T}1${T}dpp-domain::PassportStatus::Published
+C${T}pattern${T}b.rs:7${T}draft${T}dpp-domain::PassportStatus::Draft${T}1${T}dpp-domain::PassportStatus::Draft
+A${T}value${T}c.rs:1${T}draft${T}dpp-domain::PassportStatus::Draft${T}1${T}dpp-domain::PassportStatus::Draft
+A${T}key${T}c.rs:2${T}active${T}dpp-domain::PassportStatus::Published${T}1${T}dpp-domain::PassportStatus::Published
+A${T}list${T}d.rs:3${T}draft${T}dpp-domain::PassportStatus::Draft${T}1${T}dpp-domain::PassportStatus::Draft
+A${T}list${T}d.rs:3${T}draft${T}dpp-domain::PassportStatus::Draft${T}1${T}dpp-domain::PassportStatus::Draft
+A${T}list${T}e.rs:5${T}model${T}dpp-domain::Granularity::Model${T}1${T}dpp-domain::Granularity::Model
+A${T}compare${T}e.rs:9${T}batch${T}dpp-domain::Granularity::Batch${T}1${T}dpp-domain::Granularity::Batch
+A${T}other${T}e.rs:2${T}item${T}dpp-domain::Granularity::Item${T}1${T}dpp-domain::Granularity::Item
 EOF
 clusters="$(literal_clusters "$TMP/report.tsv" | awk -F'\t' '{ print $4 " " $6 "::" $7 " " $8 " " $5 }')"
 
@@ -470,6 +498,57 @@ EOF
 clusters="$(rank_literals "$TMP/overlap.hits" | literal_clusters /dev/stdin | awk -F'\t' '{ print $4 " " $6 "::" $7 " " $8 " " $5 }')"
 cluster_has "o.rs dpp-domain::OperatorRole 4 o.rs:1" "a file that writes one vocabulary out is one finding, under the enum it writes most words of"
 cluster_lacks "o.rs dpp-vc::CredentialRole" "an enum whose words the file writes only as words of a larger one is not a second finding"
+
+# A word counts for every enum it is a word of, so writing more of core's words
+# never takes a finding away: `Y` is found for `shared` and `gamma` alone, and still
+# found once the file writes `alpha` and `beta` of `X` too. Two enums with the same
+# words are one finding.
+cat >"$TMP/every.hits" <<EOF
+m.rs:1${T}shared${T}dpp-domain::X::Shared dpp-domain::Y::Shared${T}        ${T} => 1,
+m.rs:2${T}gamma${T}dpp-domain::Y::Gamma${T}        ${T} => 2,
+m.rs:3${T}alpha${T}dpp-domain::X::Alpha${T}        ${T} => 3,
+m.rs:4${T}beta${T}dpp-domain::X::Beta${T}        ${T} => 4,
+q.rs:1${T}original${T}dpp-domain::BatteryStatus::Original dpp-domain::LifeStatus::Original${T}        ${T} => 1,
+q.rs:2${T}waste${T}dpp-domain::BatteryStatus::Waste dpp-domain::LifeStatus::Waste${T}        ${T} => 2,
+EOF
+clusters="$(rank_literals "$TMP/every.hits" | literal_clusters /dev/stdin | awk -F'\t' '{ print $4 " " $6 "::" $7 " " $8 " " $5 }')"
+cluster_has "m.rs dpp-domain::X 3 m.rs:1" "the enum a file writes most words of is a finding"
+cluster_has "m.rs dpp-domain::Y 2 m.rs:1" "an enum with a word of its own stays a finding when the file writes more of a larger one"
+cluster_has "q.rs dpp-domain::BatteryStatus 2 q.rs:1" "of two enums with the same words, the one that sorts first is the finding"
+cluster_lacks "q.rs dpp-domain::LifeStatus" "two enums with the same words are one finding"
+
+# Only `[` holds a list. Words a file passes as arguments of a call, each on a line
+# of its own, are not elements of one; the same words in an array are.
+cat >"$TMP/in.hits" <<EOF
+c.rs:3${T}draft${T}dpp-domain::PassportStatus::Draft${T}        ${T},${T}(
+c.rs:4${T}active${T}dpp-domain::PassportStatus::Published${T}        ${T},${T}(
+c.rs:5${T}suspended${T}dpp-domain::PassportStatus::Suspended${T}call("draft", ${T}, "x")${T}(
+l.rs:3${T}draft${T}dpp-domain::PassportStatus::Draft${T}        ${T},${T}[
+l.rs:4${T}active${T}dpp-domain::PassportStatus::Published${T}        ${T},${T}[
+EOF
+ranked="$(rank_literals "$TMP/in.hits")"
+placed_as "c.rs:3" "draft" "other" "an argument on a line of its own in a call is not a list element"
+placed_as "c.rs:5" "suspended" "other" "an argument between two others on one line is not a list element"
+placed_as "l.rs:3" "draft" "list" "an element on a line of its own in an array is a list element"
+clusters="$(rank_literals "$TMP/in.hits" | literal_clusters /dev/stdin | awk -F'\t' '{ print $4 " " $6 "::" $7 " " $8 " " $5 }')"
+cluster_lacks "c.rs" "words passed only as arguments of a call are not a finding"
+cluster_has "l.rs dpp-domain::PassportStatus 2 l.rs:3" "the same words as elements of an array are"
+
+# The report checks every step itself: its callers run it under `||`, where `errexit`
+# is off, and a source file that cannot be read must fail it, not shorten it.
+mkdir -p "$TMP/report-core/src"
+if (
+  out="$TMP/report-out" root="$TMP"
+  mkdir -p "$out"
+  cmd_public() { :; }
+  engine_prod_files() { echo "$TMP/no-such-file.rs"; }
+  crates_or_die() { echo "x|||$TMP/report-core"; }
+  literal_report 2>/dev/null
+); then
+  bad "a source file that cannot be read left the report passing"
+else
+  ok "a source file that cannot be read fails the report"
+fi
 
 # ── The record ───────────────────────────────────────────────────────────────
 

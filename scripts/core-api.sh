@@ -771,46 +771,57 @@ wire_words() {
 }
 
 # Every string literal in the files on stdin, outside comments and attributes:
-# `file:line content before after`, tab separated, where `before` and `after` are
-# the sixteen and fourteen characters of the line either side of it, which is how
-# a report tells a match pattern from a JSON key. A literal that runs over lines
-# is one, newline and all.
+# `file:line content before after in`, tab separated, where `before` and `after`
+# are the sixteen and fourteen characters of the line either side of it, which is
+# how a report tells a match pattern from a JSON key, and `in` is the bracket the
+# literal stands in: `(`, `[` or `{`, empty at the top of the file. A literal that
+# runs over lines is one record, its newlines written `\n`.
 # Raw strings, byte strings and character literals are read, so a quote inside a
-# `'"'` does not open a string. It reads rustfmt-ed source, as `shapes` does.
+# `'"'` does not open a string, and block comments nest, as Rust's do. It reads
+# rustfmt-ed source, as `shapes` does.
 literals() {
   tr '\n' '\0' | xargs -0 awk -v OFS='\t' '
     function brackets(s,    t, o, c) { t = s; o = gsub(/\[/, "", t); t = s; c = gsub(/\]/, "", t); return o - c }
-    FNR == 1 { cut = 0; instr = 0; incom = 0; ab = 0 }
+    function word(c) { return c ~ /[A-Za-z0-9_]/ }
+    # A literal opens at `at`, its prefix (`b`, `r`, `br`) included.
+    function open(at) { instr = 1; buf = ""; loc = FILENAME ":" FNR; inb = sp > 0 ? stk[sp] : ""; pre = substr(line, (at > 16 ? at - 16 : 1), (at > 16 ? 16 : at - 1)) }
+    FNR == 1 { cut = 0; instr = 0; incom = 0; ab = 0; sp = 0 }
     cut { next }
     /^[[:space:]]*#\[cfg\((all\()?test/ { cut = 1; next }
     !instr && !incom && ab > 0 { ab += brackets($0); next }
     !instr && !incom && /^[[:space:]]*#!?\[/ { ab = brackets($0); next }
     {
       line = $0
-      if (!instr && !incom && index(line, "\"") == 0 && index(line, "/*") == 0) next
+      if (!instr && !incom && index(line, "\"") == 0 && index(line, "/*") == 0 && line !~ /[][(){}]/) next
       n = length(line); i = 1
       while (i <= n) {
         ch = substr(line, i, 1)
         if (incom) {
-          if (ch == "*" && substr(line, i + 1, 1) == "/") { incom = 0; i += 2 } else i++
+          if (ch == "/" && substr(line, i + 1, 1) == "*") { incom++; i += 2 }
+          else if (ch == "*" && substr(line, i + 1, 1) == "/") { incom--; i += 2 } else i++
           continue
         }
         if (instr) {
           if (rawh < 0 && ch == "\\") { buf = buf substr(line, i, 2); i += 2; continue }
           if (ch == "\"" && (rawh < 0 || substr(line, i + 1, rawh) == hs)) {
             instr = 0; i += 1 + (rawh > 0 ? rawh : 0)
-            if (buf != "") print loc, buf, pre, substr(line, i, 14)
+            if (buf != "") print loc, buf, pre, substr(line, i, 14), inb
             continue
           }
           buf = buf ch; i++; continue
         }
         if (ch == "/" && substr(line, i + 1, 1) == "/") break
         if (ch == "/" && substr(line, i + 1, 1) == "*") { incom = 1; i += 2; continue }
-        if (ch == "\"") { instr = 1; rawh = -1; hs = ""; buf = ""; loc = FILENAME ":" FNR; pre = substr(line, (i > 16 ? i - 16 : 1), (i > 16 ? 16 : i - 1)); i++; continue }
-        if (ch == "r" && (i == 1 || substr(line, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+        if (ch == "(" || ch == "[" || ch == "{") { stk[++sp] = ch; i++; continue }
+        if (ch == ")" || ch == "]" || ch == "}") { if (sp > 0) sp--; i++; continue }
+        # A `b` before the quote or the `r` is part of the literal, not of the
+        # text before it.
+        at = (i > 1 && substr(line, i - 1, 1) == "b" && (i == 2 || !word(substr(line, i - 2, 1)))) ? i - 1 : i
+        if (ch == "\"") { rawh = -1; hs = ""; open(at); i++; continue }
+        if (ch == "r" && (i == 1 || at < i || !word(substr(line, i - 1, 1)))) {
           j = i + 1; hs = ""
           while (substr(line, j, 1) == "#") { hs = hs "#"; j++ }
-          if (substr(line, j, 1) == "\"") { instr = 1; rawh = length(hs); buf = ""; loc = FILENAME ":" FNR; pre = substr(line, (i > 16 ? i - 16 : 1), (i > 16 ? 16 : i - 1)); i = j + 1; continue }
+          if (substr(line, j, 1) == "\"") { rawh = length(hs); open(at); i = j + 1; continue }
         }
         if (ch == "\047") {
           if (substr(line, i + 2, 1) == "\047") { i += 3; continue }
@@ -821,14 +832,14 @@ literals() {
         }
         i++
       }
-      if (instr && rawh < 0 && substr(line, n, 1) != "\\") buf = buf "\n"
-      else if (instr && rawh >= 0) buf = buf "\n"
+      if (instr && rawh < 0 && substr(line, n, 1) != "\\") buf = buf "\\n"
+      else if (instr && rawh >= 0) buf = buf "\\n"
     }'
 }
 
-# `file:line word candidates` for each engine literal that is a word a public core
-# enum puts on a wire. Candidates are `crate::Type::Variant`, space apart: a word
-# like `other` is a variant of many enums, and says less for it.
+# `file:line word candidates before after in` for each engine literal that is a
+# word a public core enum puts on a wire. Candidates are `crate::Type::Variant`,
+# space apart: a word like `other` is a variant of many enums, and says less for it.
 join_literals() {
   local public="$1" words="$2" lits="$3"
   awk -F'\t' -v OFS='\t' -v public="$public" -v words="$words" '
@@ -841,7 +852,7 @@ join_literals() {
         if (index(" " cand[f[5]] " ", " " id " ") == 0) cand[f[5]] = cand[f[5]] " " id
       }
     }
-    ($2 in cand) { print $1, $2, substr(cand[$2], 2), $3, $4 }' "$lits"
+    ($2 in cand) { print $1, $2, substr(cand[$2], 2), $3, $4, $5 }' "$lits"
 }
 
 # The literals the engine writes that a core enum already names, ranked by how
@@ -853,14 +864,18 @@ join_literals() {
 #       an underscore, a capital or a digit, or is eight letters or more)
 #   C   one everyday word: `draft`, `other`, `none`
 #
-# Written to `$out/literals.report` as `tier place file:line word candidate n`,
-# where `candidate` is the enum the file writes most words of and `n` how many
-# enums the word is a variant of. `cmd_literals` prints it; the gate reads
-# clusters from it (`literal_clusters`).
+# Written to `$out/literals.report` as `tier place file:line word candidate n
+# candidates`, where `candidate` is the enum the file writes most words of, `n` how
+# many enums the word is a variant of, and `candidates` those enums. `cmd_literals`
+# prints it; the gate reads clusters from it (`literal_clusters`).
+#
+# Every step is checked by hand. The callers run this as `literal_report || return
+# 1`, which turns `errexit` off inside it, so a file that cannot be read would
+# otherwise leave a shorter report that passes.
 literal_report() {
-  cmd_public >"$out/public.tsv"
-  engine_prod_files >"$out/engine.files"
-  literals <"$out/engine.files" | sed "s|^$root/||" >"$out/literals.engine"
+  cmd_public >"$out/public.tsv" || return 1
+  engine_prod_files >"$out/engine.files" || return 1
+  literals <"$out/engine.files" | sed "s|^$root/||" >"$out/literals.engine" || return 1
 
   # Read before the loop: a process substitution that fails reads as an empty
   # list, and no core crate would then be a core crate with no word to find.
@@ -869,14 +884,14 @@ literal_report() {
   : >"$out/words.core"
   while IFS="|" read -r name _ _ dir; do
     find "$dir/src" -name '*.rs' ! -name '*tests.rs' ! -name '*_test.rs' |
-      wire_words | awk -F'\t' -v OFS='\t' -v crate="$name" '{ print crate, $0 }' >>"$out/words.core"
+      wire_words | awk -F'\t' -v OFS='\t' -v crate="$name" '{ print crate, $0 }' >>"$out/words.core" || return 1
   done <<<"$crates"
   # The order of a word's candidates breaks a tie between two enums that a file
   # writes as many words of, so it must not depend on the locale.
-  LC_ALL=C sort -u -o "$out/words.core" "$out/words.core"
+  LC_ALL=C sort -u -o "$out/words.core" "$out/words.core" || return 1
 
-  join_literals "$out/public.tsv" "$out/words.core" "$out/literals.engine" >"$out/literal.hits"
-  rank_literals "$out/literal.hits" | sort -t$'\t' -k1,1 -k2,2 -k3,3 >"$out/literals.report"
+  join_literals "$out/public.tsv" "$out/words.core" "$out/literals.engine" >"$out/literal.hits" || return 1
+  rank_literals "$out/literal.hits" | sort -t$'\t' -k1,1 -k2,2 -k3,3 >"$out/literals.report" || return 1
 }
 
 # The hits `join_literals` found, each as a `literals.report` row: its tier, the
@@ -885,14 +900,16 @@ literal_report() {
 rank_literals() {
   awk -F'\t' -v OFS='\t' '
     function everyday(w) { return !(w ~ /[-_A-Z0-9]/ || length(w) >= 8) }
-    # Where the literal stands, from the line around it. A pattern may be wrapped:
-    # `Some("draft") =>`, `Some("a") | Some("b")`. `f("a") || g` is not one.
-    function place(pre, post) {
+    # Where the literal stands, from the line around it and the bracket it is in. A
+    # pattern may be wrapped: `Some("draft") =>`, `Some("a") | Some("b")`. `f("a")
+    # || g` is not one. Only `[` holds a list: an argument of a call is not an
+    # element, on one line or over several.
+    function place(pre, post, inb) {
       if (post ~ /^[[:space:]]*\)*[[:space:]]*(=>|\|([^|]|$))/) return "pattern"
       if (pre ~ /=>[[:space:]]*$/) return "arm-value"
       if (pre ~ /(==|!=)[[:space:]]*$/ || post ~ /^[[:space:]]*(==|!=)/) return "compare"
       if (post ~ /^[[:space:]]*:([^:]|$)/) return "key"
-      if (pre ~ /\[[[:space:]]*$/ || (pre ~ /^[[:space:]]*$/ && post ~ /^[[:space:]]*,/) || (pre ~ /,[[:space:]]*$/ && post ~ /^[[:space:]]*[],]/)) return "list"
+      if (inb == "[" && (pre ~ /\[[[:space:]]*$/ || (pre ~ /^[[:space:]]*$/ && post ~ /^[[:space:]]*,/) || (pre ~ /,[[:space:]]*$/ && post ~ /^[[:space:]]*[],]/))) return "list"
       if (pre ~ /:[[:space:]]*$/) return "value"
       return "other"
     }
@@ -907,7 +924,7 @@ rank_literals() {
       n = split($3, cs, " "); best = 0; bestc = ""
       for (i = 1; i <= n; i++) { split(cs[i], p, "::"); k = file SUBSEP p[1] "::" p[2]; if (distinct[k] > best) { best = distinct[k]; bestc = cs[i] } }
       tier = (best >= 2) ? "A" : (everyday($2) ? "C" : "B")
-      print tier, place($4, $5), $1, $2, bestc, n
+      print tier, place($4, $5, $6), $1, $2, bestc, n, $3
     }' "$1" "$1"
 }
 
@@ -925,18 +942,40 @@ cmd_literals() {
 # One word is not a finding. `draft` or `ok` in a file is as likely a word the
 # engine owns, and a JSON key or a value on its own says too little of what the
 # file does with it. Those stay in the report.
+#
+# A word several enums share counts for each of them, so writing more of core's
+# words never takes a finding away. An enum is not reported again, though, when every
+# word the file writes of it is a word of a larger enum the file is reported for, or
+# of one with the same words that sorts first: one copy of a vocabulary is one
+# finding, under the enum the file writes most of.
 literal_clusters() {
   awk -F'\t' -v OFS='\t' '
     {
-      split($3, l, ":"); e = $5; sub(/::[^:]*$/, "", e); k = l[1] SUBSEP e
-      if (!(k in first) || l[2] + 0 < firstline[k]) { first[k] = $3; firstline[k] = l[2] + 0 }
-      hits[k]++
-      if (!((k, $4) in seen)) { seen[k, $4] = 1; words[k] = words[k] (words[k] == "" ? "" : ",") $4; distinct[k]++ }
-      if ($2 ~ /^(pattern|list|compare|arm-value)$/) strong[k] = 1
+      split($3, l, ":"); n = split($7, cs, " ")
+      for (i = 1; i <= n; i++) {
+        e = cs[i]; sub(/::[^:]*$/, "", e); k = l[1] SUBSEP e
+        if (!(k in first) || l[2] + 0 < firstline[k]) { first[k] = $3; firstline[k] = l[2] + 0 }
+        if (!((k, $4) in seen)) { seen[k, $4] = 1; words[k] = words[k] (words[k] == "" ? "" : ",") $4; distinct[k]++ }
+        if ($2 ~ /^(pattern|list|compare|arm-value)$/) strong[k] = 1
+      }
+    }
+    # Every word the file writes of enum `k`, it writes of enum `o` too.
+    function within(k, o,    w, m, j) {
+      m = split(words[k], w, ",")
+      for (j = 1; j <= m; j++) if (!((o, w[j]) in seen)) return 0
+      return 1
     }
     END {
-      for (k in hits) if (strong[k] && distinct[k] >= 2) {
-        split(k, a, SUBSEP); split(a[2], p, "::")
+      for (k in distinct) if (strong[k] && distinct[k] >= 2) found[k] = 1
+      for (k in found) {
+        split(k, a, SUBSEP); held = 0
+        for (o in found) {
+          split(o, b, SUBSEP)
+          if (o == k || b[1] != a[1] || !within(k, o)) continue
+          if (distinct[o] > distinct[k] || b[2] < a[2]) { held = 1; break }
+        }
+        if (held) continue
+        split(a[2], p, "::")
         print "same-words", 1, "literals", a[1], first[k], p[1], p[2], distinct[k], words[k], ""
       }
     }' "$1" | sort -t$'\t' -k4,4 -k6,6 -k7,7
