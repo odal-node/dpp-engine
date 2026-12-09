@@ -156,3 +156,48 @@ fn a_node_that_refuses_the_rotation_is_an_error_that_says_why() {
         run.output()
     );
 }
+
+/// A node that takes the request and loses its answer may have rotated. The error
+/// says so and says what to do next, and does not read as a refusal to retry.
+#[test]
+fn a_lost_answer_says_the_key_may_have_been_rotated_and_how_to_retry() {
+    let run_against = |extra: &[&str]| {
+        let (origin, received) = helpers::hang_up_server();
+        let home = home_with_node(&origin);
+        let mut args = extra.to_vec();
+        args.extend_from_slice(&["key", "rotate", "--algorithm", "es256"]);
+        let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", "odal_sk_test")]);
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("the node was never asked: {}", run.output()));
+        run
+    };
+
+    let unkeyed = run_against(&[]);
+    assert_ne!(unkeyed.code, 0, "{}", unkeyed.output());
+    let out = unkeyed.output();
+    assert!(out.contains("may have been rotated"), "{out}");
+    assert!(out.contains("DID document"), "{out}");
+
+    let keyed = run_against(&["--idempotency-key", "rotate-1"]);
+    assert_ne!(keyed.code, 0, "{}", keyed.output());
+    let out = keyed.output();
+    assert!(out.contains("may have been rotated"), "{out}");
+    assert!(out.contains("same --idempotency-key"), "{out}");
+}
+
+/// A node nothing listens on was never asked, so nothing can have been rotated.
+#[test]
+fn a_node_that_cannot_be_reached_has_rotated_nothing_and_does_not_say_otherwise() {
+    let home = home_with_node(&helpers::closed_origin());
+    let run = odal_env(
+        home.path(),
+        &["key", "rotate"],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+
+    assert_ne!(run.code, 0, "{}", run.output());
+    let out = run.output();
+    assert!(out.contains("could not reach the node"), "{out}");
+    assert!(!out.contains("may have been rotated"), "{out}");
+}

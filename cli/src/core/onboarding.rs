@@ -278,7 +278,6 @@ pub async fn action_key_list(client: &OdalClient, cfg: &Config) -> Result<Vec<Ap
         .collect())
 }
 
-/// Revoke an API key by id.
 /// Rotate the key the node signs with. Not an API key: those are `/api-keys`.
 ///
 /// Sent as a keyed request, so a retry of one invocation under `--idempotency-key`
@@ -293,7 +292,27 @@ pub async fn action_signing_key_rotate(
         Some(algorithm) => json!({ "algorithm": algorithm }),
         None => json!({}),
     };
-    let (status, body) = client.post_json_creating(&url, &request).await?;
+    // No answer is not a refusal. Unless the connection was never made, the node may
+    // have rotated before the answer was lost, and a second run without the first
+    // one's key rotates again.
+    let (status, body) = client
+        .post_json_creating(&url, &request)
+        .await
+        .map_err(|e| {
+            if !crate::http::may_have_reached_the_node(&e) {
+                return e;
+            }
+            let next = if crate::http::idempotency_key_given() {
+                "Run the same command with the same --idempotency-key: the node answers it \
+                 with the first answer and does not rotate twice"
+            } else {
+                "Check the node's DID document before running this again: another run \
+                 rotates again"
+            };
+            e.context(format!(
+                "no answer came back, so the signing key may have been rotated. {next}"
+            ))
+        })?;
     if !status.is_success() {
         bail!(
             "signing key rotation failed: {}",
@@ -326,6 +345,7 @@ pub async fn action_signing_key_rotate(
     })
 }
 
+/// Revoke an API key by id.
 pub async fn action_key_revoke(
     params: &KeyRevokeParams,
     client: &OdalClient,

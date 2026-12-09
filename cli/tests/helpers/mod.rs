@@ -272,6 +272,27 @@ pub fn recording_server(
     (format!("http://127.0.0.1:{port}"), received)
 }
 
+/// Start a server that reads each request whole and closes the connection without
+/// answering: a node that acted on a request and whose answer was lost.
+///
+/// Returns its origin and the requests it received. The thread runs until the test
+/// process exits.
+pub fn hang_up_server() -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port");
+    let port = listener.local_addr().expect("read the bound port").port();
+    let (sent, received) = std::sync::mpsc::channel();
+
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let _ = sent.send(read_request(&mut stream));
+            drop(stream);
+        }
+    });
+
+    (format!("http://127.0.0.1:{port}"), received)
+}
+
 /// Read one whole HTTP/1.1 request: the head, then as much body as it declares
 /// by `Content-Length`, or until the terminating chunk when it is chunked.
 fn read_request(stream: &mut std::net::TcpStream) -> Recorded {
