@@ -86,9 +86,31 @@ impl SigningKeyAdmin for KeyStoreSigningKeyAdmin {
         let rotated = match requested {
             Some(algorithm) => self.store.rotate_key_to(&self.key_id, algorithm),
             None => self.store.rotate_key(&self.key_id),
-        }
-        .map_err(failed)?;
-        let current = rotated.public_key();
+        };
+        let current = match rotated {
+            Ok(rotated) => rotated.public_key(),
+            // Core takes the new key once the file holding it has replaced the old one,
+            // and only then syncs the directory, so an error can come from a rotation
+            // that is in effect. A store whose current key is no longer `previous` is
+            // that one: it is answered as the rotation it is, so the event is logged and
+            // a keyed retry replays the answer instead of rotating a second time.
+            Err(e) => match self
+                .store
+                .public_key(&self.key_id)
+                .and_then(|now| now.public_key().ok())
+            {
+                Some(now) if now != previous => {
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        "the signing key was rotated, but the key store's directory could \
+                         not be synced: a crash before its next sync may bring back the \
+                         store as it was before this rotation"
+                    );
+                    now
+                }
+                _ => return Err(failed(e)),
+            },
+        };
 
         let key_store_holds_ec_key = std::iter::once(current.algorithm())
             .chain(
@@ -127,9 +149,12 @@ mod tests {
         Arc<KeyStore>,
         tempfile::TempDir,
     ) {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = tempfile::Builder::new()
+            .rand_bytes(24)
+            .tempdir()
+            .expect("temp dir");
         let store = Arc::new(
-            KeyStore::create(dir.path().join("keystore.json"), "test-passphrase")
+            KeyStore::create(dir.path().join("keystore.json"), &passphrase_of(&dir))
                 .expect("create key store"),
         );
         store.generate_key("root").expect("provision the root key");
@@ -148,6 +173,70 @@ mod tests {
             .iter()
             .map(|m| m["id"].as_str().expect("a method has an id").to_owned())
             .collect()
+    }
+
+    /// A passphrase no test file spells: the store's directory takes a random name, and
+    /// that name is the passphrase.
+    fn passphrase_of(dir: &tempfile::TempDir) -> String {
+        dir.path()
+            .file_name()
+            .expect("a named directory")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// 🚨 A rotation is in effect once the file holding it has replaced the old one, and
+    /// the directory is synced after that, so a failed sync errors on a rotation that has
+    /// happened. Answered as a failure, it would be retried, and the retry would rotate
+    /// again; it is answered as the rotation it is.
+    ///
+    /// Staged with a directory this user may write and search but not read: the store is
+    /// written and renamed into it, and the directory cannot then be opened to sync. Root
+    /// opens it anyway, so the test refuses to run as root rather than pass unstaged.
+    #[cfg(unix)]
+    #[test]
+    fn a_rotation_in_effect_whose_directory_sync_fails_is_answered_as_a_rotation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (admin, identity, store, dir) = node();
+        let previous = store
+            .public_key("root")
+            .expect("a root key")
+            .public_key()
+            .expect("its public key");
+        let chmod = |mode| {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode))
+                .expect("chmod the store's directory");
+        };
+        chmod(0o300);
+        let unreadable = std::fs::File::open(dir.path()).is_err();
+        let rotated = unreadable.then(|| admin.rotate(Some("ES256")));
+        chmod(0o700);
+        let rotated = rotated.expect(
+            "this user opens a directory it may not read (root?), so the sync cannot be made \
+             to fail: run this test as another user",
+        );
+
+        let rotated = rotated.expect("a rotation in effect is answered as one");
+        assert_eq!(rotated.algorithm, "ES256");
+        assert_eq!(rotated.previous_key_id, admin.method_id(&previous));
+        let current = store
+            .public_key("root")
+            .expect("a root key")
+            .public_key()
+            .expect("its public key");
+        assert_eq!(rotated.key_id, admin.method_id(&current));
+
+        // A store has one writer: let go of this one before reading the file.
+        drop((admin, identity, store));
+        let reopened =
+            KeyStore::open(dir.path().join("keystore.json"), &passphrase_of(&dir)).expect("open");
+        let on_disk = reopened
+            .public_key("root")
+            .expect("a root key")
+            .public_key()
+            .expect("its public key");
+        assert_eq!(on_disk, current, "the file holds the key the answer names");
     }
 
     #[tokio::test]

@@ -1620,6 +1620,8 @@ async fn a_body_the_route_cannot_read_is_a_problem_document_and_rotates_nothing(
     for body in [
         serde_json::json!({ "algorithm": "ES256", "keyId": "root" }),
         serde_json::json!({ "algorithm": 256 }),
+        // Absent keeps the current algorithm; `null` is not absent, and rotates nothing.
+        serde_json::json!({ "algorithm": null }),
     ] {
         let resp = admin
             .post_json("/api/v1/signing-key/rotate", body.clone())
