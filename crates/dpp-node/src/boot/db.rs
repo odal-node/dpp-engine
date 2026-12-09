@@ -63,6 +63,7 @@ pub struct DbComponents {
     pub scan_repo: Arc<dyn ScanTelemetryRepository>,
     pub discard_records: Arc<dyn dpp_types::DiscardRecordStore>,
     pub evidence_files: Arc<dyn dpp_types::EvidenceStore>,
+    pub unsold_goods_disclosures: Arc<dyn dpp_types::UnsoldGoodsDisclosureStore>,
     pub personal_data: Arc<dyn dpp_domain::PersonalDataPort>,
     pub job_store: Arc<dyn JobStore>,
     pub db_ping: Arc<dyn DbPing>,
@@ -160,6 +161,9 @@ pub async fn init_db(cfg: &NodeConfig) -> anyhow::Result<DbComponents> {
         scan_repo: Arc::new(PgScanTelemetryRepo::new(dal.clone())),
         discard_records: Arc::new(dpp_dal::pg::PgDiscardRecordRepo::new(dal.clone())),
         evidence_files: Arc::new(dpp_dal::pg::PgEvidenceFileRepo::new(dal.clone())),
+        unsold_goods_disclosures: Arc::new(dpp_dal::pg::PgUnsoldGoodsDisclosureRepo::new(
+            dal.clone(),
+        )),
         personal_data: Arc::new(dpp_dal::pg::PgPersonalDataRepo::new(dal.clone())),
         job_store: Arc::new(PgJobStore::new(dal.clone())),
         idempotency: Arc::new(PgIdempotencyRepo::new(dal.clone())),

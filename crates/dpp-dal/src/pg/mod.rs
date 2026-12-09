@@ -32,6 +32,7 @@ pub mod repo_state_change;
 pub mod repo_successor;
 pub mod repo_transfer;
 pub mod repo_trusted_list;
+pub mod repo_unsold_goods_disclosure;
 pub mod repo_webhook;
 
 pub use pool::PgDal;
@@ -58,6 +59,7 @@ pub use repo_state_change::PgStateChangeLog;
 pub use repo_successor::PgSuccessorRepo;
 pub use repo_transfer::PgTransferRepo;
 pub use repo_trusted_list::PgTrustedListRepo;
+pub use repo_unsold_goods_disclosure::PgUnsoldGoodsDisclosureRepo;
 pub use repo_webhook::PgWebhookRepo;
 /// Re-export so downstream crates (dpp-node's PgJobStore) can use the same
 /// sqlx version without declaring their own dependency.
@@ -70,6 +72,9 @@ use dpp_domain::DppError;
 pub(crate) fn db_err(e: sqlx::Error) -> DppError {
     if let sqlx::Error::Database(ref db) = e {
         let msg = db.message();
+        if msg.contains("ODAL_UNSOLD_GOODS_DISCLOSURE") {
+            return DppError::Internal("unsold-goods disclosures are append-only".into());
+        }
         if msg.contains("ODAL_RETENTION") {
             return DppError::RetentionLocked;
         }

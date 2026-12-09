@@ -763,11 +763,11 @@ async fn t8_app_role_can_read_every_table() {
         "odal.passport_audit",
         "odal.registry_sync",
         "odal.import_job",
-        "odal.unsold_goods_report",
         "odal.discard_record",
         "odal.discard_record_passport",
         "odal.evidence_file",
         "odal.discard_record_evidence",
+        "odal.unsold_goods_disclosure",
         "odal.registry_identity_audit",
         "odal.passport_transfer",
         "odal.personal_data_record",
@@ -788,6 +788,17 @@ async fn t8_app_role_can_read_every_table() {
         .await
         .unwrap_or_else(|e| panic!("odal_app cannot SELECT from {table}: {e}"));
     }
+}
+
+#[tokio::test]
+async fn unused_quarter_report_table_is_dropped_by_migration() {
+    let pg = start_pg().await;
+    let dropped: bool =
+        sqlx::query_scalar("SELECT to_regclass('odal.unsold_goods_report') IS NULL")
+            .fetch_one(pg.dal.pool())
+            .await
+            .expect("query for the old report table");
+    assert!(dropped, "the obsolete quarter-based table must be absent");
 }
 
 // T9 — find_by_identity matches an exact (product group, identifier, batch) across both

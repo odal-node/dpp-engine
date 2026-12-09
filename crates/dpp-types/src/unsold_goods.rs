@@ -15,12 +15,12 @@
 //! Its routes sit beside the other operator-scoped ones.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use dpp_domain::{
     DppError,
     unsold_goods::{DeliveryFigure, DiscardRecord, EvidenceKind, FinancialYear},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The largest document one evidence file may be: 25 MiB.
@@ -60,6 +60,103 @@ pub struct StoredDiscardRecord {
     pub passport_ids: Vec<Uuid>,
     /// When the record was stored.
     pub created_at: DateTime<Utc>,
+}
+
+/// How an operator published one financial year's disclosure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnsoldGoodsDisclosureForm {
+    /// The node computed and signed the core report.
+    Report,
+    /// The operator linked to its sustainability report instead.
+    SustainabilityReport,
+}
+
+/// A disclosure version to append to storage.
+#[derive(Debug, Clone)]
+pub struct NewUnsoldGoodsDisclosure {
+    /// UUID v7 also used as the non-empty identity signing id for reports.
+    pub id: Uuid,
+    /// The year this version covers.
+    pub financial_year: FinancialYear,
+    /// The latest prior version this one corrects, if any.
+    pub supersedes: Option<Uuid>,
+    /// The publication date of the report or sustainability report.
+    pub published_on: NaiveDate,
+    /// Which of the two publication forms this row represents.
+    pub form: UnsoldGoodsDisclosureForm,
+    /// Core schema version for a signed report; absent for a sustainability link.
+    pub schema_version: Option<String>,
+    /// Compact JWS whose payload is the report; absent for a sustainability link.
+    pub jws: Option<String>,
+    /// External sustainability report URL; absent for a signed report.
+    pub report_url: Option<String>,
+    /// Every discard record in the year when this version was published.
+    pub record_ids: Vec<Uuid>,
+}
+
+/// A disclosure version read from append-only storage.
+#[derive(Debug, Clone)]
+pub struct StoredUnsoldGoodsDisclosure {
+    /// Immutable UUID v7 of this publication.
+    pub id: Uuid,
+    /// The financial year this version covers.
+    pub financial_year: FinancialYear,
+    /// Its one-based version within the year.
+    pub version: i32,
+    /// The prior version corrected by this one, if any.
+    pub supersedes: Option<Uuid>,
+    /// The publication date of the report or sustainability report.
+    pub published_on: NaiveDate,
+    /// When this version was appended to the node's store.
+    pub published_at: DateTime<Utc>,
+    /// The form used to publish the year.
+    pub form: UnsoldGoodsDisclosureForm,
+    /// Core schema version for a signed report; absent for a sustainability link.
+    pub schema_version: Option<String>,
+    /// Compact JWS whose payload is the report; absent for a sustainability link.
+    pub jws: Option<String>,
+    /// External sustainability report URL; absent for a signed report.
+    pub report_url: Option<String>,
+    /// Every discard record in the year when this version was published.
+    pub record_ids: Vec<Uuid>,
+}
+
+/// A refused attempt to append a disclosure version.
+#[derive(Debug)]
+pub enum UnsoldGoodsDisclosurePublishError {
+    /// Invalid version relationship or an invalid first-publication supersedes.
+    Validation(String),
+    /// The requested supersedes does not name the latest version.
+    Conflict(String),
+    /// The append failed for another domain or persistence reason.
+    Store(DppError),
+}
+
+impl From<DppError> for UnsoldGoodsDisclosurePublishError {
+    fn from(error: DppError) -> Self {
+        Self::Store(error)
+    }
+}
+
+/// Persistence for append-only yearly unsold-goods disclosures.
+#[async_trait]
+pub trait UnsoldGoodsDisclosureStore: Send + Sync {
+    /// Append the next version, atomically checking the year's latest version.
+    ///
+    /// # Errors
+    /// Validation for a supersedes value on a first publication; conflict when
+    /// a later version does not supersede the latest; store failures otherwise.
+    async fn publish(
+        &self,
+        disclosure: NewUnsoldGoodsDisclosure,
+    ) -> Result<StoredUnsoldGoodsDisclosure, UnsoldGoodsDisclosurePublishError>;
+
+    /// Every version, newest year first and newest version first within a year.
+    ///
+    /// # Errors
+    /// Database failures or an unreadable stored publication form.
+    async fn list(&self) -> Result<Vec<StoredUnsoldGoodsDisclosure>, DppError>;
 }
 
 /// Persistence for discard records and the evidence they cite.

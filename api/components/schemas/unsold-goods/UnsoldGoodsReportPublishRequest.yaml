@@ -1,0 +1,26 @@
+type: object
+description: Publish a report assembled from the operator's discard records.
+required:
+  - financialYear
+  - entity
+  - lineDescriptions
+  - measuresTaken
+  - measuresPlanned
+additionalProperties: false
+properties:
+  financialYear:
+    $ref: ./UnsoldGoodsFinancialYear.yaml
+  entity:
+    $ref: ./UnsoldGoodsDisclosingEntity.yaml
+  lineDescriptions:
+    type: array
+    items:
+      $ref: ./UnsoldGoodsLineDescriptionInput.yaml
+  measuresTaken:
+    type: string
+  measuresPlanned:
+    type: string
+  supersedes:
+    type: [string, 'null']
+    format: uuid
+    description: The latest stored version of this financial year being corrected.

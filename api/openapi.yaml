@@ -321,6 +321,20 @@ components:
       $ref: components/schemas/unsold-goods/UnsoldGoodsFigureComparison.yaml
     UnsoldGoodsDeliveryComparison:
       $ref: components/schemas/unsold-goods/UnsoldGoodsDeliveryComparison.yaml
+    UnsoldGoodsSustainabilityReport:
+      $ref: components/schemas/unsold-goods/UnsoldGoodsSustainabilityReport.yaml
+    UnsoldGoodsReportPublishRequest:
+      $ref: components/schemas/unsold-goods/UnsoldGoodsReportPublishRequest.yaml
+    UnsoldGoodsSustainabilityPublishRequest:
+      $ref: components/schemas/unsold-goods/UnsoldGoodsSustainabilityPublishRequest.yaml
+    UnsoldGoodsDisclosurePublishRequest:
+      $ref: components/schemas/unsold-goods/UnsoldGoodsDisclosurePublishRequest.yaml
+    UnsoldGoodsDisclosureReportView:
+      $ref: components/schemas/unsold-goods/UnsoldGoodsDisclosureReportView.yaml
+    UnsoldGoodsDisclosureSustainabilityView:
+      $ref: components/schemas/unsold-goods/UnsoldGoodsDisclosureSustainabilityView.yaml
+    UnsoldGoodsDisclosureView:
+      $ref: components/schemas/unsold-goods/UnsoldGoodsDisclosureView.yaml
     CreatedApiKeyResponse:
       $ref: components/schemas/access/CreatedApiKeyResponse.yaml
     WebhookSubscription:
@@ -514,6 +528,8 @@ paths:
     $ref: paths/vault/vault_api_v1_discard-records_{id}_missing-evidence.yaml
   /vault/api/v1/unsold-goods/disclosures/draft:
     $ref: paths/vault/vault_api_v1_unsold-goods_disclosures_draft.yaml
+  /vault/api/v1/unsold-goods/disclosures:
+    $ref: paths/vault/vault_api_v1_unsold-goods_disclosures.yaml
   /vault/api/v1/obligations:
     $ref: paths/vault/vault_api_v1_obligations.yaml
   /vault/api/v1/webhooks:

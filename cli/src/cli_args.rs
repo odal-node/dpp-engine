@@ -952,6 +952,33 @@ pub enum UnsoldGoodsDisclosureCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Publish the next immutable version of a financial year's disclosure
+    Publish {
+        /// First day of the financial year, as YYYY-MM-DD
+        #[arg(long)]
+        financial_year_start: String,
+        /// Last day of the financial year, as YYYY-MM-DD
+        #[arg(long)]
+        financial_year_end: String,
+        /// JSON file holding entity, lineDescriptions and the two measures
+        #[arg(long)]
+        input: Option<std::path::PathBuf>,
+        /// Link to the sustainability report instead of publishing a computed report
+        #[arg(long, requires = "published_on")]
+        sustainability_report_url: Option<String>,
+        /// Publication date of the linked sustainability report
+        #[arg(long, requires = "sustainability_report_url")]
+        published_on: Option<String>,
+        /// The latest stored version being corrected
+        #[arg(long)]
+        supersedes: Option<String>,
+    },
+    /// List every published disclosure version
+    List {
+        /// Output raw JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
