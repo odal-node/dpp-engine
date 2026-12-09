@@ -538,7 +538,7 @@ cluster_has "l.rs dpp-domain::PassportStatus 2 l.rs:3" "the same words as elemen
 # is off, and a source file that cannot be read must fail it, not shorten it.
 mkdir -p "$TMP/report-core/src"
 if (
-  out="$TMP/report-out" root="$TMP"
+  out="$TMP/report-out"
   mkdir -p "$out"
   cmd_public() { :; }
   engine_prod_files() { echo "$TMP/no-such-file.rs"; }
