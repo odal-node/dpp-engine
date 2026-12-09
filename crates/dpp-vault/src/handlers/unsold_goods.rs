@@ -304,17 +304,8 @@ pub async fn discard_record_attach_handler(
         );
     }
 
-    let submitted_figure = match (units, grams) {
-        (None, None) => None,
-        (units, grams) => match serde_json::from_value::<DeliveryFigure>(serde_json::json!({
-            "units": units,
-            "grams": grams,
-        })) {
-            Ok(figure) if !figure.states_nothing() => Some(figure),
-            Ok(_) => return validation_error("A delivery figure must state `units` or `grams`."),
-            Err(e) => return internal_error(format!("could not read a delivery figure: {e}")),
-        },
-    };
+    let submitted_figure =
+        Some(DeliveryFigure { units, grams }).filter(|figure| !figure.states_nothing());
 
     match state.discard_records.get(id).await {
         Ok(Some(_)) => {}
@@ -327,22 +318,10 @@ pub async fn discard_record_attach_handler(
         Ok(figure) => figure,
         Err(e) => return internal_error(e),
     };
-    if let (Some(submitted), Some(held)) = (&submitted_figure, &held_figure) {
-        let submitted_value = match serde_json::to_value(submitted) {
-            Ok(value) => value,
-            Err(e) => return internal_error(format!("could not serialize a delivery figure: {e}")),
-        };
-        let held_value = match serde_json::to_value(held) {
-            Ok(value) => value,
-            Err(e) => {
-                return internal_error(format!(
-                    "could not serialize a stored delivery figure: {e}"
-                ));
-            }
-        };
-        if submitted_value != held_value {
-            return delivery_figure_conflict(held);
-        }
+    if let (Some(submitted), Some(held)) = (&submitted_figure, &held_figure)
+        && submitted != held
+    {
+        return delivery_figure_conflict(held);
     }
     if let Err(e) = state.evidence_store.put(&sha256, &bytes).await {
         return internal_error(e);
