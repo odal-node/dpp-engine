@@ -77,12 +77,12 @@ use dpp_domain::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::extract::Json;
 use crate::handlers::error::{
     conflict_error, internal_error, not_found_error, parse_passport_id, validation_error,
 };
 use crate::middleware::scope::RequireAdmin;
 use crate::state::AppState;
+use dpp_common::extract::Json;
 
 /// The most a store request's body may be: the field and the content it holds.
 ///

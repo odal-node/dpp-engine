@@ -60,10 +60,10 @@ use dpp_domain::product_group::ProductGroup;
 use dpp_vc::{Audience, CredentialBuilder, CredentialRole, DppCredentialSubject};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::Json;
 use crate::handlers::error::{api_error, internal_error, validation_error};
 use crate::middleware::scope::RequireAdmin;
 use crate::state::AppState;
+use dpp_common::extract::Json;
 
 /// The longest credential this route will mint.
 ///

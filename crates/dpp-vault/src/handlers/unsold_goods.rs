@@ -40,13 +40,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
-use crate::extract::{Json, Query};
 use crate::handlers::error::{
     api_error, conflict_error, field_validation_error, internal_error, not_found_error,
     validation_error,
 };
 use crate::middleware::scope::{RequireAdmin, RequireWrite};
 use crate::state::AppState;
+use dpp_common::extract::{Json, Query};
 
 /// Head-room for the multipart framing around a file of the largest allowed size.
 /// The per-file cap is checked on the file itself; this only stops an upload

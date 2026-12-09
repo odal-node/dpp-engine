@@ -9,8 +9,8 @@ use crate::state::AppState;
 
 use super::create::CreatePassportRequest;
 use super::error::field_validation_error;
-use crate::extract::Json;
 use crate::middleware::scope::RequireWrite;
+use dpp_common::extract::Json;
 
 /// The dry-run verdict.
 ///

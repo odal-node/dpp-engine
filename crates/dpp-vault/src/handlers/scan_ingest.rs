@@ -19,8 +19,8 @@ use dpp_domain::{DppError, passport::PassportId};
 use dpp_types::scan::{QrRenderIncrement, ScanIncrement, ScanTelemetryRepository};
 
 use super::error::internal_error;
-use crate::extract::Json;
 use crate::state::AppState;
+use dpp_common::extract::Json;
 
 /// The client-certificate common name the resolver presents when flushing.
 const RESOLVER_CN: &str = "odal-resolver";

@@ -17,7 +17,8 @@ use axum::{
 use dpp_common::{event_codes, json_body::JsonObject, signing_key_admin::SigningKeyRotationError};
 use serde::{Deserialize, Serialize};
 
-use crate::{extract::Json, middleware::scope::RequireAdmin, state::AppState};
+use crate::{middleware::scope::RequireAdmin, state::AppState};
+use dpp_common::extract::Json;
 
 use super::error::{api_error, internal_error};
 

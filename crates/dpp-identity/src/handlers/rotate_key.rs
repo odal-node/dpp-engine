@@ -7,8 +7,8 @@
 //! archive-and-install rotation this handler performs and what to verify
 //! before and after.
 
-use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
-use dpp_common::{http_problem, json_body::JsonObject};
+use axum::{extract::State, http::StatusCode, response::IntoResponse};
+use dpp_common::{extract::Json, http_problem, json_body::JsonObject};
 use dpp_crypto::jws::KeyAlgorithm;
 use serde::{Deserialize, Serialize};
 
@@ -473,8 +473,9 @@ mod tests {
         }
     }
 
-    /// Through the route, a body the route cannot read is refused with `422` and
-    /// rotates nothing: a rotation cannot be undone.
+    /// Through the route, a body the route cannot read is refused with `422`, as
+    /// the problem document the API description promises, and rotates nothing: a
+    /// rotation cannot be undone.
     #[tokio::test]
     async fn a_body_the_route_cannot_read_is_refused_and_rotates_nothing() {
         use axum::{
@@ -505,6 +506,23 @@ mod tests {
                 .expect("request");
             let resp = app.clone().oneshot(req).await.expect("route answers");
             assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            let content_type = resp
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            assert!(
+                content_type.starts_with("application/problem+json"),
+                "{body} answered {content_type}"
+            );
+            let problem: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                    .await
+                    .expect("read the answer"),
+            )
+            .expect("a JSON problem document");
+            assert_eq!(problem["status"], 422, "{body} answered {problem}");
             assert_eq!(
                 state.verification_method_url("op1").expect("name the key"),
                 kid_before,

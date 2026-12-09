@@ -1,8 +1,8 @@
-//! Extractors that refuse in RFC 9457, like the rest of this service.
+//! Extractors that refuse in RFC 9457, like every other error the engine answers.
 //!
 //! # What was wrong
 //!
-//! `dpp-common::http_problem::Problem` is the error shape for every HTTP surface
+//! [`Problem`] is the error shape for every HTTP surface
 //! here — that is a standing convention, not a preference. But it only ever
 //! applied to errors a *handler* raised. A request that failed before the
 //! handler ran — malformed JSON, a missing query parameter, the wrong
@@ -28,18 +28,25 @@
 //! returns. Nothing is re-classified; a syntax error stays `400` and a shape
 //! mismatch stays `422`.
 //!
+//! # Who uses these
+//!
+//! Every service that reads a request body or a query string: the vault, and the
+//! identity service's internal routes. They live here, beside [`Problem`], so that
+//! both take them from one place; the identity service read its bodies with
+//! `axum::Json` and answered `text/plain` while they lived in the vault.
+//!
 //! # Usage
 //!
 //! Import these in place of `axum::Json` / `axum::extract::Query`. They deref to
 //! the same tuple-struct shape, so `Json(body): Json<T>` is unchanged at the
 //! call site.
 
+use crate::http_problem::Problem;
 use axum::{
     extract::{FromRequest, FromRequestParts, Request, rejection::JsonRejection},
     http::request::Parts,
     response::{IntoResponse, Response},
 };
-use dpp_common::http_problem::Problem;
 use serde::de::DeserializeOwned;
 
 /// `axum::Json`, refusing in RFC 9457.

@@ -5,8 +5,8 @@ use dpp_types::{STANDALONE_OPERATOR_ID, operator::UpdateOperatorConfig};
 use crate::state::AppState;
 
 use super::error::{api_error, internal_error};
-use crate::extract::Json;
 use crate::middleware::scope::RequireAdmin;
+use dpp_common::extract::Json;
 
 /// `GET /api/v1/operator` — returns the node's operator config.
 ///
