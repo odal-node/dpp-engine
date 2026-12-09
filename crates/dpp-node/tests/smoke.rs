@@ -3339,16 +3339,46 @@ async fn node_signing_under_ec_key(
     let key = dpp_crypto::jws::PublicKey::from_jwk(jwk).expect("the published JWK is a key");
     dpp_crypto::jws::verify_jws(&proof, &key).expect("the proof verifies under the published key");
 
-    // The node's own tree verifier accepts the published passport.
-    let tree = client
-        .get(format!("{base}/vault/api/v1/dpp/{id}/verify-tree"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .expect("verify-tree request failed");
-    assert_eq!(tree.status(), 200);
-    let tree: serde_json::Value = tree.json().await.expect("tree report is JSON");
-    assert_eq!(tree["verified"], true, "got {tree}");
+    // Cited as a component of another passport, it verifies. The tree walk checks a
+    // component against its pin, the SHA-256 of the public proof the citing passport
+    // recorded, and never the signature, so what the curve can change here is the
+    // proof the public view serves. The route fetches only public HTTPS addresses, so
+    // the walk the route runs is given this node's public view under the address a
+    // supplier's citation would name.
+    let cited = format!("https://supplier.example/dpp/{id}");
+    let refs = [dpp_domain::passport::ComponentRef {
+        reference: PassportRef {
+            uri: cited.clone(),
+            public_jws_hash: hex::encode(Sha256::digest(proof.as_bytes())),
+        },
+        quantity: None,
+        role: None,
+    }];
+    let public_view = format!("{base}/vault/public/dpp/{id}");
+    let tree = dpp_vault::domain::verify::verify_tree(
+        &refs,
+        |uri| {
+            let (client, cited, public_view) = (client.clone(), cited.clone(), public_view.clone());
+            async move {
+                if uri != cited {
+                    return Err(());
+                }
+                let view = client.get(public_view).send().await.map_err(|_| ())?;
+                view.json().await.map_err(|_| ())
+            }
+        },
+        dpp_domain::graph::DEFAULT_DEPTH_CAP,
+        dpp_vault::domain::verify::DEFAULT_NODE_CAP,
+    )
+    .await;
+    assert!(tree.verified, "{tree:?}");
+    assert_eq!(
+        tree.nodes.len(),
+        1,
+        "one component, and the walk reached it: {tree:?}"
+    );
+    assert_eq!(tree.nodes[0].path, [cited], "{tree:?}");
+    assert!(tree.nodes[0].verified, "{tree:?}");
 
     // A stored evidence dossier verifies under the DID document the node serves.
     let evidence = client
