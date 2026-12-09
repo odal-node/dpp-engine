@@ -426,10 +426,17 @@ After:
    asked and the old and new key ids. A rotation nobody asked for is the one to alert
    on.
 
-A rotation cannot be undone, and a retry rotates again. If the answer was lost (a
-timeout, a dropped connection), check the DID document before running the command
-again, or run it with `--idempotency-key <value>`: a retry under the same value replays
-the first answer and does not rotate twice.
+A rotation cannot be undone, and running the command again rotates again. Give the
+first run a key: `odal key rotate --idempotency-key <value>`, with the flag you need.
+If its answer is lost (a timeout, a dropped connection), run the same command with the
+same value and the same arguments: the node replays the first answer and does not
+rotate twice. A key added only on the retry is a new request, so a run that had none
+cannot be retried safely: check the DID document before running the command again.
+
+If the node logs that the key store's directory could not be synced, the rotation is in
+effect and was answered as one, but a crash before the store is next written may bring
+back the store as it was before it. Find out why the directory could not be synced, and
+check the DID document after any restart.
 
 A passport being signed while the rotation lands is signed by the old key and names it,
 or by the new key and names that. Either way the key is listed in the DID document, so

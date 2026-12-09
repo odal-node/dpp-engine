@@ -60,6 +60,9 @@ pub struct NodeUnreachable {
     /// Whether the node is on this machine, which decides what is worth
     /// suggesting.
     local: bool,
+    /// No connection was made, so the request never left this machine. A timeout
+    /// once connected may come after the node acted on it.
+    sent_nothing: bool,
 }
 
 impl NodeUnreachable {
@@ -74,8 +77,22 @@ impl NodeUnreachable {
             origin: url.origin().ascii_serialization(),
             reason: transport_reason(e),
             local: is_loopback(url),
+            sent_nothing: e.is_connect(),
         })
     }
+}
+
+/// Whether a request that failed with `e`, an error from sending it, may still have
+/// reached the node. Only a failed connection sent nothing; a timeout or a dropped
+/// connection can come after the node acted on the request.
+pub fn may_have_reached_the_node(e: &anyhow::Error) -> bool {
+    !e.downcast_ref::<NodeUnreachable>()
+        .is_some_and(|unreachable| unreachable.sent_nothing)
+}
+
+/// Whether this invocation was given an `--idempotency-key`.
+pub fn idempotency_key_given() -> bool {
+    idempotency_key().is_some()
 }
 
 impl std::fmt::Display for NodeUnreachable {
