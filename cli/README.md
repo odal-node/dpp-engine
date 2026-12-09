@@ -154,7 +154,7 @@ directory and each parent, so they work from anywhere inside the deployment.
 | `odal key create <name> [--scope read\|write\|admin] [--use]` | Mint an API key. The secret is printed once. Without `--scope` the key is an admin key | admin |
 | `odal key list` | List API keys by prefix | admin |
 | `odal key revoke <id>` | Revoke an API key | admin |
-| `odal key rotate [--algorithm eddsa\|es256]` | Rotate the key the **node signs passports with**, not an API key (no API key is touched). The old key stays published, so earlier passports still verify. Without `--algorithm` the new key keeps the current key's algorithm. `es256` is one-way for this release: a key store holding an EC key does not open in a build from before dpp-core 0.25.0. Pass `--idempotency-key` to make a retry safe | admin |
+| `odal key rotate [--algorithm eddsa\|es256\|es384\|es512]` | Rotate the key the **node signs passports with**, not an API key (no API key is touched). The old key stays published, so earlier passports still verify. Without `--algorithm` the new key keeps the current key's algorithm. Choosing any EC algorithm (`es256`, `es384` or `es512`) is one-way for this release: a key store holding an EC key does not open in a build from before dpp-core 0.25.0. Pass `--idempotency-key` to make a retry safe | admin |
 | `odal key use [<secret> \| -]` | Save an existing `odal_sk_…` secret as this profile's key. Reads stdin for `-`, else `ODAL_API_SECRET`, else prompts | none |
 
 ### Facilities and operator identifiers

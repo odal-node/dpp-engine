@@ -20,8 +20,10 @@ properties:
     enum:
       - EdDSA
       - ES256
+      - ES384
+      - ES512
     description: |
       The algorithm of the key this request provisions, `EdDSA` when absent. Read
       only when the operator has no key and this request makes one; a key that
       exists signs as it is, and moving it to another algorithm is a rotation.
-      `ES384` and `ES512` are not offered and are a `422`.
+      Any algorithm not listed here is refused with `422`.

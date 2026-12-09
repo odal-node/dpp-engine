@@ -12,15 +12,15 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
-- **The node is built on dpp-core 0.25.0, and a node that creates an ES256 key
-  cannot be rolled back past this release (#610, #768).** dpp-core's key store now holds
-  P-256 keys as well as Ed25519 ones, and a build from before that change refuses
-  a store with an EC key in it rather than reading it wrong. A node that keeps its
+- **The node is built on dpp-core 0.25.0, and a node that creates an EC signing key
+  cannot be rolled back past this release (#610, #768).** dpp-core's key store now
+  holds P-256, P-384 and P-521 keys as well as Ed25519 ones, and a build from before
+  that change refuses a store with an EC key in it rather than reading it wrong. A node that keeps its
   Ed25519 key, which is the default, opens the same store as before and signs what
-  it signed before. A node whose operator generates an ES256 key, at first start
-  or by a rotation, writes a store that an older release cannot open: **take a
-  backup of the key store before choosing ES256, and treat the choice as one-way
-  for the release.**
+  it signed before. A node whose operator generates an ES256, ES384 or ES512 key,
+  at first start or by a rotation, writes a store that an older release cannot open:
+  **take a backup of the key store before choosing an EC algorithm, and treat the
+  choice as one-way for the release.**
   **Migration:** none for a node that stays on Ed25519. A key store path with no
   file is no longer filled with a new identity by the first key generated into it,
   as core now refuses to open it: the node makes the store at first start and logs
@@ -37,13 +37,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Added
 
-- **ES256 is an opt-in signing algorithm, at key generation and at rotation
-  (#610, #768).** `SIGNING_KEY_ALGORITHM=ES256` makes the key a node generates the first
-  time its key store has none a P-256 key; the default stays Ed25519, and the
-  variable never changes a key that exists. `POST /internal/keys/rotate` and
+- **ES256, ES384 and ES512 are opt-in signing algorithms, at key generation and at
+  rotation (#610, #768).** `SIGNING_KEY_ALGORITHM` accepts any of those JOSE names and
+  makes the key a node generates the first time its key store has none a P-256,
+  P-384 or P-521 key; the default stays Ed25519, and the variable never changes a
+  key that exists. `POST /internal/keys/rotate` and
   `POST /internal/sign` on the identity service take an optional `algorithm`
-  (`EdDSA` or `ES256`; ES384 and ES512 are refused with `422`). A rotation without
-  one keeps the algorithm of the key it replaces. The old key is archived and the
+  (`EdDSA`, `ES256`, `ES384` or `ES512`; other names are refused with `422`). A
+  rotation without one keeps the algorithm of the key it replaces. The old key is archived and the
   new one installed in one write, and the DID document lists both, each in its own
   JWK shape. ECDSA signatures are malleable (a message has more than one valid
   signature). The two pins on a signature's bytes, a component reference's
@@ -53,6 +54,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   still means an Ed25519 key. A JWK carries its algorithm, so a publisher that signs
   under ES256 can be pinned, and a bundle signed under another algorithm than the
   pinned key's is refused.
+- **ES384 and ES512 are offered wherever ES256 is (#774, #777).** They can be
+  selected at first boot, through node key rotation, `odal key rotate`, and the
+  standalone identity service's rotate and sign routes. ES256 remains the
+  interoperability baseline; P-384 fits qualified certificates on that curve,
+  while P-521 is not verified everywhere and suits deployments whose policy
+  requires it.
 - **A transfer or a responsibility statement may name a producer responsibility
   organisation or a waste management operator (#610, #768).** dpp-core 0.25.0 adds the
   two roles of Regulation (EU) 2023/1542, Art. 3(49) and 3(56), which take over a
@@ -61,14 +68,15 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   `wasteManagementOperator`. `odal transfer` does not accept them yet (#755).
 - **`odal key rotate` rotates the node's signing key (#610, #772).** `odal key` managed
   API keys only; this subcommand rotates the key the node signs passports and
-  credentials with, and touches no API key. `--algorithm eddsa` or `es256` chooses
-  the new key's algorithm; without it the new key keeps the current key's. It calls
+  credentials with, and touches no API key. `--algorithm eddsa`, `es256`, `es384` or
+  `es512` chooses the new key's algorithm; without it the new key keeps the current
+  key's. It calls
   the new admin route `POST /vault/api/v1/signing-key/rotate`, which rotates in the
   node's own process: the identity service's `/internal/keys/rotate` is still not
   mounted on the node. The old key is archived and stays in the DID
-  document, so every earlier signature still verifies. ES384 and ES512 are refused
-  with `422`. The answer says whether the key store now holds an EC key, which a
-  build from before dpp-core 0.25.0 cannot open, and the command prints that. The
+  document, so every earlier signature still verifies. The answer says whether the
+  key store now holds an EC key, which a build from before dpp-core 0.25.0 cannot
+  open, and the command prints that. The
   route is keyed (`Idempotency-Key`), because a replay would rotate again, and the
   node logs each rotation under the event code `SIGNING_KEY_ROTATED`. The
   [production runbook](docs/ops/PRODUCTION-RUNBOOK.md) says what to do before and

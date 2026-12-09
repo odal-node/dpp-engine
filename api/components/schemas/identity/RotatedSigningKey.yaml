@@ -20,6 +20,8 @@ properties:
     enum:
       - EdDSA
       - ES256
+      - ES384
+      - ES512
     description: The new key's algorithm.
     example: ES256
   previousKeyId:
@@ -33,6 +35,8 @@ properties:
     enum:
       - EdDSA
       - ES256
+      - ES384
+      - ES512
     description: The replaced key's algorithm.
     example: EdDSA
   keyStoreHoldsEcKey:

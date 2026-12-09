@@ -4185,7 +4185,7 @@
       "post": {
         "operationId": "rotateSigningKey",
         "summary": "Rotate the node's signing key",
-        "description": "Replaces the key this node signs passports and access credentials with.\n**This is the node's signing key, not an API key.** API keys (`/api-keys`)\nare untouched and keep working.\n\nThe current key is archived, not revoked, and the new one is installed in one\nwrite to the key store, so no state is saved in which one exists without the\nother. The node's DID document then lists the new key first and every\narchived key after it, each in its own JWK shape (`OKP`/`Ed25519` and\n`EC`/`P-256`). A passport signed before the rotation still verifies against\nthe key that signed it; one published afterwards is signed by the new key.\nA signature being made while the rotation lands is made by the old key and\nnames it, or by the new key and names that, and both are published.\n\n`algorithm` is `EdDSA` or `ES256`. Absent, the new key has the algorithm of\nthe key it replaces, so a node that never chose another one stays on\nEd25519. `ES384` and `ES512` are not offered and are a `422`.\n\n**Choosing `ES256` is one-way for this release.** Once the key store holds an\nEC key, even an archived one, a build from before dpp-core 0.25.0 refuses to\nopen it, so the node cannot be rolled back to one. Back up the key store\nfirst. `keyStoreHoldsEcKey` in the answer says whether the store now holds\none.\n\n**Retry with an `Idempotency-Key`.** A rotation cannot be undone, because\nevery key it archives stays published, and a retry without a key rotates\nagain. A retry under the same key replays the first answer.\n\nRequires an admin-scoped key.\n",
+        "description": "Replaces the key this node signs passports and access credentials with.\n**This is the node's signing key, not an API key.** API keys (`/api-keys`)\nare untouched and keep working.\n\nThe current key is archived, not revoked, and the new one is installed in one\nwrite to the key store, so no state is saved in which one exists without the\nother. The node's DID document then lists the new key first and every\narchived key after it, each in its own JWK shape (`OKP`/`Ed25519` or\n`EC`/`P-256`, `P-384` or `P-521`). A passport signed before the rotation still\nverifies against the key that signed it; one published afterwards is signed by\nthe new key.\nA signature being made while the rotation lands is made by the old key and\nnames it, or by the new key and names that, and both are published.\n\n`algorithm` is `EdDSA`, `ES256`, `ES384` or `ES512`. Absent, the new key has\nthe algorithm of the key it replaces, so a node that never chose another one\nstays on Ed25519. An algorithm not listed here is refused with `422`. `ES256`\nis the one every verifier is expected to support; `ES512` (P-521) is not\nverified everywhere, so it suits a deployment whose policy requires it.\n\n**Choosing an EC algorithm is one-way for this release.** Once the key store\nholds an EC key, even an archived one, a build from before dpp-core 0.25.0\nrefuses to open it, so the node cannot be rolled back to one. Back up the key\nstore first. `keyStoreHoldsEcKey` in the answer says whether the store now holds\none.\n\n**Retry with an `Idempotency-Key`.** A rotation cannot be undone, because\nevery key it archives stays published, and a retry without a key rotates\nagain. A retry under the same key replays the first answer.\n\nRequires an admin-scoped key.\n",
         "tags": [
           "Signing key"
         ],
@@ -4239,7 +4239,7 @@
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
-            "description": "The `algorithm` is not one this node offers (`ES384`, `ES512`, or a name that is not an algorithm), or the body names a member the route does not take or gives `algorithm` as anything but a string. The key is unchanged.",
+            "description": "The `algorithm` is not one this node offers, or the body names a member the route does not take or gives `algorithm` as anything but a string. The key is unchanged.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5236,7 +5236,7 @@
       "post": {
         "operationId": "internalSign",
         "summary": "Sign a payload (internal, mTLS)",
-        "description": "Signs a base64-encoded canonical-JSON payload with the operator's\nkey, auto-provisioned on first use (Ed25519 unless the request names `ES256`).\nReturns a compact JWS.\nService-to-service only: gated by mTLS (`CN=odal-vault`).\n",
+        "description": "Signs a base64-encoded canonical-JSON payload with the operator's\nkey, auto-provisioned on first use (Ed25519 unless the request names an\nalternative offered algorithm).\nReturns a compact JWS.\nService-to-service only: gated by mTLS (`CN=odal-vault`).\n",
         "tags": [
           "Identity (internal)"
         ],
@@ -5331,7 +5331,7 @@
       "post": {
         "operationId": "internalRotateKey",
         "summary": "Rotate an operator signing key (internal, mTLS)",
-        "description": "Archives the current key (so prior signatures still verify), installs\na new primary key in the same write (`EdDSA` or `ES256`; see the request),\nand rebuilds the DID document. Service-to-service\nonly: gated by mTLS (`CN=odal-vault`).\n",
+        "description": "Archives the current key (so prior signatures still verify), installs\na new primary key in the same write (see the request for offered algorithms),\nand rebuilds the DID document. Service-to-service\nonly: gated by mTLS (`CN=odal-vault`).\n",
         "tags": [
           "Identity (internal)"
         ],
@@ -11149,9 +11149,11 @@
             "type": "string",
             "enum": [
               "EdDSA",
-              "ES256"
+              "ES256",
+              "ES384",
+              "ES512"
             ],
-            "description": "The algorithm of the key this request provisions, `EdDSA` when absent. Read\nonly when the operator has no key and this request makes one; a key that\nexists signs as it is, and moving it to another algorithm is a rotation.\n`ES384` and `ES512` are not offered and are a `422`.\n"
+            "description": "The algorithm of the key this request provisions, `EdDSA` when absent. Read\nonly when the operator has no key and this request makes one; a key that\nexists signs as it is, and moving it to another algorithm is a rotation.\nAny algorithm not listed here is refused with `422`.\n"
           }
         }
       },
@@ -11163,7 +11165,7 @@
         "properties": {
           "jws_signature": {
             "type": "string",
-            "description": "Compact JWS (EdDSA over RFC 8785 canonical bytes)."
+            "description": "Compact JWS over RFC 8785 canonical bytes."
           }
         }
       },
@@ -11216,9 +11218,11 @@
             "type": "string",
             "enum": [
               "EdDSA",
-              "ES256"
+              "ES256",
+              "ES384",
+              "ES512"
             ],
-            "description": "The algorithm of the new key. Absent, the new key has the algorithm of the key\nit replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).\nThe replaced key is archived under its own algorithm and stays published, so\na rotation from `EdDSA` to `ES256` keeps every earlier signature verifiable and\nthe DID document lists both keys, each in its own JWK shape. `ES384` and\n`ES512` are not offered and are a `422`.\n"
+            "description": "The algorithm of the new key. Absent, the new key has the algorithm of the key\nit replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).\nThe replaced key is archived under its own algorithm and stays published, so\nevery earlier signature stays verifiable and the DID document lists each key\nin its own JWK shape. Any algorithm not listed here is refused with `422`.\n"
           }
         }
       },
@@ -12782,9 +12786,11 @@
             "type": "string",
             "enum": [
               "EdDSA",
-              "ES256"
+              "ES256",
+              "ES384",
+              "ES512"
             ],
-            "description": "The algorithm of the new key. Absent, the new key has the algorithm of the key\nit replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).\nThe replaced key is archived under its own algorithm and stays published.\n`ES384` and `ES512` are not offered and are a `422`.\n",
+            "description": "The algorithm of the new key. Absent, the new key has the algorithm of the key\nit replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).\nThe replaced key is archived under its own algorithm and stays published.\nAny algorithm not listed here is refused with `422`.\n",
             "example": "ES256"
           }
         }
@@ -12809,7 +12815,9 @@
             "type": "string",
             "enum": [
               "EdDSA",
-              "ES256"
+              "ES256",
+              "ES384",
+              "ES512"
             ],
             "description": "The new key's algorithm.",
             "example": "ES256"
@@ -12823,7 +12831,9 @@
             "type": "string",
             "enum": [
               "EdDSA",
-              "ES256"
+              "ES256",
+              "ES384",
+              "ES512"
             ],
             "description": "The replaced key's algorithm.",
             "example": "EdDSA"

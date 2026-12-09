@@ -734,9 +734,9 @@ pub fn render_signing_key_rotated(rotated: &SigningKeyRotation) {
     if rotated.key_store_holds_ec_key {
         println!();
         println!(
-            "The node's key store now holds an EC key (ES256). This node cannot be rolled back \
-             to a build from before dpp-core 0.25.0, which refuses such a key store. Keep a \
-             backup of the key store."
+            "The node's key store now holds an EC key (P-256, P-384 or P-521). This node cannot \
+             be rolled back to a build from before dpp-core 0.25.0, which refuses such a key \
+             store. Keep a backup of the key store."
         );
     }
 }

@@ -6,7 +6,7 @@ post:
   summary: Rotate an operator signing key (internal, mTLS)
   description: |
     Archives the current key (so prior signatures still verify), installs
-    a new primary key in the same write (`EdDSA` or `ES256`; see the request),
+    a new primary key in the same write (see the request for offered algorithms),
     and rebuilds the DID document. Service-to-service
     only: gated by mTLS (`CN=odal-vault`).
   tags:

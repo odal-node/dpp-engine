@@ -181,6 +181,30 @@ mod tests {
         admin.rotate(Some("ES256")).expect("rotate to ES256");
         let kept = admin.rotate(None).expect("rotate again");
         assert_eq!(kept.algorithm, "ES256", "an ES256 key's successor is ES256");
+
+        admin.rotate(Some("ES384")).expect("rotate to ES384");
+        let kept = admin.rotate(None).expect("rotate again");
+        assert_eq!(kept.algorithm, "ES384", "an ES384 key's successor is ES384");
+
+        admin.rotate(Some("ES512")).expect("rotate to ES512");
+        let kept = admin.rotate(None).expect("rotate again");
+        assert_eq!(kept.algorithm, "ES512", "an ES512 key's successor is ES512");
+    }
+
+    #[tokio::test]
+    async fn p384_and_p521_are_offered_and_stay_published_after_rotation() {
+        let (admin, identity, _store, _dir) = node();
+
+        let p384 = admin.rotate(Some("ES384")).expect("rotate to ES384");
+        assert_eq!(p384.algorithm, "ES384");
+        let p521 = admin.rotate(Some("ES512")).expect("rotate to ES512");
+        assert_eq!(p521.algorithm, "ES512");
+
+        let document = identity.own_did_document().await.expect("did document");
+        let listed = published_method_ids(&document);
+        assert_eq!(listed.len(), 3, "the current key and both replaced keys");
+        assert!(listed.contains(&p384.key_id), "{listed:?}");
+        assert!(listed.contains(&p521.key_id), "{listed:?}");
     }
 
     #[test]
@@ -198,11 +222,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn es384_and_es512_are_not_offered_and_nothing_is_rotated() {
+    async fn algorithms_the_node_does_not_offer_are_refused_and_nothing_is_rotated() {
         let (admin, identity, _store, _dir) = node();
         let before = identity.own_did_document().await.expect("did document");
 
-        for refused in ["ES384", "ES512", "RS256", "es256"] {
+        for refused in ["RS256", "ES256K", "es256"] {
             let error = admin.rotate(Some(refused)).expect_err("not offered");
             assert!(
                 matches!(&error, SigningKeyRotationError::NotOffered(m) if m.contains(refused)),
@@ -243,7 +267,7 @@ mod tests {
             let admin = admin.clone();
             tokio::task::spawn_blocking(move || {
                 for n in 0..6 {
-                    let algorithm = if n % 2 == 0 { "ES256" } else { "EdDSA" };
+                    let algorithm = ["EdDSA", "ES256", "ES384", "ES512"][n % 4];
                     admin.rotate(Some(algorithm)).expect("rotate");
                 }
             })

@@ -4255,7 +4255,7 @@ mod fixtures {
             operator_id: "standalone".into(),
             passport_id: "019723f4-1a2b-7c3d-8e4f-5a6b7c8d9e0f".into(),
             payload: "eyJpZCI6IngifQ==".into(),
-            algorithm: Some(dpp_crypto::jws::KeyAlgorithm::EcdsaP256),
+            algorithm: Some("ES256".to_owned()),
         }
     }
 

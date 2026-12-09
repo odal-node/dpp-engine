@@ -9,9 +9,10 @@
 //! `dpp-node` already share, the same placement argument as [`crate::plugin_admin`]
 //! and [`crate::ruleset_admin`].
 //!
-//! The algorithm travels as the JOSE name an operator writes (`EdDSA`, `ES256`)
-//! and is checked by the implementor, which is where the set of algorithms this
-//! node offers is decided. The vault therefore never restates that list.
+//! The algorithm travels as the JOSE name an operator writes (`EdDSA`, `ES256`,
+//! `ES384`, `ES512`) and is checked by the implementor, which is where the set of
+//! algorithms this node offers is decided. The vault therefore never restates that
+//! list.
 
 use serde::Serialize;
 
@@ -23,7 +24,7 @@ pub struct RotatedSigningKey {
     /// `#`, and the key's own thumbprint URI. It is the `kid` of every signature
     /// the node makes from now on.
     pub key_id: String,
-    /// The new key's algorithm, as its JOSE name (`EdDSA` or `ES256`).
+    /// The new key's algorithm, as its JOSE name.
     pub algorithm: String,
     /// The verification-method id of the key this rotation replaced. It stays
     /// published, so what it signed still verifies.

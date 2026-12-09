@@ -1580,7 +1580,7 @@ async fn an_algorithm_the_node_does_not_offer_is_422_and_a_failed_rotation_is_50
             "write /secret/path/keystore.json: disk full".into(),
         ))
     });
-    let body = serde_json::json!({ "algorithm": "ES384" });
+    let body = serde_json::json!({ "algorithm": "RS256" });
 
     let base = vault_rotating_with(&pg, &not_offered).await;
     let admin = TestClient::new(&base, make_jwt(&op()));
@@ -1589,10 +1589,10 @@ async fn an_algorithm_the_node_does_not_offer_is_422_and_a_failed_rotation_is_50
             .post_json("/api/v1/signing-key/rotate", body.clone())
             .await,
         422,
-        "POST /signing-key/rotate, ES384",
+        "POST /signing-key/rotate, RS256",
     )
     .await;
-    assert!(detail.contains("ES384"), "{detail}");
+    assert!(detail.contains("RS256"), "{detail}");
 
     let base = vault_rotating_with(&pg, &broken).await;
     let admin = TestClient::new(&base, make_jwt(&op()));

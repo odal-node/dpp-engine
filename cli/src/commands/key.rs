@@ -75,12 +75,14 @@ pub async fn run_key_rotate(algorithm: Option<&str>) -> Result<()> {
             // The flag is spelled for a shell; the node reads core's JOSE names.
             // No flag names no algorithm, and the node keeps the current key's.
             algorithm: algorithm.map(|flag| {
-                match flag {
+                let algorithm = match flag {
+                    "eddsa" => KeyAlgorithm::Ed25519,
                     "es256" => KeyAlgorithm::EcdsaP256,
-                    _ => KeyAlgorithm::Ed25519,
-                }
-                .jose_alg()
-                .to_owned()
+                    "es384" => KeyAlgorithm::EcdsaP384,
+                    "es512" => KeyAlgorithm::EcdsaP521,
+                    _ => unreachable!("clap only accepts the signing-key algorithms"),
+                };
+                algorithm.jose_alg().to_owned()
             }),
         },
         &client,

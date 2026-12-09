@@ -12,6 +12,10 @@ use std::time::Duration;
 
 const ROTATED_TO_ES256: &str = r#"{"keyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:NEWKEY","algorithm":"ES256","previousKeyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:OLDKEY","previousAlgorithm":"EdDSA","keyStoreHoldsEcKey":true}"#;
 
+const ROTATED_TO_ES384: &str = r#"{"keyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:NEWKEY","algorithm":"ES384","previousKeyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:OLDKEY","previousAlgorithm":"EdDSA","keyStoreHoldsEcKey":true}"#;
+
+const ROTATED_TO_ES512: &str = r#"{"keyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:NEWKEY","algorithm":"ES512","previousKeyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:OLDKEY","previousAlgorithm":"ES384","keyStoreHoldsEcKey":true}"#;
+
 const ROTATED_TO_EDDSA: &str = r#"{"keyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:NEWKEY","algorithm":"EdDSA","previousKeyId":"did:web:node.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:OLDKEY","previousAlgorithm":"EdDSA","keyStoreHoldsEcKey":false}"#;
 
 /// Run `odal key rotate <extra>` against a node that answers `status` and `body`,
@@ -33,8 +37,8 @@ fn rotate(
 }
 
 /// No flag names no algorithm, so the node keeps the current key's: a node on
-/// ES256 that rotates for hygiene stays on ES256, and one that never chose stays on
-/// Ed25519.
+/// an EC key that rotates for hygiene stays on that algorithm, and one that never
+/// chose stays on Ed25519.
 #[test]
 fn a_rotation_without_a_flag_names_no_algorithm_so_the_node_keeps_the_current_one() {
     let (run, sent) = rotate(&[], "200 OK", ROTATED_TO_EDDSA);
@@ -74,6 +78,29 @@ fn a_rotation_to_es256_asks_for_es256_and_says_what_it_costs() {
         out.contains("from before dpp-core 0.25.0"),
         "the output says which builds can no longer open the store: {out}"
     );
+}
+
+#[test]
+fn rotations_to_es384_and_es512_send_the_selected_algorithm_and_warn_about_rollback() {
+    for (flag, algorithm, response) in [
+        ("es384", "ES384", ROTATED_TO_ES384),
+        ("es512", "ES512", ROTATED_TO_ES512),
+    ] {
+        let (run, sent) = rotate(&["--algorithm", flag], "200 OK", response);
+
+        assert_eq!(run.code, 0, "{}", run.output());
+        let body: serde_json::Value = serde_json::from_slice(&sent.body).expect("a JSON body");
+        assert_eq!(body["algorithm"], algorithm, "{body}");
+        let out = run.output();
+        assert!(
+            out.contains(algorithm),
+            "the selected algorithm is shown: {out}"
+        );
+        assert!(
+            out.contains("EC key (P-256, P-384 or P-521)"),
+            "the warning covers every EC key: {out}"
+        );
+    }
 }
 
 #[test]
@@ -120,16 +147,20 @@ fn the_help_says_this_is_the_signing_key_and_what_no_flag_keeps() {
     );
     assert!(out.contains("es256"), "{out}");
     assert!(
-        !out.contains("es384") && !out.contains("es512"),
-        "the node does not offer them, so the help must not: {out}"
+        out.contains("es384") && out.contains("es512"),
+        "the help names all offered EC algorithms: {out}"
     );
     assert!(out.contains("rolled back"), "{out}");
+    assert!(
+        out.contains("not verified everywhere"),
+        "the help says es512 is not for every verifier: {out}"
+    );
 }
 
 #[test]
 fn an_algorithm_the_node_does_not_offer_is_refused_before_any_request() {
     let home = tempfile::TempDir::new().unwrap();
-    for refused in ["es384", "es512", "rs256"] {
+    for refused in ["es256k", "rs256"] {
         let run = odal(home.path(), &["key", "rotate", "--algorithm", refused]);
 
         assert_eq!(run.code, 2, "{refused}: {}", run.output());

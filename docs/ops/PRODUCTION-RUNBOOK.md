@@ -194,7 +194,7 @@ refused, since a limit that was never exceeded is untested.
 | `KEY_STORE_PASSPHRASE` | Yes | Generated; kept in a password manager and in a sealed offline copy. Losing it loses the signing identity |
 | `DID_WEB_BASE_URL` | Yes | `https://api.operator.example` |
 | `RESOLVER_BASE_URL` | Yes | `https://dpp.operator.example` |
-| `SIGNING_KEY_ALGORITHM` | No | `EdDSA` (default) or `ES256`: the algorithm of the key the node generates the first time its key store has none. It never changes an existing key; use a rotation. A key store that holds an ES256 key does not open in a build from before dpp-core 0.25.0, so choosing ES256 ends the option of rolling the node back past that release |
+| `SIGNING_KEY_ALGORITHM` | No | `EdDSA` (default), `ES256`, `ES384` or `ES512`: the algorithm of the key the node generates the first time its key store has none. It never changes an existing key; use a rotation. A key store that holds an EC key does not open in a build from before dpp-core 0.25.0, so choosing any ES algorithm ends the option of rolling the node back past that release |
 | `KEY_STORE_PATH` | Set by Compose | Leave it on the `node-data` volume; anywhere else, a container recreate generates a new key |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | For onboarding | Remove them once API keys exist, unless you want the recovery path available |
 | `ODAL_VERSION` | Yes | A release number without the tag's `v` (tag `v0.14.0` is image `0.14.0`). Never `latest`. Record the image digest you deploy, and pin the PostgreSQL image digest too |
@@ -356,13 +356,22 @@ to the key store, so no state is saved in which the archive exists and the new k
 not.
 
 The new key keeps the algorithm of the one it replaces, unless the request names one:
-`"algorithm": "ES256"` on `POST /internal/keys/rotate` (the standalone identity service)
-or on `POST /vault/api/v1/signing-key/rotate` (the node) moves an Ed25519 node to ES256.
-The old key stays published under its own algorithm, so the DID document lists both,
-each in its own JWK shape (`OKP`/`Ed25519` and `EC`/`P-256`), and every earlier
-signature still verifies. ES384 and ES512 are refused.
+`"algorithm": "ES256"`, `"ES384"` or `"ES512"` on `POST /internal/keys/rotate`
+(the standalone identity service) or `POST /vault/api/v1/signing-key/rotate` (the
+node). The old key stays published under its own algorithm, so the DID document lists
+each key in its own JWK shape (`OKP`/`Ed25519`, `EC`/`P-256`, `EC`/`P-384` or
+`EC`/`P-521`), and every earlier signature still verifies. An algorithm not offered by
+the node is refused with `422`.
 
-Two things to know before choosing ES256:
+#### Which algorithm
+
+ES256 remains the interoperability baseline: the OpenID4VC High Assurance
+Interoperability Profile 1.0 expects verifiers to support it. P-384 is useful when
+matching qualified certificates issued on that curve. P-521 is not verified
+everywhere, so choose ES512 when deployment policy requires it and the intended
+verifiers support it.
+
+Two things to know before choosing an EC algorithm:
 
 - A key store that holds an EC key does not open in a build from before dpp-core 0.25.0.
   Once one exists, the node cannot be rolled back past the release that introduced it;
@@ -382,6 +391,8 @@ An operator with an admin API key rotates the key a node signs with from the CLI
 ```bash
 odal key rotate                    # a new key under the current key's algorithm
 odal key rotate --algorithm es256  # a new ES256 key
+odal key rotate --algorithm es384  # a new ES384 key
+odal key rotate --algorithm es512  # a new ES512 key
 odal key rotate --algorithm eddsa  # a new Ed25519 key
 ```
 
@@ -393,17 +404,17 @@ is not mounted on it. Only an admin-scoped key may call the route.
 
 Without `--algorithm` the command names no algorithm, and the new key keeps the
 current key's: a node that never chose stays on Ed25519, and a node that moved to
-ES256 stays on ES256 when it rotates for hygiene. The algorithm changes only when the
-flag names one.
+ES256, ES384 or ES512 stays on that algorithm when it rotates for hygiene. The
+algorithm changes only when the flag names one.
 
 Before:
 
 1. Back up the key store file, and the passphrase separately. This is the one step you
    cannot take afterwards.
-2. If you are choosing ES256, accept that it is one-way for this release. Once the key
-   store holds an EC key, even an archived one, a build from before dpp-core 0.25.0
-   refuses to open it, and rotating back to Ed25519 does not remove the archived key.
-   The command prints this when the store holds an EC key.
+2. If you are choosing an EC algorithm, accept that it is one-way for this release.
+   Once the key store holds an EC key, even an archived one, a build from before
+   dpp-core 0.25.0 refuses to open it, and rotating back to Ed25519 does not remove
+   the archived key. The command prints this when the store holds an EC key.
 
 After:
 
