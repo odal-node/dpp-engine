@@ -3599,9 +3599,10 @@ paths:
         store first. `keyStoreHoldsEcKey` in the answer says whether the store now holds
         one.
 
-        **Retry with an `Idempotency-Key`.** A rotation cannot be undone, because
-        every key it archives stays published, and a retry without a key rotates
-        again. A retry under the same key replays the first answer.
+        **Send an `Idempotency-Key` with the first request.** A rotation cannot be
+        undone, because every key it archives stays published, and a retry without
+        a key rotates again. A retry under the same key replays the first answer; a
+        key added only on the retry is a new request.
 
         Requires an admin-scoped key.
       tags:

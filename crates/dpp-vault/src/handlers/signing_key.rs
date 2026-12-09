@@ -28,8 +28,19 @@ pub struct RotateSigningKeyRequest {
     /// The algorithm of the new key: `EdDSA`, `ES256`, `ES384` or `ES512`. Absent,
     /// the new key has the algorithm of the key it replaces, so a node that never
     /// chose another one stays on Ed25519.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub algorithm: Option<String>,
+}
+
+/// An `algorithm` member that is there is a string. Serde calls this only for a member
+/// the body holds, so `null` reaches `String`'s own reader and is refused: read as
+/// absent, it would rotate the key, and a body naming `null` did not ask for that.
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 /// `POST /api/v1/signing-key/rotate` — replace the key the node signs with.
@@ -128,5 +139,16 @@ mod tests {
             .is_err(),
             "a member the route does not take is refused, not ignored"
         );
+    }
+
+    /// `{}` keeps the current algorithm; `{"algorithm": null}` is not the same body
+    /// and does not rotate under it.
+    #[test]
+    fn a_null_algorithm_is_refused_and_not_read_as_an_absent_one() {
+        let error = serde_json::from_value::<RotateSigningKeyRequest>(
+            serde_json::json!({"algorithm": null}),
+        )
+        .expect_err("null is not an algorithm");
+        assert!(error.to_string().contains("null"), "{error}");
     }
 }
