@@ -24,7 +24,8 @@ async fn main() -> anyhow::Result<()> {
 
     // The DID document this service serves names the `root` key, and building it no
     // longer makes one, so a store that has none gets it here, under the algorithm the
-    // operator chose (Ed25519 unless `SIGNING_KEY_ALGORITHM` says ES256).
+    // operator chose (Ed25519 unless `SIGNING_KEY_ALGORITHM` says ES256, ES384 or
+    // ES512).
     let algorithm =
         key_store::signing_key_algorithm_from_env().context("Invalid SIGNING_KEY_ALGORITHM")?;
     key_store::provision(&store, "root", algorithm)?;

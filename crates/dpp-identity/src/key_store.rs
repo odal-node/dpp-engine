@@ -11,11 +11,23 @@ use dpp_crypto::jws::KeyAlgorithm;
 use dpp_crypto::keystore::{KeyStore, KeyStoreMissing};
 
 /// The environment variable naming the algorithm a key is **generated** under when
-/// the node provisions its signing key: `EdDSA` (the default) or `ES256`.
+/// the node provisions its signing key: `EdDSA` (the default), `ES256`, `ES384` or
+/// `ES512`.
 ///
 /// It decides the key a store gets the first time it has none. It does not change
 /// a key that exists: moving a node to another algorithm is a rotation.
 pub const SIGNING_KEY_ALGORITHM: &str = "SIGNING_KEY_ALGORITHM";
+
+/// The explicit set of signing-key algorithms this node offers.
+///
+/// `KeyAlgorithm` is non-exhaustive: a new algorithm from core stays unavailable
+/// until it is deliberately added here.
+pub const OFFERED: [KeyAlgorithm; 4] = [
+    KeyAlgorithm::Ed25519,
+    KeyAlgorithm::EcdsaP256,
+    KeyAlgorithm::EcdsaP384,
+    KeyAlgorithm::EcdsaP521,
+];
 
 /// A key algorithm this node does not offer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,10 +40,23 @@ impl std::fmt::Display for NotOffered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{:?} is not a signing algorithm this node offers: use \"EdDSA\" (the default) or \
-             \"ES256\"",
+            "{:?} is not a signing algorithm this node offers: use ",
             self.requested
-        )
+        )?;
+        for (index, algorithm) in OFFERED.iter().enumerate() {
+            if index > 0 {
+                f.write_str(if index + 1 == OFFERED.len() {
+                    " or "
+                } else {
+                    ", "
+                })?;
+            }
+            write!(f, "\"{}\"", algorithm.jose_alg())?;
+            if *algorithm == KeyAlgorithm::Ed25519 {
+                f.write_str(" (the default)")?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -39,18 +64,19 @@ impl std::error::Error for NotOffered {}
 
 /// The algorithms an operator may choose, and the one that is chosen when none is.
 ///
-/// Ed25519 is the default. ES256 is opt-in. Core also signs under ES384 and ES512,
-/// and they are not offered here: adding them later is a line in this function.
+/// Ed25519 is the default. The explicit list in [`OFFERED`] controls which
+/// algorithms operators may choose; core algorithms not listed there are refused.
 ///
 /// # Errors
 ///
 /// [`NotOffered`] for any other algorithm.
 pub fn offered(algorithm: KeyAlgorithm) -> Result<KeyAlgorithm, NotOffered> {
-    match algorithm {
-        KeyAlgorithm::Ed25519 | KeyAlgorithm::EcdsaP256 => Ok(algorithm),
-        other => Err(NotOffered {
-            requested: other.jose_alg().to_owned(),
-        }),
+    if OFFERED.contains(&algorithm) {
+        Ok(algorithm)
+    } else {
+        Err(NotOffered {
+            requested: algorithm.jose_alg().to_owned(),
+        })
     }
 }
 
@@ -167,11 +193,34 @@ mod tests {
     }
 
     #[test]
-    fn ed25519_and_es256_are_offered_and_the_other_curves_are_not() {
-        assert_eq!(offered_by_name("EdDSA"), Ok(KeyAlgorithm::Ed25519));
-        assert_eq!(offered_by_name("Ed25519"), Ok(KeyAlgorithm::Ed25519));
-        assert_eq!(offered_by_name(" ES256 "), Ok(KeyAlgorithm::EcdsaP256));
-        for refused in ["ES384", "ES512", "RS256", "none", "", "es256"] {
+    fn the_offer_is_exactly_the_four_listed_algorithms() {
+        assert_eq!(
+            OFFERED,
+            [
+                KeyAlgorithm::Ed25519,
+                KeyAlgorithm::EcdsaP256,
+                KeyAlgorithm::EcdsaP384,
+                KeyAlgorithm::EcdsaP521,
+            ]
+        );
+        for algorithm in OFFERED {
+            assert_eq!(offered(algorithm), Ok(algorithm));
+        }
+    }
+
+    #[test]
+    fn offered_names_are_case_sensitive_and_trim_surrounding_spaces() {
+        for (name, expected) in [
+            ("EdDSA", KeyAlgorithm::Ed25519),
+            ("Ed25519", KeyAlgorithm::Ed25519),
+            ("ES256", KeyAlgorithm::EcdsaP256),
+            ("ES384", KeyAlgorithm::EcdsaP384),
+            ("ES512", KeyAlgorithm::EcdsaP521),
+        ] {
+            assert_eq!(offered_by_name(name), Ok(expected));
+            assert_eq!(offered_by_name(&format!(" {name} ")), Ok(expected));
+        }
+        for refused in ["RS256", "ES256K", "none", "", "es384"] {
             assert!(
                 offered_by_name(refused).is_err(),
                 "{refused:?} must not be offered"
@@ -196,6 +245,14 @@ mod tests {
         assert_eq!(
             signing_key_algorithm(Some(OsStr::new("ES256"))),
             Ok(KeyAlgorithm::EcdsaP256)
+        );
+        assert_eq!(
+            signing_key_algorithm(Some(OsStr::new("ES384"))),
+            Ok(KeyAlgorithm::EcdsaP384)
+        );
+        assert_eq!(
+            signing_key_algorithm(Some(OsStr::new("ES512"))),
+            Ok(KeyAlgorithm::EcdsaP521)
         );
         assert!(signing_key_algorithm(Some(OsStr::from_bytes(b"ES\xff256"))).is_err());
     }
@@ -244,14 +301,18 @@ mod tests {
     }
 
     #[test]
-    fn es256_is_generated_when_it_is_asked_for() {
-        let (dir, passphrase) = store_dir();
-        let store = open_or_create(dir.path().join("keystore.enc"), &passphrase).expect("store");
-        assert!(provision(&store, "root", KeyAlgorithm::EcdsaP256).expect("provision"));
-        let info = store.public_key("root").expect("key");
-        assert_eq!(
-            info.public_key().expect("a key").algorithm(),
-            KeyAlgorithm::EcdsaP256
-        );
+    fn each_ec_algorithm_is_generated_when_it_is_asked_for() {
+        for algorithm in [
+            KeyAlgorithm::EcdsaP256,
+            KeyAlgorithm::EcdsaP384,
+            KeyAlgorithm::EcdsaP521,
+        ] {
+            let (dir, passphrase) = store_dir();
+            let store =
+                open_or_create(dir.path().join("keystore.enc"), &passphrase).expect("store");
+            assert!(provision(&store, "root", algorithm).expect("provision"));
+            let info = store.public_key("root").expect("key");
+            assert_eq!(info.public_key().expect("a key").algorithm(), algorithm);
+        }
     }
 }

@@ -702,17 +702,21 @@ pub enum KeyCommands {
     /// rotation still verifies, and passports published afterwards are signed by
     /// the new key.
     ///
-    /// Choosing es256 is one-way for this release. Once the key store holds an EC
-    /// key, even an archived one, the node cannot be rolled back to a build from
-    /// before dpp-core 0.25.0, because that build refuses the store. Back up the
-    /// key store first. Rotating back to eddsa does not undo it.
+    /// Choosing es256, es384 or es512 is one-way for this release. Once the key
+    /// store holds an EC key, even an archived one, the node cannot be rolled back
+    /// to a build from before dpp-core 0.25.0, because that build refuses the store.
+    /// Back up the key store first. Rotating back to eddsa does not undo it.
+    ///
+    /// es256 is the algorithm every verifier is expected to support. es512 (P-521)
+    /// is not verified everywhere, so choose it only when a deployment policy
+    /// requires it.
     ///
     /// Needs an admin key. A retry after a lost answer rotates again unless the
     /// invocation carries --idempotency-key.
     Rotate {
         /// The algorithm of the new key. Without it, the new key keeps the
         /// algorithm of the key it replaces
-        #[arg(long, value_parser = ["eddsa", "es256"])]
+        #[arg(long, value_parser = ["eddsa", "es256", "es384", "es512"])]
         algorithm: Option<String>,
     },
     /// Adopt an existing API key secret as this profile's active credential.

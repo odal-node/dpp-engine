@@ -33,12 +33,12 @@ pub struct InternalSignRequest {
     pub passport_id: String,
     /// Base64-encoded canonical JSON of the payload to sign.
     pub payload: String,
-    /// The algorithm of the key this request provisions: `EdDSA` (the default) or
-    /// `ES256`. Read only when the operator has no key and this request makes one;
-    /// a key that exists signs as it is, and moving it to another algorithm is a
-    /// rotation.
+    /// The algorithm of the key this request provisions: `EdDSA` (the default),
+    /// `ES256`, `ES384` or `ES512`. Read only when the operator has no key and this
+    /// request makes one; a key that exists signs as it is, and moving it to another
+    /// algorithm is a rotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub algorithm: Option<KeyAlgorithm>,
+    pub algorithm: Option<String>,
 }
 
 /// Response body for the signing endpoint.
@@ -53,7 +53,7 @@ pub struct InternalSignRequest {
 /// consistency the internal surface never claimed.
 #[derive(Debug, Serialize)]
 pub struct InternalSignResponse {
-    /// Compact JWS (EdDSA over RFC 8785 canonical bytes).
+    /// Compact JWS over RFC 8785 canonical bytes.
     pub jws_signature: String,
 }
 
@@ -93,7 +93,12 @@ pub async fn sign_handler(
     // Auto-provision key for new operators, under the algorithm the request asks
     // for (Ed25519 when it asks for none). A refused algorithm is refused before
     // anything is made.
-    let algorithm = match body.algorithm.map(key_store::offered).transpose() {
+    let algorithm = match body
+        .algorithm
+        .as_deref()
+        .map(key_store::offered_by_name)
+        .transpose()
+    {
         Ok(algorithm) => algorithm.unwrap_or(KeyAlgorithm::Ed25519),
         Err(e) => return http_problem::unprocessable(e.to_string()).into_response(),
     };
@@ -352,23 +357,50 @@ mod tests {
         );
     }
 
-    /// No algorithm named is Ed25519, which is what every request before this one
-    /// got; ES384 is refused with no key made.
+    /// A first request can auto-provision either newly offered curve, and the
+    /// resulting token names the same algorithm.
     #[tokio::test]
-    async fn ed25519_is_the_default_and_es384_is_refused_without_a_key() {
+    async fn a_first_request_can_provision_an_es384_or_es512_key() {
+        let (app, store, _dir) = sign_app();
+        let payload = payload_b64(&json!({"id": "dpp:1"}));
+
+        for (operator, algorithm, expected) in [
+            ("p384", "ES384", KeyAlgorithm::EcdsaP384),
+            ("p521", "ES512", KeyAlgorithm::EcdsaP521),
+        ] {
+            let (status, body) = sign_ok(
+                &app,
+                json!({"operator_id": operator, "passport_id": "dpp:1", "payload": payload, "algorithm": algorithm}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(algorithm_of(&store, operator), expected);
+            let jws = body["jws_signature"].as_str().expect("a token");
+            let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(jws.split('.').next().unwrap())
+                .unwrap();
+            let header: Value = serde_json::from_slice(&header).unwrap();
+            assert_eq!(header["alg"], algorithm);
+        }
+    }
+
+    /// No algorithm named is Ed25519, which is what every request before this one
+    /// got; an algorithm this node does not offer is refused with no key made.
+    #[tokio::test]
+    async fn ed25519_is_the_default_and_rs256_is_refused_without_a_key() {
         let (app, store, _dir) = sign_app();
         let payload = payload_b64(&json!({"id": "dpp:1"}));
 
         let (status, problem) = sign_problem(
             &app,
-            json!({"operator_id": "refused", "passport_id": "dpp:1", "payload": payload, "algorithm": "ES384"}),
+            json!({"operator_id": "refused", "passport_id": "dpp:1", "payload": payload, "algorithm": "RS256"}),
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(
             problem["detail"]
                 .as_str()
-                .is_some_and(|d| d.contains("ES384"))
+                .is_some_and(|d| d.contains("RS256"))
         );
         assert!(
             !store.has_key("refused"),

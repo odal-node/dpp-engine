@@ -3580,20 +3580,23 @@ paths:
         The current key is archived, not revoked, and the new one is installed in one
         write to the key store, so no state is saved in which one exists without the
         other. The node's DID document then lists the new key first and every
-        archived key after it, each in its own JWK shape (`OKP`/`Ed25519` and
-        `EC`/`P-256`). A passport signed before the rotation still verifies against
-        the key that signed it; one published afterwards is signed by the new key.
+        archived key after it, each in its own JWK shape (`OKP`/`Ed25519` or
+        `EC`/`P-256`, `P-384` or `P-521`). A passport signed before the rotation still
+        verifies against the key that signed it; one published afterwards is signed by
+        the new key.
         A signature being made while the rotation lands is made by the old key and
         names it, or by the new key and names that, and both are published.
 
-        `algorithm` is `EdDSA` or `ES256`. Absent, the new key has the algorithm of
-        the key it replaces, so a node that never chose another one stays on
-        Ed25519. `ES384` and `ES512` are not offered and are a `422`.
+        `algorithm` is `EdDSA`, `ES256`, `ES384` or `ES512`. Absent, the new key has
+        the algorithm of the key it replaces, so a node that never chose another one
+        stays on Ed25519. An algorithm not listed here is refused with `422`. `ES256`
+        is the one every verifier is expected to support; `ES512` (P-521) is not
+        verified everywhere, so it suits a deployment whose policy requires it.
 
-        **Choosing `ES256` is one-way for this release.** Once the key store holds an
-        EC key, even an archived one, a build from before dpp-core 0.25.0 refuses to
-        open it, so the node cannot be rolled back to one. Back up the key store
-        first. `keyStoreHoldsEcKey` in the answer says whether the store now holds
+        **Choosing an EC algorithm is one-way for this release.** Once the key store
+        holds an EC key, even an archived one, a build from before dpp-core 0.25.0
+        refuses to open it, so the node cannot be rolled back to one. Back up the key
+        store first. `keyStoreHoldsEcKey` in the answer says whether the store now holds
         one.
 
         **Send an `Idempotency-Key` with the first request.** A rotation cannot be
@@ -3636,7 +3639,7 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
-          description: The `algorithm` is not one this node offers (`ES384`, `ES512`, or a name that is not an algorithm), or the body names a member the route does not take or gives `algorithm` as anything but a string. The key is unchanged.
+          description: The `algorithm` is not one this node offers, or the body names a member the route does not take or gives `algorithm` as anything but a string. The key is unchanged.
           content:
             application/problem+json:
               schema:
@@ -4583,7 +4586,8 @@ paths:
       summary: Sign a payload (internal, mTLS)
       description: |
         Signs a base64-encoded canonical-JSON payload with the operator's
-        key, auto-provisioned on first use (Ed25519 unless the request names `ES256`).
+        key, auto-provisioned on first use (Ed25519 unless the request names an
+        alternative offered algorithm).
         Returns a compact JWS.
         Service-to-service only: gated by mTLS (`CN=odal-vault`).
       tags:
@@ -4648,7 +4652,7 @@ paths:
       summary: Rotate an operator signing key (internal, mTLS)
       description: |
         Archives the current key (so prior signatures still verify), installs
-        a new primary key in the same write (`EdDSA` or `ES256`; see the request),
+        a new primary key in the same write (see the request for offered algorithms),
         and rebuilds the DID document. Service-to-service
         only: gated by mTLS (`CN=odal-vault`).
       tags:
@@ -9696,11 +9700,13 @@ components:
           enum:
             - EdDSA
             - ES256
+            - ES384
+            - ES512
           description: |
             The algorithm of the key this request provisions, `EdDSA` when absent. Read
             only when the operator has no key and this request makes one; a key that
             exists signs as it is, and moving it to another algorithm is a rotation.
-            `ES384` and `ES512` are not offered and are a `422`.
+            Any algorithm not listed here is refused with `422`.
     InternalSignResponse:
       type: object
       required:
@@ -9708,7 +9714,7 @@ components:
       properties:
         jws_signature:
           type: string
-          description: Compact JWS (EdDSA over RFC 8785 canonical bytes).
+          description: Compact JWS over RFC 8785 canonical bytes.
     InternalVerifyRequest:
       type: object
       required:
@@ -9747,13 +9753,14 @@ components:
           enum:
             - EdDSA
             - ES256
+            - ES384
+            - ES512
           description: |
             The algorithm of the new key. Absent, the new key has the algorithm of the key
             it replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).
             The replaced key is archived under its own algorithm and stays published, so
-            a rotation from `EdDSA` to `ES256` keeps every earlier signature verifiable and
-            the DID document lists both keys, each in its own JWK shape. `ES384` and
-            `ES512` are not offered and are a `422`.
+            every earlier signature stays verifiable and the DID document lists each key
+            in its own JWK shape. Any algorithm not listed here is refused with `422`.
     InternalRotateKeyResponse:
       type: object
       required:
@@ -11395,11 +11402,13 @@ components:
           enum:
             - EdDSA
             - ES256
+            - ES384
+            - ES512
           description: |
             The algorithm of the new key. Absent, the new key has the algorithm of the key
             it replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).
             The replaced key is archived under its own algorithm and stays published.
-            `ES384` and `ES512` are not offered and are a `422`.
+            Any algorithm not listed here is refused with `422`.
           example: ES256
     RotatedSigningKey:
       type: object
@@ -11420,6 +11429,8 @@ components:
           enum:
             - EdDSA
             - ES256
+            - ES384
+            - ES512
           description: The new key's algorithm.
           example: ES256
         previousKeyId:
@@ -11431,6 +11442,8 @@ components:
           enum:
             - EdDSA
             - ES256
+            - ES384
+            - ES512
           description: The replaced key's algorithm.
           example: EdDSA
         keyStoreHoldsEcKey:

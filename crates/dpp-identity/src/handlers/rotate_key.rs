@@ -363,9 +363,8 @@ mod tests {
         assert_eq!(rotated["new_key_id"], kid_after);
     }
 
-    /// Ed25519 stays the default: a rotation that names no algorithm gives an
-    /// Ed25519 key its Ed25519 successor, and an ES256 key its ES256 successor,
-    /// since only an operator who chose ES256 has one.
+    /// Ed25519 stays the default: a rotation that names no algorithm keeps the
+    /// current key's algorithm, including any EC algorithm an operator chose.
     #[tokio::test]
     async fn a_rotation_naming_no_algorithm_keeps_the_keys_own() {
         let (state, _dir) = state_with_ed25519_key("op1");
@@ -392,26 +391,67 @@ mod tests {
         assert_eq!(algorithm(&state), KeyAlgorithm::Ed25519);
     }
 
-    /// ES384 and ES512 are core's, not this node's offer: refused as unprocessable,
-    /// and the key is left as it was.
+    /// Rotating through P-384 and P-521 leaves every key published and every
+    /// signature made under an earlier key verifiable.
     #[tokio::test]
-    async fn es384_and_es512_are_refused_and_nothing_is_rotated() {
+    async fn rotating_through_es384_and_es512_keeps_all_three_signatures_verifiable() {
         let (state, _dir) = state_with_ed25519_key("op1");
-        let before = state.verification_method_url("op1").expect("name the key");
-        for refused in ["ES384", "ES512"] {
-            let (status, problem) = rotate(&state, "op1", Some(refused)).await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
-            assert!(
-                problem["detail"]
-                    .as_str()
-                    .is_some_and(|d| d.contains(refused)),
-                "the problem names what was refused: {problem}"
-            );
+        let payload = json!({"id": "dpp:test:1"});
+        let ed25519_kid = state.verification_method_url("op1").expect("name the key");
+        let ed25519_jws =
+            signer::sign(&state.store, "op1", &payload, &ed25519_kid).expect("sign with Ed25519");
+
+        let (status, p384_rotation) = rotate(&state, "op1", Some("ES384")).await;
+        assert_eq!(status, StatusCode::OK, "{p384_rotation}");
+        let p384_kid = state
+            .verification_method_url("op1")
+            .expect("name the P-384 key");
+        let p384_jws =
+            signer::sign(&state.store, "op1", &payload, &p384_kid).expect("sign with P-384");
+
+        let (status, p521_rotation) = rotate(&state, "op1", Some("ES512")).await;
+        assert_eq!(status, StatusCode::OK, "{p521_rotation}");
+        let document = &p521_rotation["did_document"];
+        let methods = document["verificationMethod"].as_array().expect("methods");
+        let jwk_shapes: Vec<(&str, &str)> = methods
+            .iter()
+            .map(|method| {
+                let jwk = &method["publicKeyJwk"];
+                (
+                    jwk["kty"].as_str().unwrap_or(""),
+                    jwk["crv"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert!(jwk_shapes.contains(&("OKP", "Ed25519")), "{jwk_shapes:?}");
+        assert!(jwk_shapes.contains(&("EC", "P-384")), "{jwk_shapes:?}");
+        assert!(jwk_shapes.contains(&("EC", "P-521")), "{jwk_shapes:?}");
+        assert_eq!(methods.len(), 3, "the current key and both it replaced");
+
+        for (jws, expected_algorithm) in [
+            (&ed25519_jws, KeyAlgorithm::Ed25519),
+            (&p384_jws, KeyAlgorithm::EcdsaP384),
+        ] {
+            let key = verifier::resolve_verification_key(document, jws)
+                .expect("an earlier key stays published under its own name");
+            assert_eq!(key.algorithm(), expected_algorithm);
+            verifier::verify_jws(jws, &key).expect("the earlier signature still verifies");
         }
+
+        let p521_kid = state
+            .verification_method_url("op1")
+            .expect("name the P-521 key");
+        let p521_jws =
+            signer::sign(&state.store, "op1", &payload, &p521_kid).expect("sign with P-521");
+        let p521_key = verifier::resolve_verification_key(document, &p521_jws)
+            .expect("the new key is published under its own name");
+        assert_eq!(p521_key.algorithm(), KeyAlgorithm::EcdsaP521);
+        verifier::verify_jws(&p521_jws, &p521_key).expect("the new signature verifies");
+        assert_eq!(p521_rotation["new_key_id"], p521_kid);
+
         assert_eq!(
-            state.verification_method_url("op1").expect("name the key"),
-            before,
-            "a refused algorithm rotates nothing"
+            p384_rotation["new_key_id"], p384_kid,
+            "the P-384 rotation reported the key it installed"
         );
     }
 

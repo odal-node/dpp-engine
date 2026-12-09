@@ -4814,16 +4814,16 @@ async fn a_key_that_is_not_admin_cannot_rotate_the_signing_key() {
     );
 }
 
-/// ES384 and ES512 are core's, not this node's offer: `422`, and the key is as it was.
+/// A name the crypto library does not offer is still refused, with no rotation.
 #[tokio::test(flavor = "multi_thread")]
-async fn es384_and_es512_are_refused_with_422_and_the_signing_key_is_unchanged() {
+async fn an_algorithm_the_node_does_not_offer_is_422_and_the_signing_key_is_unchanged() {
     let (base, _pg) = start_db_and_node().await;
-    let token = make_jwt("00000000-0000-0000-0000-000000000074");
+    let token = make_jwt("00000000-0000-0000-0000-000000000075");
     let client = reqwest::Client::new();
     let before = node_did_document(&client, &base).await;
 
-    for refused in ["ES384", "ES512"] {
-        let resp = rotate_signing_key(
+    for refused in ["RS256", "ES256K"] {
+        let response = rotate_signing_key(
             &client,
             &base,
             &token,
@@ -4831,13 +4831,13 @@ async fn es384_and_es512_are_refused_with_422_and_the_signing_key_is_unchanged()
             None,
         )
         .await;
-        assert_eq!(resp.status(), 422, "{refused}");
-        let problem: serde_json::Value = resp.json().await.expect("a problem document");
+        assert_eq!(response.status(), 422, "{refused}");
+        let problem: serde_json::Value = response.json().await.expect("a problem document");
         assert!(
             problem["detail"]
                 .as_str()
-                .is_some_and(|d| d.contains(refused) && d.contains("ES256")),
-            "the problem names what was asked and what is offered: {problem}"
+                .is_some_and(|detail| detail.contains(refused) && detail.contains("ES384")),
+            "the problem names the rejected and offered algorithms: {problem}"
         );
     }
 

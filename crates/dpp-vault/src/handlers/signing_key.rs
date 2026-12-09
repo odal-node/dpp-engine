@@ -24,9 +24,9 @@ use super::error::{api_error, internal_error};
 /// Request body of `POST /api/v1/signing-key/rotate`.
 #[derive(Debug, Default, Serialize)]
 pub struct RotateSigningKeyRequest {
-    /// The algorithm of the new key: `EdDSA` or `ES256`. Absent, the new key has
-    /// the algorithm of the key it replaces, so a node that never chose another
-    /// one stays on Ed25519.
+    /// The algorithm of the new key: `EdDSA`, `ES256`, `ES384` or `ES512`. Absent,
+    /// the new key has the algorithm of the key it replaces, so a node that never
+    /// chose another one stays on Ed25519.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub algorithm: Option<String>,
 }
@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn a_refused_algorithm_is_unprocessable_and_a_failed_write_is_a_server_fault() {
         assert_eq!(
-            rotation_error(SigningKeyRotationError::NotOffered("ES384".into())).status(),
+            rotation_error(SigningKeyRotationError::NotOffered("RS256".into())).status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(

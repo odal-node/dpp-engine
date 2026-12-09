@@ -99,7 +99,8 @@ async fn main() -> anyhow::Result<()> {
             .context("Failed to open key store")?,
     );
     // Only where there is none: generating a key replaces the one that is there, and
-    // every signature it made stops verifying. Ed25519 unless the operator chose ES256.
+    // every signature it made stops verifying. Ed25519 unless the operator chose
+    // ES256, ES384 or ES512.
     let signing_algorithm =
         signing_keys::signing_key_algorithm_from_env().context("Invalid SIGNING_KEY_ALGORITHM")?;
     signing_keys::provision(&key_store, ISSUER_KEY_ID, signing_algorithm)
