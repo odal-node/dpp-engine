@@ -417,8 +417,15 @@ const UNCHECKED: &[(&str, &str)] = &[
     (
         "DiscardReceiverIdentifier",
         "an externally-tagged `oneOf`; the generic object checker cannot union its \
-         EUID and other-scheme variants. `discard_receiver_identifier_variants_are_\
-         documented` serialises both core variants and checks their required keys",
+        EUID and other-scheme variants. `discard_receiver_identifier_variants_are_\
+        documented` serialises both core variants and checks their required keys",
+    ),
+    (
+        "UnsoldGoodsDisclosingEntity",
+        "the core DisclosingEntity embedded in the versioned unsold-goods report; \
+         the node parses the request as that core type and validates the assembled \
+         report against core's authoritative schema rather than maintaining a \
+         second copy of the entity union here",
     ),
 ];
 
@@ -437,6 +444,65 @@ fn object_cases() -> Vec<ObjectCase> {
             });
         };
     }
+
+    let financial_year: dpp_domain::unsold_goods::FinancialYear =
+        serde_json::from_value(json!({ "start": "2026-01-01", "end": "2026-12-31" }))
+            .expect("a financial year fixture");
+    let entity: dpp_domain::unsold_goods::DisclosingEntity = serde_json::from_value(json!({
+        "name": "Test Operator GmbH",
+        "identifier": { "type": "euid", "value": "DE-TEST-123" },
+        "scope": { "type": "standalone" }
+    }))
+    .expect("a disclosing entity fixture");
+    let line: dpp_domain::unsold_goods::DiscardedProductLine = serde_json::from_value(json!({
+        "cnCategories": ["42"],
+        "description": "Clothing",
+        "unitsDiscarded": { "value": 100, "estimated": false },
+        "weightKg": { "value": 10, "estimated": false },
+        "packagingIncluded": false,
+        "treatment": {
+            "preparingForReusePct": 0,
+            "recyclingPct": 100,
+            "otherRecoveryPct": 0,
+            "disposalPct": 0,
+            "unknownPct": 0
+        }
+    }))
+    .expect("a core disclosure line fixture");
+    let record_id =
+        uuid::Uuid::parse_str("0198f000-0000-7000-8000-000000000001").expect("a record id");
+    let line_description = dpp_vault::handlers::unsold_goods_disclosure::LineDescriptionInput {
+        cn_categories: vec!["42".to_owned()],
+        description: "Clothing".to_owned(),
+    };
+    let excluded = dpp_vault::handlers::unsold_goods_disclosure::ExcludedRecordView {
+        id: record_id,
+        why: dpp_domain::unsold_goods::ExclusionReason::NoCnCode,
+    };
+    let missing = dpp_domain::unsold_goods::MissingDocuments {
+        index: 0,
+        missing: Vec::new(),
+    };
+    let undocumented = dpp_domain::unsold_goods::UndocumentedDerogation {
+        line: line.clone(),
+        records: vec![missing.clone()],
+    };
+    let figure = dpp_vault::handlers::unsold_goods_disclosure::FigureComparisonView {
+        disclosed: 100,
+        documented: 95,
+        documents: 1,
+        difference: 5,
+        share: Some(0.05),
+        is_within_tolerance: true,
+    };
+    let delivery_comparison =
+        dpp_vault::handlers::unsold_goods_disclosure::DeliveryComparisonView {
+            documents: 1,
+            without_figure: 0,
+            units: Some(figure.clone()),
+            weight: None,
+            conflicting_documents: Vec::new(),
+        };
 
     // ── the passport as served, and the core parts it embeds ──────────────
     //
@@ -668,6 +734,42 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("EolRequest", fixtures::eol_request());
     case!("SuspendRequest", fixtures::suspend_request());
     case!("AmendRequest", fixtures::amend_request());
+    case!(
+        "DraftUnsoldGoodsRequest",
+        dpp_vault::handlers::unsold_goods_disclosure::DraftUnsoldGoodsRequest {
+            financial_year,
+            entity: entity.clone(),
+            line_descriptions: vec![line_description.clone()],
+            measures_taken: "Measures taken.".to_owned(),
+            measures_planned: "Measures planned.".to_owned(),
+        }
+    );
+    case!("UnsoldGoodsFinancialYear", financial_year);
+    case!("UnsoldGoodsLineDescriptionInput", line_description);
+    case!("UnsoldGoodsExcludedRecord", excluded.clone());
+    case!("UnsoldGoodsMissingRecordDocuments", missing);
+    case!("UnsoldGoodsUndocumentedDerogation", undocumented.clone());
+    case!("UnsoldGoodsFigureComparison", figure);
+    case!("UnsoldGoodsDeliveryComparison", delivery_comparison.clone());
+    case!(
+        "UnsoldGoodsDraftResponse",
+        dpp_vault::handlers::unsold_goods_disclosure::UnsoldGoodsDraftResponse {
+            report: dpp_domain::unsold_goods::UnsoldGoodsReport {
+                entity: entity.clone(),
+                financial_year,
+                lines: vec![line.clone()],
+                measures_taken: "Measures taken.".to_owned(),
+                measures_planned: "Measures planned.".to_owned(),
+            },
+            excluded: vec![excluded],
+            lint: Vec::new(),
+            schema_errors: Vec::new(),
+            undocumented_derogations: vec![undocumented],
+            delivery_comparison,
+            exempt: false,
+            disclosure_due_by: financial_year.disclosure_due_by(),
+        }
+    );
     case!("SupersedeRequest", fixtures::supersede_request());
     case!("NodeState", fixtures::node_state());
     case!("NodeHealth", fixtures::node_health());
@@ -2707,6 +2809,7 @@ mod handler_sources {
         include_str!("../../dpp-vault/src/handlers/suspend.rs"),
         include_str!("../../dpp-vault/src/handlers/transfer.rs"),
         include_str!("../../dpp-vault/src/handlers/unsold_goods.rs"),
+        include_str!("../../dpp-vault/src/handlers/unsold_goods_disclosure.rs"),
         include_str!("../../dpp-vault/src/handlers/update.rs"),
         include_str!("../../dpp-vault/src/handlers/validate.rs"),
         include_str!("../../dpp-vault/src/handlers/versions.rs"),

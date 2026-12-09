@@ -1,0 +1,41 @@
+type: object
+description: A non-persisted draft computed from stored discard records and evidence.
+required:
+  - report
+  - excluded
+  - lint
+  - schemaErrors
+  - undocumentedDerogations
+  - deliveryComparison
+  - exempt
+  - disclosureDueBy
+additionalProperties: false
+properties:
+  report:
+    type: object
+    description: >-
+      dpp-core's v2.1.0 versioned unsold-goods JSON Schema. The node validates
+      this report against that schema at runtime.
+  excluded:
+    type: array
+    items:
+      $ref: ./UnsoldGoodsExcludedRecord.yaml
+  lint:
+    type: array
+    items:
+      $ref: ../passport/LintFinding.yaml
+  schemaErrors:
+    type: array
+    items:
+      $ref: ../errors/ProblemFieldError.yaml
+  undocumentedDerogations:
+    type: array
+    items:
+      $ref: ./UnsoldGoodsUndocumentedDerogation.yaml
+  deliveryComparison:
+    $ref: ./UnsoldGoodsDeliveryComparison.yaml
+  exempt:
+    type: boolean
+  disclosureDueBy:
+    type: [string, 'null']
+    format: date

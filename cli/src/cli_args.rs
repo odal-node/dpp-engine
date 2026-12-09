@@ -928,6 +928,30 @@ pub enum UnsoldGoodsCommands {
         /// The discard record's id
         record: String,
     },
+    /// Draft a financial year's unsold-goods disclosure
+    Disclosure {
+        #[command(subcommand)]
+        command: UnsoldGoodsDisclosureCommands,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum UnsoldGoodsDisclosureCommands {
+    /// Compute a draft from the operator's discard records without storing it
+    Draft {
+        /// First day of the financial year, as YYYY-MM-DD
+        #[arg(long)]
+        financial_year_start: String,
+        /// Last day of the financial year, as YYYY-MM-DD
+        #[arg(long)]
+        financial_year_end: String,
+        /// JSON file holding entity, lineDescriptions and the measures
+        #[arg(long)]
+        input: std::path::PathBuf,
+        /// Output the full draft as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]

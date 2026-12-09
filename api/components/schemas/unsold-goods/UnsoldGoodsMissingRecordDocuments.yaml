@@ -1,0 +1,14 @@
+type: object
+description: Core's record index and evidence requirements missing for its derogation.
+required:
+  - index
+  - missing
+additionalProperties: false
+properties:
+  index:
+    type: integer
+    minimum: 0
+  missing:
+    type: array
+    items:
+      $ref: ./EvidenceRequirement.yaml
