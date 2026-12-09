@@ -432,7 +432,10 @@ If its answer is lost (a timeout, a dropped connection), run the same command wi
 same value and the same arguments within 24 hours: the node replays the first answer
 and does not rotate twice. Past 24 hours the node no longer holds the key, and a key
 added only on the retry is a new request, so either retry rotates again: check the DID
-document before running the command again.
+document before running the command again. The replay also needs the node to have
+recorded its first answer. If the node logs "the write committed but its idempotency
+record did not; a retry may duplicate" for the rotation, the key is free again a minute
+later and a retry under it rotates again: check the DID document there too.
 
 If the node logs that the key store's directory could not be synced, the rotation is in
 effect and was answered as one, but a crash before the store is next written may bring
