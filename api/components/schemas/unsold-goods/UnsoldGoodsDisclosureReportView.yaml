@@ -1,0 +1,33 @@
+type: object
+required:
+  - id
+  - financialYear
+  - version
+  - supersedes
+  - publishedOn
+  - form
+  - report
+additionalProperties: false
+properties:
+  id:
+    type: string
+    format: uuid
+  financialYear:
+    $ref: ./UnsoldGoodsFinancialYear.yaml
+  version:
+    type: integer
+    minimum: 1
+  supersedes:
+    type: [string, 'null']
+    format: uuid
+  publishedOn:
+    type: string
+    format: date
+  form:
+    type: string
+    enum: [report]
+  report:
+    type: object
+    description: dpp-core report decoded from its stored JWS; the JWS itself is not returned.
+  changedSincePublication:
+    type: boolean

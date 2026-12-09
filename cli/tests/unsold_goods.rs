@@ -23,6 +23,15 @@ const DRAFT: &str = r#"{
   "disclosureDueBy":"2027-04-30"
 }"#;
 
+const PUBLISHED_REPORT: &str = r#"{"id":"0198f000-0000-7000-8000-000000000011","financialYear":{"start":"2026-01-01","end":"2026-12-31"},"version":1,"supersedes":null,"publishedOn":"2027-01-02","form":"report","report":{"financialYear":{"start":"2026-01-01","end":"2026-12-31"},"lines":[]}}"#;
+
+const PUBLISHED_LINK: &str = r#"{"id":"0198f000-0000-7000-8000-000000000012","financialYear":{"start":"2025-01-01","end":"2025-12-31"},"version":1,"supersedes":null,"publishedOn":"2026-03-04","form":"sustainabilityReport","sustainabilityReport":{"url":"https://reports.example.test/2025","publishedOn":"2026-03-04"}}"#;
+
+const PUBLICATIONS: &str = r#"[
+  {"id":"0198f000-0000-7000-8000-000000000011","financialYear":{"start":"2026-01-01","end":"2026-12-31"},"version":1,"supersedes":null,"publishedOn":"2027-01-02","form":"report","report":{"lines":[]},"changedSincePublication":true},
+  {"id":"0198f000-0000-7000-8000-000000000012","financialYear":{"start":"2025-01-01","end":"2025-12-31"},"version":1,"supersedes":null,"publishedOn":"2026-03-04","form":"sustainabilityReport","sustainabilityReport":{"url":"https://reports.example.test/2025","publishedOn":"2026-03-04"},"changedSincePublication":false}
+]"#;
+
 #[test]
 fn attach_sends_delivery_figure_multipart_fields() {
     let (origin, received) = recording_server("201 Created", ATTACHMENT);
@@ -211,4 +220,115 @@ fn disclosure_draft_json_prints_the_response_body() {
     received
         .recv_timeout(Duration::from_secs(5))
         .expect("the CLI requested the JSON draft");
+}
+
+#[test]
+fn disclosure_publish_sends_the_report_and_global_idempotency_key() {
+    let (origin, received) = recording_server("201 Created", PUBLISHED_REPORT);
+    let home = home_with_node(&origin);
+    let path = home.path().join("disclosure.json");
+    std::fs::write(
+        &path,
+        r#"{"entity":{"name":"Test"},"lineDescriptions":[],"measuresTaken":"Repair","measuresPlanned":"Plan"}"#,
+    )
+    .expect("write the report input");
+    let run = odal_env(
+        home.path(),
+        &[
+            "unsold-goods",
+            "disclosure",
+            "publish",
+            "--financial-year-start",
+            "2026-01-01",
+            "--financial-year-end",
+            "2026-12-31",
+            "--input",
+            path.to_str().expect("a UTF-8 test path"),
+            "--supersedes",
+            "0198f000-0000-7000-8000-000000000010",
+            "--idempotency-key",
+            "publish-2026-v2",
+        ],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    assert!(run.stdout.contains("Published version 1"));
+    let request = received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the CLI sent its publication");
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/vault/api/v1/unsold-goods/disclosures");
+    assert_eq!(request.idempotency_key.as_deref(), Some("publish-2026-v2"));
+    let body: serde_json::Value = serde_json::from_slice(&request.body).expect("JSON body");
+    assert_eq!(body["financialYear"]["start"], "2026-01-01");
+    assert_eq!(body["supersedes"], "0198f000-0000-7000-8000-000000000010");
+    assert_eq!(body["entity"]["name"], "Test");
+}
+
+#[test]
+fn disclosure_publish_accepts_a_sustainability_report_link() {
+    let (origin, received) = recording_server("201 Created", PUBLISHED_LINK);
+    let home = home_with_node(&origin);
+    let run = odal_env(
+        home.path(),
+        &[
+            "unsold-goods",
+            "disclosure",
+            "publish",
+            "--financial-year-start",
+            "2025-01-01",
+            "--financial-year-end",
+            "2025-12-31",
+            "--sustainability-report-url",
+            "https://reports.example.test/2025",
+            "--published-on",
+            "2026-03-04",
+        ],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    let request = received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the CLI sent the link publication");
+    let body: serde_json::Value = serde_json::from_slice(&request.body).expect("JSON body");
+    assert_eq!(
+        body["sustainabilityReport"]["url"],
+        "https://reports.example.test/2025"
+    );
+    assert_eq!(body["sustainabilityReport"]["publishedOn"], "2026-03-04");
+}
+
+#[test]
+fn disclosure_list_renders_versions_and_json_keeps_the_body() {
+    let (origin, received) = recording_server("200 OK", PUBLICATIONS);
+    let home = home_with_node(&origin);
+    let run = odal_env(
+        home.path(),
+        &["unsold-goods", "disclosure", "list"],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+    assert_eq!(run.code, 0, "{}", run.output());
+    assert!(run.stdout.contains("FINANCIAL YEAR"));
+    assert!(run.stdout.contains("sustainabilityReport"));
+    assert!(run.stdout.contains("yes"));
+    let request = received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the CLI listed disclosures");
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.path, "/vault/api/v1/unsold-goods/disclosures");
+    assert!(request.idempotency_key.is_none());
+
+    let json_run = odal_env(
+        home.path(),
+        &["unsold-goods", "disclosure", "list", "--json"],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+    assert_eq!(json_run.code, 0, "{}", json_run.output());
+    let json: serde_json::Value = serde_json::from_str(&json_run.stdout).expect("raw list JSON");
+    assert_eq!(json.as_array().unwrap().len(), 2);
+    received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the CLI requested JSON disclosures");
 }

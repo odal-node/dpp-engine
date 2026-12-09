@@ -360,7 +360,7 @@ async fn acquire_template_lock(admin: &sqlx::PgPool) {
     }
 }
 
-/// Build the role and migrated template if they are not already there.
+/// Build the role and bring the shared template up to the embedded migrations.
 ///
 /// Split out so [`ensure_template`] can release the lock on the failure path;
 /// see the comment at its call site.
@@ -386,15 +386,14 @@ async fn build_template_if_missing(
         )))
         .execute(admin)
         .await?;
-
-        // Migrate through its own pool, then close it. `CREATE DATABASE ...
-        // TEMPLATE` refuses while anything is connected to the template, so
-        // leaving this pool open would break every clone that follows.
-        let template_url = with_database(admin_url, TEMPLATE_DB);
-        PgDal::migrate(&template_url)
-            .await
-            .map_err(|e| sqlx::Error::Protocol(format!("migrate template database: {e}")))?;
     }
+    // Apply pending migrations even when the shared server already has a
+    // template from an earlier test build. `PgDal::migrate` is idempotent and
+    // `CREATE DATABASE ... TEMPLATE` requires that its pool is closed first.
+    let template_url = with_database(admin_url, TEMPLATE_DB);
+    PgDal::migrate(&template_url)
+        .await
+        .map_err(|e| sqlx::Error::Protocol(format!("migrate template database: {e}")))?;
     Ok(())
 }
 

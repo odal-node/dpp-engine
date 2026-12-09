@@ -1,0 +1,32 @@
+type: object
+required:
+  - id
+  - financialYear
+  - version
+  - supersedes
+  - publishedOn
+  - form
+  - sustainabilityReport
+additionalProperties: false
+properties:
+  id:
+    type: string
+    format: uuid
+  financialYear:
+    $ref: ./UnsoldGoodsFinancialYear.yaml
+  version:
+    type: integer
+    minimum: 1
+  supersedes:
+    type: [string, 'null']
+    format: uuid
+  publishedOn:
+    type: string
+    format: date
+  form:
+    type: string
+    enum: [sustainabilityReport]
+  sustainabilityReport:
+    $ref: ./UnsoldGoodsSustainabilityReport.yaml
+  changedSincePublication:
+    type: boolean

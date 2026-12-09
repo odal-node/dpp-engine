@@ -49,7 +49,7 @@ use crate::commands::{
     transfer::{run_transfer_initiate, run_transfer_resolve},
     unsold_goods::{
         run_discard_attach, run_discard_list, run_discard_missing, run_discard_record,
-        run_disclosure_draft,
+        run_disclosure_draft, run_disclosure_list, run_disclosure_publish,
     },
     up::run_up,
     update::run_update,
@@ -261,6 +261,25 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
                     run_disclosure_draft(&financial_year_start, &financial_year_end, &input, json)
                         .await
                 }
+                UnsoldGoodsDisclosureCommands::Publish {
+                    financial_year_start,
+                    financial_year_end,
+                    input,
+                    sustainability_report_url,
+                    published_on,
+                    supersedes,
+                } => {
+                    run_disclosure_publish(
+                        &financial_year_start,
+                        &financial_year_end,
+                        input.as_deref(),
+                        sustainability_report_url.as_deref(),
+                        published_on.as_deref(),
+                        supersedes.as_deref(),
+                    )
+                    .await
+                }
+                UnsoldGoodsDisclosureCommands::List { json } => run_disclosure_list(json).await,
             },
         },
         Commands::Webhook {

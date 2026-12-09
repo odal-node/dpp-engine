@@ -234,6 +234,8 @@ pub struct Recorded {
     /// The `Authorization` header, for the suites that pin which credential
     /// reaches which node.
     pub authorization: Option<String>,
+    /// The stable retry key, when a creating command sends one.
+    pub idempotency_key: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -329,6 +331,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> Recorded {
         method,
         path,
         authorization: header("authorization"),
+        idempotency_key: header("idempotency-key"),
         body,
     }
 }

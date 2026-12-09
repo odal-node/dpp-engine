@@ -30,6 +30,7 @@ migration.
 |---|---|---|
 | A published passport's content cannot change | Retention trigger on `passport`: once `retention_locked` is set, an update may only touch an allow-list of keys (status, signatures, carrier URLs, lint result, seal) | `0004`, extended by `0011`, `0018`, `0027`, `0028` |
 | Audit trails and version history are append-only | Triggers refusing `UPDATE` and `DELETE` on `passport_audit`, `registry_identity_audit` and `passport_version` | `0005`, `0013`, `0040` |
+| Published unsold-goods disclosure versions cannot change or be removed | Append-only trigger on `unsold_goods_disclosure` | `0055` |
 | The audit trail is tamper-evident | Each entry stores a SHA-256 hash over its canonical (JCS) content and the previous entry's hash | `0015` |
 | Facilities and operator identifiers are retired, never deleted | `retired_at` column, partial unique index on live rows, `DELETE` revoked | `0013`, `0014` |
 | Every past version of a live passport is kept | `passport_version` rows written on every change, readable with `GET /dpp/{id}/versions?asOf=` | `0040` |
@@ -53,7 +54,7 @@ migration.
 | `discard_record_passport` | The passports of the units a discard discards. A join in this node's storage. Append-only | `0051` |
 | `evidence_file` | Documents behind a discard, stored once by the SHA-256 of their bytes. Append-only | `0052` |
 | `discard_record_evidence` | A document attached to a discard record under an evidence kind. Append-only | `0052` |
-| `unsold_goods_report` | The one-line-per-category disclosure table of the pre-2026/2 line shape. Kept and documented unused: no repo reads or writes it | `0008`, `0037` |
+| `unsold_goods_disclosure` | Immutable yearly disclosure versions: a signed report JWS or a sustainability-report URL, the version chain and the discard-record snapshot | `0055` |
 | `import_job` | Import jobs and their row-addressed reports | `0007`, `0020` |
 | `idempotency_key` | Replayable answers to client requests sent with `Idempotency-Key` | `0036` |
 | `scan_telemetry`, `qr_render` | Aggregate resolution and QR-render counts per passport and day. No IP, agent or session columns | `0025` |

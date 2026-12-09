@@ -415,6 +415,7 @@ async fn main() -> anyhow::Result<()> {
         scan_repo: db.scan_repo.clone(),
         discard_records: db.discard_records.clone(),
         evidence_store: db.evidence_files.clone(),
+        unsold_goods_disclosures: db.unsold_goods_disclosures.clone(),
         personal_data: db.personal_data.clone(),
         plugin_admin: Some(plugin_admin),
         // Reported on the authenticated `/vault/api/v1/node/state`, not on the

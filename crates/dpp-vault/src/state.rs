@@ -139,6 +139,8 @@ pub struct AppState {
     /// The documents behind the discard records, stored once by SHA-256
     /// (migration 0052).
     pub evidence_store: Arc<dyn dpp_types::EvidenceStore>,
+    /// Append-only versions of the operator's yearly unsold-goods disclosures.
+    pub unsold_goods_disclosures: Arc<dyn dpp_types::UnsoldGoodsDisclosureStore>,
     /// The records a passport's `personalData` statements name, held where they
     /// can be erased (migration 0043). Not optional, unlike the ports that are
     /// absent on a deployment without a composition root: a node that cannot

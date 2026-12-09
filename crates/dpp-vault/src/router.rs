@@ -72,7 +72,10 @@ use crate::{
             discard_record_attach_handler, discard_record_create_handler,
             discard_record_list_handler, discard_record_missing_handler, evidence_body_limit,
         },
-        unsold_goods_disclosure::unsold_goods_disclosure_draft_handler,
+        unsold_goods_disclosure::{
+            unsold_goods_disclosure_draft_handler, unsold_goods_disclosure_list_handler,
+            unsold_goods_disclosure_publish_handler,
+        },
         update::update_handler,
         validate::validate_handler,
         verify_tree::verify_tree_handler,
@@ -219,6 +222,10 @@ pub fn build(state: AppState) -> Router {
         .route(
             "/unsold-goods/disclosures/draft",
             post(unsold_goods_disclosure_draft_handler),
+        )
+        .route(
+            "/unsold-goods/disclosures",
+            get(unsold_goods_disclosure_list_handler).post(unsold_goods_disclosure_publish_handler),
         )
         // ── Dated obligations (the calendar, and the notices announced from it) ──
         // Any scope: a read, like `/stats`. It reports what the calendar holds,

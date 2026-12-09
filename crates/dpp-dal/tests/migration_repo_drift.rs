@@ -7,8 +7,8 @@
 //! catches the class of bug where a migration ships a table nobody wires up
 //! — a table nobody reads for weeks is a silent schema drift, not a feature.
 
-use std::fs;
 use std::path::Path;
+use std::{collections::HashSet, fs};
 
 /// `"schema.table"` entries intentionally NOT referenced anywhere under
 /// `src/pg/`, with why. Keep this list honest — it's a drift log, not a
@@ -18,12 +18,6 @@ const DOCUMENTED_EXCEPTIONS: &[(&str, &str)] = &[
         "odal.import_job",
         "owned by dpp-node::infra::pg_job_store (PgJobStore), not dpp-dal — the job \
          store is node-side infrastructure (see docs/agent/CLAUDE.md's Job Store section).",
-    ),
-    (
-        "odal.unsold_goods_report",
-        "the disclosure-line table of ops/pg/0008, kept and documented unused: no repo \
-         reads or writes it since the discard records of 0051. It is not dropped, because \
-         a node that has run 0008 may hold rows, and a migration does not remove data.",
     ),
     (
         "identity.did_document",
@@ -46,6 +40,17 @@ fn tables_created_in(sql: &str) -> Vec<String> {
         .filter_map(|line| {
             let rest = line.trim_start().strip_prefix("CREATE TABLE ")?;
             let name = rest.split(|c: char| c.is_whitespace() || c == '(').next()?;
+            (!name.is_empty()).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// Extract tables removed by an append-only migration.
+fn tables_dropped_in(sql: &str) -> Vec<String> {
+    sql.lines()
+        .filter_map(|line| {
+            let rest = line.trim_start().strip_prefix("DROP TABLE ")?;
+            let name = rest.split(|c: char| c.is_whitespace() || c == ';').next()?;
             (!name.is_empty()).then(|| name.to_owned())
         })
         .collect()
@@ -78,9 +83,17 @@ fn every_migration_table_has_a_repo_or_a_documented_exception() {
         .collect();
 
     let mut undocumented = Vec::new();
+    let dropped: HashSet<_> = migration_files
+        .iter()
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .flat_map(|sql| tables_dropped_in(&sql))
+        .collect();
     for path in &migration_files {
         let sql = fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
         for table in tables_created_in(&sql) {
+            if dropped.contains(&table) {
+                continue;
+            }
             let is_referenced = repo_source.contains(&table);
             let is_documented = DOCUMENTED_EXCEPTIONS.iter().any(|(t, _)| *t == table);
             if !is_referenced && !is_documented {

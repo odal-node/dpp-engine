@@ -142,6 +142,41 @@ pub async fn action_disclosure_draft(
     serde_json::from_str(&response).context("the node answered but the draft was not JSON")
 }
 
+/// Publish a report or sustainability-report reference with the client's stable request key.
+pub async fn action_disclosure_publish(
+    body: &Value,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<Value> {
+    let url = format!("{}/api/v1/unsold-goods/disclosures", cfg.vault_url);
+    let (status, response) = client.post_json_creating(&url, body).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "publishing the disclosure failed: {}",
+            describe_error(status, &response)
+        );
+    }
+    serde_json::from_str(&response).context("the node answered but the publication was not JSON")
+}
+
+/// List every published version of the operator's unsold-goods disclosures.
+pub async fn action_disclosure_list(client: &OdalClient, cfg: &Config) -> Result<Value> {
+    let url = format!("{}/api/v1/unsold-goods/disclosures", cfg.vault_url);
+    let (status, response) = client.get(&url).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "listing disclosures failed: {}",
+            describe_error(status, &response)
+        );
+    }
+    let publications: Value =
+        serde_json::from_str(&response).context("the node's disclosure list was not JSON")?;
+    if !publications.is_array() {
+        anyhow::bail!("the node's disclosure list was not a JSON array");
+    }
+    Ok(publications)
+}
+
 /// `…/api/v1/discard-records`, with the year as two query parameters.
 fn list_url(base: &str, start: &str, end: &str) -> Result<String> {
     let mut url = reqwest::Url::parse(&format!("{base}/api/v1/discard-records"))

@@ -85,7 +85,7 @@ async fn store_record(setup: &Setup, record: Value) -> Value {
         )
         .await;
     assert_eq!(
-        response.status(),
+        response.status().as_u16(),
         201,
         "{}",
         response.text().await.unwrap_or_default()
@@ -130,7 +130,7 @@ async fn attach_delivery(
         .await
         .expect("attach delivery evidence");
     assert_eq!(
-        response.status(),
+        response.status().as_u16(),
         201,
         "{}",
         response.text().await.unwrap_or_default()
@@ -161,7 +161,7 @@ async fn draft_aggregates_records_reports_exclusions_and_compares_delivery_figur
 
     let response = draft(&setup, disclosure_body()).await;
     assert_eq!(
-        response.status(),
+        response.status().as_u16(),
         200,
         "{}",
         response.text().await.unwrap_or_default()
@@ -201,7 +201,7 @@ async fn draft_aggregates_records_reports_exclusions_and_compares_delivery_figur
     attach_delivery(&setup, counted_id, b"delivery-two", 16, 16000).await;
     let response = draft(&setup, disclosure_body()).await;
     assert_eq!(
-        response.status(),
+        response.status().as_u16(),
         200,
         "{}",
         response.text().await.unwrap_or_default()

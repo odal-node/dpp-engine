@@ -1,0 +1,13 @@
+type: object
+description: A link to the sustainability report in which the operator published this year's information.
+required:
+  - url
+  - publishedOn
+additionalProperties: false
+properties:
+  url:
+    type: string
+    format: uri
+  publishedOn:
+    type: string
+    format: date

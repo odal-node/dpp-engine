@@ -221,6 +221,8 @@ async fn start_node_with_root_key(
     let scan_repo = Arc::new(PgScanTelemetryRepo::new(dal.clone()));
     let discard_records = Arc::new(dpp_dal::pg::PgDiscardRecordRepo::new(dal.clone()));
     let evidence_store = Arc::new(dpp_dal::pg::PgEvidenceFileRepo::new(dal.clone()));
+    let unsold_goods_disclosures =
+        Arc::new(dpp_dal::pg::PgUnsoldGoodsDisclosureRepo::new(dal.clone()));
     let personal_data = Arc::new(dpp_dal::pg::PgPersonalDataRepo::new(dal.clone()));
     let obligation_notices = Arc::new(dpp_dal::pg::PgObligationNoticeRepo::new(dal.clone()));
     // Declared before the vault state, which now carries the trust posture so
@@ -268,6 +270,7 @@ async fn start_node_with_root_key(
         scan_repo,
         discard_records,
         evidence_store,
+        unsold_goods_disclosures,
         personal_data,
         obligation_notices,
         obligation_schedule: Arc::new(dpp_vault::state::BuiltInObligationSchedule),

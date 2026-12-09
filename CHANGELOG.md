@@ -76,6 +76,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   holding the report header, line descriptions and measures. The node builds the
   report from stored records and returns core lint, schema errors, exclusions,
   undocumented derogations and delivery comparisons without storing the draft.
+- **A year's disclosure can be published, and corrected by a new version (#646, #788).**
+  Reports are signed at publication and stored as their JWS; sustainability
+  report links are the alternative form. The admin list returns every version
+  and marks a latest version when the year has gained discard records.
+- **Removed the obsolete quarter-based disclosure table (#646, #788).**
+  Publication versions now use the append-only yearly disclosure store.
 
 ### Changed
 

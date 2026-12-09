@@ -3810,6 +3810,117 @@
         }
       }
     },
+    "/vault/api/v1/unsold-goods/disclosures": {
+      "get": {
+        "operationId": "listUnsoldGoodsDisclosures",
+        "summary": "List published unsold-goods disclosure versions",
+        "description": "Lists all published versions, newest financial year first and newest version\nfirst within a year. Report rows contain the report decoded from its stored\nJWS, never the JWS itself. `changedSincePublication` appears only on each\nyear's latest version and is true when a discard record was added after the\npublication snapshot.\n",
+        "tags": [
+          "Unsold goods"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "All immutable disclosure versions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UnsoldGoodsDisclosureView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "publishUnsoldGoodsDisclosure",
+        "summary": "Publish the next version of a financial year's disclosure",
+        "description": "Publishes either a core-assembled report or a link to the operator's\nsustainability report. A report that fails core's versioned schema is\nrefused with `422`; advisory lint does not prevent publication. Later\nversions must name the current latest version in `supersedes`.\n\nThis append-only operation accepts an `Idempotency-Key`: replaying the same\nrequest under the same key returns the original publication, while a\ndifferent request under that key is refused with `422`. A missing or\nfirst-version `supersedes` is `422`; a stale version is `409`.\n",
+        "tags": [
+          "Unsold goods"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnsoldGoodsDisclosurePublishRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The immutable publication; report payloads are decoded from their JWS.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsoldGoodsDisclosureView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "The supplied supersedes id is not the latest version, or an earlier request is still in flight.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid publication form, supersedes on a first version, or a core-invalid report.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/vault/api/v1/obligations": {
       "get": {
         "operationId": "listObligations",
@@ -10950,6 +11061,209 @@
             }
           }
         }
+      },
+      "UnsoldGoodsSustainabilityReport": {
+        "type": "object",
+        "description": "A link to the sustainability report in which the operator published this year's information.",
+        "required": [
+          "url",
+          "publishedOn"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "publishedOn": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
+      "UnsoldGoodsReportPublishRequest": {
+        "type": "object",
+        "description": "Publish a report assembled from the operator's discard records.",
+        "required": [
+          "financialYear",
+          "entity",
+          "lineDescriptions",
+          "measuresTaken",
+          "measuresPlanned"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "financialYear": {
+            "$ref": "#/components/schemas/UnsoldGoodsFinancialYear"
+          },
+          "entity": {
+            "$ref": "#/components/schemas/UnsoldGoodsDisclosingEntity"
+          },
+          "lineDescriptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsoldGoodsLineDescriptionInput"
+            }
+          },
+          "measuresTaken": {
+            "type": "string"
+          },
+          "measuresPlanned": {
+            "type": "string"
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The latest stored version of this financial year being corrected."
+          }
+        }
+      },
+      "UnsoldGoodsSustainabilityPublishRequest": {
+        "type": "object",
+        "description": "Publish a link to the operator's sustainability report instead of a computed report.",
+        "required": [
+          "financialYear",
+          "sustainabilityReport"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "financialYear": {
+            "$ref": "#/components/schemas/UnsoldGoodsFinancialYear"
+          },
+          "sustainabilityReport": {
+            "$ref": "#/components/schemas/UnsoldGoodsSustainabilityReport"
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The latest stored version of this financial year being corrected."
+          }
+        }
+      },
+      "UnsoldGoodsDisclosurePublishRequest": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/UnsoldGoodsReportPublishRequest"
+          },
+          {
+            "$ref": "#/components/schemas/UnsoldGoodsSustainabilityPublishRequest"
+          }
+        ]
+      },
+      "UnsoldGoodsDisclosureReportView": {
+        "type": "object",
+        "required": [
+          "id",
+          "financialYear",
+          "version",
+          "supersedes",
+          "publishedOn",
+          "form",
+          "report"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "financialYear": {
+            "$ref": "#/components/schemas/UnsoldGoodsFinancialYear"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "publishedOn": {
+            "type": "string",
+            "format": "date"
+          },
+          "form": {
+            "type": "string",
+            "enum": [
+              "report"
+            ]
+          },
+          "report": {
+            "type": "object",
+            "description": "dpp-core report decoded from its stored JWS; the JWS itself is not returned."
+          },
+          "changedSincePublication": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UnsoldGoodsDisclosureSustainabilityView": {
+        "type": "object",
+        "required": [
+          "id",
+          "financialYear",
+          "version",
+          "supersedes",
+          "publishedOn",
+          "form",
+          "sustainabilityReport"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "financialYear": {
+            "$ref": "#/components/schemas/UnsoldGoodsFinancialYear"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "publishedOn": {
+            "type": "string",
+            "format": "date"
+          },
+          "form": {
+            "type": "string",
+            "enum": [
+              "sustainabilityReport"
+            ]
+          },
+          "sustainabilityReport": {
+            "$ref": "#/components/schemas/UnsoldGoodsSustainabilityReport"
+          },
+          "changedSincePublication": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UnsoldGoodsDisclosureView": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/UnsoldGoodsDisclosureReportView"
+          },
+          {
+            "$ref": "#/components/schemas/UnsoldGoodsDisclosureSustainabilityView"
+          }
+        ]
       },
       "CreatedApiKeyResponse": {
         "type": "object",
