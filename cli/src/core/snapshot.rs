@@ -224,8 +224,9 @@ async fn load_document(target: &str) -> Result<serde_json::Value> {
 
 /// The public key to check the snapshot's proof under.
 ///
-/// `--key` is a base64url Ed25519 public key. A key of another algorithm comes
-/// from `--did-url`, where the document's JWK carries it.
+/// `--key` is a base64url Ed25519 public key or a JWK for Ed25519 or EC on
+/// P-256, P-384 or P-521. A key supplied through `--did-url` comes from the
+/// document's JWK.
 ///
 /// With `--did-url`, the proof's own `kid` picks the verification method, and a
 /// proof that names none resolves to no key. That matters across a key
@@ -238,8 +239,17 @@ async fn resolve_key(
     did_url: Option<&str>,
 ) -> Result<PublicKey> {
     if let Some(key) = key {
+        let key = key.trim();
+        if key.starts_with('{') {
+            let jwk: serde_json::Value = serde_json::from_str(key).map_err(|_| {
+                anyhow!("--key must be a JWK for OKP/Ed25519 or EC on P-256, P-384 or P-521")
+            })?;
+            return PublicKey::from_jwk(&jwk).ok_or_else(|| {
+                anyhow!("--key must be a JWK for OKP/Ed25519 or EC on P-256, P-384 or P-521")
+            });
+        }
         let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(key.trim())
+            .decode(key)
             .context("--key is not base64url")?;
         return PublicKey::from_bytes(KeyAlgorithm::Ed25519, &raw)
             .map_err(|e| anyhow!("--key is not an Ed25519 public key: {e}"));

@@ -220,13 +220,14 @@ be transferred.
 | Command | What it does | Scope |
 |---|---|---|
 | `odal verify <dossier-id \| file>` | Verify an evidence dossier's signatures and hash chains. The file is a dossier, or the record `odal passport evidence -o` wrote. Exit 0 verified, 1 a check failed, 2 the dossier could not be read. VERIFIED means the dossier is consistent with the DID document snapshot embedded in it; it does not show that snapshot is the issuer's current DID document | read |
-| `odal snapshot verify <path \| url> (--key <base64> \| --did-url <url>)` | Check a continuity snapshot's signed freshness bound. Needs no node and no key. Exit 0 proven and current, 1 expired, stripped or unproven, 2 the check could not be made | none |
+| `odal snapshot verify <path \| url> (--key <key> \| --did-url <url>)` | Check a continuity snapshot's signed freshness bound. Needs no node; `--key` accepts a base64url Ed25519 key or a JWK carrying its curve. Exit 0 proven and current, 1 expired, stripped or unproven, 2 the check could not be made | none |
 | `odal seal status [id]` | Sealing state, operator-wide or for one passport | read |
 | `odal seal repair <id>` | Queue a replacement for a stored seal that no longer verifies. Refused unless the seal is broken, because a replacement costs a seal | admin |
 
 `snapshot verify` takes the key as an argument because it is meant for the case
 where the node is down, and on a single-binary deployment the node also serves the
-DID document. Use `--did-url` only when the DID document is hosted elsewhere; it
+DID document. `--key` accepts a bare base64url Ed25519 public key or a JWK, which
+carries its curve. Use `--did-url` only when the DID document is hosted elsewhere; it
 must be HTTPS on every redirect, or loopback. A snapshot with no
 `snapshotJwsSignature` is reported as unverifiable, never as current. The command
 checks the outer snapshot proof only; the passport's own `publicJwsSignature` is a

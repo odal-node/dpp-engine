@@ -104,6 +104,7 @@ pub struct SnapshotFixture {
     pub _dir: tempfile::TempDir,
     pub document: serde_json::Value,
     pub key_b64: String,
+    pub key_jwk: serde_json::Value,
     pub did_document: serde_json::Value,
 }
 
@@ -111,11 +112,21 @@ pub fn signed_snapshot(
     as_of: chrono::DateTime<chrono::Utc>,
     valid_until: chrono::DateTime<chrono::Utc>,
 ) -> SnapshotFixture {
+    signed_snapshot_with(dpp_crypto::jws::KeyAlgorithm::Ed25519, as_of, valid_until)
+}
+
+pub fn signed_snapshot_with(
+    algorithm: dpp_crypto::jws::KeyAlgorithm,
+    as_of: chrono::DateTime<chrono::Utc>,
+    valid_until: chrono::DateTime<chrono::Utc>,
+) -> SnapshotFixture {
     let dir = tempfile::tempdir().expect("temp dir");
     let store =
         dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test-pass")
             .expect("create keystore");
-    store.generate_key("root").expect("generate key");
+    store
+        .generate_key_with("root", algorithm)
+        .expect("generate key");
 
     let rfc3339 =
         |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -126,11 +137,8 @@ pub fn signed_snapshot(
         "validUntil": rfc3339(valid_until),
     });
     // The node signs under the absolute DID URL of the key's verification method.
-    let thumbprint = store
-        .public_key("root")
-        .expect("key present")
-        .thumbprint_uri()
-        .expect("thumbprint");
+    let public_key = store.public_key("root").expect("key present");
+    let thumbprint = public_key.thumbprint_uri().expect("thumbprint");
     let kid = format!(
         "{}#{thumbprint}",
         dpp_vc::did_for("snapshot-test.example.com")
@@ -146,11 +154,13 @@ pub fn signed_snapshot(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD,
         key.as_bytes(),
     );
+    let key_jwk = key.jwk();
 
     SnapshotFixture {
         _dir: dir,
         document,
         key_b64,
+        key_jwk,
         did_document,
     }
 }
