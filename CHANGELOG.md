@@ -65,6 +65,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   response. `docs/guides/SCHEMATHESIS.md` records the measured baseline, what the
   run leaves out and why, and the findings still open. `just schemathesis` runs
   the same check locally, against a debug build on a throwaway database (#760).
+- **A delivery document can state its figure (#646, #786).** `units` and `grams`
+  can be stated when a document is attached; the first figure is shared by every
+  record citing the same file hash, and a conflicting later figure is refused.
+  Create and list responses include core lint findings without storing them or
+  using them as a gate. The CLI's `unsold-goods attach` accepts optional `--units`
+  and `--grams`, and `unsold-goods list` shows the lint count.
 
 ### Changed
 

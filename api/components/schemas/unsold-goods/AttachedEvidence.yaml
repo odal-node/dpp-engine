@@ -20,3 +20,5 @@ properties:
     type: integer
     format: int64
     minimum: 0
+  figure:
+    $ref: ./DeliveryFigure.yaml
