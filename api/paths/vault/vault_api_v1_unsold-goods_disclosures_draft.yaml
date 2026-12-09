@@ -1,0 +1,45 @@
+post:
+  operationId: draftUnsoldGoodsDisclosure
+  summary: Draft a financial year's unsold-goods disclosure
+  description: |
+    Computes a draft from the operator's discard records for the stated
+    financial year. Nothing is stored and the request is not keyed.
+
+    dpp-core aggregates the records, lints the report, checks it against its
+    versioned disclosure schema, identifies undocumented derogations and
+    compares the cited delivery documents with the disclosed totals. A `200`
+    response may contain lint findings and `schemaErrors`; they do not prevent
+    a draft. Publishing is a separate operation.
+
+    Two `lineDescriptions` entries with the same category set are refused with
+    `422`. Requires an admin-scoped key because this is financial data.
+  tags:
+    - Unsold goods
+  security:
+    - BearerApiKey: []
+    - BasicAuth: []
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../../components/schemas/unsold-goods/DraftUnsoldGoodsRequest.yaml
+  responses:
+    '200':
+      description: The computed draft; it is not persisted.
+      content:
+        application/json:
+          schema:
+            $ref: ../../components/schemas/unsold-goods/UnsoldGoodsDraftResponse.yaml
+    '400':
+      $ref: ../../components/responses/BadRequest.yaml
+    '401':
+      $ref: ../../components/responses/Unauthorized.yaml
+    '403':
+      $ref: ../../components/responses/Forbidden.yaml
+    '422':
+      description: The request has an invalid or duplicate line-description category set.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml

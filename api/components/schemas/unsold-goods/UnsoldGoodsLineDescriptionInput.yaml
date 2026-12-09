@@ -1,0 +1,14 @@
+type: object
+description: The operator's wording for one set of dpp-core CN categories.
+required:
+  - cnCategories
+  - description
+additionalProperties: false
+properties:
+  cnCategories:
+    type: array
+    items:
+      type: string
+      description: dpp-core CnCategory.
+  description:
+    type: string

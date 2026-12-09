@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::core::unsold_goods::{
     action_discard_attach, action_discard_list, action_discard_missing, action_discard_record,
-    attached_sha256, missing_requirements, stored_record_id,
+    action_disclosure_draft, attached_sha256, missing_requirements, stored_record_id,
 };
 
 /// `odal unsold-goods record` — record one discard from a file.
@@ -106,5 +106,89 @@ pub async fn run_discard_missing(record_id: &str) -> Result<()> {
     for (kinds, basis) in &missing {
         println!("  one of {} ({basis})", kinds.join(", "));
     }
+    Ok(())
+}
+
+/// `odal unsold-goods disclosure draft` — compute a year's disclosure without storing it.
+pub async fn run_disclosure_draft(start: &str, end: &str, input: &Path, json: bool) -> Result<()> {
+    let text =
+        std::fs::read_to_string(input).with_context(|| format!("reading {}", input.display()))?;
+    let input_body: Value =
+        serde_json::from_str(&text).with_context(|| format!("{} is not JSON", input.display()))?;
+    let (client, cfg) = crate::http::load_client()?;
+    let draft = action_disclosure_draft(&input_body, start, end, &client, &cfg).await?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&draft)?);
+        return Ok(());
+    }
+
+    println!("Unsold-goods disclosure draft: {start} to {end}");
+    println!("Exempt: {}", draft.get("exempt").unwrap_or(&Value::Null));
+    println!(
+        "Disclosure due by: {}",
+        draft.get("disclosureDueBy").unwrap_or(&Value::Null)
+    );
+    println!("\nLines:");
+    if let Some(lines) = draft.pointer("/report/lines").and_then(Value::as_array) {
+        if lines.is_empty() {
+            println!("  (none)");
+        } else {
+            for line in lines {
+                println!("  {}", serde_json::to_string(line)?);
+            }
+        }
+    }
+    println!("\nExcluded records:");
+    if let Some(excluded) = draft.get("excluded").and_then(Value::as_array) {
+        if excluded.is_empty() {
+            println!("  (none)");
+        } else {
+            for record in excluded {
+                println!(
+                    "  {} — {}",
+                    record.get("id").unwrap_or(&Value::Null),
+                    record.get("why").unwrap_or(&Value::Null)
+                );
+            }
+        }
+    }
+    println!("\nLint:");
+    if let Some(findings) = draft.get("lint").and_then(Value::as_array) {
+        if findings.is_empty() {
+            println!("  (none)");
+        } else {
+            for finding in findings {
+                println!(
+                    "  {} — {}",
+                    finding.get("code").unwrap_or(&Value::Null),
+                    finding.get("message").unwrap_or(&Value::Null)
+                );
+            }
+        }
+    }
+    println!("\nUndocumented derogations:");
+    if let Some(derogations) = draft
+        .get("undocumentedDerogations")
+        .and_then(Value::as_array)
+    {
+        if derogations.is_empty() {
+            println!("  (none)");
+        } else {
+            for derogation in derogations {
+                println!("  {}", serde_json::to_string(derogation)?);
+            }
+        }
+    }
+    println!("\nDelivery comparison:");
+    println!(
+        "{}",
+        serde_json::to_string_pretty(draft.get("deliveryComparison").unwrap_or(&Value::Null))?
+    );
+    println!("\nSchema errors:");
+    println!(
+        "{}",
+        serde_json::to_string_pretty(draft.get("schemaErrors").unwrap_or(&Value::Null))?
+    );
     Ok(())
 }

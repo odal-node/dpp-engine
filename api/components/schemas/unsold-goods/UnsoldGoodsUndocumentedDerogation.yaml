@@ -1,0 +1,14 @@
+type: object
+description: A core disclosure line whose derogation lacks required documents.
+required:
+  - line
+  - records
+additionalProperties: false
+properties:
+  line:
+    type: object
+    description: dpp-core DiscardedProductLine.
+  records:
+    type: array
+    items:
+      $ref: ./UnsoldGoodsMissingRecordDocuments.yaml

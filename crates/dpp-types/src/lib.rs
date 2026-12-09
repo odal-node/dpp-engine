@@ -100,7 +100,8 @@ pub use text::has_unsafe_text;
 pub use transfer::{TransferStore, VersionedChain};
 pub use trust::{NodeProfile, NodeTrustReport, TrustMode, TrustPort};
 pub use unsold_goods::{
-    DiscardRecordStore, EVIDENCE_FILE_MAX_BYTES, EvidenceStore, FigureStated, StoredDiscardRecord,
+    DiscardRecordStore, EVIDENCE_FILE_MAX_BYTES, EvidenceCitation, EvidenceStore, FigureStated,
+    StoredDiscardRecord,
 };
 pub use webhook::{
     CreateWebhookRequest, WebhookCounts, WebhookDeliveryRow, WebhookDeliveryStatus, WebhookOutbox,
