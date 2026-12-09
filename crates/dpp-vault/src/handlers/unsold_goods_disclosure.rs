@@ -6,7 +6,12 @@ use std::{
 };
 
 use axum::{
-    extract::State,
+    body::Body,
+    extract::{Path, State},
+    http::{
+        HeaderValue,
+        header::{CACHE_CONTROL, CONTENT_TYPE},
+    },
     response::{IntoResponse as _, Response},
 };
 use base64::Engine as _;
@@ -18,8 +23,8 @@ use dpp_domain::{
     unsold_goods::{
         CitedDocument, CnCategory, DeliveryComparison, DiscardRecord, DisclosingEntity,
         EvidenceKind, ExcludedRecord, ExclusionReason, FigureComparison, FinancialYear,
-        LineDescriptions, UndocumentedDerogation, UnsoldGoodsReport, aggregate, compare_deliveries,
-        derogations_missing_documents,
+        LineDescriptions, UndocumentedDerogation, UnsoldGoodsReport, aggregate, annex_i_table,
+        compare_deliveries, derogations_missing_documents,
         schemas::{DISCLOSURE_SCHEMA_KEY, document_schemas},
     },
 };
@@ -32,7 +37,7 @@ use uuid::Uuid;
 
 use crate::{
     extract::Json,
-    handlers::error::{conflict_error, internal_error, validation_error},
+    handlers::error::{conflict_error, internal_error, not_found_error, validation_error},
     middleware::scope::RequireAdmin,
     state::AppState,
 };
@@ -346,6 +351,12 @@ pub async fn unsold_goods_disclosure_draft_handler(
 }
 
 fn decode_report_jws(jws: &str) -> Result<serde_json::Value, String> {
+    let payload = decode_report_payload(jws)?;
+    serde_json::from_slice(&payload)
+        .map_err(|error| format!("stored report JWS payload is not JSON: {error}"))
+}
+
+fn decode_report_payload(jws: &str) -> Result<Vec<u8>, String> {
     let mut segments = jws.split('.');
     let header = segments.next().unwrap_or_default();
     let payload = segments.next().unwrap_or_default();
@@ -357,8 +368,163 @@ fn decode_report_jws(jws: &str) -> Result<serde_json::Value, String> {
     let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload)
         .map_err(|error| format!("stored report JWS payload is not base64url: {error}"))?;
-    serde_json::from_slice(&payload)
-        .map_err(|error| format!("stored report JWS payload is not JSON: {error}"))
+    Ok(payload)
+}
+
+fn stored_report_jws(disclosure: &StoredUnsoldGoodsDisclosure) -> Result<&str, Box<Response>> {
+    if disclosure.form != UnsoldGoodsDisclosureForm::Report {
+        return Err(Box::new(not_found_error(
+            "this year was published in a sustainability report",
+        )));
+    }
+    disclosure
+        .jws
+        .as_deref()
+        .ok_or_else(|| Box::new(internal_error("report publication has no signed payload")))
+}
+
+fn stored_report(
+    disclosure: &StoredUnsoldGoodsDisclosure,
+) -> Result<UnsoldGoodsReport, Box<Response>> {
+    let jws = stored_report_jws(disclosure)?;
+    let payload = decode_report_payload(jws).map_err(|error| Box::new(internal_error(error)))?;
+    serde_json::from_slice(&payload).map_err(|error| Box::new(internal_error(error)))
+}
+
+async fn public_disclosure(
+    state: &AppState,
+    id: &str,
+) -> Result<StoredUnsoldGoodsDisclosure, Box<Response>> {
+    let id = Uuid::parse_str(id)
+        .map_err(|_| Box::new(not_found_error("published disclosure not found")))?;
+    let publications = state
+        .unsold_goods_disclosures
+        .list()
+        .await
+        .map_err(|error| Box::new(internal_error(error)))?;
+    publications
+        .into_iter()
+        .find(|publication| publication.id == id)
+        .ok_or_else(|| Box::new(not_found_error("published disclosure not found")))
+}
+
+fn cached_public_response(body: Body, content_type: &'static str) -> Response {
+    let mut response = Response::new(body);
+    response.headers_mut().insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=30, stale-while-revalidate=15"),
+    );
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+}
+
+/// Public HTML index of published unsold-goods disclosure versions.
+pub async fn unsold_goods_disclosure_public_page_handler(
+    State(state): State<AppState>,
+) -> Response {
+    let publications = match state.unsold_goods_disclosures.list().await {
+        Ok(publications) => publications,
+        Err(error) => return internal_error(error),
+    };
+    let mut seen_years = HashSet::new();
+    let mut page_publications = Vec::with_capacity(publications.len());
+    for publication in publications {
+        let year = publication.financial_year;
+        let latest = seen_years.insert((year.start, year.end));
+        let (report, sustainability_report_url) = match publication.form {
+            UnsoldGoodsDisclosureForm::Report => match stored_report(&publication) {
+                Ok(report) => (Some(report), None),
+                Err(response) => return *response,
+            },
+            UnsoldGoodsDisclosureForm::SustainabilityReport => {
+                (None, publication.report_url.clone())
+            }
+        };
+        page_publications.push(dpp_render::DisclosurePagePublication {
+            id: publication.id.to_string(),
+            financial_year: year,
+            version: publication.version,
+            published_on: publication.published_on,
+            latest,
+            report,
+            sustainability_report_url,
+        });
+    }
+    let html = dpp_render::disclosure_page(&page_publications);
+    cached_public_response(Body::from(html), "text/html; charset=utf-8")
+}
+
+/// Public JSON payload of a signed report, byte-for-byte as its JWS payload.
+pub async fn unsold_goods_disclosure_public_json_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    let publication = match public_disclosure(&state, &id).await {
+        Ok(publication) => publication,
+        Err(response) => return *response,
+    };
+    let jws = match stored_report_jws(&publication) {
+        Ok(jws) => jws,
+        Err(response) => return *response,
+    };
+    match decode_report_payload(jws) {
+        Ok(payload) => cached_public_response(Body::from(payload), "application/json"),
+        Err(error) => internal_error(error),
+    }
+}
+
+/// Public HTML table of a signed report, using core's preformatted Annex I cells.
+pub async fn unsold_goods_disclosure_public_table_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    let publication = match public_disclosure(&state, &id).await {
+        Ok(publication) => publication,
+        Err(response) => return *response,
+    };
+    let report = match stored_report(&publication) {
+        Ok(report) => report,
+        Err(response) => return *response,
+    };
+    let table = annex_i_table(&report);
+    let headers: Vec<_> = table
+        .columns
+        .iter()
+        .map(|column| column.heading.clone())
+        .collect();
+    let rows: Vec<Vec<_>> = table
+        .rows
+        .iter()
+        .map(|row| row.cells().into_iter().map(str::to_owned).collect())
+        .collect();
+    let html = dpp_render::disclosure_table(&headers, &rows);
+    cached_public_response(Body::from(html), "text/html; charset=utf-8")
+}
+
+/// Public compact JWS with an empty payload segment for detached verification.
+pub async fn unsold_goods_disclosure_public_jws_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    let publication = match public_disclosure(&state, &id).await {
+        Ok(publication) => publication,
+        Err(response) => return *response,
+    };
+    let jws = match stored_report_jws(&publication) {
+        Ok(jws) => jws,
+        Err(response) => return *response,
+    };
+    let mut segments = jws.split('.');
+    let header = segments.next().unwrap_or_default();
+    let _payload = segments.next().unwrap_or_default();
+    let signature = segments.next().unwrap_or_default();
+    if header.is_empty() || signature.is_empty() || segments.next().is_some() {
+        return internal_error("stored report JWS is not a compact JWS");
+    }
+    let detached = format!("{header}..{signature}");
+    cached_public_response(Body::from(detached), "application/jose")
 }
 
 fn publication_view(

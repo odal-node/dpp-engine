@@ -4646,6 +4646,237 @@
         }
       }
     },
+    "/vault/public/unsold-goods/disclosures": {
+      "get": {
+        "operationId": "publicListUnsoldGoodsDisclosures",
+        "summary": "View published unsold-goods disclosures",
+        "description": "Unauthenticated HTML page of every published financial year, newest first. Each year shows its latest Annex I report or sustainability-report link, with earlier report versions and their JSON/JWS artifacts linked below.",
+        "tags": [
+          "Public (Vault)"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Public disclosure page, including an empty page when none have been published.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Short-lived public cache, matching the public passport page.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=30, stale-while-revalidate=15"
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Stored publication could not be read or rendered.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vault/public/unsold-goods/disclosures/{id}": {
+      "get": {
+        "operationId": "publicGetUnsoldGoodsDisclosure",
+        "summary": "Fetch a published unsold-goods report",
+        "description": "Returns the exact JSON payload bytes signed at publication, base64url-decoded from the stored JWS and never re-serialized. The payload is validated against dpp-core 0.25.0's versioned unsold-goods report schema. Sustainability-report publications have no JSON artifact and return 404.",
+        "tags": [
+          "Public (Vault)"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact signed report payload.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Short-lived public cache, matching the public passport page.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=30, stale-while-revalidate=15"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsoldGoodsReport"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown publication id or a sustainability-report publication with no report payload.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Stored JWS or its JSON payload is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vault/public/unsold-goods/disclosures/{id}/table": {
+      "get": {
+        "operationId": "publicGetUnsoldGoodsDisclosureTable",
+        "summary": "Fetch an embeddable Annex I table",
+        "description": "Returns only the HTML table rendered from dpp-core's preformatted Annex I column headings and row cells. Sustainability-report publications have no table and return 404.",
+        "tags": [
+          "Public (Vault)"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Embeddable Annex I table fragment.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Short-lived public cache, matching the public passport page.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=30, stale-while-revalidate=15"
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown publication id or a sustainability-report publication with no table.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Stored JWS or its JSON payload is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vault/public/unsold-goods/disclosures/{id}/jws": {
+      "get": {
+        "operationId": "publicGetUnsoldGoodsDisclosureJws",
+        "summary": "Fetch a published report's detached JWS",
+        "description": "Returns the stored compact JWS with its payload segment removed, as `<header>..<signature>` per RFC 7515 Appendix F. Reattach the exact JSON bytes from `/{id}` as the base64url payload to verify it. Sustainability-report publications have no JWS and return 404.",
+        "tags": [
+          "Public (Vault)"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Detached compact JWS of the report payload.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Short-lived public cache, matching the public passport page.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=30, stale-while-revalidate=15"
+              }
+            },
+            "content": {
+              "application/jose": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown publication id or a sustainability-report publication with no JWS.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Stored JWS is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/vault/credential/dpp/{dppId}": {
       "get": {
         "operationId": "readDppByCredential",
@@ -10825,8 +11056,7 @@
         "additionalProperties": false,
         "properties": {
           "report": {
-            "type": "object",
-            "description": "dpp-core's v2.1.0 versioned unsold-goods JSON Schema. The node validates this report against that schema at runtime."
+            "$ref": "#/components/schemas/UnsoldGoodsReport"
           },
           "excluded": {
             "type": "array",
@@ -11198,13 +11428,16 @@
             ]
           },
           "report": {
-            "type": "object",
-            "description": "dpp-core report decoded from its stored JWS; the JWS itself is not returned."
+            "$ref": "#/components/schemas/UnsoldGoodsReport"
           },
           "changedSincePublication": {
             "type": "boolean"
           }
         }
+      },
+      "UnsoldGoodsReport": {
+        "type": "object",
+        "description": "dpp-core 0.25.0's v2.1.0 versioned unsold-goods report schema. The vault validates the complete document against this core schema at publication and serves its signed payload unchanged; the node deliberately does not copy the document's fields or validation rules into OpenAPI."
       },
       "UnsoldGoodsDisclosureSustainabilityView": {
         "type": "object",

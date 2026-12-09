@@ -218,6 +218,31 @@ stored seals has found:
   To withdraw a passport from public view, `odal passport suspend <id>`: its URL then
   answers `410 Gone`. Suspension is reversible; retirement is terminal.
 
+## Public unsold-goods disclosures
+
+After publishing a year's disclosure with `odal unsold-goods disclosure publish`, the
+public page is available at
+`https://node.example/vault/public/unsold-goods/disclosures`. It lists every published
+year and preserves earlier versions when a correction is published. No bearer token is
+needed to read it; expose this path through the same public reverse proxy as the
+passport routes.
+
+You can link to the page from your own website, or embed one report's table by its
+publication id:
+
+```html
+<iframe
+  title="Unsold-goods disclosure"
+  src="https://node.example/vault/public/unsold-goods/disclosures/{id}/table">
+</iframe>
+```
+
+Replace `node.example` with the public node host and `{id}` with the publication id.
+The disclosure JSON and detached signature are available at the same id's route and
+`/jws` route for independent verification. If the year was published inside a
+sustainability report under IR 2026/2 Art. 2(2), the page links to that report instead
+of serving an Annex I table.
+
 ## Profiles
 
 ```bash

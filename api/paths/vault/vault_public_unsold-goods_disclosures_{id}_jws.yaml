@@ -1,0 +1,43 @@
+get:
+  operationId: publicGetUnsoldGoodsDisclosureJws
+  summary: Fetch a published report's detached JWS
+  description: >-
+    Returns the stored compact JWS with its payload segment removed, as
+    `<header>..<signature>` per RFC 7515 Appendix F. Reattach the exact JSON
+    bytes from `/{id}` as the base64url payload to verify it. Sustainability-report
+    publications have no JWS and return 404.
+  tags:
+    - Public (Vault)
+  security: []
+  parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    '200':
+      description: Detached compact JWS of the report payload.
+      headers:
+        Cache-Control:
+          description: Short-lived public cache, matching the public passport page.
+          schema:
+            type: string
+          example: public, max-age=30, stale-while-revalidate=15
+      content:
+        application/jose:
+          schema:
+            type: string
+    '404':
+      description: Unknown publication id or a sustainability-report publication with no JWS.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml
+    '500':
+      description: Stored JWS is malformed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml

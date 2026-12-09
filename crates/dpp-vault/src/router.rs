@@ -74,7 +74,10 @@ use crate::{
         },
         unsold_goods_disclosure::{
             unsold_goods_disclosure_draft_handler, unsold_goods_disclosure_list_handler,
-            unsold_goods_disclosure_publish_handler,
+            unsold_goods_disclosure_public_json_handler,
+            unsold_goods_disclosure_public_jws_handler,
+            unsold_goods_disclosure_public_page_handler,
+            unsold_goods_disclosure_public_table_handler, unsold_goods_disclosure_publish_handler,
         },
         update::update_handler,
         validate::validate_handler,
@@ -323,6 +326,22 @@ pub fn build(state: AppState) -> Router {
         .route("/ready", get(ready_handler))
         .route("/api/v1/info", get(info_handler))
         .route("/public/dpp/{dppId}", get(public_read_handler))
+        .route(
+            "/public/unsold-goods/disclosures",
+            get(unsold_goods_disclosure_public_page_handler),
+        )
+        .route(
+            "/public/unsold-goods/disclosures/{id}",
+            get(unsold_goods_disclosure_public_json_handler),
+        )
+        .route(
+            "/public/unsold-goods/disclosures/{id}/table",
+            get(unsold_goods_disclosure_public_table_handler),
+        )
+        .route(
+            "/public/unsold-goods/disclosures/{id}/jws",
+            get(unsold_goods_disclosure_public_jws_handler),
+        )
         .route(
             "/public/dpp/by-gtin/{gtin}",
             get(public_read_by_gtin_handler),

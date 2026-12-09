@@ -27,7 +27,6 @@ properties:
     type: string
     enum: [report]
   report:
-    type: object
-    description: dpp-core report decoded from its stored JWS; the JWS itself is not returned.
+    $ref: ./UnsoldGoodsReport.yaml
   changedSincePublication:
     type: boolean
