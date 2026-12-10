@@ -113,6 +113,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **A key store held by another process is logged as locked, not as tampered (#789).**
+  A node that could not open its key store logged every failure under
+  `KEYSTORE_INTEGRITY_FAIL`, which pages, including a store that another process still
+  held open during a restart or on a second replica, and the standalone identity service
+  logged no event code at all. A lock is now logged under `KEYSTORE_LOCKED`, which does
+  not page; any other failure to open is logged under `KEYSTORE_INTEGRITY_FAIL` in both
+  binaries, the identity service included.
 - **The identity service's key rotation refuses a body it cannot read (#790).**
   `POST /internal/keys/rotate` read a body with a `null` algorithm as one with no
   algorithm, read a misspelt member as absent, and read a JSON array member by member,

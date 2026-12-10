@@ -86,9 +86,18 @@ pub const TRANSFER_SIGNATURE_INVALID: &str = "TRANSFER_SIGNATURE_INVALID";
 
 // ── Key store ────────────────────────────────────────────────────────────────
 
-/// Key store HMAC validation failed on open — the store may be corrupted or
-/// tampered with.  Must page; never scroll past.
+/// The key store could not be opened for any reason but its lock: its integrity
+/// check failed (tampering, or a wrong passphrase, which the store cannot tell
+/// apart), or its file could not be read or parsed. Must page; never scroll past.
+/// Fires in `dpp-node::main` and the identity service's `main`.
 pub const KEYSTORE_INTEGRITY_FAIL: &str = "KEYSTORE_INTEGRITY_FAIL";
+
+/// The key store could not be opened because another handle holds its lock: another
+/// process on the same store, a restart that overlaps the old process, or a second
+/// replica on one volume. Not an integrity failure, and it does not page: stop the
+/// other process, or let it exit. Fires in `dpp-node::main` and the identity
+/// service's `main`.
+pub const KEYSTORE_LOCKED: &str = "KEYSTORE_LOCKED";
 
 /// An admin rotated the node's signing key. The old key is archived and stays
 /// published, so this is a record of the act rather than an alarm; a rotation

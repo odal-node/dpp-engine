@@ -272,6 +272,11 @@ Alert at least on: `trust_mode` below its expected value for any port,
 `ruleset_load_failures_total` increasing, and disk above 80%. Rules are in
 [METRICS-PLAN.md](METRICS-PLAN.md#starter-alert-rules).
 
+`KEYSTORE_INTEGRITY_FAIL` at start means the key store failed its integrity check
+(tampering, or a wrong passphrase) or could not be read: page. `KEYSTORE_LOCKED` means
+another process holds the store, typically an overlapping restart or a second node on
+the same volume: it does not page. Make sure only one node runs on the volume.
+
 #### A stalled registry row
 
 A row is stalled once it has been tried eight times without settling. The node keeps
