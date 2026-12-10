@@ -213,6 +213,12 @@ components:
       $ref: components/schemas/evidence/EvidenceDossierRecord.yaml
     EvidenceDossierSummary:
       $ref: components/schemas/evidence/EvidenceDossierSummary.yaml
+    EvidenceFileCitationView:
+      $ref: components/schemas/evidence/EvidenceFileCitationView.yaml
+    ErasableEvidenceFileView:
+      $ref: components/schemas/evidence/ErasableEvidenceFileView.yaml
+    ErasedEvidenceFileView:
+      $ref: components/schemas/evidence/ErasedEvidenceFileView.yaml
     VerificationReport:
       $ref: components/schemas/evidence/VerificationReport.yaml
     CheckResult:
@@ -526,6 +532,10 @@ paths:
     $ref: paths/vault/vault_api_v1_discard-records.yaml
   /vault/api/v1/discard-records/export:
     $ref: paths/vault/vault_api_v1_discard-records_export.yaml
+  /vault/api/v1/evidence-files/erasable:
+    $ref: paths/vault/vault_api_v1_evidence-files_erasable.yaml
+  /vault/api/v1/evidence-files/erasable/erase:
+    $ref: paths/vault/vault_api_v1_evidence-files_erasable_erase.yaml
   /vault/api/v1/discard-records/{id}/evidence:
     $ref: paths/vault/vault_api_v1_discard-records_{id}_evidence.yaml
   /vault/api/v1/discard-records/{id}/missing-evidence:

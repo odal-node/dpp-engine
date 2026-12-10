@@ -365,7 +365,7 @@ Router nesting:
 
 ### Database
 
-**PostgreSQL** accessed via `sqlx` through `PgDal` (connection pool). The app role (`odal_app`) cannot run DDL, and can DELETE only from the tables listed under "The DELETE set" in `ops/pg/README.md` — read the set there rather than a count restated here, which is how this line came to claim "one sanctioned exception" while three tables carried the grant. The README is the one home because `just grants-check` gates it against the actual grants; a migration cannot be, since the set spans several (`0010`, `0025` and `0036` today) and an applied migration cannot be edited when a grant changes. Single-tenant: no Row-Level Security — one operator per node, so there is no in-process isolation boundary to enforce.
+**PostgreSQL** accessed via `sqlx` through `PgDal` (connection pool). The app role (`odal_app`) cannot run DDL, and can DELETE only from the tables listed under "The DELETE set" in `ops/pg/README.md` — read the set there rather than a count restated here, which is how this line came to claim "one sanctioned exception" while three tables carried the grant. The README is the one home because `just grants-check` gates it against the actual grants; a migration cannot be, since the set spans several (`0010`, `0025`, `0036` and `0057` today) and an applied migration cannot be edited when a grant changes. Single-tenant: no Row-Level Security — one operator per node, so there is no in-process isolation boundary to enforce.
 
 **Schema:** `ops/pg/*.sql` — a clean, FK-ordered, append-only migration set (see the directory for the current range; new migrations are only ever added, never renumbered), applied via `PgDal::migrate(url)` at boot using a privileged role, or pre-applied by ops tooling. No RLS (single-tenant).
 
@@ -503,7 +503,9 @@ unprotected one. Read the table in the code.
 | DELETE | `/vault/api/v1/api-keys/{id}` | Bearer (admin) | Revoke API key |
 | POST | `/vault/api/v1/discard-records` | Bearer **(write)** | Record one discard of unsold consumer products, with the passports of the units it discards. Checked as sent against dpp-core's discard-record schema; not a passport. Keyed (`Idempotency-Key`), no `DELETE` |
 | GET | `/vault/api/v1/discard-records?financialYearStart&financialYearEnd` | Bearer (admin) | The discard records whose day of discard falls in the year, both days included, earliest first |
-| GET | `/vault/api/v1/discard-records/export?from&to` | Bearer (admin) | ZIP with period records, evidence citations and one `files/<sha256>` entry per distinct file; both dates inclusive |
+| GET | `/vault/api/v1/discard-records/export?from&to` | Bearer (admin) | ZIP with period records, evidence citations and one `files/<sha256>` entry per distinct live file; erased files remain in the manifest with `erasedOn` |
+| GET | `/vault/api/v1/evidence-files/erasable` | Bearer (admin) | Evidence hashes, citations and basis currently eligible for explicit erasure |
+| POST | `/vault/api/v1/evidence-files/erasable/erase` | Bearer (admin) | Erase currently eligible file bytes and append immutable erasure records; a second call erases nothing |
 | POST | `/vault/api/v1/unsold-goods/disclosures/draft` | Bearer (admin) | Compute a non-persisted disclosure draft for a financial year from stored discard records; returns core lint, schema errors, exclusions, undocumented derogations and delivery comparisons |
 | POST | `/vault/api/v1/unsold-goods/disclosures` | Bearer (admin) | Publish a signed report or sustainability-report link as an immutable version; requires `Idempotency-Key`, later versions name the latest `supersedes` id |
 | GET | `/vault/api/v1/unsold-goods/disclosures` | Bearer (admin) | List every published version, newest year and version first; report payloads are decoded from their JWS, and each latest version marks records added since publication |

@@ -766,6 +766,8 @@ async fn t8_app_role_can_read_every_table() {
         "odal.discard_record",
         "odal.discard_record_passport",
         "odal.evidence_file",
+        "odal.evidence_file_content",
+        "odal.evidence_file_erasure",
         "odal.discard_record_evidence",
         "odal.unsold_goods_disclosure",
         "odal.registry_identity_audit",

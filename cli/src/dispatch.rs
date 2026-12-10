@@ -48,8 +48,9 @@ use crate::commands::{
     status::run_status,
     transfer::{run_transfer_initiate, run_transfer_resolve},
     unsold_goods::{
-        run_discard_attach, run_discard_export, run_discard_list, run_discard_missing,
-        run_discard_record, run_disclosure_draft, run_disclosure_list, run_disclosure_publish,
+        run_discard_attach, run_discard_erasable, run_discard_erase, run_discard_export,
+        run_discard_list, run_discard_missing, run_discard_record, run_disclosure_draft,
+        run_disclosure_list, run_disclosure_publish,
     },
     up::run_up,
     update::run_update,
@@ -246,6 +247,8 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
             UnsoldGoodsCommands::Export { from, to, out } => {
                 run_discard_export(&from, &to, &out).await
             }
+            UnsoldGoodsCommands::Erasable => run_discard_erasable().await,
+            UnsoldGoodsCommands::Erase { yes } => run_discard_erase(yes).await,
             UnsoldGoodsCommands::Attach {
                 record,
                 kind,

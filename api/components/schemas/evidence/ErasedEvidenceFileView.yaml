@@ -1,0 +1,22 @@
+type: object
+description: Evidence bytes erased by an explicit admin action; citations and the hash remain.
+required:
+  - sha256
+  - basis
+  - citedBy
+  - erasedAt
+additionalProperties: false
+properties:
+  sha256:
+    type: string
+    pattern: '^[0-9a-f]{64}$'
+  basis:
+    type: string
+    enum: [keepUntilPassed, uncited]
+  citedBy:
+    type: array
+    items:
+      $ref: ./EvidenceFileCitationView.yaml
+  erasedAt:
+    type: string
+    format: date-time
