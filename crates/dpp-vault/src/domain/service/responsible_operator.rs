@@ -28,9 +28,8 @@
 //! # When it is made
 //!
 //! At create, so a draft shows what it will say, and again at publish, so a draft
-//! takes the operator as it stands then and not as it stood when it was created —
-//! the same rule the operator identifier follows. What a draft was *told* (the role
-//! and basis) is kept across the two; what the node *knows* is read again.
+//! naming this node takes the operator as it stands then and not as it stood when
+//! it was created. A statement naming another operator is kept as stated.
 
 use dpp_domain::{DppError, ResponsibleOperator, ResponsibleOperatorSnapshot};
 use dpp_types::{
@@ -85,9 +84,10 @@ pub(super) fn cannot_be_stated(missing: &[&str]) -> DppError {
 impl PassportService {
     /// The statement the node makes about its responsible operator.
     ///
-    /// `kept` is what this passport was already told, which wins over the node's
-    /// default, and `sent` is what a create request just told it, which wins
-    /// over both. Only the role and the basis come from either: everything else is
+    /// `kept` is the statement already on this passport, and `sent` is what a
+    /// create request just told it, which wins over both it and the node's
+    /// default. A kept statement naming another operator is retained as-is; one
+    /// naming this node keeps only its role and basis while the other details are
     /// read here, from the node.
     ///
     /// `primary` is the primary operator identifier **as the caller already read
@@ -102,7 +102,7 @@ impl PassportService {
     /// decides whether it can do without.
     pub(super) async fn responsible_operator_statement(
         &self,
-        kept: Option<OperatorResponsibility>,
+        kept: Option<ResponsibleOperatorSnapshot>,
         sent: Option<&OperatorResponsibility>,
         primary: Option<&(String, String)>,
     ) -> Result<Statement, DppError> {
@@ -113,7 +113,7 @@ impl PassportService {
 
         let responsibility = sent
             .cloned()
-            .or(kept)
+            .or_else(|| kept.as_ref().map(OperatorResponsibility::from))
             .or_else(|| config.as_ref().and_then(|c| c.responsibility.clone()));
 
         // Everything the statement cannot be made without, named at once, so an
@@ -126,6 +126,9 @@ impl PassportService {
         };
 
         let did = self.own_did().await?;
+        if let Some(kept) = kept.filter(|statement| statement.operator.did != did) {
+            return Ok(Statement::Made(Box::new(kept)));
+        }
         Ok(Statement::Made(Box::new(assemble(
             &config,
             &responsibility,
