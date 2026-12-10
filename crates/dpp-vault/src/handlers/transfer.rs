@@ -18,8 +18,8 @@ use super::error::{
     conflict_error, field_validation_error, internal_error, not_found_error, parse_passport_id,
     refused_chain_error, require_write, validation_error,
 };
-use crate::extract::Json;
 use crate::middleware::scope::RequireWrite;
+use dpp_common::extract::Json;
 
 /// Body for initiating a transfer: the outgoing and incoming operators and the
 /// reason. In the managed single-node model the caller supplies both parties.

@@ -14,7 +14,7 @@ use dpp_domain::{product::ProductIdentity, product_group::ProductGroup};
 use crate::{middleware::auth::AuthContext, state::AppState};
 
 use super::error::{bad_request_error, internal_error};
-use crate::extract::{Json, Query};
+use dpp_common::extract::{Json, Query};
 
 /// Query parameters for the identity-lookup endpoint.
 #[derive(Debug, Deserialize, Serialize)]
