@@ -20,7 +20,6 @@ use dpp_types::{
     audit::PassportAuditEntry,
     auth::AuthContext,
     node_signal::{Outcome, Signal},
-    operator::OperatorResponsibility,
     snapshot::snapshot_json_key,
     state_change::{PassportWrite, StateChange},
 };
@@ -292,10 +291,7 @@ impl PassportService {
         let stated_already = passport.responsible_operator.is_some();
         let live = super::passport_obligation_live(passport.product_group.catalog_key());
         if passport.status == PassportStatus::Draft {
-            let kept = passport
-                .responsible_operator
-                .as_ref()
-                .map(OperatorResponsibility::from);
+            let kept = passport.responsible_operator.clone();
             // The identifier read above, so the statement and `operatorIdentifier`
             // name the same one.
             let statement = match self

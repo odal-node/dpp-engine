@@ -9,7 +9,10 @@
 
 mod helpers;
 
-use helpers::{TestClient, make_jwt, seed_complete_operator, start_postgres, start_vault};
+use helpers::{
+    TestClient, make_jwt, seed_complete_operator, start_postgres, start_vault,
+    start_vault_with_signer,
+};
 
 /// A battery draft body, parameterised by the one field the amendment changes.
 fn draft(product_name: &str) -> serde_json::Value {
@@ -55,7 +58,19 @@ async fn amending_a_published_passport_issues_a_successor() {
     assert_eq!(resp.status(), 200);
     let published: serde_json::Value = resp.json().await.unwrap();
     let original_signature = published["jwsSignature"].as_str().unwrap().to_owned();
+    let original_responsible_operator = published["responsibleOperator"].clone();
     assert_eq!(published["version"], 1, "a first publish is version 1");
+
+    let resp = client
+        .patch_json(
+            "/api/v1/operator",
+            serde_json::json!({
+                "legalName": "Amended Operator GmbH",
+                "address": "New address, DE"
+            }),
+        )
+        .await;
+    assert_eq!(resp.status(), 200, "{}", resp.text().await.unwrap());
 
     // ── Amend ────────────────────────────────────────────────────────────
     let resp = client
@@ -86,6 +101,19 @@ async fn amending_a_published_passport_issues_a_successor() {
     );
     assert_eq!(successor["status"], "active");
     assert_eq!(successor["productName"], "Corrected Battery");
+    assert_eq!(
+        successor["responsibleOperator"]["operator"]["did"],
+        original_responsible_operator["operator"]["did"],
+        "a successor naming this node still names its DID"
+    );
+    assert_eq!(
+        successor["responsibleOperator"]["operator"]["name"], "Amended Operator GmbH",
+        "a successor naming this node refreshes its configured name"
+    );
+    assert_eq!(
+        successor["responsibleOperator"]["operator"]["postalAddress"], "New address, DE",
+        "a successor naming this node refreshes its configured address"
+    );
 
     // The successor is separately signed. Sharing the predecessor's signature
     // would produce a passport that fails its own verification.
@@ -154,6 +182,72 @@ async fn amending_a_published_passport_issues_a_successor() {
         409,
         "a superseded passport cannot be superseded again — corrections chain \
          from the head, not from an arbitrary link"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn amending_under_another_node_keeps_the_predecessors_responsible_operator_statement() {
+    let pg = start_postgres().await;
+    let first_node_url = start_vault(pg.dal.clone()).await;
+    seed_complete_operator(&pg.dal).await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000003");
+    let first_node = TestClient::new(&first_node_url, &token);
+
+    let resp = first_node
+        .post_json("/api/v1/dpp", draft("Original Battery"))
+        .await;
+    assert_eq!(resp.status(), 201);
+    let created: serde_json::Value = resp.json().await.unwrap();
+    let original_id = created["id"].as_str().unwrap().to_owned();
+
+    let resp = first_node
+        .post_json(
+            &format!("/api/v1/dpp/{original_id}/publish"),
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let published: serde_json::Value = resp.json().await.unwrap();
+    let original_statement = published["responsibleOperator"].clone();
+
+    let other_identity = helpers::real_signer().await;
+    let other_node_url =
+        start_vault_with_signer(pg.dal.clone(), other_identity.identity.clone()).await;
+    let other_node = TestClient::new(&other_node_url, &token);
+    assert_ne!(
+        original_statement["operator"]["did"],
+        "did:web:signer-test.example.com"
+    );
+
+    let resp = other_node
+        .patch_json(
+            "/api/v1/operator",
+            serde_json::json!({
+                "legalName": "Successor Node Operator GmbH",
+                "address": "Successor node address, NL",
+                "country": "NL",
+                "contactEmail": "successor@example.test"
+            }),
+        )
+        .await;
+    assert_eq!(resp.status(), 200, "{}", resp.text().await.unwrap());
+
+    let resp = other_node
+        .post_json(
+            &format!("/api/v1/dpp/{original_id}/amend"),
+            serde_json::json!({
+                "patch": { "productName": "Corrected Battery" },
+                "reason": "Responsibility remains with the prior operator"
+            }),
+        )
+        .await;
+    assert_eq!(resp.status(), 201, "{}", resp.text().await.unwrap());
+    let successor: serde_json::Value = resp.json().await.unwrap();
+
+    assert_eq!(
+        successor["responsibleOperator"], original_statement,
+        "publishing a successor on another node must keep every field of the \
+         predecessor's responsible-operator statement"
     );
 }
 
