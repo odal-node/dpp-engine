@@ -33,6 +33,8 @@ pub struct EvidenceCitation {
     pub sha256: String,
     /// The core evidence kind under which the record cites the file.
     pub kind: EvidenceKind,
+    /// When this record was linked to the file.
+    pub attached_at: DateTime<Utc>,
 }
 
 /// What happened when a delivery figure was first stated for an evidence file.
@@ -189,6 +191,16 @@ pub trait DiscardRecordStore: Send + Sync {
         year: FinancialYear,
     ) -> Result<Vec<StoredDiscardRecord>, DppError>;
 
+    /// Every record discarded between `from` and `to`, inclusive, earliest first.
+    ///
+    /// # Errors
+    /// Database failures.
+    async fn list_between(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<StoredDiscardRecord>, DppError>;
+
     /// Attach a stored document to a record under `kind`. `false` when the record
     /// already holds that document under that kind.
     ///
@@ -223,6 +235,12 @@ pub trait EvidenceStore: Send + Sync {
     /// # Errors
     /// Database failures.
     async fn put(&self, sha256: &str, bytes: &[u8]) -> Result<bool, DppError>;
+
+    /// Retrieve the content-addressed bytes, or `None` when the hash is unknown.
+    ///
+    /// # Errors
+    /// Database failures.
+    async fn get(&self, sha256: &str) -> Result<Option<Vec<u8>>, DppError>;
 
     /// The delivery figure stated for this content hash, if any.
     ///

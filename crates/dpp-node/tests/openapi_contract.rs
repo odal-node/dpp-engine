@@ -1102,6 +1102,14 @@ fn query_cases() -> Vec<QueryCase> {
     );
     case!(
         "get",
+        "/vault/api/v1/discard-records/export",
+        dpp_vault::handlers::unsold_goods::ExportQuery {
+            from: date(),
+            to: date(),
+        }
+    );
+    case!(
+        "get",
         "/vault/api/v1/obligations",
         fixtures::obligations_query()
     );

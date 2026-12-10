@@ -70,7 +70,8 @@ use crate::{
         },
         unsold_goods::{
             discard_record_attach_handler, discard_record_create_handler,
-            discard_record_list_handler, discard_record_missing_handler, evidence_body_limit,
+            discard_record_export_handler, discard_record_list_handler,
+            discard_record_missing_handler, evidence_body_limit,
         },
         unsold_goods_disclosure::{
             unsold_goods_disclosure_draft_handler, unsold_goods_disclosure_list_handler,
@@ -213,6 +214,10 @@ pub fn build(state: AppState) -> Router {
         .route(
             "/discard-records",
             get(discard_record_list_handler).post(discard_record_create_handler),
+        )
+        .route(
+            "/discard-records/export",
+            get(discard_record_export_handler),
         )
         .route(
             "/discard-records/{id}/evidence",
