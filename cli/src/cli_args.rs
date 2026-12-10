@@ -906,6 +906,18 @@ pub enum UnsoldGoodsCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Export discard records and their evidence files for an inclusive date range
+    Export {
+        /// First discard date to include, as YYYY-MM-DD
+        #[arg(long)]
+        from: String,
+        /// Last discard date to include, as YYYY-MM-DD
+        #[arg(long)]
+        to: String,
+        /// Destination ZIP file
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Attach a document to a discard record under an evidence kind
     Attach {
         /// The discard record's id

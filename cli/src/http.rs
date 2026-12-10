@@ -224,6 +224,19 @@ impl OdalClient {
         Ok((status, body))
     }
 
+    /// GET `url` with the client's credential. Returns the response body unchanged.
+    pub async fn get_bytes(&self, url: &str) -> Result<(StatusCode, Vec<u8>)> {
+        let resp = self
+            .inner
+            .get(url)
+            .header(AUTHORIZATION, &self.authorization)
+            .send_to_node()
+            .await?;
+        let status = resp.status();
+        let body = resp.bytes().await?.to_vec();
+        Ok((status, body))
+    }
+
     /// POST JSON `payload` to `url` with the client's credential.
     pub async fn post_json(
         &self,

@@ -503,6 +503,7 @@ unprotected one. Read the table in the code.
 | DELETE | `/vault/api/v1/api-keys/{id}` | Bearer (admin) | Revoke API key |
 | POST | `/vault/api/v1/discard-records` | Bearer **(write)** | Record one discard of unsold consumer products, with the passports of the units it discards. Checked as sent against dpp-core's discard-record schema; not a passport. Keyed (`Idempotency-Key`), no `DELETE` |
 | GET | `/vault/api/v1/discard-records?financialYearStart&financialYearEnd` | Bearer (admin) | The discard records whose day of discard falls in the year, both days included, earliest first |
+| GET | `/vault/api/v1/discard-records/export?from&to` | Bearer (admin) | ZIP with period records, evidence citations and one `files/<sha256>` entry per distinct file; both dates inclusive |
 | POST | `/vault/api/v1/unsold-goods/disclosures/draft` | Bearer (admin) | Compute a non-persisted disclosure draft for a financial year from stored discard records; returns core lint, schema errors, exclusions, undocumented derogations and delivery comparisons |
 | POST | `/vault/api/v1/unsold-goods/disclosures` | Bearer (admin) | Publish a signed report or sustainability-report link as an immutable version; requires `Idempotency-Key`, later versions name the latest `supersedes` id |
 | GET | `/vault/api/v1/unsold-goods/disclosures` | Bearer (admin) | List every published version, newest year and version first; report payloads are decoded from their JWS, and each latest version marks records added since publication |

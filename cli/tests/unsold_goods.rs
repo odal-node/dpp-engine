@@ -2,7 +2,7 @@
 
 mod helpers;
 
-use helpers::{home_with_node, odal_env, recording_server};
+use helpers::{home_with_node, odal_env, recording_server, recording_server_bytes};
 use std::time::Duration;
 
 const ATTACHMENT: &str = r#"{"discardRecordId":"0198f000-0000-7000-8000-000000000001","kind":"deliveryDocumentation","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sizeBytes":13,"figure":{"units":12,"grams":8600}}"#;
@@ -127,6 +127,70 @@ fn list_shows_lint_counts_and_json_keeps_the_findings() {
     assert_eq!(json_run.code, 0, "{}", json_run.output());
     let json: serde_json::Value = serde_json::from_str(&json_run.stdout).expect("raw list JSON");
     assert_eq!(json[0]["lint"].as_array().expect("the findings").len(), 2);
+}
+
+#[test]
+fn export_saves_binary_zip_bytes_unchanged() {
+    let zip_bytes = b"PK\x03\x04\x00\xff\x80archive bytes".to_vec();
+    let (origin, received) = recording_server_bytes("200 OK", "application/zip", zip_bytes.clone());
+    let home = home_with_node(&origin);
+    let output = home.path().join("discard-records.zip");
+    let run = odal_env(
+        home.path(),
+        &[
+            "unsold-goods",
+            "export",
+            "--from",
+            "2026-01-01",
+            "--to",
+            "2026-12-31",
+            "--out",
+            output.to_str().expect("a UTF-8 test path"),
+        ],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    assert!(run.stdout.contains("Exported discard records"));
+    assert_eq!(std::fs::read(&output).expect("exported ZIP"), zip_bytes);
+    let request = received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the CLI requested the archive");
+    assert_eq!(request.method, "GET");
+    assert_eq!(
+        request.path,
+        "/vault/api/v1/discard-records/export?from=2026-01-01&to=2026-12-31"
+    );
+    assert_eq!(
+        request.authorization.as_deref(),
+        Some("Bearer odal_sk_test")
+    );
+}
+
+#[test]
+fn export_does_not_create_the_output_file_when_the_node_refuses_the_range() {
+    let (origin, _received) =
+        recording_server("422 Unprocessable Entity", r#"{"detail":"invalid range"}"#);
+    let home = home_with_node(&origin);
+    let output = home.path().join("discard-records.zip");
+    let run = odal_env(
+        home.path(),
+        &[
+            "unsold-goods",
+            "export",
+            "--from",
+            "2026-12-31",
+            "--to",
+            "2026-01-01",
+            "--out",
+            output.to_str().expect("a UTF-8 test path"),
+        ],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+
+    assert_ne!(run.code, 0);
+    assert!(run.stderr.contains("422"), "{}", run.output());
+    assert!(!output.exists());
 }
 
 #[test]

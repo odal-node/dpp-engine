@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -241,6 +241,34 @@ impl DiscardRecordStore for PgDiscardRecordRepo {
         Ok(records)
     }
 
+    async fn list_between(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<StoredDiscardRecord>, DppError> {
+        let rows = sqlx::query(
+            "SELECT id, schema_version, record, created_at
+               FROM odal.discard_record
+              WHERE discarded_on BETWEEN $1 AND $2
+              ORDER BY discarded_on, id",
+        )
+        .bind(from)
+        .bind(to)
+        .fetch_all(self.dal.pool())
+        .await
+        .map_err(db_err)?;
+        let mut records = rows
+            .iter()
+            .map(row_to_record)
+            .collect::<Result<Vec<_>, _>>()?;
+        let ids: Vec<Uuid> = records.iter().map(|record| record.id).collect();
+        let mut passports = self.passport_ids_of(&ids).await?;
+        for record in &mut records {
+            record.passport_ids = passports.remove(&record.id).unwrap_or_default();
+        }
+        Ok(records)
+    }
+
     async fn attach(
         &self,
         record_id: Uuid,
@@ -279,7 +307,7 @@ impl DiscardRecordStore for PgDiscardRecordRepo {
 
     async fn evidence_citations(&self, record_id: Uuid) -> Result<Vec<EvidenceCitation>, DppError> {
         let rows = sqlx::query(
-            "SELECT evidence_sha256, kind
+            "SELECT evidence_sha256, kind, attached_at
                FROM odal.discard_record_evidence
               WHERE discard_record_id = $1
               ORDER BY evidence_sha256, kind",
@@ -293,6 +321,7 @@ impl DiscardRecordStore for PgDiscardRecordRepo {
                 Ok(EvidenceCitation {
                     sha256: row.get("evidence_sha256"),
                     kind: kind_from_name(&row.get::<String, _>("kind"))?,
+                    attached_at: row.get("attached_at"),
                 })
             })
             .collect()

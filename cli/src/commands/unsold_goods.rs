@@ -6,9 +6,9 @@ use anyhow::{Context as _, Result};
 use serde_json::Value;
 
 use crate::core::unsold_goods::{
-    action_discard_attach, action_discard_list, action_discard_missing, action_discard_record,
-    action_disclosure_draft, action_disclosure_list, action_disclosure_publish, attached_sha256,
-    missing_requirements, stored_record_id,
+    action_discard_attach, action_discard_export, action_discard_list, action_discard_missing,
+    action_discard_record, action_disclosure_draft, action_disclosure_list,
+    action_disclosure_publish, attached_sha256, missing_requirements, stored_record_id,
 };
 
 /// `odal unsold-goods record` — record one discard from a file.
@@ -72,6 +72,18 @@ pub async fn run_discard_list(start: &str, end: &str, json: bool) -> Result<()> 
         );
     }
     println!("\n{} record(s).", records.len());
+    Ok(())
+}
+
+/// `odal unsold-goods export` — save one period's records and evidence as a ZIP.
+pub async fn run_discard_export(from: &str, to: &str, out: &Path) -> Result<()> {
+    let (client, cfg) = crate::http::load_client()?;
+    let archive = action_discard_export(from, to, &client, &cfg).await?;
+    std::fs::write(out, archive).with_context(|| format!("writing {}", out.display()))?;
+    println!(
+        "Exported discard records between {from} and {to} to {}.",
+        out.display()
+    );
     Ok(())
 }
 
