@@ -3755,6 +3755,65 @@
         }
       }
     },
+    "/vault/api/v1/unsold-goods/disclosures/draft": {
+      "post": {
+        "operationId": "draftUnsoldGoodsDisclosure",
+        "summary": "Draft a financial year's unsold-goods disclosure",
+        "description": "Computes a draft from the operator's discard records for the stated\nfinancial year. Nothing is stored and the request is not keyed.\n\ndpp-core aggregates the records, lints the report, checks it against its\nversioned disclosure schema, identifies undocumented derogations and\ncompares the cited delivery documents with the disclosed totals. A `200`\nresponse may contain lint findings and `schemaErrors`; they do not prevent\na draft. Publishing is a separate operation.\n\nTwo `lineDescriptions` entries with the same category set are refused with\n`422`. Requires an admin-scoped key because this is financial data.\n",
+        "tags": [
+          "Unsold goods"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftUnsoldGoodsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The computed draft; it is not persisted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsoldGoodsDraftResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "description": "The request has an invalid or duplicate line-description category set.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/vault/api/v1/obligations": {
       "get": {
         "operationId": "listObligations",
@@ -10691,6 +10750,291 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "DraftUnsoldGoodsRequest": {
+        "type": "object",
+        "description": "Inputs for a draft; the report itself is assembled and checked by dpp-core.",
+        "required": [
+          "financialYear",
+          "entity",
+          "lineDescriptions",
+          "measuresTaken",
+          "measuresPlanned"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "financialYear": {
+            "$ref": "#/components/schemas/UnsoldGoodsFinancialYear"
+          },
+          "entity": {
+            "$ref": "#/components/schemas/UnsoldGoodsDisclosingEntity"
+          },
+          "lineDescriptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsoldGoodsLineDescriptionInput"
+            }
+          },
+          "measuresTaken": {
+            "type": "string"
+          },
+          "measuresPlanned": {
+            "type": "string"
+          }
+        }
+      },
+      "UnsoldGoodsDraftResponse": {
+        "type": "object",
+        "description": "A non-persisted draft computed from stored discard records and evidence.",
+        "required": [
+          "report",
+          "excluded",
+          "lint",
+          "schemaErrors",
+          "undocumentedDerogations",
+          "deliveryComparison",
+          "exempt",
+          "disclosureDueBy"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "report": {
+            "type": "object",
+            "description": "dpp-core's v2.1.0 versioned unsold-goods JSON Schema. The node validates this report against that schema at runtime."
+          },
+          "excluded": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsoldGoodsExcludedRecord"
+            }
+          },
+          "lint": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LintFinding"
+            }
+          },
+          "schemaErrors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProblemFieldError"
+            }
+          },
+          "undocumentedDerogations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsoldGoodsUndocumentedDerogation"
+            }
+          },
+          "deliveryComparison": {
+            "$ref": "#/components/schemas/UnsoldGoodsDeliveryComparison"
+          },
+          "exempt": {
+            "type": "boolean"
+          },
+          "disclosureDueBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        }
+      },
+      "UnsoldGoodsFinancialYear": {
+        "type": "object",
+        "description": "dpp-core FinancialYear.",
+        "required": [
+          "start",
+          "end"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date"
+          },
+          "end": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
+      "UnsoldGoodsDisclosingEntity": {
+        "type": "object",
+        "description": "dpp-core DisclosingEntity used as the report header. The node parses this as the core type and validates the assembled report against core's versioned disclosure schema."
+      },
+      "UnsoldGoodsLineDescriptionInput": {
+        "type": "object",
+        "description": "The operator's wording for one set of dpp-core CN categories.",
+        "required": [
+          "cnCategories",
+          "description"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "cnCategories": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "dpp-core CnCategory."
+            }
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      },
+      "UnsoldGoodsExcludedRecord": {
+        "type": "object",
+        "description": "A stored discard record the core aggregation left out and why.",
+        "required": [
+          "id",
+          "why"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "why": {
+            "type": "string",
+            "description": "dpp-core ExclusionReason."
+          }
+        }
+      },
+      "UnsoldGoodsMissingRecordDocuments": {
+        "type": "object",
+        "description": "Core's record index and evidence requirements missing for its derogation.",
+        "required": [
+          "index",
+          "missing"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRequirement"
+            }
+          }
+        }
+      },
+      "UnsoldGoodsUndocumentedDerogation": {
+        "type": "object",
+        "description": "A core disclosure line whose derogation lacks required documents.",
+        "required": [
+          "line",
+          "records"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "line": {
+            "type": "object",
+            "description": "dpp-core DiscardedProductLine."
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsoldGoodsMissingRecordDocuments"
+            }
+          }
+        }
+      },
+      "UnsoldGoodsFigureComparison": {
+        "type": "object",
+        "description": "One core figure comparison and the values derived from it.",
+        "required": [
+          "disclosed",
+          "documented",
+          "documents",
+          "difference",
+          "share",
+          "isWithinTolerance"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "disclosed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "documented": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "documents": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "difference": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "share": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "isWithinTolerance": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UnsoldGoodsDeliveryComparison": {
+        "type": "object",
+        "required": [
+          "documents",
+          "withoutFigure",
+          "units",
+          "weight",
+          "conflictingDocuments"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "documents": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "withoutFigure": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "units": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnsoldGoodsFigureComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnsoldGoodsFigureComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "conflictingDocuments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

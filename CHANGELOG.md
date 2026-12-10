@@ -93,6 +93,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   Create and list responses include core lint findings without storing them or
   using them as a gate. The CLI's `unsold-goods attach` accepts optional `--units`
   and `--grams`, and `unsold-goods list` shows the lint count.
+- **A year's unsold-goods disclosure can be drafted from its discard records (#646, #787).**
+  `odal unsold-goods disclosure draft` accepts the financial-year dates and a file
+  holding the report header, line descriptions and measures. The node builds the
+  report from stored records and returns core lint, schema errors, exclusions,
+  undocumented derogations and delivery comparisons without storing the draft.
 
 ### Changed
 

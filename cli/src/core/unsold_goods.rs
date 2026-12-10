@@ -115,6 +115,33 @@ pub async fn action_discard_missing(
     serde_json::from_str(&response).context("the node answered but its response was not JSON")
 }
 
+/// Draft an unsold-goods disclosure from the supplied header, descriptions and measures.
+pub async fn action_disclosure_draft(
+    input: &Value,
+    financial_year_start: &str,
+    financial_year_end: &str,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<Value> {
+    if !input.is_object() {
+        anyhow::bail!("the draft input must be a JSON object");
+    }
+    let mut body = input.clone();
+    body["financialYear"] = serde_json::json!({
+        "start": financial_year_start,
+        "end": financial_year_end
+    });
+    let url = format!("{}/api/v1/unsold-goods/disclosures/draft", cfg.vault_url);
+    let (status, response) = client.post_json(&url, &body).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "drafting the disclosure failed: {}",
+            describe_error(status, &response)
+        );
+    }
+    serde_json::from_str(&response).context("the node answered but the draft was not JSON")
+}
+
 /// `…/api/v1/discard-records`, with the year as two query parameters.
 fn list_url(base: &str, start: &str, end: &str) -> Result<String> {
     let mut url = reqwest::Url::parse(&format!("{base}/api/v1/discard-records"))

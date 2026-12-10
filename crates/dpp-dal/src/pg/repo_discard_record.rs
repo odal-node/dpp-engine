@@ -15,7 +15,7 @@ use dpp_domain::{
     DppError, FieldError, ValidationErrors,
     unsold_goods::{DiscardRecord, EvidenceKind, FinancialYear},
 };
-use dpp_types::{DiscardRecordStore, StoredDiscardRecord};
+use dpp_types::{DiscardRecordStore, EvidenceCitation, StoredDiscardRecord};
 
 use super::{PgDal, db_err};
 
@@ -274,6 +274,27 @@ impl DiscardRecordStore for PgDiscardRecordRepo {
         .map_err(db_err)?;
         rows.iter()
             .map(|row| kind_from_name(&row.get::<String, _>("kind")))
+            .collect()
+    }
+
+    async fn evidence_citations(&self, record_id: Uuid) -> Result<Vec<EvidenceCitation>, DppError> {
+        let rows = sqlx::query(
+            "SELECT evidence_sha256, kind
+               FROM odal.discard_record_evidence
+              WHERE discard_record_id = $1
+              ORDER BY evidence_sha256, kind",
+        )
+        .bind(record_id)
+        .fetch_all(self.dal.pool())
+        .await
+        .map_err(db_err)?;
+        rows.iter()
+            .map(|row| {
+                Ok(EvidenceCitation {
+                    sha256: row.get("evidence_sha256"),
+                    kind: kind_from_name(&row.get::<String, _>("kind"))?,
+                })
+            })
             .collect()
     }
 }

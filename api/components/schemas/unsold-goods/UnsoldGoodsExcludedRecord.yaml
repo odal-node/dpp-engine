@@ -1,0 +1,13 @@
+type: object
+description: A stored discard record the core aggregation left out and why.
+required:
+  - id
+  - why
+additionalProperties: false
+properties:
+  id:
+    type: string
+    format: uuid
+  why:
+    type: string
+    description: dpp-core ExclusionReason.
