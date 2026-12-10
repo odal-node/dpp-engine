@@ -2,9 +2,9 @@
 //!
 //! Accessible only behind the mTLS middleware (`CN=odal-vault`).
 
-use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
+use axum::{extract::State, http::StatusCode, response::IntoResponse};
 use base64::Engine;
-use dpp_common::http_problem;
+use dpp_common::{extract::Json, http_problem};
 use dpp_crypto::jws::KeyAlgorithm;
 use serde::{Deserialize, Serialize};
 
@@ -249,6 +249,16 @@ mod tests {
             !store.has_key("op"),
             "no key for a request that was refused"
         );
+    }
+
+    /// A body the extractor cannot read never reaches the handler, and is refused
+    /// in the same RFC 9457 shape as the handler's own refusals, not as text.
+    #[tokio::test]
+    async fn a_body_that_is_not_the_request_is_refused_as_a_problem_document() {
+        let (app, _store, _dir) = sign_app();
+        let (status, problem) = sign_problem(&app, json!("not an object")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(problem["status"], 422, "{problem}");
     }
 
     #[tokio::test]

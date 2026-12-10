@@ -120,6 +120,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   logged no event code at all. A lock is now logged under `KEYSTORE_LOCKED`, which does
   not page; any other failure to open is logged under `KEYSTORE_INTEGRITY_FAIL` in both
   binaries, the identity service included.
+- **The identity service's key rotation refuses a body it cannot read (#790).**
+  `POST /internal/keys/rotate` read a body with a `null` algorithm as one with no
+  algorithm, read a misspelt member as absent, and read a JSON array member by member,
+  so each of those rotated the key. A rotation cannot be undone, so each is now a `422`
+  that rotates nothing, and the node's own rotate route reads its body the same way.
+  A body that the identity service's sign, verify or rotate route cannot read is now
+  refused as the RFC 9457 problem document the API description promises, as the
+  vault's routes already were, and no longer as plain text.
 - **`odal snapshot verify --key` reads an EC key (#776, #779).** The operator may
   supply a JWK for Ed25519 or an EC key on P-256, P-384 or P-521; a bare
   base64url key still means Ed25519, and one given for an EC-signed snapshot is

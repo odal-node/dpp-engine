@@ -20,10 +20,10 @@ use serde::Deserialize;
 
 use crate::{
     domain::service::{StateAt, VersionAt},
-    extract::{Json, Query},
     middleware::auth::AuthContext,
     state::AppState,
 };
+use dpp_common::extract::{Json, Query};
 
 use super::error::{internal_error, not_found_error, parse_passport_id, validation_error};
 

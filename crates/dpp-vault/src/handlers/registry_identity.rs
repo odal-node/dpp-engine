@@ -17,8 +17,8 @@ use crate::{middleware::auth::AuthContext, state::AppState};
 use super::error::{
     api_error, field_validation_error, internal_error, not_found_error, require_admin,
 };
-use crate::extract::Json;
 use crate::middleware::scope::RequireAdmin;
+use dpp_common::extract::Json;
 
 // ── Facilities ───────────────────────────────────────────────────────────────
 

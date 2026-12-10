@@ -10,7 +10,8 @@ use dpp_types::passport_scope::ScopeStatus;
 use serde::Serialize;
 
 use crate::domain::passport_scope;
-use crate::{extract::Json, middleware::scope::RequireWrite, state::AppState};
+use crate::{middleware::scope::RequireWrite, state::AppState};
+use dpp_common::extract::Json;
 
 use super::error::{internal_error, not_found_error, parse_passport_id};
 

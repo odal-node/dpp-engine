@@ -20,7 +20,7 @@ use dpp_types::has_unsafe_text;
 use crate::{middleware::scope::RequireWrite, state::AppState};
 
 use super::error::{api_error, field_conflict_error, field_validation_error, internal_error};
-use crate::extract::Json;
+use dpp_common::extract::Json;
 
 /// Request body for passport creation.
 ///
