@@ -88,6 +88,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   The admin-only ZIP contains a manifest with each record's schema version,
   passports, evidence citations and figures, plus one hash-addressed entry per
   distinct evidence file. `odal unsold-goods export` saves the archive as bytes.
+- **Evidence documents past their keep-until, or cited by nothing for seven days, can be erased; the hash and links stay (#597, #797).**
+  The admin lists eligible files before explicitly erasing them. Content bytes are
+  removed while their hashes, citations, figures and immutable erasure records stay.
 - **Removed the obsolete quarter-based disclosure table (#646, #788).**
   Publication versions now use the append-only yearly disclosure store.
 

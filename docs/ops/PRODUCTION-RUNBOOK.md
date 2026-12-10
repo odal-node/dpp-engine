@@ -255,6 +255,19 @@ leave them out.
 and check that an old passport still resolves and verifies. Aim for under an hour. An
 untested backup is not a backup.
 
+### Erasing evidence past its retention
+
+Evidence bytes are kept separately from their hashes, citations and delivery figures.
+The node does not erase them automatically. Review the admin-only
+`GET /vault/api/v1/evidence-files/erasable` response or run
+`odal unsold-goods erasable`; it reports the basis and every citation considered.
+When the listed files are ready to erase, run `odal unsold-goods erase --yes`.
+
+The operation removes only eligible content bytes and appends an immutable erasure
+record. Hashes, record links and `missing-evidence` results remain; a later export
+keeps the citation in `manifest.json` with `erasedOn` and omits the corresponding
+`files/<sha256>` entry. Reattaching an erased hash is refused with `409`.
+
 ### Monitoring
 
 | Probe | Where it runs | What it can check |

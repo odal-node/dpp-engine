@@ -918,6 +918,14 @@ pub enum UnsoldGoodsCommands {
         #[arg(long)]
         out: std::path::PathBuf,
     },
+    /// List evidence files whose bytes have passed their retention period
+    Erasable,
+    /// Erase every currently eligible evidence file; requires --yes
+    Erase {
+        /// Explicitly confirm that eligible evidence bytes may be erased
+        #[arg(long)]
+        yes: bool,
+    },
     /// Attach a document to a discard record under an evidence kind
     Attach {
         /// The discard record's id

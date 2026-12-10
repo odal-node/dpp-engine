@@ -37,6 +37,54 @@ pub struct EvidenceCitation {
     pub attached_at: DateTime<Utc>,
 }
 
+/// A content-addressed file's immutable metadata and current byte state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceFileRecord {
+    /// Lower-case hex SHA-256 of the file.
+    pub sha256: String,
+    /// When the hash was first stored.
+    pub created_at: DateTime<Utc>,
+    /// When the bytes were erased, if they have been.
+    pub erased_at: Option<DateTime<Utc>>,
+}
+
+/// One citation from the database's complete evidence citation view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceFileCitation {
+    /// Citation source, such as `discardRecord`.
+    pub source: String,
+    /// Record or other source identifier that cites the file.
+    pub cited_by: Uuid,
+}
+
+/// The basis recorded when evidence bytes are erased.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceErasureBasis {
+    /// Every discard record citing the file has passed core's keep-until date.
+    KeepUntilPassed,
+    /// No source cites the file, and it has been stored for more than seven days.
+    Uncited,
+}
+
+impl EvidenceErasureBasis {
+    /// The stable database spelling for this erasure basis.
+    pub const fn as_db_value(self) -> &'static str {
+        match self {
+            Self::KeepUntilPassed => "keepUntilPassed",
+            Self::Uncited => "uncited",
+        }
+    }
+}
+
+/// The immutable ledger entry for erased evidence bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceFileErasure {
+    /// When the content row was removed.
+    pub erased_at: DateTime<Utc>,
+    /// Why the bytes were eligible to be removed.
+    pub basis: EvidenceErasureBasis,
+}
+
 /// What happened when a delivery figure was first stated for an evidence file.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FigureStated {
@@ -233,7 +281,7 @@ pub trait EvidenceStore: Send + Sync {
     /// `true` when the file was new, `false` when it was already held.
     ///
     /// # Errors
-    /// Database failures.
+    /// Database failures, or an erasure record for this hash.
     async fn put(&self, sha256: &str, bytes: &[u8]) -> Result<bool, DppError>;
 
     /// Retrieve the content-addressed bytes, or `None` when the hash is unknown.
@@ -241,6 +289,37 @@ pub trait EvidenceStore: Send + Sync {
     /// # Errors
     /// Database failures.
     async fn get(&self, sha256: &str) -> Result<Option<Vec<u8>>, DppError>;
+
+    /// Every file hash, creation time, and whether its bytes were erased.
+    ///
+    /// # Errors
+    /// Database failures.
+    async fn list_files(&self) -> Result<Vec<EvidenceFileRecord>, DppError>;
+
+    /// The citations to a hash from every source in the evidence citation view.
+    ///
+    /// # Errors
+    /// Database failures.
+    async fn citations(&self, sha256: &str) -> Result<Vec<EvidenceFileCitation>, DppError>;
+
+    /// The append-only erasure record for a hash, if present.
+    ///
+    /// # Errors
+    /// Database failures or an unknown stored erasure basis.
+    async fn erasure(&self, sha256: &str) -> Result<Option<EvidenceFileErasure>, DppError>;
+
+    /// Remove bytes and append the erasure record if the citation set still matches.
+    /// A changed citation set or absent content is a no-op, so a concurrent attach
+    /// cannot make a previously listed file erasable after the fact.
+    ///
+    /// # Errors
+    /// Database failures or an unknown stored erasure basis.
+    async fn erase(
+        &self,
+        sha256: &str,
+        basis: EvidenceErasureBasis,
+        expected_citations: &[EvidenceFileCitation],
+    ) -> Result<Option<EvidenceFileErasure>, DppError>;
 
     /// The delivery figure stated for this content hash, if any.
     ///

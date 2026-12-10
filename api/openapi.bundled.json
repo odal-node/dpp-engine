@@ -3675,6 +3675,104 @@
         }
       }
     },
+    "/vault/api/v1/evidence-files/erasable": {
+      "get": {
+        "operationId": "listErasableEvidenceFiles",
+        "summary": "List evidence files eligible for erasure",
+        "description": "Returns files eligible under core's keep-until calculation or the seven-day grace period for uncited files. Every citation source is considered; a source other than a discard record is not erasable.",
+        "tags": [
+          "Unsold goods"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Hash, erasure basis and citations for each currently eligible file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ErasableEvidenceFileView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "description": "Retention inputs or evidence citations could not be read.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vault/api/v1/evidence-files/erasable/erase": {
+      "post": {
+        "operationId": "eraseErasableEvidenceFiles",
+        "summary": "Erase all currently eligible evidence bytes",
+        "description": "Recomputes the eligibility list, deletes each eligible content row and appends its immutable erasure record. The hash and all citations remain. Files with citations that changed during the request are left untouched; a second call has nothing to erase.",
+        "tags": [
+          "Unsold goods"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Files whose bytes were erased by this request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ErasedEvidenceFileView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "description": "Retention inputs, evidence bytes, or the erasure ledger could not be updated.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/vault/api/v1/discard-records/{id}/evidence": {
       "post": {
         "operationId": "attachDiscardRecordEvidence",
@@ -9609,6 +9707,87 @@
           },
           "docHash": {
             "type": "string"
+          }
+        }
+      },
+      "EvidenceFileCitationView": {
+        "type": "object",
+        "description": "One source and identifier that cites an evidence hash.",
+        "required": [
+          "source",
+          "citedBy"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "citedBy": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ErasableEvidenceFileView": {
+        "type": "object",
+        "description": "Evidence bytes eligible for explicit erasure.",
+        "required": [
+          "sha256",
+          "basis",
+          "citedBy"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "keepUntilPassed",
+              "uncited"
+            ]
+          },
+          "citedBy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceFileCitationView"
+            }
+          }
+        }
+      },
+      "ErasedEvidenceFileView": {
+        "type": "object",
+        "description": "Evidence bytes erased by an explicit admin action; citations and the hash remain.",
+        "required": [
+          "sha256",
+          "basis",
+          "citedBy",
+          "erasedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "keepUntilPassed",
+              "uncited"
+            ]
+          },
+          "citedBy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceFileCitationView"
+            }
+          },
+          "erasedAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },

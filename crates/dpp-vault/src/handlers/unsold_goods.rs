@@ -106,6 +106,8 @@ struct ExportEvidence {
     kind: EvidenceKind,
     attached_at: DateTime<Utc>,
     figure: Option<DeliveryFigure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    erased_on: Option<DateTime<Utc>>,
 }
 
 /// The body of `POST /discard-records`.
@@ -282,24 +284,32 @@ pub async fn discard_record_export_handler(
                 Ok(figure) => figure,
                 Err(error) => return internal_error(error),
             };
-            if !files.contains_key(&citation.sha256) {
-                let bytes = match state.evidence_store.get(&citation.sha256).await {
-                    Ok(Some(bytes)) => bytes,
-                    Ok(None) => {
-                        return internal_error(format!(
-                            "evidence file {} cited by discard {} is missing",
-                            citation.sha256, record.id
-                        ));
+            let erased_on = match state.evidence_store.erasure(&citation.sha256).await {
+                Ok(Some(erasure)) => Some(erasure.erased_at),
+                Ok(None) => {
+                    if !files.contains_key(&citation.sha256) {
+                        let bytes = match state.evidence_store.get(&citation.sha256).await {
+                            Ok(Some(bytes)) => bytes,
+                            Ok(None) => {
+                                return internal_error(format!(
+                                    "evidence file {} cited by discard {} is missing",
+                                    citation.sha256, record.id
+                                ));
+                            }
+                            Err(error) => return internal_error(error),
+                        };
+                        files.insert(citation.sha256.clone(), bytes);
                     }
-                    Err(error) => return internal_error(error),
-                };
-                files.insert(citation.sha256.clone(), bytes);
-            }
+                    None
+                }
+                Err(error) => return internal_error(error),
+            };
             evidence.push(ExportEvidence {
                 sha256: citation.sha256,
                 kind: citation.kind,
                 attached_at: citation.attached_at,
                 figure,
+                erased_on,
             });
         }
         manifest_records.push(ExportRecord {
@@ -468,6 +478,11 @@ pub async fn discard_record_attach_handler(
     }
 
     let sha256 = hex::encode(Sha256::digest(&bytes));
+    match state.evidence_store.erasure(&sha256).await {
+        Ok(Some(erasure)) => return erased_document_conflict(erasure.erased_at),
+        Ok(None) => {}
+        Err(error) => return internal_error(error),
+    }
     let held_figure = match state.evidence_store.figure(&sha256).await {
         Ok(figure) => figure,
         Err(e) => return internal_error(e),
@@ -478,6 +493,9 @@ pub async fn discard_record_attach_handler(
         return delivery_figure_conflict(held);
     }
     if let Err(e) = state.evidence_store.put(&sha256, &bytes).await {
+        if let Some(response) = erased_document_conflict_from_store(&state, &sha256).await {
+            return response;
+        }
         return internal_error(e);
     }
     let figure = if let Some(submitted) = submitted_figure {
@@ -502,8 +520,24 @@ pub async fn discard_record_attach_handler(
         )
             .into_response(),
         Ok(false) => conflict_error("This record already holds this document under this kind."),
-        Err(e) => internal_error(e),
+        Err(e) => match erased_document_conflict_from_store(&state, &sha256).await {
+            Some(response) => response,
+            None => internal_error(e),
+        },
     }
+}
+
+fn erased_document_conflict(erased_at: DateTime<Utc>) -> Response {
+    conflict_error(&format!("this document was erased on {erased_at}"))
+}
+
+async fn erased_document_conflict_from_store(state: &AppState, sha256: &str) -> Option<Response> {
+    state
+        .evidence_store
+        .erasure(sha256)
+        .await
+        .ok()?
+        .map(|erasure| erased_document_conflict(erasure.erased_at))
 }
 
 #[allow(clippy::result_large_err)]

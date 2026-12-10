@@ -4,10 +4,14 @@
 //! time, for a second record, writes nothing: the row is already there.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use sqlx::Row;
 
 use dpp_domain::{DppError, unsold_goods::DeliveryFigure};
-use dpp_types::{EvidenceStore, FigureStated};
+use dpp_types::{
+    EvidenceErasureBasis, EvidenceFileCitation, EvidenceFileErasure, EvidenceFileRecord,
+    EvidenceStore, FigureStated,
+};
 
 use super::{PgDal, db_err};
 
@@ -49,26 +53,214 @@ fn from_column(field: &str, column: Option<i64>) -> Result<Option<u64>, DppError
 #[async_trait]
 impl EvidenceStore for PgEvidenceFileRepo {
     async fn put(&self, sha256: &str, bytes: &[u8]) -> Result<bool, DppError> {
+        let mut tx = self.dal.pool().begin().await.map_err(db_err)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(sha256)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query(
+            "INSERT INTO odal.evidence_file (sha256)
+             VALUES ($1)
+             ON CONFLICT (sha256) DO NOTHING",
+        )
+        .bind(sha256)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let held: Option<String> =
+            sqlx::query_scalar("SELECT sha256 FROM odal.evidence_file WHERE sha256 = $1")
+                .bind(sha256)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        if held.is_none() {
+            return Err(DppError::Internal(
+                "evidence file metadata disappeared during insert".into(),
+            ));
+        }
+        let erased_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT erased_at FROM odal.evidence_file_erasure WHERE sha256 = $1",
+        )
+        .bind(sha256)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if let Some(erased_at) = erased_at {
+            return Err(DppError::Internal(format!(
+                "evidence file was erased on {erased_at}"
+            )));
+        }
         let result = sqlx::query(
-            "INSERT INTO odal.evidence_file (sha256, content)
+            "INSERT INTO odal.evidence_file_content (sha256, content)
              VALUES ($1, $2)
              ON CONFLICT (sha256) DO NOTHING",
         )
         .bind(sha256)
         .bind(bytes)
-        .execute(self.dal.pool())
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
         Ok(result.rows_affected() == 1)
     }
 
     async fn get(&self, sha256: &str) -> Result<Option<Vec<u8>>, DppError> {
-        let row = sqlx::query("SELECT content FROM odal.evidence_file WHERE sha256 = $1")
+        let row = sqlx::query("SELECT content FROM odal.evidence_file_content WHERE sha256 = $1")
             .bind(sha256)
             .fetch_optional(self.dal.pool())
             .await
             .map_err(db_err)?;
         Ok(row.map(|row| row.get("content")))
+    }
+
+    async fn list_files(&self) -> Result<Vec<EvidenceFileRecord>, DppError> {
+        let rows = sqlx::query(
+            "SELECT file.sha256, file.created_at, erasure.erased_at
+               FROM odal.evidence_file AS file
+               LEFT JOIN odal.evidence_file_erasure AS erasure USING (sha256)
+              ORDER BY file.sha256",
+        )
+        .fetch_all(self.dal.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|row| EvidenceFileRecord {
+                sha256: row.get("sha256"),
+                created_at: row.get("created_at"),
+                erased_at: row.get("erased_at"),
+            })
+            .collect())
+    }
+
+    async fn citations(&self, sha256: &str) -> Result<Vec<EvidenceFileCitation>, DppError> {
+        let rows = sqlx::query(
+            "SELECT source, cited_by
+               FROM odal.evidence_file_citation
+              WHERE sha256 = $1
+              ORDER BY source, cited_by",
+        )
+        .bind(sha256)
+        .fetch_all(self.dal.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .iter()
+            .map(|row| EvidenceFileCitation {
+                source: row.get("source"),
+                cited_by: row.get("cited_by"),
+            })
+            .collect())
+    }
+
+    async fn erasure(&self, sha256: &str) -> Result<Option<EvidenceFileErasure>, DppError> {
+        let row = sqlx::query(
+            "SELECT erased_at, basis
+               FROM odal.evidence_file_erasure
+              WHERE sha256 = $1",
+        )
+        .bind(sha256)
+        .fetch_optional(self.dal.pool())
+        .await
+        .map_err(db_err)?;
+        row.map(|row| {
+            let basis: String = row.get("basis");
+            let basis = match basis.as_str() {
+                "keepUntilPassed" => EvidenceErasureBasis::KeepUntilPassed,
+                "uncited" => EvidenceErasureBasis::Uncited,
+                other => {
+                    return Err(DppError::Internal(format!(
+                        "unknown evidence erasure basis `{other}`"
+                    )));
+                }
+            };
+            Ok(EvidenceFileErasure {
+                erased_at: row.get("erased_at"),
+                basis,
+            })
+        })
+        .transpose()
+    }
+
+    async fn erase(
+        &self,
+        sha256: &str,
+        basis: EvidenceErasureBasis,
+        expected_citations: &[EvidenceFileCitation],
+    ) -> Result<Option<EvidenceFileErasure>, DppError> {
+        let mut tx = self.dal.pool().begin().await.map_err(db_err)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(sha256)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let held: Option<String> =
+            sqlx::query_scalar("SELECT sha256 FROM odal.evidence_file WHERE sha256 = $1")
+                .bind(sha256)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        if held.is_none() {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(None);
+        }
+
+        let rows = sqlx::query(
+            "SELECT source, cited_by
+               FROM odal.evidence_file_citation
+              WHERE sha256 = $1
+              ORDER BY source, cited_by",
+        )
+        .bind(sha256)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let citations: Vec<_> = rows
+            .iter()
+            .map(|row| EvidenceFileCitation {
+                source: row.get("source"),
+                cited_by: row.get("cited_by"),
+            })
+            .collect();
+        if citations != expected_citations {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(None);
+        }
+
+        let already_erased: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT erased_at FROM odal.evidence_file_erasure WHERE sha256 = $1",
+        )
+        .bind(sha256)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if already_erased.is_some() {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(None);
+        }
+
+        let deleted = sqlx::query("DELETE FROM odal.evidence_file_content WHERE sha256 = $1")
+            .bind(sha256)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if deleted.rows_affected() == 0 {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(None);
+        }
+        let erased_at: DateTime<Utc> = sqlx::query_scalar(
+            "INSERT INTO odal.evidence_file_erasure (sha256, basis)
+             VALUES ($1, $2)
+             RETURNING erased_at",
+        )
+        .bind(sha256)
+        .bind(basis.as_db_value())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some(EvidenceFileErasure { erased_at, basis }))
     }
 
     async fn figure(&self, sha256: &str) -> Result<Option<DeliveryFigure>, DppError> {

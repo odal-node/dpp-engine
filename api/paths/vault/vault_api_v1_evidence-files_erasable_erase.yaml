@@ -1,0 +1,32 @@
+post:
+  operationId: eraseErasableEvidenceFiles
+  summary: Erase all currently eligible evidence bytes
+  description: >-
+    Recomputes the eligibility list, deletes each eligible content row and
+    appends its immutable erasure record. The hash and all citations remain.
+    Files with citations that changed during the request are left untouched; a
+    second call has nothing to erase.
+  tags:
+    - Unsold goods
+  security:
+    - BearerApiKey: []
+    - BasicAuth: []
+  responses:
+    '200':
+      description: Files whose bytes were erased by this request.
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: ../../components/schemas/evidence/ErasedEvidenceFileView.yaml
+    '401':
+      $ref: ../../components/responses/Unauthorized.yaml
+    '403':
+      $ref: ../../components/responses/Forbidden.yaml
+    '500':
+      description: Retention inputs, evidence bytes, or the erasure ledger could not be updated.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml

@@ -194,6 +194,63 @@ fn export_does_not_create_the_output_file_when_the_node_refuses_the_range() {
 }
 
 #[test]
+fn erasable_lists_candidates_as_json() {
+    let response = r#"[{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","basis":"uncited","citedBy":[]}]"#;
+    let (origin, received) = recording_server("200 OK", response);
+    let home = home_with_node(&origin);
+    let run = odal_env(
+        home.path(),
+        &["unsold-goods", "erasable"],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    assert!(run.stdout.contains("uncited"));
+    let request = received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the CLI requested the candidate list");
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.path, "/vault/api/v1/evidence-files/erasable");
+}
+
+#[test]
+fn erase_refuses_without_yes_before_making_a_request() {
+    let (origin, received) = recording_server("200 OK", "[]");
+    let home = home_with_node(&origin);
+    let run = odal_env(
+        home.path(),
+        &["unsold-goods", "erase"],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+
+    assert_ne!(run.code, 0);
+    assert!(run.stderr.contains("without --yes"), "{}", run.output());
+    assert!(
+        received.try_recv().is_err(),
+        "refusal must not call the node"
+    );
+}
+
+#[test]
+fn erase_posts_only_when_explicitly_confirmed() {
+    let (origin, received) = recording_server("200 OK", "[]");
+    let home = home_with_node(&origin);
+    let run = odal_env(
+        home.path(),
+        &["unsold-goods", "erase", "--yes"],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    let request = received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the CLI sent the explicit erase request");
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/vault/api/v1/evidence-files/erasable/erase");
+    assert!(request.body.is_empty());
+}
+
+#[test]
 fn disclosure_draft_sends_the_year_and_prints_core_results() {
     let (origin, received) = recording_server("200 OK", DRAFT);
     let home = home_with_node(&origin);

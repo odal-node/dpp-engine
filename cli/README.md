@@ -255,6 +255,8 @@ asked before anyone runs a node.
 | `odal unsold-goods record <file.json> [--passport <id>]...` | Record one discard of unsold products; the file holds the record as dpp-core's discard-record schema describes it, and the node checks it as sent | write |
 | `odal unsold-goods list --start <YYYY-MM-DD> --end <YYYY-MM-DD> [--json]` | List the discard records of a financial year, earliest discard first; the table shows each record's lint count and `--json` includes findings | admin |
 | `odal unsold-goods export --from <YYYY-MM-DD> --to <YYYY-MM-DD> --out <file.zip>` | Save the inclusive period's records and their evidence files as one ZIP archive | admin |
+| `odal unsold-goods erasable` | List evidence files whose retention has passed, including their erasure basis and citations | admin |
+| `odal unsold-goods erase --yes` | Explicitly erase all currently eligible evidence bytes; refuses without `--yes` | admin |
 | `odal unsold-goods disclosure draft --financial-year-start <date> --financial-year-end <date> --input <file> [--json]` | Draft a disclosure from stored discard records; the input file holds the entity, line descriptions and measures | admin |
 | `odal unsold-goods disclosure publish --financial-year-start <date> --financial-year-end <date> (--input <file> | --sustainability-report-url <url> --published-on <date>) [--supersedes <id>]` | Publish an immutable report version; use global `--idempotency-key` for retries | admin |
 | `odal unsold-goods disclosure list [--json]` | List every published version and flag the latest year changed since publication | admin |
@@ -272,6 +274,11 @@ A record names the derogation it relies on where a destruction needs one, and
 `odal unsold-goods attach` supplies the documents behind it; `odal unsold-goods
 missing` shows which are still absent. `record` is not idempotent by itself, so
 pass `--idempotency-key` when retrying it: there is no delete.
+
+Evidence bytes are not erased automatically. Review `odal unsold-goods erasable`
+and then pass `--yes` to `odal unsold-goods erase`; the hash, citations and
+erasure record remain, and an export identifies the erased date without including
+the bytes.
 
 ### Webhooks, plugins and rulesets
 

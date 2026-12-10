@@ -1,0 +1,31 @@
+get:
+  operationId: listErasableEvidenceFiles
+  summary: List evidence files eligible for erasure
+  description: >-
+    Returns files eligible under core's keep-until calculation or the seven-day
+    grace period for uncited files. Every citation source is considered; a source
+    other than a discard record is not erasable.
+  tags:
+    - Unsold goods
+  security:
+    - BearerApiKey: []
+    - BasicAuth: []
+  responses:
+    '200':
+      description: Hash, erasure basis and citations for each currently eligible file.
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: ../../components/schemas/evidence/ErasableEvidenceFileView.yaml
+    '401':
+      $ref: ../../components/responses/Unauthorized.yaml
+    '403':
+      $ref: ../../components/responses/Forbidden.yaml
+    '500':
+      description: Retention inputs or evidence citations could not be read.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml

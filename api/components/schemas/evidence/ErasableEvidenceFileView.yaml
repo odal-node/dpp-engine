@@ -1,0 +1,18 @@
+type: object
+description: Evidence bytes eligible for explicit erasure.
+required:
+  - sha256
+  - basis
+  - citedBy
+additionalProperties: false
+properties:
+  sha256:
+    type: string
+    pattern: '^[0-9a-f]{64}$'
+  basis:
+    type: string
+    enum: [keepUntilPassed, uncited]
+  citedBy:
+    type: array
+    items:
+      $ref: ./EvidenceFileCitationView.yaml
