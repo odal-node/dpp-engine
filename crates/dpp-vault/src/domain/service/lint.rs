@@ -6,6 +6,7 @@ use dpp_domain::{
     LintFinding, LintResult, LintSeverity,
     error::DppError,
     passport::{LifeStatus, Passport, PassportId},
+    product_group::ProductGroupData,
 };
 use dpp_rules::lineage::StatusDefect;
 
@@ -31,6 +32,7 @@ pub(super) fn compute_lint(passport: &Passport) -> Option<LintResult> {
 
     for finding in [
         life_status_finding(passport),
+        battery_status_finding(passport),
         responsible_operator_finding(passport),
     ]
     .into_iter()
@@ -148,6 +150,44 @@ fn life_status_finding(passport: &Passport) -> Option<LintFinding> {
     })
 }
 
+/// Does the battery's product-group status agree with its envelope life status?
+fn battery_status_finding(passport: &Passport) -> Option<LintFinding> {
+    let ProductGroupData::Battery(battery) = passport.product_group_data.as_ref()? else {
+        return None;
+    };
+    let battery_status = battery.battery_status.as_ref().map(|status| {
+        serde_json::to_value(status)
+            .expect("BatteryStatus serializes")
+            .as_str()
+            .expect("BatteryStatus serializes as a string")
+            .to_owned()
+    });
+    let life_status = passport.life_status.as_ref().map(LifeStatus::wire_str);
+    if life_status == battery_status.as_deref() {
+        return None;
+    }
+
+    let message = match (life_status, battery_status.as_deref()) {
+        (Some(life_status), Some(battery_status)) => format!(
+            "lifeStatus is '{life_status}' but productGroupData.batteryStatus is '{battery_status}'"
+        ),
+        (Some(life_status), None) => format!(
+            "lifeStatus is '{life_status}' but productGroupData.batteryStatus is not stated"
+        ),
+        (None, Some(battery_status)) => format!(
+            "productGroupData.batteryStatus is '{battery_status}' but lifeStatus is not stated"
+        ),
+        (None, None) => return None,
+    };
+
+    Some(LintFinding {
+        code: "battery.status_mismatch".to_owned(),
+        field: "batteryStatus".to_owned(),
+        severity: LintSeverity::Warning,
+        message,
+    })
+}
+
 impl PassportService {
     /// Re-run the plausibility lint against a passport and persist the refreshed
     /// result. A no-op (returns the passport unchanged) when there is nothing to
@@ -191,6 +231,7 @@ mod tests {
 
     use dpp_domain::LintSeverity;
     use dpp_domain::passport::{DerivationRef, LifeStatus, PassportRef, SecondLifeOperation};
+    use dpp_domain::product_group::ProductGroupData;
 
     use super::compute_lint;
 
@@ -208,6 +249,84 @@ mod tests {
         compute_lint(passport)
             .map(|r| r.findings.into_iter().map(|f| f.code).collect())
             .unwrap_or_default()
+    }
+
+    fn battery_data(status: &str) -> ProductGroupData {
+        serde_json::from_value(serde_json::json!({
+            "productGroup": "battery",
+            "productIdentifier": {"scheme": "gs1", "gtin": "09506000134352"},
+            "batteryChemistry": "LFP",
+            "batteryType": "portable",
+            "nominalVoltageV": 12.0,
+            "nominalCapacityAh": 40.0,
+            "batteryStatus": status
+        }))
+        .expect("battery status fixture must parse")
+    }
+
+    fn battery_data_without_status() -> ProductGroupData {
+        let mut data = battery_data("original");
+        let ProductGroupData::Battery(battery) = &mut data else {
+            unreachable!("the battery fixture must be battery data");
+        };
+        battery.battery_status = None;
+        data
+    }
+
+    #[test]
+    fn disagreeing_battery_and_life_statuses_are_reported() {
+        let mut p = crate::public_view::tests::stub_passport();
+        p.life_status = Some(LifeStatus::Remanufactured);
+        p.product_group_data = Some(battery_data("original"));
+
+        let finding = compute_lint(&p)
+            .expect("a mismatch produces a lint result")
+            .findings
+            .into_iter()
+            .find(|finding| finding.code == "battery.status_mismatch")
+            .expect("the disagreement is reported");
+        assert_eq!(finding.field, "batteryStatus");
+        assert_eq!(finding.severity, LintSeverity::Warning);
+        assert!(finding.message.contains("remanufactured"));
+        assert!(finding.message.contains("original"));
+    }
+
+    #[test]
+    fn a_battery_status_without_life_status_is_reported() {
+        let mut p = crate::public_view::tests::stub_passport();
+        p.product_group_data = Some(battery_data("waste"));
+
+        let finding = compute_lint(&p)
+            .expect("an unstated envelope status produces a lint result")
+            .findings
+            .into_iter()
+            .find(|finding| finding.code == "battery.status_mismatch")
+            .expect("the missing lifeStatus is reported");
+        assert!(finding.message.contains("lifeStatus is not stated"));
+    }
+
+    #[test]
+    fn a_life_status_without_battery_status_is_reported() {
+        let mut p = crate::public_view::tests::stub_passport();
+        p.life_status = Some(LifeStatus::Original);
+        p.product_group_data = Some(battery_data_without_status());
+
+        let finding = compute_lint(&p)
+            .expect("an unstated battery status produces a lint result")
+            .findings
+            .into_iter()
+            .find(|finding| finding.code == "battery.status_mismatch")
+            .expect("the missing batteryStatus is reported");
+        assert!(finding.message.contains("batteryStatus is not stated"));
+    }
+
+    #[test]
+    fn matching_battery_and_life_statuses_are_not_reported() {
+        let mut p = crate::public_view::tests::stub_passport();
+        p.life_status = Some(LifeStatus::Original);
+        p.product_group_data = Some(battery_data("original"));
+
+        assert!(!codes(&p).contains(&"battery.status_mismatch".to_owned()));
     }
 
     #[test]

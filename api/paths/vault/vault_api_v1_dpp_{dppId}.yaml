@@ -37,6 +37,11 @@ put:
     The request body is a free-form JSON object; only supplied
     fields are changed. Returns `409 Conflict` if the DPP is
     `suspended` or `retired`.
+
+    `productGroupData.batteryStatus: waste` is refused with `422`. This node
+    release does not expose the versioned `lifeStatus` waste-transition route.
+    The transfer route accepts reason `wasteHandover` for the responsibility
+    handover, but does not change either status.
   tags:
     - DPP Management
   security:
@@ -61,6 +66,11 @@ put:
             than the serial the passport prints is refused with `422` naming
             `/carrierSerial`, not ignored, because it is what the label carries.
             The same value is accepted.
+
+            `productGroupData.batteryStatus: waste` is refused with `422`. This
+            node release does not expose the versioned `lifeStatus` transition
+            route. The transfer route accepts reason `wasteHandover` for the
+            handover, but does not change either status.
   responses:
     '200':
       description: Updated DPP record.

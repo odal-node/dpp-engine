@@ -12,6 +12,140 @@ mod helpers;
 
 use helpers::{TestClient, make_jwt, start_postgres, start_vault};
 
+fn battery_body() -> serde_json::Value {
+    serde_json::json!({
+        "productName": "Battery",
+        "manufacturer": {"name": "Test Inc", "address": "Test City"},
+        "productGroupData": {
+            "productGroup": "battery",
+            "productIdentifier": {"scheme": "gs1", "gtin": "09506000134352"},
+            "batteryChemistry": "NiMH",
+            "batteryType": "portable",
+            "nominalVoltageV": 12.0,
+            "nominalCapacityAh": 40.0,
+            "expectedLifetimeCycles": 1000,
+            "co2ePerUnitKg": 20.0
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn battery_status_waste_is_refused_on_create() {
+    let pg = start_postgres().await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    let token = make_jwt("00000000-0000-0000-0000-00000000000c");
+    let client = TestClient::new(&vault_url, &token);
+    let mut body = battery_body();
+    body["productGroupData"]["batteryStatus"] = serde_json::json!("waste");
+
+    let resp = client.post_json("/api/v1/dpp", body).await;
+    let status = resp.status();
+    let message = resp.text().await.unwrap_or_default();
+    assert_eq!(
+        status, 422,
+        "batteryStatus waste must be refused: {message}"
+    );
+    assert!(
+        message.contains("batteryStatus")
+            && message.contains("lifeStatus")
+            && message.contains("wasteHandover"),
+        "{message}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn battery_status_waste_is_refused_on_draft_update() {
+    let pg = start_postgres().await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    let token = make_jwt("00000000-0000-0000-0000-00000000000d");
+    let client = TestClient::new(&vault_url, &token);
+    let mut body = battery_body();
+    body["productGroupData"]["batteryStatus"] = serde_json::json!("original");
+    let mut product_group_data = body["productGroupData"].clone();
+
+    let resp = client.post_json("/api/v1/dpp", body).await;
+    assert_eq!(resp.status(), 201, "valid battery draft should be created");
+    let created: serde_json::Value = resp.json().await.unwrap();
+    let id = created["id"].as_str().unwrap();
+    product_group_data["batteryStatus"] = serde_json::json!("waste");
+
+    let resp = client
+        .put_json(
+            &format!("/api/v1/dpp/{id}"),
+            serde_json::json!({"productGroupData": product_group_data}),
+        )
+        .await;
+    let status = resp.status();
+    let message = resp.text().await.unwrap_or_default();
+    assert_eq!(
+        status, 422,
+        "batteryStatus waste must be refused: {message}"
+    );
+    assert!(
+        message.contains("batteryStatus")
+            && message.contains("lifeStatus")
+            && message.contains("wasteHandover"),
+        "{message}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn publish_refuses_a_legacy_battery_draft_with_waste_status() {
+    use dpp_dal::pg::PgPassportRepo;
+    use dpp_domain::{
+        passport::PassportId,
+        ports::passport_repo::PassportRepository,
+        product_group::{BatteryStatus, ProductGroupData},
+    };
+
+    let pg = start_postgres().await;
+    helpers::seed_complete_operator(&pg.dal).await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    let token = make_jwt("00000000-0000-0000-0000-00000000000e");
+    let client = TestClient::new(&vault_url, &token);
+    let mut body = battery_body();
+    body["productGroupData"]["batteryStatus"] = serde_json::json!("original");
+
+    let resp = client.post_json("/api/v1/dpp", body).await;
+    assert_eq!(resp.status(), 201, "valid battery draft should be created");
+    let created: serde_json::Value = resp.json().await.unwrap();
+    let id = created["id"].as_str().unwrap();
+
+    // Simulate a draft written before the create/update guards existed.
+    let repo = PgPassportRepo::new(pg.dal.clone());
+    let mut legacy = repo
+        .find_by_id(PassportId(id.parse().unwrap()))
+        .await
+        .unwrap()
+        .expect("created draft should be stored");
+    let Some(ProductGroupData::Battery(battery)) = legacy.product_group_data.as_mut() else {
+        panic!("the draft should carry battery data");
+    };
+    battery.battery_status = Some(BatteryStatus::Waste);
+    repo.update(legacy).await.unwrap();
+
+    let resp = client
+        .post_json(&format!("/api/v1/dpp/{id}/publish"), serde_json::json!({}))
+        .await;
+    let status = resp.status();
+    let message = resp.text().await.unwrap_or_default();
+    assert_eq!(
+        status, 422,
+        "a legacy waste draft must not be publishable: {message}"
+    );
+    assert!(
+        message.contains("batteryStatus")
+            && message.contains("lifeStatus")
+            && message.contains("wasteHandover"),
+        "{message}"
+    );
+
+    let resp = client.get(&format!("/api/v1/dpp/{id}")).await;
+    let after: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(after["status"], "draft");
+    assert!(after["jwsSignature"].is_null());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_battery_invalid_gtin() {
     let pg = start_postgres().await;

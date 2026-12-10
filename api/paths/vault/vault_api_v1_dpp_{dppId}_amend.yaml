@@ -27,6 +27,11 @@ post:
     identical to the predecessor's, since those are read from the schema
     version's own annotations.
 
+    `patch.productGroupData.batteryStatus: waste` is refused with `422`. This
+    node release does not expose the versioned `lifeStatus` waste-transition
+    route. The transfer route accepts reason `wasteHandover` for the
+    responsibility handover, but does not change either status.
+
     Emits `dpp.passport.published` for the successor and
     `dpp.passport.superseded` for the predecessor.
   tags:

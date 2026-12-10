@@ -16,6 +16,12 @@ post:
     a product group of its own. An operator who downloads `battery-ev` can post
     it back to `battery-ev` without translating the name.
 
+    A battery row with `batteryStatus: waste` is rejected with a row-addressed
+    validation error, on both dry-run and apply. This node release does not
+    expose the versioned `lifeStatus` waste-transition route. The transfer route
+    accepts reason `wasteHandover` for the responsibility handover, but does not
+    change either status.
+
     - ≤ 100 valid rows → processed synchronously, `200` with results.
     - `> 100` valid rows → an async job is queued, `202` with a `jobId`.
     - `mode=dry_run` → validate only, `200` with the would-be results.

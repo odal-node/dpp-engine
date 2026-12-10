@@ -1198,6 +1198,62 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn battery_waste_status_is_row_addressed_on_import_dry_run() {
+        let (state, mock) = live_vault_state().await;
+        let app = build_router(state);
+        let csv = format!(
+            "{BATTERY_CSV_HEADER},batteryStatus\n{},waste\n",
+            battery_csv_row(VALID_GTIN)
+        );
+
+        let body = multipart_body("X", "battery.csv", &csv, Some("dry_run"));
+        let resp = app.oneshot(import_request("battery", body)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+
+        let json = response_json(resp).await;
+        assert_eq!(json["totalRows"], 1, "{json}");
+        assert_eq!(json["errorCount"], 1, "{json}");
+        assert_eq!(json["errors"][0]["row"], 1, "{json}");
+        assert_eq!(json["errors"][0]["field"], "batteryStatus", "{json}");
+        assert!(
+            json["errors"][0]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("wasteHandover"),
+            "{json}"
+        );
+        assert_eq!(mock.create_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn battery_waste_status_is_row_addressed_on_import_apply() {
+        let (state, mock) = live_vault_state().await;
+        let app = build_router(state);
+        let csv = format!(
+            "{BATTERY_CSV_HEADER},batteryStatus\n{},waste\n",
+            battery_csv_row(VALID_GTIN)
+        );
+
+        let body = multipart_body("X", "battery.csv", &csv, None);
+        let resp = app.oneshot(import_request("battery", body)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+
+        let json = response_json(resp).await;
+        assert_eq!(json["totalRows"], 1, "{json}");
+        assert_eq!(json["errorCount"], 1, "{json}");
+        assert_eq!(json["errors"][0]["row"], 1, "{json}");
+        assert_eq!(json["errors"][0]["field"], "batteryStatus", "{json}");
+        assert!(
+            json["errors"][0]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("wasteHandover"),
+            "{json}"
+        );
+        assert_eq!(mock.create_hits.load(Ordering::SeqCst), 0);
+    }
+
     /// GS1 mod-10 check digit for a 13-digit data prefix — lets tests mint
     /// several distinct, individually valid GTIN-14s (battery's row
     /// validator runs a real checksum, not just a length check).

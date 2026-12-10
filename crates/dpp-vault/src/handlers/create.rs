@@ -854,6 +854,17 @@ pub fn validate_create_request(body: &CreatePassportRequest) -> Option<axum::res
             );
         }
 
+        if let ProductGroupData::Battery(battery) = sd
+            && let Some(message) =
+                dpp_types::battery_status_waste_problem(battery.battery_status.as_ref())
+        {
+            return api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "VALIDATION_ERROR",
+                message,
+            );
+        }
+
         // No GTIN check here, deliberately. Every typed payload declares
         // `gtin: Gtin`, and `Gtin`'s `Deserialize` calls `Gtin::parse`, so a bad
         // check digit is refused while this body is being parsed — for all

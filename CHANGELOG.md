@@ -35,6 +35,17 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   **Migration:** regenerate the client from the description, and replace references
   to `OperatorIdentifier` with `OperatorIdentifierRecord`. (#717)
 
+- **`batteryStatus: waste` is refused on every write path (#753).** Create, draft
+  update, amendment, import and publish reject it, including on legacy drafts,
+  because it cannot record the required responsibility handover. The
+  `battery.status_mismatch` lint finding reports battery passports whose
+  `lifeStatus` and `batteryStatus` differ or where only one is stated. This
+  release does not expose the versioned `lifeStatus` waste-transition route;
+  transfer reason `wasteHandover` records only the responsibility handover.
+  **Migration:** no supported mutation path for the waste transition is available
+  in this release; do not set `batteryStatus: waste` directly. The versioned
+  transition operation is tracked under #260.
+
 ### Added
 
 - **ES256, ES384 and ES512 are opt-in signing algorithms, at key generation and at
