@@ -478,7 +478,7 @@ pub struct TransferInitiateArgs {
     #[arg(long = "from-name")]
     pub from_name: String,
     /// Supply-chain role of the outgoing operator
-    #[arg(long = "from-role", value_parser = OPERATOR_ROLES)]
+    #[arg(long = "from-role", value_parser = operator_role_values())]
     pub from_role: String,
     /// ISO 3166-1 alpha-2 country of the outgoing operator
     #[arg(long = "from-country")]
@@ -490,45 +490,54 @@ pub struct TransferInitiateArgs {
     #[arg(long = "to-name")]
     pub to_name: String,
     /// Supply-chain role of the incoming operator
-    #[arg(long = "to-role", value_parser = OPERATOR_ROLES)]
+    #[arg(long = "to-role", value_parser = operator_role_values())]
     pub to_role: String,
     /// ISO 3166-1 alpha-2 country of the incoming operator
     #[arg(long = "to-country")]
     pub to_country: String,
     /// Why responsibility is moving
-    #[arg(long, value_parser = TRANSFER_REASONS)]
+    #[arg(long, value_parser = transfer_reason_values())]
     pub reason: String,
     /// Free-text note recorded on the transfer
     #[arg(long)]
     pub notes: Option<String>,
 }
 
-/// The `OperatorRole` enum as the API spells it. Listed here so `--from-role`
-/// rejects a typo at parse time with the valid set, rather than costing a
-/// round-trip to be told the same thing.
-const OPERATOR_ROLES: [&str; 9] = [
-    "manufacturer",
-    "importer",
-    "distributor",
-    "authorisedRepresentative",
-    "remanufacturer",
-    "repurposer",
-    "preparerForReuse",
-    "repairer",
-    "recycler",
-];
+/// Serialize core enums for clap's value parser using the API's wire spelling.
+fn enum_values<T: serde::Serialize>(values: &[T]) -> clap::builder::ValueParser {
+    let values: Vec<String> = values
+        .iter()
+        .map(|value| {
+            serde_json::to_value(value)
+                .expect("core enum serializes")
+                .as_str()
+                .expect("core enum serializes as a string")
+                .to_owned()
+        })
+        .collect();
 
-/// The `TransferReason` enum as the API spells it — same reasoning as
-/// [`OPERATOR_ROLES`].
-const TRANSFER_REASONS: [&str; 7] = [
-    "sale",
-    "return",
-    "remanufacturing",
-    "repurposing",
-    "preparationForReuse",
-    "import",
-    "insolvencySuccession",
-];
+    clap::builder::ValueParser::new(move |value: &str| {
+        if values.iter().any(|possible| possible == value) {
+            Ok(value.to_owned())
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "invalid value `{value}`, expected one of: {}",
+                    values.join(", ")
+                ),
+            ))
+        }
+    })
+}
+
+fn operator_role_values() -> clap::builder::ValueParser {
+    enum_values(dpp_domain::OperatorRole::ALL)
+}
+
+fn transfer_reason_values() -> clap::builder::ValueParser {
+    enum_values(dpp_domain::transfer::TransferReason::ALL)
+}
 
 #[derive(Subcommand)]
 pub enum ProductGroupCommands {
