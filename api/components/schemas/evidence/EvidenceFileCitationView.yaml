@@ -1,0 +1,12 @@
+type: object
+description: One source and identifier that cites an evidence hash.
+required:
+  - source
+  - citedBy
+additionalProperties: false
+properties:
+  source:
+    type: string
+  citedBy:
+    type: string
+    format: uuid

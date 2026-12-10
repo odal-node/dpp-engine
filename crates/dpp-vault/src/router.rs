@@ -29,6 +29,7 @@ use crate::{
             generate_evidence_handler, get_evidence_handler, list_evidence_handler,
             verify_document_handler, verify_evidence_handler,
         },
+        evidence_files::{evidence_files_erasable_handler, evidence_files_erase_handler},
         find_by_identity::find_by_identity_handler,
         health::{health_handler, ready_handler},
         history::history_handler,
@@ -218,6 +219,14 @@ pub fn build(state: AppState) -> Router {
         .route(
             "/discard-records/export",
             get(discard_record_export_handler),
+        )
+        .route(
+            "/evidence-files/erasable",
+            get(evidence_files_erasable_handler),
+        )
+        .route(
+            "/evidence-files/erasable/erase",
+            post(evidence_files_erase_handler),
         )
         .route(
             "/discard-records/{id}/evidence",

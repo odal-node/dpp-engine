@@ -86,6 +86,32 @@ pub async fn action_discard_export(
     Ok(response)
 }
 
+/// List evidence files whose retention periods have passed.
+pub async fn action_discard_erasable(client: &OdalClient, cfg: &Config) -> Result<Value> {
+    let url = format!("{}/api/v1/evidence-files/erasable", cfg.vault_url);
+    let (status, response) = client.get(&url).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "listing erasable evidence files failed: {}",
+            describe_error(status, &response)
+        );
+    }
+    serde_json::from_str(&response).context("the node answered but its response was not JSON")
+}
+
+/// Explicitly erase every file currently eligible for erasure.
+pub async fn action_discard_erase(client: &OdalClient, cfg: &Config) -> Result<Value> {
+    let url = format!("{}/api/v1/evidence-files/erasable/erase", cfg.vault_url);
+    let (status, response) = client.post_empty(&url).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "erasing evidence files failed: {}",
+            describe_error(status, &response)
+        );
+    }
+    serde_json::from_str(&response).context("the node answered but its response was not JSON")
+}
+
 /// Attach the file at `path` to a record under `kind`. Returns the attachment.
 pub async fn action_discard_attach(
     record_id: &str,

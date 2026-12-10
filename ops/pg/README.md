@@ -32,15 +32,18 @@ odal.import_job       (granted 0010) — expired-job cleanup, every 6 hours
 odal.scan_telemetry   (granted 0025) — rolling retention horizon
 odal.qr_render        (granted 0025) — rolling retention horizon
 odal.idempotency_key  (granted 0036) — retry window expiry, hourly
+odal.evidence_file_content (granted 0057) — evidence bytes after their keep-until has passed
 ```
 
 Two more were granted and correctly **revoked** when the retire-not-delete policy
 landed: `odal.facility` (0012 → revoked 0013) and `odal.operator_identifier`
 (0012 → revoked 0014).
 
-Every table in the live set is a counter or a queue. **No table carrying
-passport, audit, evidence, seal or registry-identity data has a DELETE grant**,
-and that is the property the shorter sentence elsewhere is protecting.
+The counters and queues above are ephemeral. `evidence_file_content` is the one
+evidence exception: it holds only the bytes, and those may be deleted once the
+law no longer requires them. The file's hash in `evidence_file`, every citation,
+its delivery figure and the append-only erasure record stay. **No passport,
+audit, seal or registry-identity data has a DELETE grant.**
 
 `idempotency_key` is a queue by that test, and it is worth saying why rather
 than leaving it to be inferred. A row records that one client request was

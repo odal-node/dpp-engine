@@ -77,6 +77,9 @@ criterion             = { workspace = true }
 # Validates every response the test client receives against the schema the API
 # description documents for it (`tests/helpers/response_contract.rs`).
 jsonschema            = { workspace = true }
+sqlx = { version = "0.9", default-features = false, features = [
+  "postgres", "runtime-tokio", "tls-rustls", "uuid", "chrono", "json", "migrate", "macros",
+] }
 
 [[bench]]
 name    = "publish_serve"
