@@ -301,10 +301,12 @@ properties:
 
       The role and legal basis are what the operator stated, for the node
       (`PATCH /operator`, `responsibility`) or with the passport when it was
-      created, and are never defaulted. Everything else is the operator's own,
-      read from the node again at publish. **Absent** when none was stated: a
-      product group whose passport obligation is live is refused at publish
-      without one, and any other publishes without it.
+      created, and are never defaulted. At publish, an existing statement that
+      names another node is retained as stated. If it names this node, its role
+      and legal basis are retained while the other operator details are read
+      from this node's configuration. **Absent** when none was stated: a product
+      group whose passport obligation is live is refused at publish without
+      one, and any other publishes without it.
   facility:
     allOf:
       - $ref: ./FacilitySnapshot.yaml

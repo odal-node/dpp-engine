@@ -6075,7 +6075,7 @@ components:
             - $ref: '#/components/schemas/ResponsibleOperatorSnapshot'
           description: |-
             Who is answerable for this product and under which law (Regulation (EU) 2024/1781 Annex III(k)). Frozen at publish for the same reason as `operatorIdentifier`: published content is covered by the signature over it, so a later transfer mints a new version rather than rewriting this one.
-            The role and legal basis are what the operator stated, for the node (`PATCH /operator`, `responsibility`) or with the passport when it was created, and are never defaulted. Everything else is the operator's own, read from the node again at publish. **Absent** when none was stated: a product group whose passport obligation is live is refused at publish without one, and any other publishes without it.
+            The role and legal basis are what the operator stated, for the node (`PATCH /operator`, `responsibility`) or with the passport when it was created, and are never defaulted. At publish, an existing statement that names another node is retained as stated. If it names this node, its role and legal basis are retained while the other operator details are read from this node's configuration. **Absent** when none was stated: a product group whose passport obligation is live is refused at publish without one, and any other publishes without it.
         facility:
           allOf:
             - $ref: '#/components/schemas/FacilitySnapshot'

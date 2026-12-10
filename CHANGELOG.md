@@ -76,7 +76,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   two roles of Regulation (EU) 2023/1542, Art. 3(49) and 3(56), which take over a
   waste battery's Art. 77(4) obligations under Art. 77(7), and the API's
   `OperatorRole` now lists them as `producerResponsibilityOrganisation` and
-  `wasteManagementOperator`. `odal transfer` does not accept them yet (#755).
+  `wasteManagementOperator`. The CLI now derives its accepted roles and reasons from
+  core's `ALL` lists and tests every core value, including `fulfilmentServiceProvider`,
+  `preparationForRepurposing` and `wasteHandover` (#755).
 - **`odal key rotate` rotates the node's signing key (#610, #772).** `odal key` managed
   API keys only; this subcommand rotates the key the node signs passports and
   credentials with, and touches no API key. `--algorithm eddsa`, `es256`, `es384` or
@@ -124,6 +126,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **An amended passport keeps a responsible-operator statement naming another node (#754).**
+  Publishing a successor no longer replaces that operator's identity with the
+  publishing node's configuration; statements naming the publishing node are still
+  refreshed from its current configuration.
 - **A key store held by another process is logged as locked, not as tampered (#789).**
   A node that could not open its key store logged every failure under
   `KEYSTORE_INTEGRITY_FAIL`, which pages, including a store that another process still

@@ -90,6 +90,67 @@ mod tests {
     use clap::Parser;
     use cli_args::{Commands, PassportCommands, ProfileCommands, SchemaCommands};
 
+    fn transfer_args(from_role: &str, to_role: &str, reason: &str) -> Vec<String> {
+        [
+            "odal",
+            "passport",
+            "transfer",
+            "initiate",
+            "passport-id",
+            "--from-did",
+            "did:example:from",
+            "--from-name",
+            "From Operator",
+            "--from-role",
+            from_role,
+            "--from-country",
+            "GB",
+            "--to-did",
+            "did:example:to",
+            "--to-name",
+            "To Operator",
+            "--to-role",
+            to_role,
+            "--to-country",
+            "FR",
+            "--reason",
+            reason,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    fn wire_value(value: &impl serde::Serialize) -> String {
+        serde_json::to_value(value)
+            .expect("core enum serializes")
+            .as_str()
+            .expect("core enum serializes as a string")
+            .to_owned()
+    }
+
+    #[test]
+    fn transfer_cli_accepts_every_core_operator_role() {
+        for role in dpp_domain::OperatorRole::ALL.iter() {
+            let role = wire_value(role);
+            assert!(
+                Cli::try_parse_from(transfer_args(&role, &role, "sale")).is_ok(),
+                "transfer CLI rejects core operator role `{role}`"
+            );
+        }
+    }
+
+    #[test]
+    fn transfer_cli_accepts_every_core_transfer_reason() {
+        for reason in dpp_domain::transfer::TransferReason::ALL.iter() {
+            let reason = wire_value(reason);
+            assert!(
+                Cli::try_parse_from(transfer_args("manufacturer", "importer", &reason)).is_ok(),
+                "transfer CLI rejects core transfer reason `{reason}`"
+            );
+        }
+    }
+
     #[test]
     fn parse_no_subcommand_gives_none() {
         let cli = Cli::parse_from(["odal"]);
@@ -114,6 +175,22 @@ mod tests {
             !help.contains("Boxed"),
             "an implementation note is in the help:\n{help}"
         );
+    }
+
+    #[test]
+    fn transfer_initiate_help_lists_core_roles_and_reasons() {
+        let help = long_help(&["passport", "transfer", "initiate"]);
+        for role in dpp_domain::OperatorRole::ALL.iter() {
+            let role = wire_value(role);
+            assert!(help.contains(&role), "role `{role}` missing from:\n{help}");
+        }
+        for reason in dpp_domain::transfer::TransferReason::ALL.iter() {
+            let reason = wire_value(reason);
+            assert!(
+                help.contains(&reason),
+                "reason `{reason}` missing from:\n{help}"
+            );
+        }
     }
 
     fn long_help(path: &[&str]) -> String {
