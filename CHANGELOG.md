@@ -115,6 +115,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **An amended passport keeps a responsible-operator statement naming another node (#754).**
+  Publishing a successor no longer replaces that operator's identity with the
+  publishing node's configuration; statements naming the publishing node are still
+  refreshed from its current configuration.
 - **A key store held by another process is logged as locked, not as tampered (#789).**
   A node that could not open its key store logged every failure under
   `KEYSTORE_INTEGRITY_FAIL`, which pages, including a store that another process still
