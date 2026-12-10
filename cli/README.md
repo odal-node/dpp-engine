@@ -255,8 +255,8 @@ asked before anyone runs a node.
 |---|---|---|
 | `odal credential issue <holder-did> --name --country [--role] [--product-groups] [--product-categories] [--valid-for-days]` | Issue a credential the holder sends as `X-DPP-Credential` to read restricted fields | admin |
 | `odal unsold-goods record <file.json> [--passport <id>]...` | Record one discard of unsold products; the file holds the record as dpp-core's discard-record schema describes it, and the node checks it as sent | write |
-| `odal unsold-goods list --start <YYYY-MM-DD> --end <YYYY-MM-DD> [--json]` | List the discard records of a financial year, earliest discard first | admin |
-| `odal unsold-goods attach <record-id> --kind <kind> --file <path>` | Attach a document (at most 25 MiB) to a discard record under an evidence kind | write |
+| `odal unsold-goods list --start <YYYY-MM-DD> --end <YYYY-MM-DD> [--json]` | List the discard records of a financial year, earliest discard first; the table shows each record's lint count and `--json` includes findings | admin |
+| `odal unsold-goods attach <record-id> --kind <kind> --file <path> [--units <count>] [--grams <grams>]` | Attach a document (at most 25 MiB) and optionally state its delivery figure | write |
 | `odal unsold-goods missing <record-id>` | Show the evidence a discard record still lacks, read against the operator's enterprise size | admin |
 
 `credential issue` covers legitimate-interest roles (repairers, recyclers,

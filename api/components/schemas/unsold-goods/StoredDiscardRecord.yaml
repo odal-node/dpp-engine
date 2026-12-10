@@ -6,6 +6,7 @@ required:
   - record
   - passportIds
   - createdAt
+  - lint
 additionalProperties: false
 properties:
   id:
@@ -28,3 +29,8 @@ properties:
   createdAt:
     type: string
     format: date-time
+  lint:
+    type: array
+    description: Advisory findings computed by dpp-core for this response; not persisted and never a storage gate.
+    items:
+      $ref: ../passport/LintFinding.yaml

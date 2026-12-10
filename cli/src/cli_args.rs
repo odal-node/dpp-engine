@@ -2,6 +2,17 @@
 
 use clap::{Parser, Subcommand};
 
+fn parse_delivery_count(value: &str) -> Result<u64, String> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("must be a non-negative integer no larger than BIGINT".to_owned());
+    }
+    let count = value
+        .parse::<i64>()
+        .map_err(|_| "must be a non-negative integer no larger than BIGINT".to_owned())?;
+    u64::try_from(count)
+        .map_err(|_| "must be a non-negative integer no larger than BIGINT".to_owned())
+}
+
 /// Odal Node — self-hosted installation manager
 #[derive(Parser)]
 #[command(name = "odal", version, about, long_about = None)]
@@ -930,6 +941,12 @@ pub enum UnsoldGoodsCommands {
         /// The document to attach
         #[arg(long)]
         file: std::path::PathBuf,
+        /// Delivery count stated by the document
+        #[arg(long, value_name = "COUNT", value_parser = parse_delivery_count)]
+        units: Option<u64>,
+        /// Delivery mass stated by the document, in grams
+        #[arg(long, value_name = "GRAMS", value_parser = parse_delivery_count)]
+        grams: Option<u64>,
     },
     /// Show the evidence a discard record still lacks
     Missing {
@@ -1065,4 +1082,61 @@ pub enum SealCommands {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::{Cli, Commands, UnsoldGoodsCommands};
+
+    #[test]
+    fn attach_accepts_delivery_figure_counts() {
+        let cli = Cli::try_parse_from([
+            "odal",
+            "unsold-goods",
+            "attach",
+            "record-id",
+            "--kind",
+            "deliveryDocumentation",
+            "--file",
+            "delivery-note.pdf",
+            "--units",
+            "12",
+            "--grams",
+            "8600",
+        ])
+        .expect("valid delivery counts");
+
+        match cli.command.expect("a command") {
+            Commands::UnsoldGoods {
+                command:
+                    UnsoldGoodsCommands::Attach {
+                        units: Some(12),
+                        grams: Some(8600),
+                        ..
+                    },
+            } => {}
+            _ => panic!("the delivery counts reach the attach command"),
+        }
+    }
+
+    #[test]
+    fn attach_refuses_delivery_counts_outside_bigint() {
+        for value in ["-1", "9223372036854775808", "1.5"] {
+            let result = Cli::try_parse_from([
+                "odal",
+                "unsold-goods",
+                "attach",
+                "record-id",
+                "--kind",
+                "deliveryDocumentation",
+                "--file",
+                "delivery-note.pdf",
+                "--units",
+                value,
+            ]);
+            assert!(result.is_err(), "`{value}` is not a valid delivery count");
+        }
+    }
 }

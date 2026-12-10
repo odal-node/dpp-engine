@@ -3,12 +3,16 @@ post:
   summary: Attach a document to a discard record
   description: |
     Attaches a document to a discard record under an evidence kind. The request
-    is `multipart/form-data` with two fields: `kind`, the evidence kind as
-    dpp-core names it, and `file`, the document.
+    is `multipart/form-data` with `kind`, the evidence kind as dpp-core names it,
+    and `file`, the document. Optional `units` and `grams` fields state the
+    delivery figure from the file; each must be a non-negative integer.
 
-    **Stored once.** The document is stored under the SHA-256 of its bytes. A
-    document cited by two records is one stored file, and the attachment is
-    recorded against each record.
+    **Stored once.** The document and its first stated delivery figure are
+    stored under the SHA-256 of its bytes. A document cited by two records is
+    one stored file, and the attachment is recorded against each record. A
+    later attach of the same file with the same figure, or no figure, is
+    accepted; a different figure is refused with `409` and the stored figure
+    stays.
 
     **Size.** A file may be at most 25 MiB. A larger one is refused with `413`.
 
@@ -45,6 +49,16 @@ post:
               type: string
               format: binary
               description: The document, at most 25 MiB.
+            units:
+              type: string
+              pattern: '^[0-9]+$'
+              maxLength: 19
+              description: Optional non-negative integer delivery count, bounded by BIGINT.
+            grams:
+              type: string
+              pattern: '^[0-9]+$'
+              maxLength: 19
+              description: Optional non-negative integer delivery mass in grams, bounded by BIGINT.
   responses:
     '201':
       description: The attachment.
@@ -61,7 +75,7 @@ post:
     '404':
       $ref: ../../components/responses/NotFound.yaml
     '409':
-      description: The record already holds this document under this kind.
+      description: The record already holds this document under this kind, or the file already has a different delivery figure.
       content:
         application/problem+json:
           schema:

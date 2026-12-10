@@ -3125,12 +3125,16 @@ paths:
       summary: Attach a document to a discard record
       description: |
         Attaches a document to a discard record under an evidence kind. The request
-        is `multipart/form-data` with two fields: `kind`, the evidence kind as
-        dpp-core names it, and `file`, the document.
+        is `multipart/form-data` with `kind`, the evidence kind as dpp-core names it,
+        and `file`, the document. Optional `units` and `grams` fields state the
+        delivery figure from the file; each must be a non-negative integer.
 
-        **Stored once.** The document is stored under the SHA-256 of its bytes. A
-        document cited by two records is one stored file, and the attachment is
-        recorded against each record.
+        **Stored once.** The document and its first stated delivery figure are
+        stored under the SHA-256 of its bytes. A document cited by two records is
+        one stored file, and the attachment is recorded against each record. A
+        later attach of the same file with the same figure, or no figure, is
+        accepted; a different figure is refused with `409` and the stored figure
+        stays.
 
         **Size.** A file may be at most 25 MiB. A larger one is refused with `413`.
 
@@ -3167,6 +3171,16 @@ paths:
                   type: string
                   format: binary
                   description: The document, at most 25 MiB.
+                units:
+                  type: string
+                  pattern: ^[0-9]+$
+                  maxLength: 19
+                  description: Optional non-negative integer delivery count, bounded by BIGINT.
+                grams:
+                  type: string
+                  pattern: ^[0-9]+$
+                  maxLength: 19
+                  description: Optional non-negative integer delivery mass in grams, bounded by BIGINT.
       responses:
         '201':
           description: The attachment.
@@ -3183,7 +3197,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: The record already holds this document under this kind.
+          description: The record already holds this document under this kind, or the file already has a different delivery figure.
           content:
             application/problem+json:
               schema:
@@ -9167,6 +9181,7 @@ components:
         - record
         - passportIds
         - createdAt
+        - lint
       additionalProperties: false
       properties:
         id:
@@ -9189,6 +9204,11 @@ components:
         createdAt:
           type: string
           format: date-time
+        lint:
+          type: array
+          description: Advisory findings computed by dpp-core for this response; not persisted and never a storage gate.
+          items:
+            $ref: '#/components/schemas/LintFinding'
     AttachedEvidence:
       type: object
       description: A document attached to a discard record.
@@ -9212,6 +9232,8 @@ components:
           type: integer
           format: int64
           minimum: 0
+        figure:
+          $ref: '#/components/schemas/DeliveryFigure'
     MissingEvidence:
       type: object
       description: |
@@ -9279,6 +9301,20 @@ components:
         - deliveryDocumentation
         - treatmentStatement
         - derogationStatement
+    DeliveryFigure:
+      type: object
+      description: The delivery figure dpp-core reads from an evidence file.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        units:
+          type: integer
+          format: int64
+          minimum: 0
+        grams:
+          type: integer
+          format: int64
+          minimum: 0
     CreatedApiKeyResponse:
       type: object
       required:
