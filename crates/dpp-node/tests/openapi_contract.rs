@@ -428,6 +428,14 @@ const UNCHECKED: &[(&str, &str)] = &[
          second copy of the entity union here",
     ),
     (
+        "UnsoldGoodsReport",
+        "dpp-core 0.25.0's v2.1.0 versioned JSON Schema is authoritative and is \
+         applied to the report at publication. The public route serves the exact \
+         signed payload, and the publication integration test validates it against \
+         that core schema; copying its fields here would create a second schema \
+         to drift",
+    ),
+    (
         "UnsoldGoodsDisclosurePublishRequest",
         "a `oneOf` of two strict publication forms, not an object schema; the report \
          and sustainability request variants are checked against their concrete \

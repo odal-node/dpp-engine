@@ -80,6 +80,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   Reports are signed at publication and stored as their JWS; sustainability
   report links are the alternative form. The admin list returns every version
   and marks a latest version when the year has gained discard records.
+- **Each published year is served publicly as a page, an embeddable table and signed JSON (#646, #795).**
+  The table uses core's Annex I cells; the JSON is the exact signed payload, with
+  its detached JWS available for verification. A sustainability-report publication
+  links to that report instead of serving a table.
 - **Removed the obsolete quarter-based disclosure table (#646, #788).**
   Publication versions now use the append-only yearly disclosure store.
 

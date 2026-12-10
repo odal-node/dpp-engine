@@ -331,6 +331,8 @@ components:
       $ref: components/schemas/unsold-goods/UnsoldGoodsDisclosurePublishRequest.yaml
     UnsoldGoodsDisclosureReportView:
       $ref: components/schemas/unsold-goods/UnsoldGoodsDisclosureReportView.yaml
+    UnsoldGoodsReport:
+      $ref: components/schemas/unsold-goods/UnsoldGoodsReport.yaml
     UnsoldGoodsDisclosureSustainabilityView:
       $ref: components/schemas/unsold-goods/UnsoldGoodsDisclosureSustainabilityView.yaml
     UnsoldGoodsDisclosureView:
@@ -552,6 +554,14 @@ paths:
     $ref: paths/vault/vault_public_dpp_{dppId}.yaml
   /vault/public/dpp/by-gtin/{gtin}:
     $ref: paths/vault/vault_public_dpp_by-gtin_{gtin}.yaml
+  /vault/public/unsold-goods/disclosures:
+    $ref: paths/vault/vault_public_unsold-goods_disclosures.yaml
+  /vault/public/unsold-goods/disclosures/{id}:
+    $ref: paths/vault/vault_public_unsold-goods_disclosures_{id}.yaml
+  /vault/public/unsold-goods/disclosures/{id}/table:
+    $ref: paths/vault/vault_public_unsold-goods_disclosures_{id}_table.yaml
+  /vault/public/unsold-goods/disclosures/{id}/jws:
+    $ref: paths/vault/vault_public_unsold-goods_disclosures_{id}_jws.yaml
   /vault/credential/dpp/{dppId}:
     $ref: paths/vault/vault_credential_dpp_{dppId}.yaml
   /vault/internal/scan-batch:
