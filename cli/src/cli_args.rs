@@ -504,7 +504,7 @@ pub struct TransferInitiateArgs {
 }
 
 /// Serialize core enums for clap's value parser using the API's wire spelling.
-fn enum_values<T: serde::Serialize>(values: &[T]) -> clap::builder::ValueParser {
+fn enum_values<T: serde::Serialize>(values: &[T]) -> clap::builder::PossibleValuesParser {
     let values: Vec<String> = values
         .iter()
         .map(|value| {
@@ -516,26 +516,14 @@ fn enum_values<T: serde::Serialize>(values: &[T]) -> clap::builder::ValueParser 
         })
         .collect();
 
-    clap::builder::ValueParser::new(move |value: &str| {
-        if values.iter().any(|possible| possible == value) {
-            Ok(value.to_owned())
-        } else {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "invalid value `{value}`, expected one of: {}",
-                    values.join(", ")
-                ),
-            ))
-        }
-    })
+    clap::builder::PossibleValuesParser::new(values)
 }
 
-fn operator_role_values() -> clap::builder::ValueParser {
+fn operator_role_values() -> clap::builder::PossibleValuesParser {
     enum_values(dpp_domain::OperatorRole::ALL)
 }
 
-fn transfer_reason_values() -> clap::builder::ValueParser {
+fn transfer_reason_values() -> clap::builder::PossibleValuesParser {
     enum_values(dpp_domain::transfer::TransferReason::ALL)
 }
 

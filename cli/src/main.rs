@@ -177,6 +177,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn transfer_initiate_help_lists_core_roles_and_reasons() {
+        let help = long_help(&["passport", "transfer", "initiate"]);
+        for role in dpp_domain::OperatorRole::ALL.iter() {
+            let role = wire_value(role);
+            assert!(help.contains(&role), "role `{role}` missing from:\n{help}");
+        }
+        for reason in dpp_domain::transfer::TransferReason::ALL.iter() {
+            let reason = wire_value(reason);
+            assert!(
+                help.contains(&reason),
+                "reason `{reason}` missing from:\n{help}"
+            );
+        }
+    }
+
     fn long_help(path: &[&str]) -> String {
         let mut command = Cli::command();
         let mut current = &mut command;
