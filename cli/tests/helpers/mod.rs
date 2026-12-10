@@ -250,6 +250,15 @@ pub fn recording_server(
     status_line: &'static str,
     body: &'static str,
 ) -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    recording_server_bytes(status_line, "application/json", body.as_bytes().to_vec())
+}
+
+/// Start a server that answers every request with the given body bytes and media type.
+pub fn recording_server_bytes(
+    status_line: &'static str,
+    content_type: &'static str,
+    body: Vec<u8>,
+) -> (String, std::sync::mpsc::Receiver<Recorded>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port");
     let port = listener.local_addr().expect("read the bound port").port();
     let (sent, received) = std::sync::mpsc::channel();
@@ -259,14 +268,16 @@ pub fn recording_server(
             let Ok(mut stream) = stream else { continue };
             let recorded = read_request(&mut stream);
             let _ = sent.send(recorded);
-            let response = format!(
+            let mut response = format!(
                 "HTTP/1.1 {status_line}\r\n\
-                 Content-Type: application/json\r\n\
+                 Content-Type: {content_type}\r\n\
                  Content-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
+                 Connection: close\r\n\r\n",
                 body.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
+            )
+            .into_bytes();
+            response.extend_from_slice(&body);
+            let _ = stream.write_all(&response);
             let _ = stream.flush();
         }
     });

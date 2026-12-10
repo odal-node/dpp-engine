@@ -524,6 +524,8 @@ paths:
     $ref: paths/vault/vault_api_v1_personal-data_{record}.yaml
   /vault/api/v1/discard-records:
     $ref: paths/vault/vault_api_v1_discard-records.yaml
+  /vault/api/v1/discard-records/export:
+    $ref: paths/vault/vault_api_v1_discard-records_export.yaml
   /vault/api/v1/discard-records/{id}/evidence:
     $ref: paths/vault/vault_api_v1_discard-records_{id}_evidence.yaml
   /vault/api/v1/discard-records/{id}/missing-evidence:

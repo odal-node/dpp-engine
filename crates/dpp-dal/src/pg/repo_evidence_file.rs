@@ -4,6 +4,7 @@
 //! time, for a second record, writes nothing: the row is already there.
 
 use async_trait::async_trait;
+use sqlx::Row;
 
 use dpp_domain::{DppError, unsold_goods::DeliveryFigure};
 use dpp_types::{EvidenceStore, FigureStated};
@@ -59,6 +60,15 @@ impl EvidenceStore for PgEvidenceFileRepo {
         .await
         .map_err(db_err)?;
         Ok(result.rows_affected() == 1)
+    }
+
+    async fn get(&self, sha256: &str) -> Result<Option<Vec<u8>>, DppError> {
+        let row = sqlx::query("SELECT content FROM odal.evidence_file WHERE sha256 = $1")
+            .bind(sha256)
+            .fetch_optional(self.dal.pool())
+            .await
+            .map_err(db_err)?;
+        Ok(row.map(|row| row.get("content")))
     }
 
     async fn figure(&self, sha256: &str) -> Result<Option<DeliveryFigure>, DppError> {

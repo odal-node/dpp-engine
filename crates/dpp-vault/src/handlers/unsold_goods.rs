@@ -19,14 +19,22 @@
 //! subject is an operator over a financial year, so these sit beside the other
 //! operator-scoped routes rather than under `/dpp/{dppId}`.
 
-use std::sync::OnceLock;
+use std::{
+    collections::BTreeMap,
+    io::{Cursor, Write as _},
+    sync::OnceLock,
+};
 
 use axum::{
+    body::Body,
     extract::{DefaultBodyLimit, Multipart, Path, State, multipart::MultipartRejection},
-    http::StatusCode,
+    http::{
+        HeaderValue, StatusCode,
+        header::{CONTENT_DISPOSITION, CONTENT_TYPE},
+    },
     response::{IntoResponse as _, Response},
 };
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use dpp_domain::{
     DppError, LintFinding,
     schemas::VersionedSchemaRegistry,
@@ -61,6 +69,43 @@ pub struct ListQuery {
     pub financial_year_start: NaiveDate,
     /// Last day of the financial year.
     pub financial_year_end: NaiveDate,
+}
+
+/// Inclusive discard-date range for an authority export.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ExportQuery {
+    /// First discard date to include.
+    pub from: NaiveDate,
+    /// Last discard date to include.
+    pub to: NaiveDate,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportManifest {
+    from: NaiveDate,
+    to: NaiveDate,
+    generated_at: DateTime<Utc>,
+    records: Vec<ExportRecord>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportRecord {
+    id: Uuid,
+    schema_version: String,
+    record: DiscardRecord,
+    passport_ids: Vec<Uuid>,
+    evidence: Vec<ExportEvidence>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportEvidence {
+    sha256: String,
+    kind: EvidenceKind,
+    attached_at: DateTime<Utc>,
+    figure: Option<DeliveryFigure>,
 }
 
 /// The body of `POST /discard-records`.
@@ -204,6 +249,115 @@ pub async fn discard_record_list_handler(
         .into_response(),
         Err(e) => internal_error(e),
     }
+}
+
+/// Export the inclusive discard-date range and its distinct evidence files.
+pub async fn discard_record_export_handler(
+    State(state): State<AppState>,
+    RequireAdmin(_auth): RequireAdmin,
+    Query(query): Query<ExportQuery>,
+) -> Response {
+    if query.from > query.to {
+        return validation_error("`from` must be on or before `to`.");
+    }
+    let records = match state
+        .discard_records
+        .list_between(query.from, query.to)
+        .await
+    {
+        Ok(records) => records,
+        Err(error) => return internal_error(error),
+    };
+
+    let mut files = BTreeMap::new();
+    let mut manifest_records = Vec::with_capacity(records.len());
+    for record in records {
+        let citations = match state.discard_records.evidence_citations(record.id).await {
+            Ok(citations) => citations,
+            Err(error) => return internal_error(error),
+        };
+        let mut evidence = Vec::with_capacity(citations.len());
+        for citation in citations {
+            let figure = match state.evidence_store.figure(&citation.sha256).await {
+                Ok(figure) => figure,
+                Err(error) => return internal_error(error),
+            };
+            if !files.contains_key(&citation.sha256) {
+                let bytes = match state.evidence_store.get(&citation.sha256).await {
+                    Ok(Some(bytes)) => bytes,
+                    Ok(None) => {
+                        return internal_error(format!(
+                            "evidence file {} cited by discard {} is missing",
+                            citation.sha256, record.id
+                        ));
+                    }
+                    Err(error) => return internal_error(error),
+                };
+                files.insert(citation.sha256.clone(), bytes);
+            }
+            evidence.push(ExportEvidence {
+                sha256: citation.sha256,
+                kind: citation.kind,
+                attached_at: citation.attached_at,
+                figure,
+            });
+        }
+        manifest_records.push(ExportRecord {
+            id: record.id,
+            schema_version: record.schema_version,
+            record: record.record,
+            passport_ids: record.passport_ids,
+            evidence,
+        });
+    }
+
+    let manifest = ExportManifest {
+        from: query.from,
+        to: query.to,
+        generated_at: Utc::now(),
+        records: manifest_records,
+    };
+    let manifest_bytes = match serde_json::to_vec(&manifest) {
+        Ok(bytes) => bytes,
+        Err(error) => return internal_error(error),
+    };
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    if let Err(error) = archive.start_file("manifest.json", options) {
+        return internal_error(error);
+    }
+    if let Err(error) = archive.write_all(&manifest_bytes) {
+        return internal_error(error);
+    }
+    for (sha256, bytes) in files {
+        if let Err(error) = archive.start_file(format!("files/{sha256}"), options) {
+            return internal_error(error);
+        }
+        if let Err(error) = archive.write_all(&bytes) {
+            return internal_error(error);
+        }
+    }
+    let archive = match archive.finish() {
+        Ok(archive) => archive.into_inner(),
+        Err(error) => return internal_error(error),
+    };
+    let disposition = format!(
+        "attachment; filename=\"discard-records-{}-{}.zip\"",
+        query.from, query.to
+    );
+    let disposition = match HeaderValue::from_str(&disposition) {
+        Ok(value) => value,
+        Err(error) => return internal_error(error),
+    };
+    let mut response = Response::new(Body::from(archive));
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+    response
+        .headers_mut()
+        .insert(CONTENT_DISPOSITION, disposition);
+    response
 }
 
 /// Attach a document to a record under an evidence kind.

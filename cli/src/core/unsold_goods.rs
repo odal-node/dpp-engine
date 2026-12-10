@@ -68,6 +68,24 @@ pub async fn action_discard_list(
     serde_json::from_str(&response).context("the node answered but its response was not JSON")
 }
 
+/// Export the inclusive discard-date range and its evidence files as raw ZIP bytes.
+pub async fn action_discard_export(
+    from: &str,
+    to: &str,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<Vec<u8>> {
+    let url = export_url(&cfg.vault_url, from, to)?;
+    let (status, response) = client.get_bytes(&url).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "exporting discard records failed: {}",
+            describe_error(status, &String::from_utf8_lossy(&response))
+        );
+    }
+    Ok(response)
+}
+
 /// Attach the file at `path` to a record under `kind`. Returns the attachment.
 pub async fn action_discard_attach(
     record_id: &str,
@@ -187,6 +205,16 @@ fn list_url(base: &str, start: &str, end: &str) -> Result<String> {
     Ok(url.to_string())
 }
 
+/// `…/api/v1/discard-records/export`, with its inclusive range as query pairs.
+fn export_url(base: &str, from: &str, to: &str) -> Result<String> {
+    let mut url = reqwest::Url::parse(&format!("{base}/api/v1/discard-records/export"))
+        .with_context(|| format!("the configured vault URL is not a usable URL: {base}"))?;
+    url.query_pairs_mut()
+        .append_pair("from", from)
+        .append_pair("to", to);
+    Ok(url.to_string())
+}
+
 /// `…/api/v1/discard-records/{id}[/{tail}]`, with the record id as one
 /// percent-encoded path segment.
 fn record_url(base: &str, record_id: &str, tail: Option<&str>) -> Result<String> {
@@ -276,7 +304,7 @@ fn read_evidence_file(path: &Path) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod url_tests {
-    use super::{list_url, record_url};
+    use super::{export_url, list_url, record_url};
 
     const BASE: &str = "http://localhost:8001/vault";
 
@@ -301,6 +329,21 @@ mod url_tests {
         let url = list_url(BASE, "2026-01-01&x=1", "2026-12-31").expect("a valid base");
         let parsed = reqwest::Url::parse(&url).expect("valid");
         assert_eq!(parsed.query_pairs().count(), 2);
+    }
+
+    #[test]
+    fn an_export_range_is_encoded_as_two_query_parameters() {
+        let url = export_url(BASE, "2026-01-01&x=1", "2026-12-31").expect("a valid base");
+        let parsed = reqwest::Url::parse(&url).expect("valid");
+        let pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("from".to_owned(), "2026-01-01&x=1".to_owned()),
+                ("to".to_owned(), "2026-12-31".to_owned()),
+            ]
+        );
+        assert_eq!(parsed.path(), "/vault/api/v1/discard-records/export");
     }
 
     /// The record id is one path segment. A `/`, `?` or `#` in what the operator

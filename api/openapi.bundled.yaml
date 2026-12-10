@@ -3117,6 +3117,63 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /vault/api/v1/discard-records/export:
+    get:
+      operationId: exportDiscardRecords
+      summary: Export discard records and their evidence for a period
+      description: The period is inclusive and selected by each record's day of discard. Returns one ZIP containing `manifest.json` and one `files/<sha256>` entry per distinct cited evidence file. The manifest contains `from`, `to`, `generatedAt`, and records with `id`, `schemaVersion`, `record`, `passportIds`, and evidence citations (`sha256`, core `kind`, `attachedAt`, and the file's optional delivery `figure`).
+      tags:
+        - Unsold goods
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: First discard date to include, as `YYYY-MM-DD`.
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: true
+          description: Last discard date to include, as `YYYY-MM-DD`.
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: ZIP archive of the manifest and distinct cited evidence files.
+          headers:
+            Content-Disposition:
+              description: The archive filename includes the requested date range.
+              schema:
+                type: string
+              example: attachment; filename="discard-records-2026-01-01-2026-12-31.zip"
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: The `from` date is after the `to` date.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: A stored record, evidence citation, or evidence file could not be read or archived.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /vault/api/v1/discard-records/{id}/evidence:
     post:
       operationId: attachDiscardRecordEvidence

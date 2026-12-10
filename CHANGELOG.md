@@ -84,6 +84,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   The table uses core's Annex I cells; the JSON is the exact signed payload, with
   its detached JWS available for verification. A sustainability-report publication
   links to that report instead of serving a table.
+- **The discard records of a period export as one archive with their documents (#597, #796).**
+  The admin-only ZIP contains a manifest with each record's schema version,
+  passports, evidence citations and figures, plus one hash-addressed entry per
+  distinct evidence file. `odal unsold-goods export` saves the archive as bytes.
 - **Removed the obsolete quarter-based disclosure table (#646, #788).**
   Publication versions now use the append-only yearly disclosure store.
 
