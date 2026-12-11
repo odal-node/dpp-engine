@@ -1,17 +1,39 @@
-# Demo samples: fully populated passports
+# Demo samples: scope and content validation
 
-Two reference Digital Product Passports with a wide field set populated, for
-visualising the full data shape and for seeding a fresh node. Current passport
-format (envelope `productGroup` + `productGroupData`; no `schemaVersion`; the
-node stamps the product group's current schema on create).
+Reference Digital Product Passports for inspecting the full data shape and
+testing scope-dependent content validation. Current passport format (envelope
+`productGroup` + `productGroupData`; no `schemaVersion`; the node stamps the
+product group's current schema on create).
 
 | File | Product group | Notes |
 |------|---------------|-------|
-| `battery-full.json` | battery | `industrial` battery carrying the **complete** EU Battery Regulation Annex XIII data set; publishes past the mandatory-content gate. Valid GTIN `09506000134352`. |
+| `battery-full.json` | battery | `industrial` battery carrying the **complete** EU Battery Regulation Annex XIII data set. Its 2026 date is pre-cutoff, so it does not exercise the in-scope content gate. Valid GTIN `09506000134352`. |
+| `battery-post-cutoff.json` | battery | Copy of `battery-full.json` with only `placedOnMarketDate` moved to 2027-02-19, after Art. 77(1) takes effect. That puts it in scope (`required`), so the mandatory-content gate applies to it; it carries all of that content and publishes. |
+| `battery-post-cutoff-incomplete.json` | battery | The post-cutoff body without `productGroupData.manufacturingPlace`, a field the type leaves optional and the Commission's guidance makes mandatory for an industrial battery. `validate` accepts it; `publish` refuses it with a `422` naming the field. Dated 2026-06-01 instead, the same body publishes. |
 | `textile-full.json` | textile | `TextileData` with fibre composition (sums to 100%), SVHC, care, microplastic and durability data. |
 
 For a battery example **per category** (`ev`, `lmt`, `portable`, lead-acid …),
 see [`../passports/`](../passports/).
+
+## Try the cutoff pair (the `odal` CLI)
+
+`odal passport validate FILE` is a dry run: it creates no passport, and it does not
+run the mandatory-content gate, so it accepts both post-cutoff samples. The gate
+runs at publish. Import the incomplete sample and publish it by its ID: `import`
+prints counts, not IDs, so read the ID from `odal passport list --json`. Publishing
+first needs registry identity and a stated responsible operator (the demo runbook,
+section 3).
+
+```bash
+odal passport validate ops/demo/samples/battery-post-cutoff-incomplete.json   # accepted
+odal passport import ops/demo/samples/battery-post-cutoff-incomplete.json
+odal passport list --json                       # the draft's "id"
+odal passport publish <id>                      # 422 naming manufacturingPlace
+```
+
+The complete sample publishes the same way. Both samples carry the same batch,
+which identifies a passport, so give a copy another `batchId` to hold both drafts
+at once.
 
 ## Publish them (the `odal` CLI)
 
