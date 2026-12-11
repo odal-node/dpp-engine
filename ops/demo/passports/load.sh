@@ -2,8 +2,8 @@
 # Create (and by default publish) every demo passport in this directory against a
 # local node. Requires an admin- or write-scoped API key in $ODAL_API_KEY.
 #
-#   ODAL_API_KEY=odal_sk_... ./load.sh            # create + publish
-#   ODAL_API_KEY=odal_sk_... ./load.sh --draft    # create only, leave as Draft
+#   ODAL_API_KEY=odal_sk_... bash load.sh         # create + publish
+#   ODAL_API_KEY=odal_sk_... bash load.sh --draft # create only, leave as Draft
 #
 # Override the target with ODAL_VAULT_URL (default http://localhost:8001/vault).
 set -euo pipefail
