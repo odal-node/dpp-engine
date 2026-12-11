@@ -250,3 +250,53 @@ fn a_stated_resolver_is_not_warned_about() {
         run.output()
     );
 }
+
+#[test]
+fn the_only_profile_cannot_be_removed() {
+    let home = TempDir::new().unwrap();
+    let created = odal(home.path(), &["profile", "create", "only"]);
+    assert_eq!(created.code, 0, "{}", created.output());
+
+    let removed = odal(home.path(), &["profile", "remove", "only"]);
+    assert_ne!(removed.code, 0, "the only profile was removed");
+    assert!(
+        removed.output().contains("only"),
+        "the error must name the profile:\n{}",
+        removed.output()
+    );
+    assert!(
+        removed.output().contains("create another profile first"),
+        "the error must explain how to proceed:\n{}",
+        removed.output()
+    );
+    assert!(
+        config_toml(home.path()).contains("[profiles.only]"),
+        "the profile must remain configured"
+    );
+}
+
+#[test]
+fn removing_the_active_profile_selects_the_remaining_profile() {
+    let home = TempDir::new().unwrap();
+    for name in ["only", "remaining"] {
+        let created = odal(home.path(), &["profile", "create", name]);
+        assert_eq!(created.code, 0, "{}", created.output());
+    }
+
+    let removed = odal(home.path(), &["profile", "remove", "only"]);
+    assert_eq!(removed.code, 0, "{}", removed.output());
+
+    let config = config_toml(home.path());
+    assert!(
+        !config.contains("[profiles.only]"),
+        "removed profile remains:\n{config}"
+    );
+    assert!(
+        config.contains("[profiles.remaining]"),
+        "remaining profile was lost:\n{config}"
+    );
+    assert!(
+        config.contains("current_profile = \"remaining\""),
+        "the active profile did not move to the remaining profile:\n{config}"
+    );
+}
