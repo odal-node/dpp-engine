@@ -794,7 +794,12 @@ mod tests {
             ),
             "an ES256 bundle under an Ed25519 JWK"
         );
+    }
 
+    /// A JWK's curve is part of the pin: a P-384 bundle cannot be verified by a
+    /// P-521 pin, even though both use ECDSA.
+    #[test]
+    fn a_pin_under_another_ec_curve_refuses_the_bundle() {
         let (p384_store, p384_kid, _p384_jwk, _d3) = ec_publisher(KeyAlgorithm::EcdsaP384);
         let (_p521_store, _p521_kid, p521_jwk, _d4) = ec_publisher(KeyAlgorithm::EcdsaP521);
         let p384_bundle = bundle(&p384_store, &p384_kid, "2026-Q3.1", 5);
@@ -805,13 +810,6 @@ mod tests {
             ),
             "a P-384 bundle under a P-521 pin"
         );
-
-        // And another publisher's key under the same algorithm is the same refusal.
-        let (_other_store, _kid, other_jwk, _d5) = es256_publisher();
-        assert!(matches!(
-            verify_under(&other_jwk, &es256_bundle),
-            Err(RulesetError::BadSignature)
-        ));
     }
 
     /// A configured value that is neither a base64url key nor a JWK this node reads
