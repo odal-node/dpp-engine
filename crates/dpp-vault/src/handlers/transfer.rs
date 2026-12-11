@@ -54,11 +54,9 @@ pub async fn transfer_initiate_handler(
     };
     // Both DIDs are stored verbatim on the transfer chain and are later resolved
     // over the network to fetch each counterparty's document for the evidence
-    // dossier. Refuse a shape that has no legitimate meaning in a handover
-    // between two operators here, at the edge, rather than relying only on the
-    // fetch-time guard: a DID naming a loopback or internal host is not a
-    // counterparty, and a stored one is a request a later reader has to keep
-    // refusing forever.
+    // dossier. Refuse loopback, non-public IPs, and names known to be internal at
+    // the edge rather than relying only on the fetch-time guard. Other host names
+    // still require that guard, because their DNS result is not known here.
     for (label, operator) in [
         ("fromOperator", &body.from_operator),
         ("toOperator", &body.to_operator),
@@ -191,13 +189,11 @@ pub async fn transfer_cancel_handler(
     }
 }
 
-/// A transfer counterparty's DID must be a `did:web` this node could actually
-/// resolve to a public document.
-///
-/// Shape only — the resolving guard still runs at fetch time, and this does not
-/// replace it. What this adds is refusing to *store* a target that will never be
-/// fetchable, so the refusal happens once, at the request that introduced it,
-/// with a message naming the field.
+/// A transfer counterparty's DID must have the shape of a `did:web` public HTTPS
+/// document; loopback, non-public IPs and names known to be internal are refused.
+/// DNS resolution still happens at fetch time, so this does not establish that
+/// other host names resolve to a public address. The synchronous refusal keeps
+/// known-unfetchable targets off the transfer chain and names the offending field.
 fn validate_counterparty_did(did: &str) -> Result<(), String> {
     let url = crate::domain::verify::did_web_url(did)?;
     dpp_common::url_guard::validate_public_https_url(&url)
@@ -269,6 +265,8 @@ mod counterparty_did {
             "did:web:127.0.0.1",
             "did:web:169.254.169.254",
             "did:web:10.0.0.5",
+            "did:web:localhost%3A18001",
+            "did:web:printer.local",
         ] {
             assert!(
                 validate_counterparty_did(did).is_err(),
