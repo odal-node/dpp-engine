@@ -4980,6 +4980,84 @@ async fn an_algorithm_the_node_does_not_offer_is_422_and_the_signing_key_is_unch
     );
 }
 
+/// A lost amend answer is recoverable: the same key returns the first successor
+/// rather than trying to amend the now-superseded predecessor again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_amend_under_the_same_idempotency_key_returns_the_same_successor() {
+    let pg = start_pg().await;
+    let base = start_node_with_idempotency(pg.dal.clone()).await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000082");
+    let client = reqwest::Client::new();
+
+    let created = client
+        .post(format!("{base}/vault/api/v1/dpp"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "productName": "Retry-safe battery",
+            "manufacturer": {"name": "SmokeTestCorp", "address": "Berlin, DE"},
+            "materials": [],
+        }))
+        .send()
+        .await
+        .expect("create request failed");
+    let status = created.status();
+    let created: serde_json::Value = created.json().await.expect("created passport JSON");
+    assert_eq!(status, 201, "create failed: {created}");
+    let original_id = created["id"].as_str().expect("original passport id");
+
+    let published = client
+        .post(format!("{base}/vault/api/v1/dpp/{original_id}/publish"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .expect("publish request failed");
+    let status = published.status();
+    let published_body = published.text().await.unwrap_or_default();
+    assert_eq!(status, 200, "publish failed: {published_body}");
+
+    let amend_url = format!("{base}/vault/api/v1/dpp/{original_id}/amend");
+    let body = br#"{"patch":{"productName":"Retry-safe successor"}}"#;
+    let first = client
+        .post(&amend_url)
+        .bearer_auth(&token)
+        .header("Idempotency-Key", "amend-once")
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_vec())
+        .send()
+        .await
+        .expect("first amend request failed");
+    let status = first.status();
+    let first: serde_json::Value = first.json().await.expect("first successor JSON");
+    assert_eq!(status, 201, "first amend failed: {first}");
+    let successor_id = first["id"].as_str().expect("successor id").to_owned();
+
+    let replay = client
+        .post(&amend_url)
+        .bearer_auth(&token)
+        .header("Idempotency-Key", "amend-once")
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_vec())
+        .send()
+        .await
+        .expect("amend retry failed");
+    assert_eq!(replay.status(), 201, "retry must return the first outcome");
+    assert_eq!(
+        replay
+            .headers()
+            .get("idempotency-replayed")
+            .and_then(|value| value.to_str().ok()),
+        Some("true"),
+        "the response identifies a replay"
+    );
+    let replay: serde_json::Value = replay.json().await.expect("replayed successor JSON");
+    assert_eq!(
+        replay["id"].as_str(),
+        Some(successor_id.as_str()),
+        "a retry returns the successor created by the first amend"
+    );
+}
+
 /// A rotation cannot be undone: each key it archives stays published. A client that
 /// retries a request whose answer it lost, under the same `Idempotency-Key`, must
 /// get that answer again, and not a second rotation.

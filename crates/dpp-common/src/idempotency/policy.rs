@@ -174,6 +174,16 @@ const KEYED: &[(Method, &str, RoutePolicy)] = &[
         "/vault/internal/scan-batch",
         RoutePolicy::verbatim(),
     ),
+    // Amend converges in state: the first call supersedes the predecessor, and
+    // a second call cannot mint another successor. It is the exception to the
+    // rule above because, without a key, a lost first response leaves the caller
+    // unable to recover the successor's id; the retry gets a conflict instead
+    // of the first outcome. `verbatim`: the response carries no secret.
+    (
+        Method::POST,
+        "/vault/api/v1/dpp/{dppId}/amend",
+        RoutePolicy::verbatim(),
+    ),
 ];
 
 /// The policy for `method` + `template`, or `None` when the route is not keyed.
@@ -260,12 +270,12 @@ mod tests {
     /// and `dpp-node`'s `idempotency_policy` suite asserts every template here
     /// is a route the assembled node actually serves.
     ///
-    /// Ten creates, the additive scan ingest and the signing-key rotation — the
-    /// set the design note first counted, now that `POST /credentials` and
-    /// `POST /discard-records` have both landed, and one irreversible act more.
+    /// Ten creates, the additive scan ingest, the signing-key rotation and
+    /// amend's lost-result recovery — the set the design note first counted,
+    /// now that `POST /credentials` and `POST /discard-records` have both landed.
     #[test]
     fn the_keyed_set_is_twelve_routes() {
-        assert_eq!(KEYED.len(), 12);
+        assert_eq!(KEYED.len(), 13);
     }
 
     /// Two entries for the same operation would make `policy_for` depend on

@@ -984,12 +984,17 @@ paths:
 
         Emits `dpp.passport.published` for the successor and
         `dpp.passport.superseded` for the predecessor.
+
+        **Retry with an `Idempotency-Key`.** If the first response is lost, resend
+        the same key and byte-identical body within 24 hours to receive the same
+        successor. The replay response carries `Idempotency-Replayed: true`.
       tags:
         - DPP Lifecycle
       security:
         - BearerApiKey: []
         - BasicAuth: []
       parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
         - name: dppId
           in: path
           required: true
@@ -1020,7 +1025,29 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          description: |
+            One of two conflicts, told apart by the problem document.
+
+            **An earlier attempt carrying this `Idempotency-Key` is still running.**
+            Returned instead of letting a duplicate execute alongside it. Retry
+            shortly with the same key and the same body; `Retry-After` carries the
+            suggested delay. A claim left behind by a process that died mid-request
+            is reclaimed automatically after 60 seconds, so this can never wedge a
+            key permanently.
+
+            **The predecessor is not published.** The problem detail says only a
+            published DPP can be amended; drafts are edited in place, and a
+            suspended, retired, superseded or deactivated DPP cannot be superseded.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying. Sent for the idempotency conflict only.
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
