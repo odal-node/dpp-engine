@@ -115,6 +115,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **The CLI refuses to remove its last profile (#802).** `odal profile remove` keeps
+  the sole configured profile and explains that another profile must be created
+  first; removing one of several profiles still selects a remaining profile when
+  needed.
 - **An amended passport keeps a responsible-operator statement naming another node (#754).**
   Publishing a successor no longer replaces that operator's identity with the
   publishing node's configuration; statements naming the publishing node are still
