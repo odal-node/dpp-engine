@@ -91,6 +91,7 @@ odal bootstrap --legal-name "Demo GmbH" --country DE \
   --address "Musterstrasse 1, 10115 Berlin" --contact-email demo@example.com
 # On a fresh node, import the in-scope sample before adding registry identity.
 odal passport import ops/demo/samples/battery-post-cutoff.json
+odal passport list --json   # import prints counts only; the draft's "id" is what publish takes
 odal passport publish <id>  # 422: missing required registry identity
 odal facility add --name "Demo plant" --scheme gln --value 4012345000009 \
   --country DE --default
@@ -100,8 +101,10 @@ odal operator set --responsible-role manufacturer --responsible-basis marketSurv
 odal passport publish <id>  # succeeds
 ```
 
-`bootstrap` prints the first API key once; keep it. Copy the ID printed by import
-into each `publish <id>` command. The new complete sample is placed on the market
+`bootstrap` prints the first API key once; keep it. `import` prints counts, not IDs:
+take the draft's `id` from `odal passport list --json` (or from the table that
+`odal passport validate` with no file prints for drafts) and use it in each
+`publish <id>` command. The new complete sample is placed on the market
 after the live catalog's 2027-02-18 start date; it demonstrates the registry
 identity 422, then the separate responsible-operator 422, and publishes once both
 are configured. The six existing passport fixtures under `ops/demo/passports/`
@@ -128,7 +131,7 @@ battery publishes: the CSV importer cannot carry all of those fields.
 ```bash
 odal passport validate ops/demo/passports/01-battery-industrial-nmc.json   # pre-cutoff, notYetBinding
 odal passport validate ops/demo/samples/battery-post-cutoff.json          # in-scope industrial battery
-odal passport validate ops/demo/samples/battery-post-cutoff-incomplete.json # expected 422: missing batteryChemistry
+odal passport validate ops/demo/samples/battery-post-cutoff-incomplete.json # accepted: a dry run has no content gate
 odal passport import ops/demo/passports/01-battery-industrial-nmc.json     # creates a draft
 odal passport publish                                                       # every draft, or pass an id
 odal passport list
@@ -141,15 +144,24 @@ Check the product-group rule on the running node with
 passport is required from **2027-02-18**. The 2026 industrial and EV samples
 (`01` and `04`) therefore report `notYetBinding` when linted, even though their
 Annex XIII content is complete. Content completeness answers what the record
-carries; it does not move the article's binding date. The new battery pair in
-`ops/demo/samples/` isolates the date: the complete body is after the cutoff,
-while its counterpart omits `batteryChemistry` to exercise the content rejection.
-Its per-record scope is `required` based on `placedOnMarketDate`; that does not
-determine the separate registry-identity and responsible-operator publish gates.
+carries; it does not move the article's binding date. The samples in
+`ops/demo/samples/` show each half. `battery-full.json` and
+`battery-post-cutoff.json` are identical except for the placing date, which moves
+from 2026-06-01 to 2027-02-19: the date alone puts the second in scope
+(`required`). `battery-post-cutoff-incomplete.json` is the complete post-cutoff body
+without `manufacturingPlace`, a field the type leaves optional and the guidance
+makes mandatory for an industrial battery. `validate` accepts it, because a dry
+run does not run the content gate; importing it and running `publish <id>` is
+refused with a `422` naming the field, and the same body dated 2026-06-01
+publishes, because the gate applies only to in-scope passports. Leaving out a
+field the type requires, such as `batteryChemistry`, would fail while the body is
+parsed on either side of the cutoff and would show nothing about the gate. A
+record's scope is `required` based on `placedOnMarketDate`; that does not determine
+the separate registry-identity and responsible-operator publish gates.
 
 Import the 2026 EV (`04`) and portable (`06`) examples as well if you want to
-compare their stored records. Run `odal passport lint <id> --json` for each ID
-printed by import and inspect `publishReadiness.passportScope.status`: the 2026
+compare their stored records. Run `odal passport lint <id> --json` for each ID from
+`odal passport list --json` and inspect `publishReadiness.passportScope.status`: the 2026
 industrial and EV examples are `notYetBinding`, the post-cutoff industrial sample
 is `required`, and the portable sample is `notCovered` because Art. 77(1) never
 names portable batteries. A portable passport is voluntary; its scope result is
