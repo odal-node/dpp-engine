@@ -160,7 +160,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 - **CLI key and webhook creation explain unrecoverable secret replays (#804).**
   When an idempotency replay confirms a secret was already delivered,
   `odal key create` and `odal webhook add` direct operators to inspect and remove
-  the orphaned resource, then retry with a new key.
+  the orphaned resource, then retry with a new key. `odal bootstrap` has no key
+  to list with, and its key name stays taken after a revoke, so it says to create
+  a replacement with the admin credential instead.
 - **`PATCH /vault/api/v1/operator` refuses what the database would answer `500`
   for, and what its response schema calls malformed (#742).** A country that is
   not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a
