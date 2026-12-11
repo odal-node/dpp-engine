@@ -982,6 +982,10 @@ paths:
         identical to the predecessor's, since those are read from the schema
         version's own annotations.
 
+        The final serialized successor response is limited to 64 MiB so it can be
+        recorded for idempotent replay. A larger response returns `422` before the
+        successor is published or the predecessor is changed.
+
         Emits `dpp.passport.published` for the successor and
         `dpp.passport.superseded` for the predecessor.
 

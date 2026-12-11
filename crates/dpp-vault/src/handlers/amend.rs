@@ -44,7 +44,8 @@ pub struct AmendRequest {
 /// Returns `201` with the **successor** — the response body is a different
 /// passport from the one in the path, which is the point of the operation.
 /// `409` if the passport is not published, `422` if the correction is refused by
-/// the same gates that govern a first publish.
+/// the same gates that govern a first publish or its serialized size exceeds the
+/// limit required for idempotent response recording.
 pub async fn amend_handler(
     State(state): State<AppState>,
     // The gate is an extractor, and it precedes the body extractor
