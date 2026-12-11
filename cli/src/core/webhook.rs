@@ -31,6 +31,26 @@ fn str_field(v: &serde_json::Value, key: &str) -> String {
         .to_owned()
 }
 
+fn parse_webhook_secret(response: &serde_json::Value) -> Result<String> {
+    if response
+        .get("secretAlreadyDelivered")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        bail!(
+            "This webhook was already added by an earlier attempt with the same `--idempotency-key`, \
+             and its signing secret cannot be shown again. Run `odal webhook list`, remove the \
+             orphaned webhook with `odal webhook remove <id>`, then add it again with `odal webhook add` \
+             and a new `--idempotency-key`."
+        );
+    }
+    response
+        .get("secret")
+        .and_then(|secret| secret.as_str())
+        .context("response did not include a plaintext secret")
+        .map(str::to_owned)
+}
+
 fn array_body(body: &str) -> Vec<serde_json::Value> {
     serde_json::from_str::<serde_json::Value>(body)
         .unwrap_or(serde_json::Value::Null)
@@ -89,9 +109,10 @@ pub async fn action_webhook_add(
         bail!("webhook creation failed: {}", describe_error(status, &body));
     }
     let v: serde_json::Value = serde_json::from_str(&body).context("could not parse response")?;
+    let secret = parse_webhook_secret(&v)?;
     Ok(CreatedWebhook {
         entry: entry_from(&v),
-        secret: str_field(&v, "secret"),
+        secret,
     })
 }
 
@@ -111,4 +132,37 @@ pub async fn action_webhook_test(id: &str, client: &OdalClient, cfg: &Config) ->
         bail!("test delivery failed: {}", describe_error(status, &body));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_webhook_secret;
+    use serde_json::json;
+
+    #[test]
+    fn webhook_secret_is_parsed() {
+        assert_eq!(
+            parse_webhook_secret(&json!({"secret": "whsec_once"})).unwrap(),
+            "whsec_once"
+        );
+    }
+
+    #[test]
+    fn replayed_webhook_secret_explains_recovery() {
+        let error = parse_webhook_secret(&json!({
+            "secretAlreadyDelivered": true,
+            "secret": "must-not-be-used",
+        }))
+        .expect_err("a replay never returns a plaintext secret");
+        let message = format!("{error:#}");
+        assert!(message.contains("already"), "{message}");
+        assert!(message.contains("odal webhook list"), "{message}");
+        assert!(message.contains("odal webhook remove"), "{message}");
+        assert!(message.contains("odal webhook add"), "{message}");
+    }
+
+    #[test]
+    fn missing_webhook_secret_is_an_error() {
+        assert!(parse_webhook_secret(&json!({})).is_err());
+    }
 }

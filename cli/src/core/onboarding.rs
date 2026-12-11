@@ -14,6 +14,26 @@ use crate::{
     http::{OdalClient, describe_error},
 };
 
+fn parse_api_key_secret(response: &serde_json::Value) -> Result<String> {
+    if response
+        .get("secretAlreadyDelivered")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        bail!(
+            "This key was already created by an earlier attempt with the same `--idempotency-key`, \
+             and its secret cannot be shown again. Run `odal key list`, revoke the orphaned key \
+             with `odal key revoke <id>`, then create it again with `odal key create` and a new \
+             `--idempotency-key`."
+        );
+    }
+    response
+        .get("secret")
+        .and_then(|secret| secret.as_str())
+        .context("response did not include a plaintext secret")
+        .map(str::to_owned)
+}
+
 /// The node answered a state read with a failure status. Kept as a type so a
 /// caller can tell a credential the node turned down from a node that did not
 /// answer at all.
@@ -152,11 +172,7 @@ pub async fn action_bootstrap(
 
     let parsed: serde_json::Value =
         serde_json::from_str(&body).context("could not parse api-key response")?;
-    let secret = parsed
-        .get("secret")
-        .and_then(|s| s.as_str())
-        .context("api-key response did not include a plaintext secret")?
-        .to_owned();
+    let secret = parse_api_key_secret(&parsed)?;
 
     Ok(BootstrapResult { api_key: secret })
 }
@@ -230,11 +246,7 @@ pub async fn action_key_create(
     }
     let parsed: serde_json::Value =
         serde_json::from_str(&body).context("could not parse response")?;
-    let secret = parsed
-        .get("secret")
-        .and_then(|s| s.as_str())
-        .context("response did not include a plaintext secret")?
-        .to_owned();
+    let secret = parse_api_key_secret(&parsed)?;
     Ok(KeyCreateResult {
         secret,
         name: params.name.clone(),
@@ -358,4 +370,37 @@ pub async fn action_key_revoke(
         bail!("revoke failed: {}", describe_error(status, &body));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_api_key_secret;
+    use serde_json::json;
+
+    #[test]
+    fn api_key_secret_is_parsed() {
+        assert_eq!(
+            parse_api_key_secret(&json!({"secret": "odal_sk_once"})).unwrap(),
+            "odal_sk_once"
+        );
+    }
+
+    #[test]
+    fn replayed_api_key_secret_explains_recovery() {
+        let error = parse_api_key_secret(&json!({
+            "secretAlreadyDelivered": true,
+            "secret": "must-not-be-used",
+        }))
+        .expect_err("a replay never returns a plaintext secret");
+        let message = format!("{error:#}");
+        assert!(message.contains("already"), "{message}");
+        assert!(message.contains("odal key list"), "{message}");
+        assert!(message.contains("odal key revoke"), "{message}");
+        assert!(message.contains("odal key create"), "{message}");
+    }
+
+    #[test]
+    fn missing_api_key_secret_is_an_error() {
+        assert!(parse_api_key_secret(&json!({})).is_err());
+    }
 }
