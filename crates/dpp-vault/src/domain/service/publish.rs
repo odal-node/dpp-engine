@@ -3,7 +3,7 @@
 //! `build_carrier_url` (GS1 Digital Link URL for the QR code).
 
 use chrono::Utc;
-use dpp_common::{event, event_codes};
+use dpp_common::{event, event_codes, idempotency::MAX_IDEMPOTENCY_RESPONSE_BYTES};
 use dpp_digital_link::build_qr_url;
 use dpp_domain::{
     ActorIdentifier, ActorPosition, ComplianceError, ComplianceErrorKind, ComplianceResult,
@@ -70,6 +70,7 @@ mod reason {
     /// Another live passport, outside this one's chain, already prints this
     /// carrier serial under the same GTIN.
     pub const CARRIER_TAKEN: &str = "carrier_taken";
+    pub const RESPONSE_TOO_LARGE: &str = "response_too_large";
 }
 
 use reason::{
@@ -79,8 +80,8 @@ use reason::{
     INVALID_TRANSITION as REASON_INVALID_TRANSITION, MANDATORY_CONTENT as REASON_MANDATORY_CONTENT,
     MISSING_REGISTRY_IDENTITY as REASON_MISSING_REGISTRY_IDENTITY,
     MISSING_RESPONSIBLE_OPERATOR as REASON_MISSING_RESPONSIBLE_OPERATOR,
-    SCHEMA_INVALID as REASON_SCHEMA_INVALID, SECTOR_DATA_INVALID as REASON_SECTOR_DATA_INVALID,
-    SIGNING_FAILED as REASON_SIGNING_FAILED,
+    RESPONSE_TOO_LARGE as REASON_RESPONSE_TOO_LARGE, SCHEMA_INVALID as REASON_SCHEMA_INVALID,
+    SECTOR_DATA_INVALID as REASON_SECTOR_DATA_INVALID, SIGNING_FAILED as REASON_SIGNING_FAILED,
     UNREGISTRABLE_IDENTITY as REASON_UNREGISTRABLE_IDENTITY,
 };
 
@@ -107,6 +108,40 @@ fn reject(reason: &'static str, e: DppError) -> DppError {
     metrics::counter!("passport_publish_rejected_total", "reason" => reason).increment(1);
     tracing::warn!(reason, error = %e, "publish rejected");
     e
+}
+
+#[derive(Default)]
+struct JsonByteCounter(usize);
+
+impl std::io::Write for JsonByteCounter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_json_size(value: &impl serde::Serialize) -> Result<usize, DppError> {
+    let mut counter = JsonByteCounter::default();
+    serde_json::to_writer(&mut counter, value)
+        .map_err(|e| DppError::Serialisation(e.to_string()))?;
+    Ok(counter.0)
+}
+
+fn ensure_response_is_recordable(passport: &Passport, limit: usize) -> Result<(), DppError> {
+    let response_size = serialized_json_size(passport)?;
+    if response_size > limit {
+        return Err(DppError::Validation(
+            format!(
+                "serialized passport response exceeds the {limit}-byte idempotency recording limit"
+            )
+            .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// What a `compute()` outcome means for the publish-time violation gate.
@@ -171,8 +206,32 @@ impl PassportService {
     ///
     /// Returns `DppError::InvalidTransition` if the passport is not in a publishable
     /// state, or `DppError::Signing` if the identity service fails.
-    #[tracing::instrument(skip(self), fields(passport_id = %id))]
     pub async fn publish(&self, id: PassportId, auth: &AuthContext) -> Result<Passport, DppError> {
+        self.publish_with_response_limit(id, auth, None).await
+    }
+
+    /// Publish an amend successor only if its final response can be recorded
+    /// by the idempotency middleware.
+    pub(super) async fn publish_for_amend(
+        &self,
+        id: PassportId,
+        auth: &AuthContext,
+    ) -> Result<Passport, DppError> {
+        self.publish_with_response_limit(id, auth, Some(MAX_IDEMPOTENCY_RESPONSE_BYTES))
+            .await
+    }
+
+    #[tracing::instrument(
+        name = "publish",
+        skip(self, response_limit),
+        fields(passport_id = %id)
+    )]
+    async fn publish_with_response_limit(
+        &self,
+        id: PassportId,
+        auth: &AuthContext,
+        response_limit: Option<usize>,
+    ) -> Result<Passport, DppError> {
         let mut passport = self.find_by_id(id).await?;
 
         if !passport
@@ -743,6 +802,11 @@ impl PassportService {
             }),
         );
 
+        if let Some(limit) = response_limit {
+            ensure_response_is_recordable(&passport, limit)
+                .map_err(|e| reject(REASON_RESPONSE_TOO_LARGE, e))?;
+        }
+
         // Persist the published passport. Its registration, when it owes one,
         // commits with it (ESPR Art. 13), and the node's drain task performs
         // the registration with backoff. Without one — no outbox (in-memory
@@ -1002,6 +1066,7 @@ mod rejection_reasons {
             reason::MANDATORY_CONTENT,
             reason::COMPLIANCE_UNAVAILABLE,
             reason::CARRIER_INVALID,
+            reason::RESPONSE_TOO_LARGE,
         ];
         let mut sorted = all.to_vec();
         sorted.sort_unstable();
@@ -1026,6 +1091,7 @@ mod rejection_reasons {
             reason::MANDATORY_CONTENT,
             reason::COMPLIANCE_UNAVAILABLE,
             reason::CARRIER_INVALID,
+            reason::RESPONSE_TOO_LARGE,
         ] {
             assert!(
                 !r.is_empty() && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
@@ -1038,8 +1104,8 @@ mod rejection_reasons {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_carrier_url, declare_backup, gate_outcome, snapshot_backup_url, snapshot_json_key,
-        validate_schema_for_publish,
+        build_carrier_url, declare_backup, ensure_response_is_recordable, gate_outcome,
+        serialized_json_size, snapshot_backup_url, snapshot_json_key, validate_schema_for_publish,
     };
     use chrono::Utc;
     use dpp_domain::{
@@ -1098,6 +1164,15 @@ mod tests {
             seal: None,
             carrier_serial: None,
         }
+    }
+
+    #[test]
+    fn response_size_guard_counts_the_serialized_passport_before_commit() {
+        let passport = stub();
+        let size = serialized_json_size(&passport).expect("passport serializes");
+
+        assert!(ensure_response_is_recordable(&passport, size).is_ok());
+        assert!(ensure_response_is_recordable(&passport, size - 1).is_err());
     }
 
     // ── build_carrier_url ────────────────────────────────────────────────────

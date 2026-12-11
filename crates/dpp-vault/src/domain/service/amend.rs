@@ -111,7 +111,7 @@ impl PassportService {
         // validation, mandatory-content check, signing, registry sync, snapshot.
         // An amendment that could skip any of those would be a way to publish
         // content the create path refuses.
-        let published = self.publish(successor_id, auth).await?;
+        let published = self.publish_for_amend(successor_id, auth).await?;
 
         self.supersede_predecessor(&predecessor, successor_id, reason, auth)
             .await?;

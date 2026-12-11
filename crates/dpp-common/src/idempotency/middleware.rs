@@ -22,13 +22,19 @@ use crate::http_problem::Problem;
 /// The header a client sends to make a write retry-safe.
 pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 
-/// Largest request or response body the middleware will buffer.
+/// Largest request body the middleware will buffer to fingerprint it.
 ///
-/// It has to hold the whole body to digest it and to store it, so this is a
-/// real cap and not a formality. Above the node's 8 MiB request limit, so it
-/// never becomes the thing that rejects a request the server would otherwise
-/// have accepted.
-const MAX_BUFFER: usize = 9 * 1024 * 1024;
+/// Above the node's 8 MiB request limit, so it never rejects a request the
+/// server would otherwise have accepted.
+const MAX_REQUEST_BUFFER: usize = 9 * 1024 * 1024;
+
+/// Largest response body the middleware will buffer for replay.
+///
+/// A passport response includes the full passport plus up to four compact JWS
+/// payloads (full, public and two disclosure views); base64 expansion makes it
+/// several times larger than the 8 MiB request limit. The amend publish path
+/// checks the final serialized response against this bound before committing.
+pub const MAX_IDEMPOTENCY_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Longest `Idempotency-Key` accepted. A key is a client-minted correlation
 /// token — a UUID is 36 characters — and the column is the primary key, so an
@@ -190,7 +196,7 @@ pub async fn idempotency_middleware(
     // The body has to be buffered to be digested, and buffering consumes it, so
     // the request is rebuilt around the bytes before the handler ever sees it.
     let (parts, body) = request.into_parts();
-    let bytes = match to_bytes(body, MAX_BUFFER).await {
+    let bytes = match to_bytes(body, MAX_REQUEST_BUFFER).await {
         Ok(b) => b,
         Err(_) => {
             return problem(
@@ -286,7 +292,7 @@ async fn record_outcome(
         .map(str::to_owned);
 
     let (parts, body) = response.into_parts();
-    let bytes = match to_bytes(body, MAX_BUFFER).await {
+    let bytes = match to_bytes(body, MAX_IDEMPOTENCY_RESPONSE_BYTES).await {
         Ok(b) => b,
         Err(e) => {
             // The body is consumed and cannot be recovered. Release rather than
@@ -485,6 +491,127 @@ mod tests {
             response.headers().get(CONTENT_TYPE).unwrap(),
             "application/json"
         );
+    }
+
+    #[tokio::test]
+    async fn a_large_success_response_is_replayed_without_rerunning_the_handler() {
+        use axum::{Router, routing::post};
+        use std::sync::Mutex;
+        use tower::ServiceExt;
+
+        #[derive(Default)]
+        struct ReplayStore {
+            record: Mutex<Option<(String, Option<StoredResponse>)>>,
+        }
+
+        #[async_trait::async_trait]
+        impl IdempotencyStore for ReplayStore {
+            async fn claim(
+                &self,
+                _: &RequestKey,
+                fingerprint: &str,
+                _: Duration,
+                _: Duration,
+            ) -> Result<Claim, IdempotencyError> {
+                let mut record = self.record.lock().unwrap();
+                match record.as_ref() {
+                    Some((stored_fingerprint, response)) => {
+                        if stored_fingerprint != fingerprint {
+                            Ok(Claim::FingerprintMismatch)
+                        } else if let Some(response) = response {
+                            Ok(Claim::Replay(response.clone()))
+                        } else {
+                            Ok(Claim::InFlight)
+                        }
+                    }
+                    None => {
+                        *record = Some((fingerprint.to_owned(), None));
+                        Ok(Claim::Claimed(ClaimToken::mint()))
+                    }
+                }
+            }
+
+            async fn complete(
+                &self,
+                _: &RequestKey,
+                _: &ClaimToken,
+                response: &StoredResponse,
+            ) -> Result<Settled, IdempotencyError> {
+                self.record.lock().unwrap().as_mut().unwrap().1 = Some(response.clone());
+                Ok(Settled::Applied)
+            }
+
+            async fn release(
+                &self,
+                _: &RequestKey,
+                _: &ClaimToken,
+            ) -> Result<Settled, IdempotencyError> {
+                *self.record.lock().unwrap() = None;
+                Ok(Settled::Applied)
+            }
+
+            async fn purge_expired(&self) -> Result<u64, IdempotencyError> {
+                Ok(0)
+            }
+        }
+
+        let handler_calls = Arc::new(AtomicUsize::new(0));
+        let counted = handler_calls.clone();
+        let inner = Router::new()
+            .route(
+                "/dpp/{dppId}/amend",
+                post(move || {
+                    let counted = counted.clone();
+                    async move {
+                        if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                            let mut response =
+                                Response::new(Body::from(vec![b'x'; MAX_REQUEST_BUFFER + 1]));
+                            *response.status_mut() = StatusCode::CREATED;
+                            response.headers_mut().insert(
+                                CONTENT_TYPE,
+                                HeaderValue::from_static("application/octet-stream"),
+                            );
+                            response
+                        } else {
+                            StatusCode::CONFLICT.into_response()
+                        }
+                    }
+                }),
+            )
+            .route_layer(axum::middleware::from_fn_with_state(
+                IdempotencyLayerState {
+                    store: Arc::new(ReplayStore::default()),
+                    principal: Arc::new(|_| Some("operator".to_owned())),
+                },
+                idempotency_middleware,
+            ));
+        let app = Router::new().nest("/vault", Router::new().nest("/api/v1", inner));
+        let make_request = || {
+            Request::post("/vault/api/v1/dpp/abc/amend")
+                .header(IDEMPOTENCY_KEY_HEADER, "amend-retry")
+                .body(Body::from("{}"))
+                .unwrap()
+        };
+
+        let first = app.clone().oneshot(make_request()).await.unwrap();
+        assert_eq!(first.status(), StatusCode::CREATED);
+        let first_body = to_bytes(first.into_body(), usize::MAX).await.unwrap();
+        assert!(first_body.len() > MAX_REQUEST_BUFFER);
+
+        let replayed = app.oneshot(make_request()).await.unwrap();
+        assert_eq!(replayed.status(), StatusCode::CREATED);
+        assert_eq!(
+            replayed
+                .headers()
+                .get("idempotency-replayed")
+                .and_then(|value| value.to_str().ok()),
+            Some("true")
+        );
+        assert_eq!(
+            to_bytes(replayed.into_body(), usize::MAX).await.unwrap(),
+            first_body
+        );
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
     }
 
     /// The assumption the whole policy table rests on, asserted rather than
