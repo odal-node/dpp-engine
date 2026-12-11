@@ -354,6 +354,9 @@ pub fn remove_profile(name: &str) -> Result<()> {
     if !file.profiles.contains_key(name) {
         bail!("profile '{name}' not found.");
     }
+    if file.profiles.len() == 1 {
+        bail!("cannot remove the only profile '{name}'; create another profile first.");
+    }
     file.profiles.remove(name);
     if file.current_profile.as_deref() == Some(name) {
         // Point current at any remaining profile, or clear it.
