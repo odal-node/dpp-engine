@@ -14,7 +14,7 @@ use crate::{
             COMPOSE_FILE, action_up, deployment_env_var, find_install_root, infra_container_status,
             preflight_start, scaffold_install, source_tree_present,
         },
-        onboarding::{action_bootstrap, action_node_state},
+        onboarding::{action_bootstrap, action_node_state, bootstrap_key_name},
     },
     http::local_admin_client,
 };
@@ -270,7 +270,7 @@ async fn step_onboard(cfg: &mut Config) -> Result<()> {
     }
 
     let params = prompt_bootstrap_params()?;
-    let result = action_bootstrap(&params, &admin, cfg).await?;
+    let result = action_bootstrap(&params, &admin, cfg, &bootstrap_key_name(false)).await?;
 
     cfg.api_key = result.api_key.clone();
     cfg.save()?;

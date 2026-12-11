@@ -29,6 +29,9 @@ dpp-crypto  = { workspace = true }
 # gets treated as loopback.
 url         = { workspace = true }
 futures     = { workspace = true }
+# The name of an additional bootstrap key: a v5 hash of the idempotency key, so a
+# keyed retry sends the same name, or a v7 when no key was given.
+uuid        = { workspace = true }
 clap        = { workspace = true }
 reqwest     = { workspace = true }
 serde       = { workspace = true }
