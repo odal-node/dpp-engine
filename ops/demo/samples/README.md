@@ -1,17 +1,30 @@
-# Demo samples: fully populated passports
+# Demo samples: scope and content validation
 
-Two reference Digital Product Passports with a wide field set populated, for
-visualising the full data shape and for seeding a fresh node. Current passport
-format (envelope `productGroup` + `productGroupData`; no `schemaVersion`; the
-node stamps the product group's current schema on create).
+Reference Digital Product Passports for inspecting the full data shape and
+testing scope-dependent content validation. Current passport format (envelope
+`productGroup` + `productGroupData`; no `schemaVersion`; the node stamps the
+product group's current schema on create).
 
 | File | Product group | Notes |
 |------|---------------|-------|
-| `battery-full.json` | battery | `industrial` battery carrying the **complete** EU Battery Regulation Annex XIII data set; publishes past the mandatory-content gate. Valid GTIN `09506000134352`. |
+| `battery-full.json` | battery | `industrial` battery carrying the **complete** EU Battery Regulation Annex XIII data set. Its 2026 date is pre-cutoff, so it does not exercise the in-scope content gate. Valid GTIN `09506000134352`. |
+| `battery-post-cutoff.json` | battery | Copy of `battery-full.json` with only `placedOnMarketDate` moved to 2027-02-19, after Art. 77(1) takes effect. Dry-run validation exercises the in-scope content gate. |
+| `battery-post-cutoff-incomplete.json` | battery | Same post-cutoff body with only `productGroupData.batteryChemistry` removed; dry-run validation should reject it and name the missing field. |
 | `textile-full.json` | textile | `TextileData` with fibre composition (sums to 100%), SVHC, care, microplastic and durability data. |
 
 For a battery example **per category** (`ev`, `lmt`, `portable`, lead-acid …),
 see [`../passports/`](../passports/).
+
+## Validate the cutoff pair (the `odal` CLI)
+
+`odal passport validate FILE` is a dry run: it creates no passport. The complete
+post-cutoff battery should validate; the incomplete counterpart should return a
+422 naming the missing `batteryChemistry` content.
+
+```bash
+odal passport validate ops/demo/samples/battery-post-cutoff.json
+odal passport validate ops/demo/samples/battery-post-cutoff-incomplete.json
+```
 
 ## Publish them (the `odal` CLI)
 
