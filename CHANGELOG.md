@@ -117,6 +117,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   words, taken from core's enum and no longer translated by hand, so an outcome core
   adds later is reported under core's name, where it used to be reported as
   `required`; the content gate still treats it as in scope. (#718)
+- **The demo runbook distinguishes passport-scope outcomes the dated fixtures can reach (#806).**
+  It explains `notYetBinding` versus `notCovered`, includes complete and incomplete
+  post-cutoff battery samples, and documents the publish gates verified against
+  those fixtures.
 
 ### Fixed
 
