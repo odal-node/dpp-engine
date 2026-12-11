@@ -794,6 +794,13 @@ mod tests {
             ),
             "an ES256 bundle under an Ed25519 JWK"
         );
+
+        // And another publisher's key under the same algorithm is the same refusal.
+        let (_other_store, _kid, other_jwk, _d3) = es256_publisher();
+        assert!(matches!(
+            verify_under(&other_jwk, &es256_bundle),
+            Err(RulesetError::BadSignature)
+        ));
     }
 
     /// A JWK's curve is part of the pin: a P-384 bundle cannot be verified by a
