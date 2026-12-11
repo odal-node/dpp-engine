@@ -95,6 +95,24 @@ fn a_keyed_forced_retry_sends_the_same_bytes() {
     );
 }
 
+/// The name is part of the body the node fingerprints, so it must not follow the
+/// node's state: a first request that created its key and lost the response finds
+/// the node bootstrapped on the retry, and a name that changed with that would turn
+/// the redacted replay into an `Idempotency Key Reuse` refusal.
+#[test]
+fn a_keyed_forced_retry_sends_the_same_name_whether_or_not_the_first_one_landed() {
+    let (first, sent_first) = bootstrap(false, true, Some("retry-2"));
+    let (retry, sent_retry) = bootstrap(true, true, Some("retry-2"));
+
+    assert_eq!(first.code, 0, "{}", first.output());
+    assert_eq!(retry.code, 0, "{}", retry.output());
+    assert_eq!(
+        key_creation(&sent_first).body,
+        key_creation(&sent_retry).body,
+        "the node's state changed between the two runs; the body must not"
+    );
+}
+
 #[test]
 fn a_different_idempotency_key_mints_under_a_different_name() {
     let (_, sent_a) = bootstrap(true, true, Some("a"));

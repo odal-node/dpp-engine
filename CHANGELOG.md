@@ -172,7 +172,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   key keeps after a revoke, so every `--force` run was refused as a duplicate. An
   additional key is now named `cli-bootstrap-<suffix>`. The suffix is derived from
   `--idempotency-key` when one is given, so a keyed retry sends the same body; with
-  no key it is time-ordered. The first bootstrap still uses `cli-bootstrap`.
+  no key it is time-ordered. The name follows the `--force` flag and not the node's
+  state, so a retry after a lost response still sends the same body. A bootstrap
+  without `--force` still uses `cli-bootstrap`.
 - **`PATCH /vault/api/v1/operator` refuses what the database would answer `500`
   for, and what its response schema calls malformed (#742).** A country that is
   not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a

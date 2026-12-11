@@ -65,7 +65,7 @@ pub async fn run_bootstrap(
         contact_email,
         did_web_url,
     };
-    let key_name = bootstrap_key_name(state.bootstrapped);
+    let key_name = bootstrap_key_name(force);
     let result = action_bootstrap(&params, &admin, &cfg, &key_name).await?;
 
     cfg.api_key = result.api_key.clone();

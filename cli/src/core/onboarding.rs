@@ -25,22 +25,29 @@ const KEY_CREATE_REPLAYED: &str = "This key was already created by an earlier at
 /// What `odal bootstrap` says in the same case. The orphaned key is still active,
 /// so the node reads as bootstrapped and `--force` is what mints another key. That
 /// key takes a new name, and it is saved to this profile, so no API key is needed
-/// to run the command: only the admin credential.
-fn bootstrap_replayed() -> String {
-    "The first API key was already created by an earlier bootstrap with the same \
-     `--idempotency-key`, and its secret cannot be shown again. Run `odal bootstrap --force` \
-     with a new `--idempotency-key`, or none: it mints another key under a new name and saves \
-     it to this profile, using the admin credential. Then run `odal key list` and \
-     `odal key revoke <id>` to retire the orphaned `cli-bootstrap` key."
-        .to_owned()
+/// to run the command: only the admin credential. `key_name` is the key that was
+/// orphaned, which is `cli-bootstrap` for a first bootstrap and a suffixed name for
+/// a forced one, so the key named for revoking is the one whose secret was lost.
+fn bootstrap_replayed(key_name: &str) -> String {
+    format!(
+        "The first API key was already created by an earlier bootstrap with the same \
+         `--idempotency-key`, and its secret cannot be shown again. Run `odal bootstrap --force` \
+         with a new `--idempotency-key`, or none: it mints another key under a new name and saves \
+         it to this profile, using the admin credential. Then run `odal key list` and \
+         `odal key revoke <id>` to retire the orphaned `{key_name}` key."
+    )
 }
 
-/// The name `action_bootstrap` gives the key it mints. The first key keeps
-/// `cli-bootstrap`. An additional one, minted by `--force` on a bootstrapped
-/// node, needs a name no earlier key holds: key names are unique and a revoked
-/// key keeps its name. Its suffix comes from `--idempotency-key` when one was
-/// given, so a keyed retry sends the same name, and from a time-ordered id when
-/// none was.
+/// The name `action_bootstrap` gives the key it mints. A bootstrap without
+/// `--force` keeps `cli-bootstrap`. One with it mints an additional key, which
+/// needs a name no earlier key holds: key names are unique and a revoked key keeps
+/// its name. The suffix comes from `--idempotency-key` when one was given, so a
+/// keyed retry sends the same name, and from a time-ordered id when none was.
+///
+/// `additional` is the `--force` flag as typed, never what the node reports. The
+/// name is part of the body the node fingerprints, and the node's state changes
+/// once the first request lands: a name that followed it would differ on the retry
+/// of a request whose response was lost.
 pub fn bootstrap_key_name(additional: bool) -> String {
     if !additional {
         return "cli-bootstrap".to_owned();
@@ -209,7 +216,7 @@ pub async fn action_bootstrap(
 
     let parsed: serde_json::Value =
         serde_json::from_str(&body).context("could not parse api-key response")?;
-    let secret = parse_api_key_secret(&parsed, &bootstrap_replayed())?;
+    let secret = parse_api_key_secret(&parsed, &bootstrap_replayed(key_name))?;
 
     Ok(BootstrapResult { api_key: secret })
 }
@@ -447,7 +454,7 @@ mod tests {
     fn a_replayed_bootstrap_says_how_to_mint_another_key() {
         let error = parse_api_key_secret(
             &json!({"secretAlreadyDelivered": true}),
-            &bootstrap_replayed(),
+            &bootstrap_replayed("cli-bootstrap"),
         )
         .expect_err("a replay never returns a plaintext secret");
         let message = format!("{error:#}");
@@ -455,6 +462,18 @@ mod tests {
         assert!(message.contains("odal key revoke"), "{message}");
         assert!(!message.contains("odal key create"), "{message}");
         assert!(!message.contains("curl"), "{message}");
+    }
+
+    /// A forced bootstrap that loses its response orphans a suffixed key. Naming
+    /// `cli-bootstrap` there would send the operator to revoke the working first key
+    /// and leave the orphan active.
+    #[test]
+    fn a_replayed_bootstrap_names_the_key_that_was_orphaned() {
+        let orphan = "cli-bootstrap-0198f000-0000-7000-8000-0000000000cc";
+        let message = bootstrap_replayed(orphan);
+        assert!(message.contains(&format!("`{orphan}`")), "{message}");
+        assert!(!message.contains("`cli-bootstrap` key"), "{message}");
+        assert!(bootstrap_replayed("cli-bootstrap").contains("`cli-bootstrap` key"));
     }
 
     #[test]
