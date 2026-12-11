@@ -84,9 +84,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   [production runbook](docs/ops/PRODUCTION-RUNBOOK.md) says what to do before and
   after.
 - **`odal passport amend` can recover its first successor after a lost response (#803).**
-  The route accepts an `Idempotency-Key`; retrying with the same key and
-  byte-identical body within 24 hours returns the original successor and marks
-  the response as a replay.
+  The CLI passes `--idempotency-key`, and the route records and replays the
+  original successor for the same key and byte-identical body within 24 hours.
+  If a committed outcome was not recorded, a retry can still receive `409`; the
+  API description explains how to follow the predecessor's history to recover.
 
 - **A nightly Schemathesis run of the node's API (#637).** It generates requests
   from the OpenAPI description against a node started in the job and checks each

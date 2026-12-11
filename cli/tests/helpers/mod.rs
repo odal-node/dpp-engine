@@ -252,7 +252,7 @@ pub struct Recorded {
 /// hands back what each request carried.
 ///
 /// For the suites that pin what the CLI **sends** rather than how it renders
-/// what comes back: which route, and which bytes. Returns its origin and the
+/// what comes back: which route, headers, and bytes. Returns its origin and the
 /// receiving end of the requests, in arrival order. The thread runs until the
 /// test process exits.
 pub fn recording_server(

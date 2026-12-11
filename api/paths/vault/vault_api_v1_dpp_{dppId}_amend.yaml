@@ -31,8 +31,17 @@ post:
     `dpp.passport.superseded` for the predecessor.
 
     **Retry with an `Idempotency-Key`.** If the first response is lost, resend
-    the same key and byte-identical body within 24 hours to receive the same
-    successor. The replay response carries `Idempotency-Replayed: true`.
+    the same key and byte-identical body within 24 hours. When the outcome was
+    recorded, the node replays the original `201` and successor, with
+    `Idempotency-Replayed: true`, instead of trying to amend the now-superseded
+    predecessor again.
+
+    A committed amend whose outcome could not be recorded cannot be replayed.
+    The claim lease eventually expires, but that only releases the key; it does
+    not reconstruct the missing response. A retry may then reach the handler and
+    receive `409` because the predecessor is already superseded. In that
+    recovery case, read `GET /vault/api/v1/dpp/{dppId}/history` and follow its
+    `successorId`; do not assume that every lost response was recorded.
   tags:
     - DPP Lifecycle
   security:
@@ -83,9 +92,14 @@ post:
         **The predecessor is not published.** The problem detail says only a
         published DPP can be amended; drafts are edited in place, and a
         suspended, retired, superseded or deactivated DPP cannot be superseded.
+        A committed amend whose outcome was not recorded can also leave the
+        predecessor superseded; read its history and follow `successorId` to
+        recover the committed successor.
       headers:
         Retry-After:
-          description: Seconds to wait before retrying. Sent for the idempotency conflict only.
+          description: |
+            Present for an identical keyed request that is still in flight; its
+            value suggests when to retry.
           schema:
             type: integer
             minimum: 1

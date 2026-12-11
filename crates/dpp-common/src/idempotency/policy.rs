@@ -220,6 +220,7 @@ mod tests {
     #[test]
     fn the_creates_are_keyed_and_the_transitions_are_not() {
         assert!(policy_for(&Method::POST, "/vault/api/v1/dpp").is_some());
+        assert!(policy_for(&Method::POST, "/vault/api/v1/dpp/{dppId}/amend").is_some());
         // Converges: a second publish reaches the same state.
         assert!(policy_for(&Method::POST, "/vault/api/v1/dpp/{dppId}/publish").is_none());
         // A read wearing POST.
@@ -274,7 +275,7 @@ mod tests {
     /// amend's lost-result recovery — the set the design note first counted,
     /// now that `POST /credentials` and `POST /discard-records` have both landed.
     #[test]
-    fn the_keyed_set_is_twelve_routes() {
+    fn the_keyed_set_is_thirteen_routes() {
         assert_eq!(KEYED.len(), 13);
     }
 
