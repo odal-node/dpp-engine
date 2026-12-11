@@ -9,7 +9,7 @@ use reqwest::StatusCode;
 use crate::{
     config::Config,
     core::{
-        onboarding::{NodeStateRejected, action_bootstrap, action_node_state},
+        onboarding::{NodeStateRejected, action_bootstrap, action_node_state, bootstrap_key_name},
         types::BootstrapParams,
     },
     http::{NodeUnreachable, local_admin_client},
@@ -53,7 +53,8 @@ pub async fn run_bootstrap(
             "this node is already bootstrapped (an active API key exists).\n\
              • add another key:      odal key create <name>\n\
              • connect this machine: save an existing key to the active profile\n\
-             • re-bootstrap anyway:  re-run with --force (mints an additional key)"
+             • mint another key:     re-run with --force (named cli-bootstrap-<suffix>;\n\
+                                     existing keys stay active)"
         );
     }
 
@@ -64,7 +65,8 @@ pub async fn run_bootstrap(
         contact_email,
         did_web_url,
     };
-    let result = action_bootstrap(&params, &admin, &cfg).await?;
+    let key_name = bootstrap_key_name(state.bootstrapped);
+    let result = action_bootstrap(&params, &admin, &cfg, &key_name).await?;
 
     cfg.api_key = result.api_key.clone();
     cfg.save()?;

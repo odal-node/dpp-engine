@@ -25,7 +25,7 @@ pub fn set_idempotency_key(key: Option<String>) {
 }
 
 /// The key for this invocation, if one was given.
-fn idempotency_key() -> Option<&'static str> {
+pub fn idempotency_key() -> Option<&'static str> {
     IDEMPOTENCY_KEY.get()?.as_deref()
 }
 

@@ -11,8 +11,9 @@ use super::types::{
 };
 use crate::{
     config::Config,
-    http::{OdalClient, describe_error},
+    http::{OdalClient, describe_error, idempotency_key},
 };
+use uuid::Uuid;
 
 /// What `odal key create` says when the node confirms the key's secret was already
 /// delivered to an earlier attempt.
@@ -21,21 +22,37 @@ const KEY_CREATE_REPLAYED: &str = "This key was already created by an earlier at
      with `odal key revoke <id>`, then create it again with `odal key create` and a new \
      `--idempotency-key`.";
 
-/// What `odal bootstrap` says in the same case. It has no API key yet, so
-/// `odal key list` and `revoke` cannot run, and `bootstrap` cannot mint another
-/// `cli-bootstrap`: key names are unique and a revoked key keeps its name. The
-/// admin credential is the only one that works, and it creates a key directly.
-fn bootstrap_replayed(key_url: &str) -> String {
-    format!(
-        "The first API key was already created by an earlier bootstrap with the same \
-         `--idempotency-key`, and its secret cannot be shown again. `odal bootstrap` cannot \
-         mint another: key names are unique, and `cli-bootstrap` stays taken even after a \
-         revoke. With the admin credential, create a key under another name: \
-         `curl -u \"$ADMIN_USERNAME:$ADMIN_PASSWORD\" -H 'Content-Type: application/json' \
-         -d '{{\"name\":\"<new name>\"}}' {key_url}`. Save its secret with \
-         `odal init --api-key <secret>`, then run `odal key list` and `odal key revoke <id>` \
-         to retire the orphaned `cli-bootstrap` key."
-    )
+/// What `odal bootstrap` says in the same case. The orphaned key is still active,
+/// so the node reads as bootstrapped and `--force` is what mints another key. That
+/// key takes a new name, and it is saved to this profile, so no API key is needed
+/// to run the command: only the admin credential.
+fn bootstrap_replayed() -> String {
+    "The first API key was already created by an earlier bootstrap with the same \
+     `--idempotency-key`, and its secret cannot be shown again. Run `odal bootstrap --force` \
+     with a new `--idempotency-key`, or none: it mints another key under a new name and saves \
+     it to this profile, using the admin credential. Then run `odal key list` and \
+     `odal key revoke <id>` to retire the orphaned `cli-bootstrap` key."
+        .to_owned()
+}
+
+/// The name `action_bootstrap` gives the key it mints. The first key keeps
+/// `cli-bootstrap`. An additional one, minted by `--force` on a bootstrapped
+/// node, needs a name no earlier key holds: key names are unique and a revoked
+/// key keeps its name. Its suffix comes from `--idempotency-key` when one was
+/// given, so a keyed retry sends the same name, and from a time-ordered id when
+/// none was.
+pub fn bootstrap_key_name(additional: bool) -> String {
+    if !additional {
+        return "cli-bootstrap".to_owned();
+    }
+    let suffix = match idempotency_key() {
+        Some(key) => Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("odal-cli-bootstrap:{key}").as_bytes(),
+        ),
+        None => Uuid::now_v7(),
+    };
+    format!("cli-bootstrap-{suffix}")
 }
 
 fn parse_api_key_secret(response: &serde_json::Value, replayed: &str) -> Result<String> {
@@ -150,6 +167,7 @@ pub async fn action_bootstrap(
     params: &BootstrapParams,
     admin_client: &OdalClient,
     cfg: &Config,
+    key_name: &str,
 ) -> Result<BootstrapResult> {
     let mut patch = json!({});
     if let Some(v) = &params.legal_name {
@@ -183,7 +201,7 @@ pub async fn action_bootstrap(
 
     let key_url = format!("{}/api/v1/api-keys", cfg.vault_url);
     let (status, body) = admin_client
-        .post_json_creating(&key_url, &json!({ "name": "cli-bootstrap" }))
+        .post_json_creating(&key_url, &json!({ "name": key_name }))
         .await?;
     if !status.is_success() {
         bail!("API key creation failed: {}", describe_error(status, &body));
@@ -191,7 +209,7 @@ pub async fn action_bootstrap(
 
     let parsed: serde_json::Value =
         serde_json::from_str(&body).context("could not parse api-key response")?;
-    let secret = parse_api_key_secret(&parsed, &bootstrap_replayed(&key_url))?;
+    let secret = parse_api_key_secret(&parsed, &bootstrap_replayed())?;
 
     Ok(BootstrapResult { api_key: secret })
 }
@@ -393,7 +411,9 @@ pub async fn action_key_revoke(
 
 #[cfg(test)]
 mod tests {
-    use super::{KEY_CREATE_REPLAYED, bootstrap_replayed, parse_api_key_secret};
+    use super::{
+        KEY_CREATE_REPLAYED, bootstrap_key_name, bootstrap_replayed, parse_api_key_secret,
+    };
     use serde_json::json;
 
     #[test]
@@ -421,23 +441,32 @@ mod tests {
         assert!(message.contains("odal key create"), "{message}");
     }
 
-    /// Bootstrap has saved no API key, so `odal key list` cannot authenticate
-    /// until a replacement key is saved; and a second bootstrap would be refused
-    /// for the name. The message must lead with the admin-credential route.
+    /// The orphaned key is active, so `--force` is the way to mint another, and it
+    /// needs no API key: the message must name it and not the admin-credential curl.
     #[test]
-    fn a_replayed_bootstrap_names_the_admin_route_before_any_key_command() {
-        let key_url = "http://localhost:8001/vault/api/v1/api-keys";
+    fn a_replayed_bootstrap_says_how_to_mint_another_key() {
         let error = parse_api_key_secret(
             &json!({"secretAlreadyDelivered": true}),
-            &bootstrap_replayed(key_url),
+            &bootstrap_replayed(),
         )
         .expect_err("a replay never returns a plaintext secret");
         let message = format!("{error:#}");
-        assert!(message.contains(key_url), "{message}");
-        let saved = message.find("odal init --api-key").expect(&message);
-        let listed = message.find("odal key list").expect(&message);
-        assert!(saved < listed, "{message}");
+        assert!(message.contains("odal bootstrap --force"), "{message}");
+        assert!(message.contains("odal key revoke"), "{message}");
         assert!(!message.contains("odal key create"), "{message}");
+        assert!(!message.contains("curl"), "{message}");
+    }
+
+    #[test]
+    fn the_first_bootstrap_key_keeps_its_name() {
+        assert_eq!(bootstrap_key_name(false), "cli-bootstrap");
+    }
+
+    #[test]
+    fn an_additional_bootstrap_key_gets_a_name_of_its_own() {
+        let name = bootstrap_key_name(true);
+        assert!(name.starts_with("cli-bootstrap-"), "{name}");
+        assert_ne!(name, "cli-bootstrap");
     }
 
     #[test]

@@ -85,7 +85,8 @@ pub enum Commands {
         /// `odal` instead.
         #[arg(long)]
         admin_pass: Option<String>,
-        /// Mint an additional key even if the node is already bootstrapped
+        /// Mint an additional key, named cli-bootstrap-<suffix>, even if the node
+        /// is already bootstrapped. Existing keys stay active
         #[arg(long)]
         force: bool,
     },

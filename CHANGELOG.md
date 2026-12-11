@@ -165,8 +165,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   When an idempotency replay confirms a secret was already delivered,
   `odal key create` and `odal webhook add` direct operators to inspect and remove
   the orphaned resource, then retry with a new key. `odal bootstrap` has no key
-  to list with, and its key name stays taken after a revoke, so it says to create
-  a replacement with the admin credential instead.
+  to list with, so it says to run `odal bootstrap --force`, which mints a
+  replacement under a new name with the admin credential.
+- **`odal bootstrap --force` mints an additional key under a new name (#816).**
+  On a bootstrapped node the command still sent `cli-bootstrap`, a name the first
+  key keeps after a revoke, so every `--force` run was refused as a duplicate. An
+  additional key is now named `cli-bootstrap-<suffix>`. The suffix is derived from
+  `--idempotency-key` when one is given, so a keyed retry sends the same body; with
+  no key it is time-ordered. The first bootstrap still uses `cli-bootstrap`.
 - **`PATCH /vault/api/v1/operator` refuses what the database would answer `500`
   for, and what its response schema calls malformed (#742).** A country that is
   not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a
