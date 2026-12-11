@@ -83,6 +83,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   node logs each rotation under the event code `SIGNING_KEY_ROTATED`. The
   [production runbook](docs/ops/PRODUCTION-RUNBOOK.md) says what to do before and
   after.
+- **`odal passport amend` can recover its first successor after a lost response (#803).**
+  The route accepts an `Idempotency-Key`; retrying with the same key and
+  byte-identical body within 24 hours returns the original successor and marks
+  the response as a replay.
 
 - **A nightly Schemathesis run of the node's API (#637).** It generates requests
   from the OpenAPI description against a node started in the job and checks each
