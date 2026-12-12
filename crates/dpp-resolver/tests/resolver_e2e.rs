@@ -51,7 +51,7 @@ async fn an_unsupported_method_with_a_malformed_body_returns_a_problem() {
     let app = router::build(test_state("http://127.0.0.1:1".into()));
     let req = Request::builder()
         .method("POST")
-        .uri("/health")
+        .uri("/01/09506000134352/99/x")
         .header("content-type", "application/json")
         .body(Body::from("not json"))
         .unwrap();
@@ -69,6 +69,7 @@ async fn an_unsupported_method_with_a_malformed_body_returns_a_problem() {
         .unwrap();
     let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(problem["status"], StatusCode::METHOD_NOT_ALLOWED.as_u16());
+    assert_eq!(problem["detail"], "This path does not serve that method.");
 }
 
 async fn start_mock_vault(mock_router: Router) -> u16 {

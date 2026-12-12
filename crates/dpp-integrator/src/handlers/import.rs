@@ -755,7 +755,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use axum::{Router, body::Body, http::Request};
+    use axum::{Router, body::Body, extract::FromRequest, http::Request};
     use dpp_common::idempotency::{
         Claim, ClaimToken, IdempotencyError, IdempotencyStore, RequestKey, Settled, StoredResponse,
     };
@@ -2364,6 +2364,18 @@ mod tests {
             let _taken = slots.clone().try_acquire_owned().unwrap();
             let polled = Arc::new(AtomicBool::new(false));
 
+            let mut probe = Request::new(Body::empty());
+            if let Some(content_type) = content_type {
+                probe
+                    .headers_mut()
+                    .insert("content-type", content_type.parse().unwrap());
+            }
+            let expected_detail = axum::extract::Multipart::from_request(probe, &())
+                .await
+                .err()
+                .expect("an unusable content type is rejected by Multipart")
+                .body_text();
+
             let mut request = keyed_import_request("k-1", unread_body(polled.clone()));
             request.headers_mut().remove("content-type");
             if let Some(content_type) = content_type {
@@ -2384,6 +2396,11 @@ mod tests {
                     .and_then(|value| value.to_str().ok()),
                 Some("application/problem+json"),
                 "content-type {content_type:?} must be an RFC 9457 problem"
+            );
+            let problem = response_json(resp).await;
+            assert_eq!(
+                problem["detail"], expected_detail,
+                "content-type {content_type:?} must preserve the Multipart rejection detail"
             );
             assert!(!polled.load(Ordering::SeqCst), "the body was read");
             assert_eq!(store.claims.load(Ordering::SeqCst), 0);
