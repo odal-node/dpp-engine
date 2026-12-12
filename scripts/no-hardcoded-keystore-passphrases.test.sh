@@ -47,6 +47,7 @@ printf '%s\n' \
     'use dpp_crypto::keystore::KeyStore;' \
     'fn fixture(path: &std::path::Path, passphrase: &str) {' \
     '    let _ = KeyStore::open(path, passphrase);' \
+    '    let _ = KeyStore::open(path, &std::env::var("KEY_STORE_PASSPHRASE")?);' \
     '}' \
     > "$TMP/repo/cli/src/main.rs"
 
@@ -56,21 +57,31 @@ else
     bad "a clean workspace with dynamic passphrases was rejected"
 fi
 
-# These are deliberately fake scanner inputs; neither call is executed.
+# These are deliberately fake scanner inputs; none of the calls are executed.
 printf '%s\n' 'let _ = KeyStore::create(path, "fixture-literal");' \
     > "$TMP/repo/crates/dpp-test/tests/literal.rs"
 printf '%s\n' 'let _ = KeyStore::open(path, r#"fixture-literal"#);' \
     > "$TMP/repo/cli/literal.rs"
+printf '%s\n' 'let _ = KeyStore::open(test_path::<u8, u16>(), "generic-literal");' \
+    > "$TMP/repo/crates/dpp-test/tests/generic.rs"
+printf '%b\n' \
+    'fn fixture<\047a>(path: &\047a std::path::Path) {' \
+    '    let _ = KeyStore::open(path, "fixture\047s-literal");' \
+    '}' \
+    > "$TMP/repo/crates/dpp-test/tests/lifetime.rs"
 output=""
 rc=0
 output="$(bash "$TMP/repo/scripts/no-hardcoded-keystore-passphrases.sh" 2>&1)" || rc=$?
-if [ "$rc" -eq 1 ] && [[ "$output" == *"KeyStore::create"* && "$output" == *"KeyStore::open"* ]]; then
-    ok "literal create and raw-string open passphrases are caught"
+if [ "$rc" -eq 1 ] && [[ "$output" == *"KeyStore::create"* && "$output" == *"cli/literal.rs"* && "$output" == *"generic.rs"* && "$output" == *"lifetime.rs"* ]]; then
+    ok "literal passphrases are caught across raw strings, lifetimes, and turbofish calls"
 else
-    bad "planted literal passphrases exited $rc or were not both reported"
+    bad "planted literal passphrases exited $rc or a raw-string, lifetime, or turbofish case was missed"
 fi
 
-rm -f "$TMP/repo/crates/dpp-test/tests/literal.rs" "$TMP/repo/cli/literal.rs"
+rm -f "$TMP/repo/crates/dpp-test/tests/literal.rs" \
+    "$TMP/repo/crates/dpp-test/tests/generic.rs" \
+    "$TMP/repo/crates/dpp-test/tests/lifetime.rs" \
+    "$TMP/repo/cli/literal.rs"
 if bash "$TMP/repo/scripts/no-hardcoded-keystore-passphrases.sh" > /dev/null 2>&1; then
     ok "removing the planted calls makes the gate green again"
 else

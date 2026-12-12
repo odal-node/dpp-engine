@@ -64,16 +64,37 @@ function rust_string_end(text, start, size, raw, prefix, quote, hashes, closing,
     return size
 }
 
-function rust_char_end(text, start, size, i, c) {
-    for (i = start + 1; i <= size; i++) {
+function rust_char_end(text, start, size, i, c, digits) {
+    i = start + 1
+    if (i > size) return 0
+    c = substr(text, i, 1)
+    if (c == "\n" || c == "\r" || c == "\047") return 0
+    if (c == "\\") {
+        i++
+        if (i > size || substr(text, i, 1) == "\n") return 0
         c = substr(text, i, 1)
-        if (c == "\n") return 0
-        if (c == "\\") {
-            i++
-        } else if (c == "\047") {
-            return i
+        if (c == "u" && substr(text, i + 1, 1) == "{") {
+            i += 2
+            digits = 0
+            while (i <= size && substr(text, i, 1) != "}") {
+                c = substr(text, i, 1)
+                if (c != "_" && c !~ /[[:xdigit:]]/) return 0
+                if (c != "_") digits++
+                if (digits > 6) return 0
+                i++
+            }
+            if (i > size) return 0
+            if (digits == 0) return 0
+        } else if (c == "x") {
+            if (substr(text, i + 1, 1) !~ /^[[:xdigit:]]$/ ||
+                substr(text, i + 2, 1) !~ /^[[:xdigit:]]$/) return 0
+            i += 2
+        } else if (c != "n" && c != "r" && c != "t" && c != "\\" &&
+                   c != "0" && c != "\047" && c != "\"") {
+            return 0
         }
     }
+    if (substr(text, i + 1, 1) == "\047") return i + 1
     return 0
 }
 
@@ -157,7 +178,29 @@ function tokenize(text, size, i, j, start, end, c, pair, line, depth, kind, valu
     }
 }
 
-function literal_passphrase_calls(path, text, report, i, j, depth, argument, literal, closed, value, expected, count) {
+function literal_expression(start, end, i, depth) {
+    while (start <= end && token_kind[start] == "punct" && token_value[start] == "&") start++
+    if (start > end) return 0
+
+    if (token_kind[start] == "punct" && token_value[start] == "(") {
+        depth = 0
+        for (i = start; i <= end; i++) {
+            if (token_kind[i] != "punct") continue
+            if (token_value[i] == "(") depth++
+            else if (token_value[i] == ")") {
+                depth--
+                if (depth == 0) {
+                    if (i == end) return literal_expression(start + 1, end - 1)
+                    break
+                }
+            }
+        }
+    }
+
+    return token_kind[start] == "string"
+}
+
+function literal_passphrase_calls(path, text, report, i, j, depth, argument, literal, closed, value, expected, count, generic_depth, second_start) {
     tokenize(text)
     count = 0
     for (i = 1; i <= token_count - 3; i++) {
@@ -171,8 +214,20 @@ function literal_passphrase_calls(path, text, report, i, j, depth, argument, lit
         argument = 1
         literal = 0
         closed = 0
+        generic_depth = 0
+        second_start = 0
         for (j = i + 4; j <= token_count; j++) {
             value = token_value[j]
+            if (token_kind[j] == "punct" && value == "<" &&
+                (generic_depth > 0 || (j > i + 4 && token_kind[j - 1] == "punct" && token_value[j - 1] == "::"))) {
+                generic_depth++
+                continue
+            }
+            if (token_kind[j] == "punct" && value == ">" && generic_depth > 0 &&
+                !(j > i + 4 && token_kind[j - 1] == "punct" && token_value[j - 1] == "-")) {
+                generic_depth--
+                continue
+            }
             if (token_kind[j] == "punct" && (value == "(" || value == "[" || value == "{")) {
                 depth++
                 nesting[depth] = value
@@ -187,13 +242,14 @@ function literal_passphrase_calls(path, text, report, i, j, depth, argument, lit
                 if (nesting[depth] == expected) depth--
                 continue
             }
-            if (token_kind[j] == "punct" && value == "," && depth == 0) {
+            if (token_kind[j] == "punct" && value == "," && depth == 0 && generic_depth == 0) {
+                if (argument == 1) second_start = j + 1
                 argument++
                 continue
             }
-            if (argument == 2 && token_kind[j] == "string") literal = 1
         }
 
+        if (closed && second_start > 0) literal = literal_expression(second_start, j - 1)
         if (closed && argument > 1 && literal) {
             count++
             if (report) printf "%s:%d: KeyStore::%s uses a string literal in its passphrase argument\n", path, token_line[i], token_value[i + 2] > "/dev/stderr"
@@ -205,7 +261,12 @@ function literal_passphrase_calls(path, text, report, i, j, depth, argument, lit
 function self_test() {
     if (literal_passphrase_calls("self-test", "KeyStore::create(\n path.join(\"store\"),\n \"literal\",\n);", 0) != 1) return 0
     if (literal_passphrase_calls("self-test", "KeyStore::open(path, r#\"literal\"#);", 0) != 1) return 0
+    if (literal_passphrase_calls("self-test", "let store: &\047_ _ = &KeyStore::open(path, \"fixture\047s-passphrase\");", 0) != 1) return 0
+    if (literal_passphrase_calls("self-test", "let marker = \047x\047; KeyStore::open(path, \"literal\");", 0) != 1) return 0
+    if (literal_passphrase_calls("self-test", "KeyStore::open(test_path::<u8, u16>(), \"literal\");", 0) != 1) return 0
+    if (literal_passphrase_calls("self-test", "KeyStore::open(test_path(), \"literal\");", 0) != 1) return 0
     if (literal_passphrase_calls("self-test", "KeyStore::create(dir.join(\"store\"), &passphrase);", 0) != 0) return 0
+    if (literal_passphrase_calls("self-test", "KeyStore::open(path, &std::env::var(\"KEY_STORE_PASSPHRASE\")?);", 0) != 0) return 0
     if (literal_passphrase_calls("self-test", "// KeyStore::create(path, \"example\");\nlet note = \"not a call\";", 0) != 0) return 0
     return 1
 }
