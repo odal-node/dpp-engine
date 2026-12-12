@@ -458,12 +458,16 @@ revokes the current key and installs its replacement in one key-store write; the
 no separate revoke command to run first. It keeps the current algorithm, so do not
 pass `--algorithm`.
 
-1. Record the incident time and the operator taking action. Pause passport creation,
-   publishing, amendment and import workers at the ingress and job queue; wait for
-   in-flight requests and jobs to drain. Keep the authenticated key-rotation and
-   read routes available. Keep this write gate in place through inventory, successor
-   issuance and reconciliation: a request signed before rotation could otherwise
-   persist afterwards and escape the first inventory.
+1. Record the incident time and the operator taking action. Pause ordinary passport
+   creation, publishing, amendment and import workers at the ingress and job queue;
+   wait for in-flight requests and jobs to drain. Keep the authenticated key-rotation
+   and read routes available. Configure an incident-only exception for amendments:
+   allow only the amendment endpoint, called with the designated operator credential
+   with write scope from the known operator source, to issue successors. Keep every
+   other write route, writer and import worker paused; do not reopen ordinary write
+   traffic. Keep this restricted gate in place through inventory, successor issuance
+   and reconciliation: a request signed before rotation could otherwise persist
+   afterwards and escape the first inventory.
 
 2. Rotate with the compromise flag and a stable idempotency key:
 
@@ -523,9 +527,22 @@ pass `--algorithm`.
    odal verify --offline ./<passport-id>-after-revocation.json
    ```
 
-7. Publish a successor for every affected active passport. The published record is
-   immutable, so use the amendment path; it creates and signs a new passport and then
-   marks the old one `superseded`. An empty patch preserves the product content:
+7. Publish a successor for every affected active passport. Before issuing them, use
+   the inventory's `componentRefs` to order affected records child-first. A successor
+   changes what the predecessor's public URL serves; any parent still pinning the old
+   child signature will fail its `component_graph` check. After a child successor is
+   published and verified, update each affected parent patch's complete
+   `componentRefs` list: point the child's `reference.uri` at the successor's public
+   URI and set `reference.publicJwsHash` to the lowercase-hex SHA-256 of that
+   successor's exact `publicJwsSignature`. Preserve each reference's `quantity` and
+   `role`, and leave unrelated references unchanged. Then amend and verify the parent.
+   Do not amend a parent before all affected child successors it references are ready.
+   If the dependency order is ambiguous or cannot be completed, keep the write gate in
+   place and escalate rather than publishing a parent with stale pins.
+
+   The published record is immutable, so use the amendment path; it creates and signs
+   a new passport and then marks the old one `superseded`. An empty patch preserves
+   product content for a passport with no affected component references:
 
    ```bash
    printf '{}' > ./unchanged-patch.json
@@ -535,9 +552,15 @@ pass `--algorithm`.
      --idempotency-key <distinct-successor-id>
    ```
 
+   For a parent with affected children, use a patch file containing the full updated
+   `componentRefs` list instead of `{}`. Hash the compact signature bytes without a
+   trailing newline; for example, `printf '%s' '<publicJwsSignature>' | sha256sum`
+   prints the digest to record in `publicJwsHash`.
+
    Use a different stable idempotency key for each passport, and reuse that key and
-   the same arguments on a retry. Record each successor id, then generate and verify
-   its evidence dossier:
+   the same arguments on a retry. Process and verify each child successor before
+   amending a parent that references it. Record each successor id, then generate and
+   verify its evidence dossier:
 
    ```bash
    odal passport evidence <successor-id> --output ./<successor-id>-evidence.json
@@ -546,9 +569,9 @@ pass `--algorithm`.
    ```
 
    The new proof must verify against the current DID document, both in the node and
-   offline. Confirm the authenticated predecessor read says `superseded` and retains
-   its original proof. The public URL for the old id resolves to the successor after
-   publication.
+   offline; for a parent, also confirm `component_graph` passes. Confirm the
+   authenticated predecessor read says `superseded` and retains its original proof.
+   The public URL for the old id resolves to the successor after publication.
 
 8. For matching passports already `suspended`, `retired`, `superseded` or
    `deactivated`, record the id, status, old signing `kid` and proof/evidence file in
@@ -561,6 +584,9 @@ pass `--algorithm`.
    The ordinary publish route alone is not a safe reinstatement procedure; if a
    fenced successor path is unavailable, keep the passport suspended and escalate.
    Retired, deactivated and already-superseded records stay in their existing states.
+   If an inactive parent references a child whose public proof has changed, inventory
+   the resulting component-pin mismatch; do not mutate that inactive parent's
+   `componentRefs` or lifecycle state during this procedure.
    Their old signatures remain unverifiable against the current DID; this records the
    compromise accurately and is not repaired by changing the passport's status.
 

@@ -56,7 +56,7 @@ pub fn action_verify_offline(target: &str) -> Result<VerificationReport> {
         "`{target}` is not a file; --offline requires a dossier file"
     );
     let bytes = std::fs::read(target).with_context(|| format!("Cannot read file: {target}"))?;
-    dpp_vault::domain::verify::verify_dossier_json(&bytes, None)
+    dpp_vault::domain::verify::verify_dossier_json(&dossier_body(bytes), None)
         .with_context(|| format!("Cannot verify dossier file: {target}"))
 }
 

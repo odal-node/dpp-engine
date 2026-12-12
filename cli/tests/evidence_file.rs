@@ -72,3 +72,28 @@ fn offline_verification_checks_a_dossier_without_a_node_or_profile() {
     assert_eq!(run.code, 0, "{}", run.output());
     assert!(run.output().contains("VERIFIED — every check passed."));
 }
+
+#[test]
+fn offline_verification_unwraps_a_stored_evidence_record_without_a_node_or_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let dossier_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ops/demo/dossiers/01-valid-simple.json");
+    let dossier: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dossier_path).unwrap()).unwrap();
+    let record = serde_json::json!({
+        "id": "0198f000-0000-7000-8000-0000000000aa",
+        "passportId": dossier["passportId"],
+        "actor": "admin",
+        "createdAt": "2026-11-12T20:00:01Z",
+        "docHash": "abc123",
+        "dossier": dossier,
+    });
+    let record_path = home.path().join("evidence.json");
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let record_path = record_path.to_str().unwrap();
+
+    let run = helpers::odal(home.path(), &["verify", "--offline", record_path]);
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    assert!(run.output().contains("VERIFIED — every check passed."));
+}
