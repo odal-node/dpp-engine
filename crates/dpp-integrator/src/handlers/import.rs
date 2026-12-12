@@ -2372,8 +2372,7 @@ mod tests {
             }
             let expected_detail = axum::extract::Multipart::from_request(probe, &())
                 .await
-                .err()
-                .expect("an unusable content type is rejected by Multipart")
+                .expect_err("an unusable content type is rejected by Multipart")
                 .body_text();
 
             let mut request = keyed_import_request("k-1", unread_body(polled.clone()));
