@@ -1463,13 +1463,13 @@ use dpp_common::signing_key_admin::{RotatedSigningKey, SigningKeyAdmin, SigningK
 
 /// A rotator that answers as told and records what it was asked for.
 struct StubSigningKeyAdmin {
-    answer: fn(Option<&str>) -> Result<RotatedSigningKey, SigningKeyRotationError>,
-    asked: std::sync::Mutex<Vec<Option<String>>>,
+    answer: fn(Option<&str>, bool) -> Result<RotatedSigningKey, SigningKeyRotationError>,
+    asked: std::sync::Mutex<Vec<(Option<String>, bool)>>,
 }
 
 impl StubSigningKeyAdmin {
     fn new(
-        answer: fn(Option<&str>) -> Result<RotatedSigningKey, SigningKeyRotationError>,
+        answer: fn(Option<&str>, bool) -> Result<RotatedSigningKey, SigningKeyRotationError>,
     ) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
             answer,
@@ -1477,7 +1477,7 @@ impl StubSigningKeyAdmin {
         })
     }
 
-    fn asked(&self) -> Vec<Option<String>> {
+    fn asked(&self) -> Vec<(Option<String>, bool)> {
         self.asked.lock().expect("the stub is not poisoned").clone()
     }
 }
@@ -1487,15 +1487,32 @@ impl SigningKeyAdmin for StubSigningKeyAdmin {
         &self,
         algorithm: Option<&str>,
     ) -> Result<RotatedSigningKey, SigningKeyRotationError> {
-        self.asked
-            .lock()
-            .expect("the stub is not poisoned")
-            .push(algorithm.map(str::to_owned));
-        (self.answer)(algorithm)
+        self.record_and_answer(algorithm, false)
+    }
+
+    fn rotate_compromised(&self) -> Result<RotatedSigningKey, SigningKeyRotationError> {
+        self.record_and_answer(None, true)
     }
 }
 
-fn rotated_to_es256(_: Option<&str>) -> Result<RotatedSigningKey, SigningKeyRotationError> {
+impl StubSigningKeyAdmin {
+    fn record_and_answer(
+        &self,
+        algorithm: Option<&str>,
+        compromised: bool,
+    ) -> Result<RotatedSigningKey, SigningKeyRotationError> {
+        self.asked
+            .lock()
+            .expect("the stub is not poisoned")
+            .push((algorithm.map(str::to_owned), compromised));
+        (self.answer)(algorithm, compromised)
+    }
+}
+
+fn rotated_to_es256(
+    _: Option<&str>,
+    _: bool,
+) -> Result<RotatedSigningKey, SigningKeyRotationError> {
     Ok(RotatedSigningKey {
         key_id: "did:web:node.example#new".into(),
         algorithm: "ES256".into(),
@@ -1570,12 +1587,12 @@ async fn a_key_that_is_not_admin_is_refused_before_the_signing_key_is_touched() 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_algorithm_the_node_does_not_offer_is_422_and_a_failed_rotation_is_500() {
     let pg = start_postgres().await;
-    let not_offered = StubSigningKeyAdmin::new(|asked| {
+    let not_offered = StubSigningKeyAdmin::new(|asked, _| {
         Err(SigningKeyRotationError::NotOffered(format!(
             "{asked:?} is not a signing algorithm this node offers"
         )))
     });
-    let broken = StubSigningKeyAdmin::new(|_| {
+    let broken = StubSigningKeyAdmin::new(|_, _| {
         Err(SigningKeyRotationError::Failed(
             "write /secret/path/keystore.json: disk full".into(),
         ))
@@ -1622,6 +1639,7 @@ async fn a_body_the_route_cannot_read_is_a_problem_document_and_rotates_nothing(
         serde_json::json!({ "algorithm": 256 }),
         // Absent keeps the current algorithm; `null` is not absent, and rotates nothing.
         serde_json::json!({ "algorithm": null }),
+        serde_json::json!({ "compromised": "yes" }),
         // The body is an object: an array is not read member by member.
         serde_json::json!([]),
         serde_json::json!(["ES256"]),
@@ -1669,5 +1687,41 @@ async fn the_requested_algorithm_reaches_the_port_as_written_and_the_answer_is_c
         .await;
     assert_eq!(unnamed.status(), 200);
 
-    assert_eq!(stub.asked(), vec![Some("ES256".to_owned()), None]);
+    assert_eq!(
+        stub.asked(),
+        vec![(Some("ES256".to_owned()), false), (None, false)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compromise_rotation_uses_its_own_mode_and_rejects_an_algorithm_override() {
+    let pg = start_postgres().await;
+    let stub = StubSigningKeyAdmin::new(rotated_to_es256);
+    let base = vault_rotating_with(&pg, &stub).await;
+    let admin = TestClient::new(&base, make_jwt(&op()));
+
+    let compromised = admin
+        .post_json(
+            "/api/v1/signing-key/rotate",
+            serde_json::json!({ "compromised": true }),
+        )
+        .await;
+    assert_eq!(compromised.status(), 200);
+    assert_eq!(stub.asked(), vec![(None, true)]);
+
+    let refused = admin
+        .post_json(
+            "/api/v1/signing-key/rotate",
+            serde_json::json!({ "compromised": true, "algorithm": "ES256" }),
+        )
+        .await;
+    assert_eq!(refused.status(), 422);
+    assert_eq!(
+        refused
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("application/problem+json")
+    );
+    assert_eq!(stub.asked(), vec![(None, true)]);
 }

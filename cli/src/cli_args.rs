@@ -161,8 +161,8 @@ pub enum Commands {
         command: SchemaCommands,
     },
     // ── Evidence verification ────────────────────────────────────────────────
-    /// Verify an evidence dossier against the node (see `odal passport
-    /// evidence` to generate one)
+    /// Verify an evidence dossier against the node, or locally with --offline
+    /// (see `odal passport evidence` to generate one)
     ///
     /// VERIFIED means the dossier is consistent with the DID document snapshot
     /// embedded in it. It does not show that snapshot is the issuer's current DID
@@ -171,6 +171,10 @@ pub enum Commands {
         /// Stored dossier id, or path to a file holding a dossier or the record
         /// `odal passport evidence -o` wrote
         target: String,
+        /// Verify a dossier file without contacting the node; uses its embedded
+        /// DID snapshot and does not establish current key trust
+        #[arg(long)]
+        offline: bool,
     },
     // ── Continuity snapshots ─────────────────────────────────────────────────
     /// Continuity-snapshot inspection — the static tier a passport is served
@@ -272,6 +276,8 @@ pub enum PassportCommands {
     /// Sign and publish draft passports (all drafts, or a specific ID)
     ///
     /// Given the ID of a suspended passport, it publishes that passport again.
+    /// Do not use this alone to reinstate one flagged in a key-compromise
+    /// inventory; its successor must be verified before public access resumes.
     Publish {
         /// Specific passport ID to publish: a draft, or a suspended passport to
         /// publish again (publishes all drafts if omitted)
@@ -695,10 +701,10 @@ pub enum KeyCommands {
     /// Rotate this node's SIGNING key (not an API key)
     ///
     /// Replaces the key the node signs passports and credentials with. API keys
-    /// are not touched and keep working. The old key is archived, not revoked: the
-    /// node's DID document keeps listing it, so every passport signed before the
-    /// rotation still verifies, and passports published afterwards are signed by
-    /// the new key.
+    /// are not touched and keep working. By default the old key is archived, not
+    /// revoked, so earlier signatures still verify. Use --compromised to revoke
+    /// the old key as part of the rotation; earlier signatures then fail against
+    /// the current DID document.
     ///
     /// Choosing es256, es384 or es512 is one-way for this release. Once the key
     /// store holds an EC key, even an archived one, the node cannot be rolled back
@@ -716,6 +722,10 @@ pub enum KeyCommands {
         /// algorithm of the key it replaces
         #[arg(long, value_parser = ["eddsa", "es256", "es384", "es512"])]
         algorithm: Option<String>,
+        /// Revoke the replaced key atomically with rotation after a compromise.
+        /// Keeps the current algorithm; cannot be combined with --algorithm.
+        #[arg(long, conflicts_with = "algorithm")]
+        compromised: bool,
     },
     /// Adopt an existing API key secret as this profile's active credential.
     ///

@@ -68,7 +68,7 @@ pub async fn run_key_revoke(id: &str) -> Result<()> {
 /// No confirmation prompt, like `key revoke` and every other one-shot command: the
 /// node refuses a caller that is not admin, and the output says what the rotation
 /// cost.
-pub async fn run_key_rotate(algorithm: Option<&str>) -> Result<()> {
+pub async fn run_key_rotate(algorithm: Option<&str>, compromised: bool) -> Result<()> {
     let (client, cfg) = crate::http::load_client()?;
     let rotated = action_signing_key_rotate(
         &SigningKeyRotateParams {
@@ -84,6 +84,7 @@ pub async fn run_key_rotate(algorithm: Option<&str>) -> Result<()> {
                 };
                 algorithm.jose_alg().to_owned()
             }),
+            compromised,
         },
         &client,
         &cfg,

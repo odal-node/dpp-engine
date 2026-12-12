@@ -3,9 +3,8 @@
 //! Accessible only behind the mTLS middleware (`CN=odal-vault`).
 //!
 //! Before rotating a production operator's key, follow the custody procedure
-//! in `docs/ops/PRODUCTION-RUNBOOK.md`'s key-rotation section — it covers the
-//! archive-and-install rotation this handler performs and what to verify
-//! before and after.
+//! in `docs/ops/PRODUCTION-RUNBOOK.md`'s key-rotation section — it covers routine
+//! archive-and-install rotation and compromise rotation, and what to verify.
 
 use axum::{extract::State, http::StatusCode, response::IntoResponse};
 use dpp_common::{extract::Json, http_problem, json_body::JsonObject};
@@ -23,17 +22,18 @@ use crate::state::AppState;
 pub struct InternalRotateKeyRequest {
     /// The operator whose active signing key is to be rotated.
     pub operator_id: String,
-    /// The algorithm of the new key: `EdDSA` or `ES256`. Absent, the new key has the
-    /// algorithm the key it replaces has, so a node that never chose another one
-    /// stays on Ed25519. The key it replaces is archived under its own algorithm and
-    /// stays published, so a rotation across algorithms keeps every earlier
-    /// signature verifiable.
+    /// The algorithm of the new key. Absent, the new key has the algorithm the key
+    /// it replaces has. A routine rotation keeps the replaced key published; a
+    /// compromise rotation revokes it and cannot change algorithms.
     #[serde(
         default,
         deserialize_with = "dpp_common::json_body::present",
         skip_serializing_if = "Option::is_none"
     )]
     pub algorithm: Option<KeyAlgorithm>,
+    /// Revoke the replaced key as part of this rotation, for a compromise response.
+    #[serde(default)]
+    pub compromised: bool,
 }
 
 /// Response body for the key rotation endpoint.
@@ -51,21 +51,18 @@ pub struct InternalRotateKeyResponse {
     pub fingerprint: String,
     pub rotated: bool,
     /// The rebuilt DID document, carrying the new primary key and every
-    /// archived one (so signatures issued before the rotation still verify).
+    /// non-revoked historical key.
     pub did_document: serde_json::Value,
 }
 
 /// Rotate the signing key for an operator.
 ///
 /// Workflow:
-///   1. Archive the existing key and install a new key pair of the requested
-///      algorithm, as one write (so old signatures remain verifiable after the
-///      rotation, and no state is saved in which the archive exists and the new key
-///      does not).
+///   1. For a routine rotation, archive the current key and install a new one in
+///      one write. For a compromise rotation, revoke the current key and install
+///      a new one in one write; the new key keeps the current algorithm.
 ///   2. Rebuild the DID document: the new key is the first `authentication`
-///      method; archived keys stay under `assertionMethod`, each named by its own
-///      thumbprint so a name never moves to another key, and historical passport
-///      signatures remain verifiable.
+///      method; non-revoked historical keys remain under `assertionMethod`.
 ///   3. Return the new key's method id, its fingerprint and the updated DID
 ///      document.
 pub async fn rotate_key_handler(
@@ -79,6 +76,13 @@ pub async fn rotate_key_handler(
         .into_response();
     }
 
+    if body.compromised && body.algorithm.is_some() {
+        return http_problem::unprocessable(
+            "a compromise rotation keeps the current algorithm; omit algorithm",
+        )
+        .into_response();
+    }
+
     // Which algorithms may be chosen is this node's to say, not core's: core signs
     // under more than it offers.
     let algorithm = match body.algorithm.map(key_store::offered).transpose() {
@@ -86,17 +90,16 @@ pub async fn rotate_key_handler(
         Err(e) => return http_problem::unprocessable(e.to_string()).into_response(),
     };
 
-    // One write that archives the current key and installs the new one. The old
-    // two-step (archive, then generate over it) could be interrupted between the
-    // steps, and a generate that replaced a key with no archive would destroy it and
-    // invalidate every JWS it signed. A rotation that fails before the key store file
-    // is replaced changes nothing. One whose directory sync fails after the file is
-    // replaced is in effect: the new key signs from then on, and the 500 below carries
-    // core's error, which says that a crash before the directory is synced may bring
-    // back the store it replaced.
-    let rotated = match algorithm {
-        Some(algorithm) => state.store.rotate_key_to(&body.operator_id, algorithm),
-        None => state.store.rotate_key(&body.operator_id),
+    // Both operations are one key-store write. A compromise rotation revokes
+    // the old key before the replacement is made current; a routine rotation
+    // archives it without revoking it.
+    let rotated = if body.compromised {
+        state.store.revoke_and_rotate(&body.operator_id)
+    } else {
+        match algorithm {
+            Some(algorithm) => state.store.rotate_key_to(&body.operator_id, algorithm),
+            None => state.store.rotate_key(&body.operator_id),
+        }
     };
     let new_key = match rotated {
         Ok(k) => k,
@@ -106,7 +109,7 @@ pub async fn rotate_key_handler(
         }
     };
 
-    // Rebuild the DID document with the new primary key and all archived keys.
+    // Rebuild the DID document with the new primary key and non-revoked historical keys.
     let did_document = match did_builder::build_did_document(
         &state.store,
         &state.did_web_base_url,
@@ -187,6 +190,7 @@ mod tests {
             Json(JsonObject(InternalRotateKeyRequest {
                 operator_id: "../etc".into(),
                 algorithm: None,
+                compromised: false,
             })),
         )
         .await
@@ -240,6 +244,7 @@ mod tests {
             Json(JsonObject(InternalRotateKeyRequest {
                 operator_id: "op1".into(),
                 algorithm: None,
+                compromised: false,
             })),
         )
         .await
@@ -288,6 +293,75 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_compromise_rotation_revokes_the_previous_key_and_excludes_it_from_the_document() {
+        let (state, _dir) = state_with_ed25519_key("op1");
+        let payload = json!({"id": "dpp:test:compromised"});
+        let old_key_id = state
+            .verification_method_url("op1")
+            .expect("name the key before compromise rotation");
+        let old_jws = signer::sign(&state.store, "op1", &payload, &old_key_id)
+            .expect("sign before compromise rotation");
+
+        let refused = rotate_key_handler(
+            State(state.clone()),
+            Json(JsonObject(InternalRotateKeyRequest {
+                operator_id: "op1".into(),
+                algorithm: Some(KeyAlgorithm::EcdsaP256),
+                compromised: true,
+            })),
+        )
+        .await
+        .into_response();
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            state
+                .verification_method_url("op1")
+                .expect("the refused request leaves the key alone"),
+            old_key_id
+        );
+
+        let response = rotate_key_handler(
+            State(state.clone()),
+            Json(JsonObject(InternalRotateKeyRequest {
+                operator_id: "op1".into(),
+                algorithm: None,
+                compromised: true,
+            })),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        let rotated: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("response body"),
+        )
+        .expect("response is JSON");
+        let document = &rotated["did_document"];
+        let methods = document["verificationMethod"].as_array().expect("methods");
+        assert_eq!(methods.len(), 1, "the revoked method is not published");
+        assert!(
+            methods.iter().all(|method| method["id"] != old_key_id),
+            "the old key is absent: {document}"
+        );
+        assert!(
+            verifier::resolve_verification_key(document, &old_jws).is_none(),
+            "the old proof does not resolve against the current DID document"
+        );
+
+        let new_key_id = document["authentication"][0]
+            .as_str()
+            .expect("current key id");
+        assert_eq!(rotated["new_key_id"], new_key_id);
+        assert_ne!(new_key_id, old_key_id);
+        let new_jws = signer::sign(&state.store, "op1", &payload, new_key_id)
+            .expect("the replacement key signs");
+        let new_key = verifier::resolve_verification_key(document, &new_jws)
+            .expect("the replacement key is published");
+        verifier::verify_jws(&new_jws, &new_key).expect("the replacement signature verifies");
+    }
+
     async fn rotate(
         state: &AppState,
         operator: &str,
@@ -300,6 +374,7 @@ mod tests {
             Json(JsonObject(InternalRotateKeyRequest {
                 operator_id: operator.into(),
                 algorithm,
+                compromised: false,
             })),
         )
         .await
