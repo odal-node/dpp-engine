@@ -144,8 +144,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 - **Transfer-chain refusals no longer depend on core's error wording (#719).**
   Stored chains are classified through `dpp-domain`'s typed `ChainReadError`: a
-  refused chain remains `409` on routes that cannot continue with it; EOL
-  validation returns `422` when the chain is not a completed waste handover.
+  refused chain remains `409` on routes that cannot continue with it. For a
+  battery declared recycled, EOL validation returns `422` only when its
+  `lifeStatus` is not `waste` and the chain has no completed waste handover; a
+  battery already at `waste` needs no completed handover.
   Malformed stored data remains an internal error. Dossier verification still
   reports a refused chain as a failed check and rejects malformed dossiers.
 - **The CLI refuses to remove its last profile (#802).** `odal profile remove` keeps

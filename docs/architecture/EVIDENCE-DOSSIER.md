@@ -82,8 +82,10 @@ signed payload means the verifier only checks that the signature covers this pay
 
 Exit codes: `0` every check passed or was not applicable, `1` a check failed, `2` the
 input could not be read or parsed. The uploaded-dossier verify route answers `422`
-when its document cannot be parsed. Malformed dossier data already stored by the
-node is an internal error on fetch or stored verification.
+when its document cannot be parsed. Other malformed data in a stored dossier is an
+internal error on fetch or stored verification. During stored verification, a
+refused transfer chain takes precedence over another malformed field and returns
+`409`.
 
 ### Why the manifest hashes every member
 
