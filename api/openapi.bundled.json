@@ -3611,7 +3611,7 @@
       "post": {
         "operationId": "attachDiscardRecordEvidence",
         "summary": "Attach a document to a discard record",
-        "description": "Attaches a document to a discard record under an evidence kind. The request\nis `multipart/form-data` with two fields: `kind`, the evidence kind as\ndpp-core names it, and `file`, the document.\n\n**Stored once.** The document is stored under the SHA-256 of its bytes. A\ndocument cited by two records is one stored file, and the attachment is\nrecorded against each record.\n\n**Size.** A file may be at most 25 MiB. A larger one is refused with `413`.\n\n**Once per kind.** A record holds a given document under a given kind once.\nAttaching the same document under the same kind again is refused with `409`.\n\nRequires a write-scoped key.\n",
+        "description": "Attaches a document to a discard record under an evidence kind. The request\nis `multipart/form-data` with `kind`, the evidence kind as dpp-core names it,\nand `file`, the document. Optional `units` and `grams` fields state the\ndelivery figure from the file; each must be a non-negative integer.\n\n**Stored once.** The document and its first stated delivery figure are\nstored under the SHA-256 of its bytes. A document cited by two records is\none stored file, and the attachment is recorded against each record. A\nlater attach of the same file with the same figure, or no figure, is\naccepted; a different figure is refused with `409` and the stored figure\nstays.\n\n**Size.** A file may be at most 25 MiB. A larger one is refused with `413`.\n\n**Once per kind.** A record holds a given document under a given kind once.\nAttaching the same document under the same kind again is refused with `409`.\n\nRequires a write-scoped key.\n",
         "tags": [
           "Unsold goods"
         ],
@@ -3653,6 +3653,18 @@
                     "type": "string",
                     "format": "binary",
                     "description": "The document, at most 25 MiB."
+                  },
+                  "units": {
+                    "type": "string",
+                    "pattern": "^[0-9]+$",
+                    "maxLength": 19,
+                    "description": "Optional non-negative integer delivery count, bounded by BIGINT."
+                  },
+                  "grams": {
+                    "type": "string",
+                    "pattern": "^[0-9]+$",
+                    "maxLength": 19,
+                    "description": "Optional non-negative integer delivery mass in grams, bounded by BIGINT."
                   }
                 }
               }
@@ -3683,7 +3695,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "The record already holds this document under this kind.",
+            "description": "The record already holds this document under this kind, or the file already has a different delivery figure.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10543,7 +10555,8 @@
           "schemaVersion",
           "record",
           "passportIds",
-          "createdAt"
+          "createdAt",
+          "lint"
         ],
         "additionalProperties": false,
         "properties": {
@@ -10572,6 +10585,13 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "lint": {
+            "type": "array",
+            "description": "Advisory findings computed by dpp-core for this response; not persisted and never a storage gate.",
+            "items": {
+              "$ref": "#/components/schemas/LintFinding"
+            }
           }
         }
       },
@@ -10602,6 +10622,9 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "figure": {
+            "$ref": "#/components/schemas/DeliveryFigure"
           }
         }
       },
@@ -10672,6 +10695,24 @@
           "treatmentStatement",
           "derogationStatement"
         ]
+      },
+      "DeliveryFigure": {
+        "type": "object",
+        "description": "The delivery figure dpp-core reads from an evidence file.",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "units": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "grams": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
       },
       "CreatedApiKeyResponse": {
         "type": "object",

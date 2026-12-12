@@ -91,12 +91,26 @@ async fn store(s: &Setup, body: serde_json::Value) -> serde_json::Value {
 }
 
 fn evidence_form(kind: &str, bytes: Vec<u8>) -> reqwest::multipart::Form {
-    reqwest::multipart::Form::new()
-        .text("kind", kind.to_owned())
-        .part(
-            "file",
-            reqwest::multipart::Part::bytes(bytes).file_name("delivery-note.pdf"),
-        )
+    evidence_form_with_figure(kind, bytes, None, None)
+}
+
+fn evidence_form_with_figure(
+    kind: &str,
+    bytes: Vec<u8>,
+    units: Option<&str>,
+    grams: Option<&str>,
+) -> reqwest::multipart::Form {
+    let mut form = reqwest::multipart::Form::new().text("kind", kind.to_owned());
+    if let Some(units) = units {
+        form = form.text("units", units.to_owned());
+    }
+    if let Some(grams) = grams {
+        form = form.text("grams", grams.to_owned());
+    }
+    form.part(
+        "file",
+        reqwest::multipart::Part::bytes(bytes).file_name("delivery-note.pdf"),
+    )
 }
 
 async fn attach(s: &Setup, record_id: &str, form: reqwest::multipart::Form) -> reqwest::Response {
@@ -414,6 +428,237 @@ async fn a_document_cited_by_two_records_is_stored_once() {
         .await
         .expect("a count");
     assert_eq!(rows, 1, "one stored file, cited by two records");
+}
+
+/// A delivery figure is held once with the file and returned for every citation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delivery_figure_is_stored_once_and_returned() {
+    let s = setup(None).await;
+    let first = store(&s, discard("2026-08-01", None)).await;
+    let second = store(&s, discard("2026-08-02", None)).await;
+
+    for record in [&first, &second] {
+        let id = record["id"].as_str().expect("an id");
+        let resp = attach(
+            &s,
+            id,
+            evidence_form_with_figure(
+                "deliveryDocumentation",
+                b"delivery figure note".to_vec(),
+                Some("12"),
+                Some("8600"),
+            ),
+        )
+        .await;
+        assert_eq!(
+            resp.status(),
+            201,
+            "{}",
+            resp.text().await.unwrap_or_default()
+        );
+        let body: serde_json::Value = resp.json().await.expect("the attachment");
+        assert_eq!(
+            body["figure"],
+            serde_json::json!({"units": 12, "grams": 8600})
+        );
+    }
+
+    let rows: i64 =
+        dpp_dal::pg::sqlx::query_scalar("SELECT count(*) FROM odal.evidence_file_figure")
+            .fetch_one(s.dal.pool())
+            .await
+            .expect("a figure count");
+    assert_eq!(rows, 1, "one figure belongs to the one stored file");
+}
+
+/// A differing figure for one already-stated file is refused before it is attached.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_different_delivery_figure_is_a_conflict_and_adds_no_attachment() {
+    let s = setup(None).await;
+    let first = store(&s, discard("2026-08-01", None)).await;
+    let second = store(&s, discard("2026-08-02", None)).await;
+    let first_id = first["id"].as_str().expect("an id");
+    let second_id = second["id"].as_str().expect("an id");
+
+    assert_eq!(
+        attach(
+            &s,
+            first_id,
+            evidence_form_with_figure(
+                "deliveryDocumentation",
+                b"same delivery note".to_vec(),
+                Some("12"),
+                Some("8600"),
+            ),
+        )
+        .await
+        .status(),
+        201
+    );
+    let resp = attach(
+        &s,
+        second_id,
+        evidence_form_with_figure(
+            "deliveryDocumentation",
+            b"same delivery note".to_vec(),
+            Some("13"),
+            Some("8600"),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 409);
+    assert!(
+        resp.text()
+            .await
+            .expect("the conflict detail")
+            .contains("figure"),
+        "the conflict says the figure already held"
+    );
+
+    let citations: i64 = dpp_dal::pg::sqlx::query_scalar(
+        "SELECT count(*) FROM odal.discard_record_evidence WHERE discard_record_id = $1",
+    )
+    .bind(uuid::Uuid::parse_str(second_id).expect("a UUID"))
+    .fetch_one(s.dal.pool())
+    .await
+    .expect("an attachment count");
+    assert_eq!(citations, 0, "the conflicting record was not attached");
+}
+
+/// An omitted figure never replaces one already held for the content hash.
+#[tokio::test(flavor = "multi_thread")]
+async fn attaching_without_a_figure_keeps_the_figure_already_stated() {
+    let s = setup(None).await;
+    let first = store(&s, discard("2026-08-01", None)).await;
+    let second = store(&s, discard("2026-08-02", None)).await;
+
+    assert_eq!(
+        attach(
+            &s,
+            first["id"].as_str().expect("an id"),
+            evidence_form_with_figure(
+                "deliveryDocumentation",
+                b"delivery note with figure".to_vec(),
+                Some("12"),
+                None,
+            ),
+        )
+        .await
+        .status(),
+        201
+    );
+    let resp = attach(
+        &s,
+        second["id"].as_str().expect("an id"),
+        evidence_form(
+            "deliveryDocumentation",
+            b"delivery note with figure".to_vec(),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let body: serde_json::Value = resp.json().await.expect("the attachment");
+    assert_eq!(body["figure"], serde_json::json!({"units": 12}));
+}
+
+/// A later citation may state the first figure for a file initially attached without one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_figure_can_be_stated_after_the_file_was_attached() {
+    let s = setup(None).await;
+    let first = store(&s, discard("2026-08-01", None)).await;
+    let second = store(&s, discard("2026-08-02", None)).await;
+
+    let resp = attach(
+        &s,
+        first["id"].as_str().expect("an id"),
+        evidence_form("deliveryDocumentation", b"late figure note".to_vec()),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let body: serde_json::Value = resp.json().await.expect("the attachment");
+    assert!(body.get("figure").is_none());
+
+    let resp = attach(
+        &s,
+        second["id"].as_str().expect("an id"),
+        evidence_form_with_figure(
+            "deliveryDocumentation",
+            b"late figure note".to_vec(),
+            None,
+            Some("8600"),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), 201);
+    let body: serde_json::Value = resp.json().await.expect("the attachment");
+    assert_eq!(body["figure"], serde_json::json!({"grams": 8600}));
+}
+
+/// A figure count must be a non-negative integer, and the error names its field.
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_delivery_figure_units_are_refused_with_the_field_named() {
+    let s = setup(None).await;
+    for (index, units) in ["-1", "x", " 12 "].into_iter().enumerate() {
+        let record = store(&s, discard("2026-08-01", None)).await;
+        let id = record["id"].as_str().expect("an id");
+        let resp = attach(
+            &s,
+            id,
+            evidence_form_with_figure(
+                "deliveryDocumentation",
+                format!("invalid figure {index}").into_bytes(),
+                Some(units),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(resp.status(), 422);
+        assert!(
+            resp.text()
+                .await
+                .expect("the validation detail")
+                .contains("units"),
+            "the validation error names `units`"
+        );
+    }
+
+    let files: i64 = dpp_dal::pg::sqlx::query_scalar("SELECT count(*) FROM odal.evidence_file")
+        .fetch_one(s.dal.pool())
+        .await
+        .expect("a file count");
+    assert_eq!(files, 0, "invalid figures write no evidence file");
+}
+
+/// Core's advisory discard lint is computed for both the create and list answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn discard_record_lints_are_returned_on_create_and_list() {
+    let s = setup(None).await;
+    let created = store(&s, discard("2026-08-01", None)).await;
+    let has_lint = |record: &serde_json::Value| {
+        record["lint"]
+            .as_array()
+            .expect("a lint array")
+            .iter()
+            .any(|finding| finding["code"] == "unsold_goods.annex_vii_discard_without_derogation")
+    };
+    assert!(
+        has_lint(&created),
+        "the create response includes core's finding"
+    );
+
+    let response = TestClient::new(&s.base, &s.admin)
+        .get("/api/v1/discard-records?financialYearStart=2026-01-01&financialYearEnd=2026-12-31")
+        .await;
+    assert_eq!(response.status(), 200);
+    let listed: Vec<serde_json::Value> = response.json().await.expect("the year's records");
+    let listed_record = listed
+        .iter()
+        .find(|record| record["id"] == created["id"])
+        .expect("the created record is listed");
+    assert!(
+        has_lint(listed_record),
+        "the list response includes core's finding"
+    );
 }
 
 /// A file over the 25 MiB cap is refused with `413`.

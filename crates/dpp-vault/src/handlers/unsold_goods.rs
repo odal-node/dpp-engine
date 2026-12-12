@@ -28,14 +28,14 @@ use axum::{
 };
 use chrono::NaiveDate;
 use dpp_domain::{
-    DppError,
+    DppError, LintFinding,
     schemas::VersionedSchemaRegistry,
     unsold_goods::{
-        DiscardRecord, EnterpriseSize, EvidenceKind, EvidenceRequirement, FinancialYear,
-        RECORD_SCHEMA_KEY, document_schemas,
+        DeliveryFigure, DiscardRecord, EnterpriseSize, EvidenceKind, EvidenceRequirement,
+        FinancialYear, RECORD_SCHEMA_KEY, document_schemas,
     },
 };
-use dpp_types::EVIDENCE_FILE_MAX_BYTES;
+use dpp_types::{EVIDENCE_FILE_MAX_BYTES, FigureStated, StoredDiscardRecord};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -90,6 +90,25 @@ pub struct AttachedEvidence {
     pub sha256: String,
     /// Size of the stored bytes.
     pub size_bytes: u64,
+    /// The figure this document states, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub figure: Option<DeliveryFigure>,
+}
+
+/// A stored record and its freshly computed, advisory core lint.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardRecordResponse {
+    #[serde(flatten)]
+    pub record: StoredDiscardRecord,
+    pub lint: Vec<LintFinding>,
+}
+
+impl From<StoredDiscardRecord> for DiscardRecordResponse {
+    fn from(record: StoredDiscardRecord) -> Self {
+        let lint = dpp_domain::lint::lint_discard_record(&record.record);
+        Self { record, lint }
+    }
 }
 
 /// What a record still lacks.
@@ -152,7 +171,11 @@ pub async fn discard_record_create_handler(
         .create(&record, &schema_version, &body.passport_ids)
         .await
     {
-        Ok(stored) => (StatusCode::CREATED, Json(stored)).into_response(),
+        Ok(stored) => (
+            StatusCode::CREATED,
+            Json(DiscardRecordResponse::from(stored)),
+        )
+            .into_response(),
         Err(DppError::Validation(errors)) => field_validation_error(&errors),
         Err(e) => internal_error(e),
     }
@@ -173,16 +196,21 @@ pub async fn discard_record_list_handler(
         end: q.financial_year_end,
     };
     match state.discard_records.list_for_year(year).await {
-        Ok(rows) => Json(rows).into_response(),
+        Ok(rows) => Json(
+            rows.into_iter()
+                .map(DiscardRecordResponse::from)
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
         Err(e) => internal_error(e),
     }
 }
 
 /// Attach a document to a record under an evidence kind.
 ///
-/// The form has two fields: `kind`, an evidence kind as core names it, and
-/// `file`, the document. The document is stored under its SHA-256, once however
-/// many records cite it, and the attachment is recorded against the record.
+/// The form has `kind`, the evidence kind as core names it, `file`, the document,
+/// and optional `units` and `grams` counts stated by the document. The file and
+/// its first stated figure are stored once however many records cite it.
 pub async fn discard_record_attach_handler(
     State(state): State<AppState>,
     RequireWrite(_auth): RequireWrite,
@@ -202,6 +230,8 @@ pub async fn discard_record_attach_handler(
 
     let mut kind: Option<EvidenceKind> = None;
     let mut file: Option<Vec<u8>> = None;
+    let mut units: Option<u64> = None;
+    let mut grams: Option<u64> = None;
     loop {
         match multipart.next_field().await {
             Ok(Some(field)) => {
@@ -223,6 +253,26 @@ pub async fn discard_record_attach_handler(
                                 );
                             }
                         };
+                    }
+                    "units" | "grams" => {
+                        let text = match field.text().await {
+                            Ok(text) => text,
+                            Err(e) => return api_error(e.status(), "", &e.body_text()),
+                        };
+                        let count = match parse_figure_count(&name, &text) {
+                            Ok(count) => count,
+                            Err(response) => return response,
+                        };
+                        let target = if name == "units" {
+                            &mut units
+                        } else {
+                            &mut grams
+                        };
+                        if target.replace(count).is_some() {
+                            return validation_error(&format!(
+                                "`{name}` must appear at most once."
+                            ));
+                        }
                     }
                     "file" => match field.bytes().await {
                         Ok(bytes) => file = Some(bytes.to_vec()),
@@ -254,6 +304,9 @@ pub async fn discard_record_attach_handler(
         );
     }
 
+    let submitted_figure =
+        Some(DeliveryFigure { units, grams }).filter(|figure| !figure.states_nothing());
+
     match state.discard_records.get(id).await {
         Ok(Some(_)) => {}
         Ok(None) => return not_found_error("Discard record not found."),
@@ -261,9 +314,27 @@ pub async fn discard_record_attach_handler(
     }
 
     let sha256 = hex::encode(Sha256::digest(&bytes));
+    let held_figure = match state.evidence_store.figure(&sha256).await {
+        Ok(figure) => figure,
+        Err(e) => return internal_error(e),
+    };
+    if let (Some(submitted), Some(held)) = (&submitted_figure, &held_figure)
+        && submitted != held
+    {
+        return delivery_figure_conflict(held);
+    }
     if let Err(e) = state.evidence_store.put(&sha256, &bytes).await {
         return internal_error(e);
     }
+    let figure = if let Some(submitted) = submitted_figure {
+        match state.evidence_store.state_figure(&sha256, submitted).await {
+            Ok(FigureStated::Stored | FigureStated::Same) => Some(submitted),
+            Ok(FigureStated::Differs(held)) => return delivery_figure_conflict(&held),
+            Err(e) => return internal_error(e),
+        }
+    } else {
+        held_figure
+    };
     match state.discard_records.attach(id, kind, &sha256).await {
         Ok(true) => (
             StatusCode::CREATED,
@@ -272,12 +343,36 @@ pub async fn discard_record_attach_handler(
                 kind,
                 sha256,
                 size_bytes: bytes.len() as u64,
+                figure,
             }),
         )
             .into_response(),
         Ok(false) => conflict_error("This record already holds this document under this kind."),
         Err(e) => internal_error(e),
     }
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_figure_count(field: &str, value: &str) -> Result<u64, Response> {
+    let parsed = (!value.is_empty() && value.chars().all(|character| character.is_ascii_digit()))
+        .then(|| value.parse::<i64>().ok())
+        .flatten();
+    parsed
+        .map(u64::try_from)
+        .and_then(Result::ok)
+        .ok_or_else(|| {
+            validation_error(&format!(
+                "`{field}` must be a non-negative integer no larger than BIGINT."
+            ))
+        })
+}
+
+fn delivery_figure_conflict(held: &DeliveryFigure) -> Response {
+    let held = serde_json::to_string(held)
+        .unwrap_or_else(|_| "the previously stated delivery figure".to_owned());
+    conflict_error(&format!(
+        "This file already holds delivery figure {held}; a different figure cannot be attached."
+    ))
 }
 
 /// The evidence a record still lacks, read against the operator's size class.

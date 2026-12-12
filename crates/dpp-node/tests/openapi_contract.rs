@@ -566,8 +566,12 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("DiscardUnits", fixtures::discard_record().units);
     case!("DiscardWeight", fixtures::discard_record().weight);
     case!("DiscardReceiver", fixtures::discard_record().receiver);
-    case!("StoredDiscardRecord", fixtures::stored_discard_record());
+    case!(
+        "StoredDiscardRecord",
+        fixtures::stored_discard_record_response()
+    );
     case!("AttachedEvidence", fixtures::attached_evidence());
+    case!("DeliveryFigure", fixtures::delivery_figure());
     case!("MissingEvidence", fixtures::missing_evidence());
     case!("EvidenceRequirement", fixtures::evidence_requirement());
     case!("PassportAuditEntry", fixtures::audit_entry());
@@ -3697,12 +3701,24 @@ mod fixtures {
         }
     }
 
+    pub fn stored_discard_record_response()
+    -> dpp_vault::handlers::unsold_goods::DiscardRecordResponse {
+        let record = stored_discard_record();
+        let lint = dpp_domain::lint::lint_discard_record(&record.record);
+        dpp_vault::handlers::unsold_goods::DiscardRecordResponse { record, lint }
+    }
+
+    pub fn delivery_figure() -> dpp_domain::unsold_goods::DeliveryFigure {
+        serde_json::from_value(json!({"units": 12, "grams": 8600})).expect("a delivery figure")
+    }
+
     pub fn attached_evidence() -> dpp_vault::handlers::unsold_goods::AttachedEvidence {
         dpp_vault::handlers::unsold_goods::AttachedEvidence {
             discard_record_id: uuid(),
             kind: dpp_domain::unsold_goods::EvidenceKind::DeliveryDocumentation,
             sha256: "a".repeat(64),
             size_bytes: 40_960,
+            figure: Some(delivery_figure()),
         }
     }
 
