@@ -214,12 +214,14 @@ mod tests {
         response::{IntoResponse, Response},
         routing::post,
     };
+    use dpp_dal::test_harness::temp_keystore_passphrase;
 
     use super::*;
 
     struct MockIdentity {
         store: dpp_crypto::keystore::KeyStore,
         did_web_base_url: String,
+        _key_dir: tempfile::TempDir,
     }
 
     /// Mirrors `dpp-identity`'s real `/internal/sign`: the `kid` is the absolute
@@ -269,15 +271,17 @@ mod tests {
     }
 
     async fn spawn_identity_mock(did_web_base_url: &str) -> String {
-        let path = std::env::temp_dir().join(format!(
-            "identity-client-test-{}.json",
-            uuid::Uuid::now_v7()
-        ));
-        let store = dpp_crypto::keystore::KeyStore::create(path, "test").expect("open store");
+        let (key_dir, passphrase) = temp_keystore_passphrase();
+        let store = dpp_crypto::keystore::KeyStore::create(
+            key_dir.path().join("keystore.json"),
+            &passphrase,
+        )
+        .expect("open store");
         store.generate_key("root").expect("provision key");
         let mock = Arc::new(MockIdentity {
             store,
             did_web_base_url: did_web_base_url.to_owned(),
+            _key_dir: key_dir,
         });
         let app = Router::new()
             .route("/internal/sign", post(sign))

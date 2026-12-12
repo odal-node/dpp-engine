@@ -22,7 +22,7 @@ use dpp_dal::pg::{
     PgOperatorConfigRepo, PgPassportRepo, PgPassportVersionRepo, PgRegistryIdentityRepo,
     PgScanTelemetryRepo, PgTransferRepo, PgWebhookRepo,
 };
-use dpp_dal::test_harness::{TestPg, start_pg};
+use dpp_dal::test_harness::{TestPg, start_pg, temp_keystore_passphrase};
 use dpp_domain::passport::PassportRef;
 use dpp_domain::{DppError, GhostBackup, GhostRegistrySync, PassthroughRegistry};
 use dpp_identity_service::state::AppState as IdentityState;
@@ -182,10 +182,9 @@ async fn start_node_wired(
     // `tempfile` creates the directory with restrictive permissions and removes
     // it on drop; `env::temp_dir()` did neither, leaving an Ed25519 private key
     // behind on every run.
-    let ks_dir = tempfile::tempdir().expect("temp dir");
+    let (ks_dir, passphrase) = temp_keystore_passphrase();
     let key_store = Arc::new(
-        KeyStore::create(ks_dir.path().join("keystore.json"), "test-passphrase")
-            .expect("open key store"),
+        KeyStore::create(ks_dir.path().join("keystore.json"), &passphrase).expect("open key store"),
     );
     key_store
         .generate_key_with("root", algorithm)
@@ -601,8 +600,8 @@ async fn a_running_node_adopts_a_newly_published_ruleset_without_a_restart() {
 
     // A throwaway publisher, exactly as `ruleset.rs`'s own tests build one: the
     // node pins the public half and never sees the private key.
-    let key_dir = tempfile::tempdir().expect("temp dir");
-    let publisher = KeyStore::create(key_dir.path().join("publisher.enc"), "test-pass")
+    let (key_dir, passphrase) = temp_keystore_passphrase();
+    let publisher = KeyStore::create(key_dir.path().join("publisher.enc"), &passphrase)
         .expect("open publisher keystore");
     let entry = publisher.generate_key("publisher").expect("generate key");
     let pubkey =

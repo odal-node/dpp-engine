@@ -33,6 +33,24 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
+/// A temporary directory and a passphrase derived from its random name.
+///
+/// Use this for test keystores so every fixture gets a distinct passphrase
+/// without spelling one in source. Keep the directory alive alongside the store.
+pub fn temp_keystore_passphrase() -> (tempfile::TempDir, String) {
+    let dir = tempfile::Builder::new()
+        .rand_bytes(24)
+        .tempdir()
+        .expect("temp dir");
+    let passphrase = dir
+        .path()
+        .file_name()
+        .expect("a named directory")
+        .to_string_lossy()
+        .into_owned();
+    (dir, passphrase)
+}
+
 /// The image every suite tests against. One constant, so a pin bump is one edit.
 const POSTGRES_IMAGE: (&str, &str) = ("postgres", "17");
 

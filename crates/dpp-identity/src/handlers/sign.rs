@@ -135,6 +135,7 @@ mod tests {
 
     use super::{KeyAlgorithm, StatusCode, is_valid_operator_id, sign_handler};
     use crate::state::AppState;
+    use crate::test_support::temp_keystore_passphrase;
 
     /// A router with only the signing route, over a throwaway keystore.
     ///
@@ -146,19 +147,7 @@ mod tests {
         Arc<dpp_crypto::keystore::KeyStore>,
         tempfile::TempDir,
     ) {
-        // The passphrase is the directory's own random name: a fresh one per
-        // fixture, and not a literal in the source.
-        let dir = tempfile::Builder::new()
-            .prefix("odal-keystore-")
-            .rand_bytes(24)
-            .tempdir()
-            .expect("temp dir");
-        let passphrase = dir
-            .path()
-            .file_name()
-            .expect("a named directory")
-            .to_string_lossy()
-            .into_owned();
+        let (dir, passphrase) = temp_keystore_passphrase();
         let store = Arc::new(
             dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), &passphrase)
                 .expect("create store"),

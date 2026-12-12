@@ -17,6 +17,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use dpp_dal::in_memory_repo::InMemoryPassportRepo;
+use dpp_dal::test_harness::temp_keystore_passphrase;
 use dpp_domain::{
     DppError, GhostBackup, GhostRegistrySync, PassthroughRegistry,
     eol::{DeactivationReason, EolEvent},
@@ -197,13 +198,18 @@ fn auth() -> AuthContext {
 /// Builds a `PassportService` wired with real Ed25519 signing and in-memory
 /// ports, plus the DID the identity's did:web document actually publishes as
 /// (pathless form — see `dpp_vc::did_builder`).
-async fn build_service() -> (PassportService, Arc<InMemoryEvidenceRepo>, String) {
+async fn build_service() -> (
+    PassportService,
+    Arc<InMemoryEvidenceRepo>,
+    String,
+    tempfile::TempDir,
+) {
     // `tempfile` creates the directory with restrictive permissions and removes
     // it on drop; `env::temp_dir()` did neither, leaving an Ed25519 private key
     // behind on every run.
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let store =
-        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), &passphrase)
             .expect("open keystore");
     store.generate_key("root").expect("generate key");
     let base_url = "evidence-test.example.com".to_owned();
@@ -233,7 +239,7 @@ async fn build_service() -> (PassportService, Arc<InMemoryEvidenceRepo>, String)
     .with_transfer_store(Arc::new(InMemoryTransferStore::default()))
     .with_evidence_store(evidence_store.clone());
 
-    (service, evidence_store, issuer_did)
+    (service, evidence_store, issuer_did, key_dir)
 }
 
 fn draft_passport() -> Passport {
@@ -303,7 +309,7 @@ fn draft_passport() -> Passport {
 
 #[tokio::test]
 async fn generate_evidence_fails_for_a_draft_passport() {
-    let (service, _evidence, _issuer_did) = build_service().await;
+    let (service, _evidence, _issuer_did, _key_dir) = build_service().await;
     let auth = auth();
     let created = service
         .create(draft_passport(), &auth)
@@ -319,7 +325,7 @@ async fn generate_evidence_fails_for_a_draft_passport() {
 
 #[tokio::test]
 async fn publish_transfer_eol_then_generate_verifies_and_persists() {
-    let (service, evidence, issuer_did) = build_service().await;
+    let (service, evidence, issuer_did, _key_dir) = build_service().await;
     let auth = auth();
 
     let created = service

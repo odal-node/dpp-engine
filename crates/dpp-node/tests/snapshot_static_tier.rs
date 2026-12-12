@@ -33,6 +33,7 @@ use testcontainers::{
 };
 
 use chrono::{Duration, SubsecRound as _, Utc};
+use dpp_dal::test_harness::temp_keystore_passphrase;
 use dpp_node::infra::s3_snapshot::{S3SnapshotConfig, S3SnapshotStore};
 use dpp_types::snapshot::{SnapshotMeta, SnapshotStore, snapshot_html_key, snapshot_json_key};
 
@@ -215,9 +216,9 @@ fn signed_snapshot(
     serde_json::Value,
     dpp_crypto::jws::PublicKey,
 ) {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let (dir, passphrase) = temp_keystore_passphrase();
     let store =
-        dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), &passphrase)
             .expect("open keystore");
     store.generate_key("root").expect("generate key");
 
