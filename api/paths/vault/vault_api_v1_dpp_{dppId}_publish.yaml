@@ -33,6 +33,13 @@ post:
     `legalName` or `country` is not configured. Nothing is defaulted, because a
     published passport is corrected by a successor and not an edit. Any other
     product group publishes without one.
+
+    A battery passport whose `productGroupData.batteryStatus` is `waste` is
+    refused with `422`, including a legacy draft written before that value was
+    refused on create and update. This node release does not expose the versioned
+    `lifeStatus` waste-transition route. The transfer route accepts reason
+    `wasteHandover` for the responsibility handover, but does not change either
+    status.
   tags:
     - DPP Lifecycle
   security:

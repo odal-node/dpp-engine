@@ -473,6 +473,56 @@ async fn an_amended_passport_prints_the_carrier_of_the_one_it_replaced() {
     assert_eq!(served["id"], successor["id"]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn amendment_refuses_battery_status_waste() {
+    let pg = start_postgres().await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    seed_complete_operator(&pg.dal).await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000003");
+    let client = TestClient::new(&vault_url, &token);
+
+    let resp = client
+        .post_json("/api/v1/dpp", draft("Battery before waste"))
+        .await;
+    assert_eq!(resp.status(), 201);
+    let created: serde_json::Value = resp.json().await.unwrap();
+    let original_id = created["id"].as_str().unwrap().to_owned();
+
+    let resp = client
+        .post_json(
+            &format!("/api/v1/dpp/{original_id}/publish"),
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+
+    let mut product_group_data = draft("Battery before waste")["productGroupData"].clone();
+    product_group_data["batteryStatus"] = serde_json::json!("waste");
+    let resp = client
+        .post_json(
+            &format!("/api/v1/dpp/{original_id}/amend"),
+            serde_json::json!({"patch": {"productGroupData": product_group_data}}),
+        )
+        .await;
+    let status = resp.status();
+    let message = resp.text().await.unwrap_or_default();
+    assert_eq!(
+        status, 422,
+        "batteryStatus waste must be refused: {message}"
+    );
+    assert!(
+        message.contains("batteryStatus")
+            && message.contains("lifeStatus")
+            && message.contains("wasteHandover"),
+        "{message}"
+    );
+
+    let resp = client.get(&format!("/api/v1/dpp/{original_id}")).await;
+    assert_eq!(resp.status(), 200);
+    let predecessor: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(predecessor["status"], "active");
+}
+
 /// Publish a passport and amend it, returning the successor's id.
 async fn publish_then_amend(client: &TestClient, product_name: &str) -> String {
     let resp = client.post_json("/api/v1/dpp", draft(product_name)).await;

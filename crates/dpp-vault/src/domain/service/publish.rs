@@ -45,6 +45,9 @@ mod reason {
     /// refused. Distinct from `missing_registry_identity`, where it is absent.
     pub const UNREGISTRABLE_IDENTITY: &str = "unregistrable_identity";
     pub const SECTOR_DATA_INVALID: &str = "product_group_data_invalid";
+    /// A legacy draft carries the battery-only product status that current
+    /// writes refuse to set directly.
+    pub const BATTERY_STATUS_WASTE: &str = "battery_status_waste";
     pub const SCHEMA_INVALID: &str = "schema_invalid";
     pub const COMPLIANCE_VIOLATIONS: &str = "compliance_violations";
     pub const SIGNING_FAILED: &str = "signing_failed";
@@ -74,8 +77,8 @@ mod reason {
 }
 
 use reason::{
-    CARRIER_INVALID as REASON_CARRIER_INVALID, CARRIER_TAKEN as REASON_CARRIER_TAKEN,
-    COMPLIANCE_UNAVAILABLE as REASON_COMPLIANCE_UNAVAILABLE,
+    BATTERY_STATUS_WASTE as REASON_BATTERY_STATUS_WASTE, CARRIER_INVALID as REASON_CARRIER_INVALID,
+    CARRIER_TAKEN as REASON_CARRIER_TAKEN, COMPLIANCE_UNAVAILABLE as REASON_COMPLIANCE_UNAVAILABLE,
     COMPLIANCE_VIOLATIONS as REASON_COMPLIANCE_VIOLATIONS,
     INVALID_TRANSITION as REASON_INVALID_TRANSITION, MANDATORY_CONTENT as REASON_MANDATORY_CONTENT,
     MISSING_REGISTRY_IDENTITY as REASON_MISSING_REGISTRY_IDENTITY,
@@ -244,6 +247,16 @@ impl PassportService {
                     current: passport.status.to_string(),
                     required: PassportStatus::Published.to_string(),
                 },
+            ));
+        }
+
+        if let Some(ProductGroupData::Battery(battery)) = passport.product_group_data.as_ref()
+            && let Some(message) =
+                dpp_types::battery_status_waste_problem(battery.battery_status.as_ref())
+        {
+            return Err(reject(
+                REASON_BATTERY_STATUS_WASTE,
+                DppError::Validation(message.into()),
             ));
         }
 

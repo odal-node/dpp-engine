@@ -539,6 +539,13 @@ pub(super) fn apply_patch(
         dpp_domain::validate_product_group_data(&product_group_data)
             .map_err(DppError::Validation)?;
 
+        if let ProductGroupData::Battery(battery) = &product_group_data
+            && let Some(message) =
+                dpp_types::battery_status_waste_problem(battery.battery_status.as_ref())
+        {
+            return Err(DppError::Validation(message.into()));
+        }
+
         // 🚨 **The second door to a mislabelled passport, and it is open wider
         // than the first.**
         //

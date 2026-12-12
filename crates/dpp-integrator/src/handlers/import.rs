@@ -388,6 +388,7 @@ pub async fn import_file(
 
     // Dry run: return validation report without creating anything
     if mode == ImportMode::DryRun {
+        let rejected_rows: BTreeSet<usize> = row_errors.iter().map(|e| e.row).collect();
         let _ = state
             .job_store
             .set_status(job_id, JobStatus::Completed)
@@ -398,7 +399,7 @@ pub async fn import_file(
                 job_id: job_id.to_string(),
                 total_rows,
                 success_count: 0,
-                error_count: row_errors.len(),
+                error_count: rejected_rows.len(),
                 created: vec![],
                 updated: vec![],
                 errors: row_errors,
@@ -1196,6 +1197,84 @@ mod tests {
             0,
             "dry run must never call the vault"
         );
+    }
+
+    #[tokio::test]
+    async fn dry_run_counts_rejected_rows_with_multiple_field_errors_once() {
+        let (state, mock) = live_vault_state().await;
+        let app = build_router(state);
+        let csv = format!(
+            "{BATTERY_CSV_HEADER},batteryStatus\n{},waste\n",
+            battery_csv_row("not-a-gtin")
+        );
+
+        let body = multipart_body("X", "battery.csv", &csv, Some("dry_run"));
+        let resp = app.oneshot(import_request("battery", body)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+
+        let json = response_json(resp).await;
+        assert_eq!(json["totalRows"], 1, "{json}");
+        assert_eq!(json["errorCount"], 1, "{json}");
+        assert_eq!(json["errors"].as_array().unwrap().len(), 2, "{json}");
+        assert_eq!(json["errors"][0]["field"], "gtin", "{json}");
+        assert_eq!(json["errors"][1]["field"], "batteryStatus", "{json}");
+        assert_eq!(mock.create_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn battery_waste_status_is_row_addressed_on_import_dry_run() {
+        let (state, mock) = live_vault_state().await;
+        let app = build_router(state);
+        let csv = format!(
+            "{BATTERY_CSV_HEADER},batteryStatus\n{},waste\n",
+            battery_csv_row(VALID_GTIN)
+        );
+
+        let body = multipart_body("X", "battery.csv", &csv, Some("dry_run"));
+        let resp = app.oneshot(import_request("battery", body)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+
+        let json = response_json(resp).await;
+        assert_eq!(json["totalRows"], 1, "{json}");
+        assert_eq!(json["errorCount"], 1, "{json}");
+        assert_eq!(json["errors"][0]["row"], 1, "{json}");
+        assert_eq!(json["errors"][0]["field"], "batteryStatus", "{json}");
+        assert!(
+            json["errors"][0]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("wasteHandover"),
+            "{json}"
+        );
+        assert_eq!(mock.create_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn battery_waste_status_is_row_addressed_on_import_apply() {
+        let (state, mock) = live_vault_state().await;
+        let app = build_router(state);
+        let csv = format!(
+            "{BATTERY_CSV_HEADER},batteryStatus\n{},waste\n",
+            battery_csv_row(VALID_GTIN)
+        );
+
+        let body = multipart_body("X", "battery.csv", &csv, None);
+        let resp = app.oneshot(import_request("battery", body)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+
+        let json = response_json(resp).await;
+        assert_eq!(json["totalRows"], 1, "{json}");
+        assert_eq!(json["errorCount"], 1, "{json}");
+        assert_eq!(json["errors"][0]["row"], 1, "{json}");
+        assert_eq!(json["errors"][0]["field"], "batteryStatus", "{json}");
+        assert!(
+            json["errors"][0]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("wasteHandover"),
+            "{json}"
+        );
+        assert_eq!(mock.create_hits.load(Ordering::SeqCst), 0);
     }
 
     /// GS1 mod-10 check digit for a 13-digit data prefix — lets tests mint

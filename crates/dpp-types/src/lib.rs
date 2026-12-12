@@ -66,7 +66,9 @@ pub use operator::{
     OperatorConfig, OperatorConfigRepository, OperatorResponsibility, STANDALONE_OPERATOR_ID,
     UpdateOperatorConfig,
 };
-pub use passport_request::{CreatePassportRequest, carrier_serial_problem};
+pub use passport_request::{
+    CreatePassportRequest, battery_status_waste_problem, carrier_serial_problem,
+};
 pub use qualification::{IssuerStanding, SealQualification, TimestampStanding, UncheckedTerritory};
 pub use registry_identity::{
     CreateFacilityRequest, CreateOperatorIdentifierRequest, Facility, OperatorIdentifierRecord,
