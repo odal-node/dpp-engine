@@ -20,6 +20,7 @@ use dpp_dal::pg::{
     PgRegistrySyncRepo, PgRegistryTransferRepo, PgScanTelemetryRepo, PgSealOutboxRepo,
     PgTransferRepo, PgWebhookRepo,
 };
+use dpp_dal::test_harness::temp_keystore_passphrase;
 use dpp_domain::{
     DppError, GhostBackup, GhostRegistrySync, PassthroughRegistry,
     credential::{PassportCredential, PassportCredentialSubject, SignedCredential},
@@ -301,9 +302,9 @@ pub struct RealSigner {
 }
 
 pub async fn real_signer() -> RealSigner {
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let store =
-        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), &passphrase)
             .expect("open keystore");
     store.generate_key("root").expect("generate key");
     let did_document = dpp_vc::build_did_document(&store, "signer-test.example.com", "root")

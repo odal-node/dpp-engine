@@ -167,9 +167,9 @@ mod tests {
     /// restrictive permissions, which `env::temp_dir()` does not — this holds
     /// Ed25519 private keys, throwaway or not.
     fn temp_store() -> (dpp_crypto::keystore::KeyStore, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let (dir, passphrase) = crate::test_support::temp_keystore_passphrase();
         let store =
-            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test")
+            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), &passphrase)
                 .expect("create store");
         (store, dir)
     }
