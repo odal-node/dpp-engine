@@ -1300,7 +1300,7 @@ async fn a_passport_that_no_longer_serves_is_not_found_on_the_credential_route()
     let resp = client
         .post_json(
             &format!("/api/v1/dpp/{id}/eol"),
-            json!({"reason": {"kind": "recycled"}}),
+            json!({"reason": {"kind": "destroyed"}, "unsold": false}),
         )
         .await;
     assert_eq!(resp.status(), 200, "declare end of life");

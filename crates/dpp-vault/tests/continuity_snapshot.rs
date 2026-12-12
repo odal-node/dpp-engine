@@ -354,7 +354,7 @@ async fn declaring_end_of_life_enqueues_a_reconcile() {
 
     let eol = EolEvent::new(
         published.id,
-        DeactivationReason::Recycled,
+        DeactivationReason::Destroyed { derogation: None },
         "did:web:snapshot-test.example.com",
     );
     service

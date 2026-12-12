@@ -1271,6 +1271,9 @@ paths:
         and the free-text `{"category": ...}` of earlier releases, are refused
         with `422` before anything is written. The status is terminal, so a
         lawful basis that does not exist would otherwise stay on the record.
+        For a battery, `reason.kind: recycled` is accepted only when `lifeStatus`
+        is `waste` or the transfer chain holds a completed `wasteHandover`; otherwise
+        the request is refused with `422`. Other product groups are unaffected.
       tags:
         - DPP Lifecycle
       security:
@@ -1309,7 +1312,7 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: |
-            A declaration refused, with the passport unchanged, for one of four
+            A declaration refused, with the passport unchanged, for one of five
             reasons, each named in the `errors` member:
 
             - `/unsold`: the request does not say whether the product was an
@@ -1324,6 +1327,8 @@ paths:
             - `/materialRecovery`: the value holds a number dpp-core cannot hash
               exactly, such as an integer too large for a double to hold, so the
               declaration could not be chained into the audit trail.
+            - `/reason/kind`: a battery is declared recycled without either
+              `lifeStatus: waste` or a completed `wasteHandover` in its transfer chain.
 
             A name that is not one of the points is not a derogation and fails as
             the body is read.
