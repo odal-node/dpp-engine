@@ -125,7 +125,7 @@ async fn a_deactivated_passport_is_still_served_publicly() {
     let resp = client
         .post_json(
             &format!("/api/v1/dpp/{id}/eol"),
-            serde_json::json!({"reason": {"kind": "recycled"}}),
+            serde_json::json!({"reason": {"kind": "destroyed"}, "unsold": false}),
         )
         .await;
     assert_eq!(resp.status(), 200, "failed to declare end of life");

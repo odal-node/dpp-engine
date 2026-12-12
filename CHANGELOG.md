@@ -46,6 +46,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   in this release; do not set `batteryStatus: waste` directly. The versioned
   transition operation is tracked under #260.
 
+- **A battery cannot be declared recycled without waste evidence (#756).** The
+  end-of-life route requires `lifeStatus: waste` or a completed `wasteHandover` in
+  the transfer chain; otherwise it refuses the request with `422`. Other product
+  groups are unaffected.
+  **Migration:** until the versioned waste-transition route is available, complete
+  a `wasteHandover` before declaring a battery recycled.
+
 ### Added
 
 - **ES256, ES384 and ES512 are opt-in signing algorithms, at key generation and at

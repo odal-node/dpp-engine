@@ -366,7 +366,7 @@ async fn publish_transfer_eol_then_generate_verifies_and_persists() {
     // End of life.
     let eol = EolEvent::new(
         published.id,
-        DeactivationReason::Recycled,
+        DeactivationReason::Destroyed { derogation: None },
         issuer_did.clone(),
     );
     service

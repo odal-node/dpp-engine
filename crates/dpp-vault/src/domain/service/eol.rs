@@ -7,8 +7,10 @@ use dpp_domain::{
     CommodityCode, DiscardReason, FieldError, ValidationErrors,
     eol::{DeactivationReason, Derogation, EolEvent},
     error::DppError,
-    passport::{Passport, PassportId},
+    passport::{LifeStatus, Passport, PassportId},
+    product_group::ProductGroup,
     status::PassportStatus,
+    transfer::TransferReason,
     unsold_goods::{EnterpriseSize, destruction_ban_applies},
 };
 use dpp_types::{
@@ -17,6 +19,7 @@ use dpp_types::{
     operator::STANDALONE_OPERATOR_ID,
     registry_sync::RegistryStatusIntent,
     state_change::{PassportWrite, StateChange},
+    transfer::ChainError,
 };
 use uuid::Uuid;
 
@@ -71,6 +74,31 @@ impl PassportService {
                 current: passport.status.to_string(),
                 required: PassportStatus::Deactivated.to_string(),
             });
+        }
+
+        if matches!(&eol.reason, DeactivationReason::Recycled)
+            && passport.product_group == ProductGroup::Battery
+            && passport.life_status.as_ref() != Some(&LifeStatus::Waste)
+        {
+            let completed_waste_handover = match &self.transfer_store {
+                Some(store) => match store.get_chain(id).await {
+                    Ok(Some(stored)) => stored.chain.records().iter().any(|record| {
+                        record.is_complete()
+                            && matches!(&record.reason, TransferReason::WasteHandover)
+                    }),
+                    Ok(None) | Err(ChainError::Refused(_)) => false,
+                    Err(ChainError::Other(error)) => return Err(error),
+                },
+                None => false,
+            };
+            if !completed_waste_handover {
+                return Err(DppError::Validation(ValidationErrors {
+                    errors: vec![FieldError {
+                        field: "/reason/kind".to_owned(),
+                        message: "A battery may be declared recycled only when its `lifeStatus` is `waste` or its transfer chain contains a completed `wasteHandover`.".to_owned(),
+                    }],
+                }));
+            }
         }
 
         if matches!(eol.reason, DeactivationReason::Destroyed { .. }) {
