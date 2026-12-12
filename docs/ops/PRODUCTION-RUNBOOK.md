@@ -451,6 +451,128 @@ A passport being signed while the rotation lands is signed by the old key and na
 or by the new key and names that. Either way the key is listed in the DID document, so
 no passport is left naming a key the document omits.
 
+#### Responding to a compromised signing key
+
+Do not use routine rotation for a suspected key compromise. The compromise operation
+revokes the current key and installs its replacement in one key-store write; there is
+no separate revoke command to run first. It keeps the current algorithm, so do not
+pass `--algorithm`.
+
+1. Record the incident time and the operator taking action. Pause passport creation,
+   publishing, amendment and import workers at the ingress and job queue; wait for
+   in-flight requests and jobs to drain. Keep the authenticated key-rotation and
+   read routes available. Keep this write gate in place through inventory, successor
+   issuance and reconciliation: a request signed before rotation could otherwise
+   persist afterwards and escape the first inventory.
+
+2. Rotate with the compromise flag and a stable idempotency key:
+
+   ```bash
+   odal key rotate --compromised --idempotency-key <incident-rotation-id>
+   ```
+
+   Save the returned `previousKeyId` and `keyId`. If the response is lost, retry the
+   exact command with the same idempotency key and arguments within 24 hours. If that
+   replay window is gone, fetch the DID document before deciding whether another
+   rotation is needed; do not blindly run it again.
+
+3. Fetch `https://<node-host>/.well-known/did.json` directly and save the response.
+   Confirm the new `keyId` is the current authentication method and
+   `previousKeyId` is absent from both `authentication` and `verificationMethod`.
+   Record the document and its fetch time. A resolver may cache the old document for
+   five minutes, so tell verifiers to refresh it before making a current-trust decision.
+
+4. Inventory every passport before changing passport state. Export without a status
+   filter so the inventory includes active and inactive records, then match the `kid`
+   in each `jwsSignature` or `publicJwsSignature` protected header to `previousKeyId`:
+
+   ```bash
+   odal passport export --format json --output ./incident-all-statuses.json
+   ```
+
+   Keep the export and any pre-incident evidence dossiers as incident records. Do not
+   edit or re-sign a published passport in place.
+
+5. Record what readers and verifiers see before issuing successors. For an affected
+   active passport, a public read still returns its frozen signed view and old proof;
+   it does not add a `revoked` marker, and the authenticated read still says `active`.
+   A bare old JWS checked against the current DID cannot resolve its revoked `kid`,
+   so it fails. A pre-compromise evidence file can report `VERIFIED` both through the
+   node and offline because it carries the old DID snapshot. That means its signature
+   is consistent with that historical snapshot, not that the key is trusted now.
+   `odal verify <file>` sends the file to the node; `odal verify --offline <file>`
+   uses the same dossier verifier locally. Both check the embedded snapshot, not its
+   freshness or the current DID.
+
+   ```bash
+   odal verify ./<passport-id>-before-compromise.json
+   odal verify --offline ./<passport-id>-before-compromise.json
+   ```
+
+6. For each affected active passport, generate a fresh dossier and verify it in the
+   node. The fresh dossier includes the current DID document, which omits the old key,
+   so its old passport proofs must fail the `full_view_signature` and
+   `public_view_signature` checks. Run the same file through the offline dossier
+   verifier; those checks must fail there too because the fresh dossier's DID snapshot
+   is the current one. Keep both reports and the file. Do not interpret a passing
+   pre-compromise dossier as contradicting this result.
+
+   ```bash
+   odal passport evidence <passport-id> --output ./<passport-id>-after-revocation.json
+   odal verify ./<passport-id>-after-revocation.json
+   odal verify --offline ./<passport-id>-after-revocation.json
+   ```
+
+7. Publish a successor for every affected active passport. The published record is
+   immutable, so use the amendment path; it creates and signs a new passport and then
+   marks the old one `superseded`. An empty patch preserves the product content:
+
+   ```bash
+   printf '{}' > ./unchanged-patch.json
+   odal passport amend <passport-id> \
+     --patch ./unchanged-patch.json \
+     --reason "Successor after signing-key compromise" \
+     --idempotency-key <distinct-successor-id>
+   ```
+
+   Use a different stable idempotency key for each passport, and reuse that key and
+   the same arguments on a retry. Record each successor id, then generate and verify
+   its evidence dossier:
+
+   ```bash
+   odal passport evidence <successor-id> --output ./<successor-id>-evidence.json
+   odal verify ./<successor-id>-evidence.json
+   odal verify --offline ./<successor-id>-evidence.json
+   ```
+
+   The new proof must verify against the current DID document, both in the node and
+   offline. Confirm the authenticated predecessor read says `superseded` and retains
+   its original proof. The public URL for the old id resolves to the successor after
+   publication.
+
+8. For matching passports already `suspended`, `retired`, `superseded` or
+   `deactivated`, record the id, status, old signing `kid` and proof/evidence file in
+   the incident inventory, and leave the record and status unchanged. These are not
+   current active passports to reissue: do not reactivate, rewrite, or fork their
+   history to work around the lifecycle rule. The current amendment route only accepts
+   active passports. A suspended record remains suspended during this incident; if it
+   is ever to be reinstated, a new-key successor must be issued before or immediately
+   upon unsuspending it, with public reads fenced until the successor is verified.
+   The ordinary publish route alone is not a safe reinstatement procedure; if a
+   fenced successor path is unavailable, keep the passport suspended and escalate.
+   Retired, deactivated and already-superseded records stay in their existing states.
+   Their old signatures remain unverifiable against the current DID; this records the
+   compromise accurately and is not repaired by changing the passport's status.
+
+9. While the write gate is still in place, export all statuses again and reconcile
+   every `previousKeyId` match against the original inventory. Confirm that no active
+   passport still uses the old key, every inactive match is recorded with its
+   unchanged status, and no in-flight work persisted an old-key proof. Check the
+   structured `SIGNING_KEY_ROTATED` log has `previous_key_revoked=true`; retain the
+   rotation response, both DID snapshots, inventories and verification reports. Only
+   then resume normal publishing. Any active passport not yet superseded still has an
+   old proof that fails against the current DID, so do not mark the incident closed.
+
 ### The DID domain is a trust root
 
 A passport is verified against the operator's `did:web` document, which is fetched

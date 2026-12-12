@@ -4281,6 +4281,7 @@ mod fixtures {
         InternalRotateKeyRequest {
             operator_id: "standalone".into(),
             algorithm: Some(dpp_crypto::jws::KeyAlgorithm::EcdsaP256),
+            compromised: false,
         }
     }
 
@@ -4947,6 +4948,7 @@ mod fixtures {
     {
         dpp_vault::handlers::signing_key::RotateSigningKeyRequest {
             algorithm: Some("ES256".into()),
+            compromised: false,
         }
     }
 

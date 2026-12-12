@@ -46,6 +46,20 @@ pub async fn action_verify(
     serde_json::from_str(&body).context("Failed to parse verification report as JSON")
 }
 
+/// Verify an evidence dossier file using only the DID snapshot it contains.
+///
+/// This makes no network requests and therefore does not establish whether the
+/// embedded document is current.
+pub fn action_verify_offline(target: &str) -> Result<VerificationReport> {
+    anyhow::ensure!(
+        std::path::Path::new(target).is_file(),
+        "`{target}` is not a file; --offline requires a dossier file"
+    );
+    let bytes = std::fs::read(target).with_context(|| format!("Cannot read file: {target}"))?;
+    dpp_vault::domain::verify::verify_dossier_json(&bytes, None)
+        .with_context(|| format!("Cannot verify dossier file: {target}"))
+}
+
 /// The dossier a file holds, as the node's verify route wants it.
 ///
 /// `odal passport evidence -o` writes the record the node stored: the dossier,

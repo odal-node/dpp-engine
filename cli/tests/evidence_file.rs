@@ -1,4 +1,4 @@
-//! A dossier file the CLI wrote is one the CLI can verify.
+//! A dossier file the CLI wrote is one the CLI can verify, online or offline.
 //!
 //! `odal passport evidence -o d.json` writes the record the node stored: the
 //! dossier, wrapped in the `id`, `passportId`, `docHash`, `actor` and
@@ -58,4 +58,17 @@ fn a_file_holding_the_dossier_itself_goes_up_as_it_is() {
 
     assert_eq!(run.code, 0, "{}", run.output());
     assert_eq!(sent.body, DOSSIER.as_bytes());
+}
+
+#[test]
+fn offline_verification_checks_a_dossier_without_a_node_or_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let dossier = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ops/demo/dossiers/01-valid-simple.json");
+    let dossier = dossier.to_str().unwrap();
+
+    let run = helpers::odal(home.path(), &["verify", "--offline", dossier]);
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    assert!(run.output().contains("VERIFIED — every check passed."));
 }

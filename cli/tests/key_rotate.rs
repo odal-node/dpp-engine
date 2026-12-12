@@ -52,6 +52,25 @@ fn a_rotation_without_a_flag_names_no_algorithm_so_the_node_keeps_the_current_on
 }
 
 #[test]
+fn a_compromise_rotation_revokes_the_replaced_key() {
+    let (run, sent) = rotate(&["--compromised"], "200 OK", ROTATED_TO_EDDSA);
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    let body: serde_json::Value = serde_json::from_slice(&sent.body).expect("a JSON body");
+    assert_eq!(body, serde_json::json!({ "compromised": true }), "{body}");
+    let out = run.output();
+    assert!(out.contains("revoked"), "the old key was revoked: {out}");
+    assert!(
+        out.contains("removed from the current DID document"),
+        "the old key is no longer published: {out}"
+    );
+    assert!(
+        out.contains("old DID snapshot"),
+        "the output warns about historical evidence files: {out}"
+    );
+}
+
+#[test]
 fn a_rotation_back_to_eddsa_names_it() {
     let (run, sent) = rotate(&["--algorithm", "eddsa"], "200 OK", ROTATED_TO_EDDSA);
 

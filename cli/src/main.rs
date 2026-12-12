@@ -437,6 +437,22 @@ mod tests {
     }
 
     #[test]
+    fn compromise_rotation_cannot_choose_a_different_algorithm() {
+        assert!(
+            Cli::try_parse_from([
+                "odal",
+                "key",
+                "rotate",
+                "--compromised",
+                "--algorithm",
+                "es256",
+            ])
+            .is_err()
+        );
+        assert!(Cli::try_parse_from(["odal", "key", "rotate", "--compromised"]).is_ok());
+    }
+
+    #[test]
     fn parse_init_with_node_origin() {
         let cli = Cli::parse_from([
             "odal",
@@ -638,11 +654,24 @@ mod tests {
     #[test]
     fn parse_verify() {
         let cli = Cli::parse_from(["odal", "verify", "dossier.json"]);
-        if let Some(Commands::Verify { target }) = cli.command {
+        if let Some(Commands::Verify { target, offline }) = cli.command {
             assert_eq!(target, "dossier.json");
+            assert!(!offline);
         } else {
             panic!("expected Verify");
         }
+    }
+
+    #[test]
+    fn parse_verify_offline() {
+        let cli = Cli::parse_from(["odal", "verify", "--offline", "dossier.json"]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Verify {
+                target,
+                offline: true
+            }) if target == "dossier.json"
+        ));
     }
 
     #[test]

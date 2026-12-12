@@ -84,7 +84,7 @@
     },
     {
       "name": "Signing key",
-      "description": "The key the node signs passports with, not an API key. Rotate it without a restart; the old key stays published so earlier signatures verify (admin-only)."
+      "description": "The key the node signs passports with, not an API key. Routine rotation keeps the old key published; compromise rotation revokes it and removes it from the DID document (admin-only)."
     },
     {
       "name": "Node",
@@ -4234,7 +4234,7 @@
       "post": {
         "operationId": "rotateSigningKey",
         "summary": "Rotate the node's signing key",
-        "description": "Replaces the key this node signs passports and access credentials with.\n**This is the node's signing key, not an API key.** API keys (`/api-keys`)\nare untouched and keep working.\n\nThe current key is archived, not revoked, and the new one is installed in one\nwrite to the key store, so no state is saved in which one exists without the\nother. The node's DID document then lists the new key first and every\narchived key after it, each in its own JWK shape (`OKP`/`Ed25519` or\n`EC`/`P-256`, `P-384` or `P-521`). A passport signed before the rotation still\nverifies against the key that signed it; one published afterwards is signed by\nthe new key.\nA signature being made while the rotation lands is made by the old key and\nnames it, or by the new key and names that, and both are published.\n\n`algorithm` is `EdDSA`, `ES256`, `ES384` or `ES512`. Absent, the new key has\nthe algorithm of the key it replaces, so a node that never chose another one\nstays on Ed25519. An algorithm not listed here is refused with `422`. `ES256`\nis the one every verifier is expected to support; `ES512` (P-521) is not\nverified everywhere, so it suits a deployment whose policy requires it.\n\n**Choosing an EC algorithm is one-way for this release.** Once the key store\nholds an EC key, even an archived one, a build from before dpp-core 0.25.0\nrefuses to open it, so the node cannot be rolled back to one. Back up the key\nstore first. `keyStoreHoldsEcKey` in the answer says whether the store now holds\none.\n\n**Send an `Idempotency-Key` with the first request.** A rotation cannot be\nundone, because every key it archives stays published, and a retry without\na key rotates again. A retry under the same key within 24 hours replays the\nfirst answer, if the node recorded it. Past 24 hours, under a key added only\non the retry, or a minute after a rotation whose answer the node could not\nrecord (it logs that a retry may duplicate), the retry is a new request and\nrotates again: read the DID document first.\n\nRequires an admin-scoped key.\n",
+        "description": "Replaces the key this node signs passports and access credentials with.\n**This is the node's signing key, not an API key.** API keys (`/api-keys`)\nare untouched and keep working.\n\nBy default this is a routine rotation: the current key is archived, not\nrevoked, and the new one is installed in one write. The DID document lists the\nnew key first and the archived keys after it, each in its own JWK shape. Earlier\nsignatures continue to verify.\n\nSet `compromised` to `true` for a compromise response. The current key is\nrevoked and a fresh key is installed atomically; revoked keys are omitted from\nthe DID document, and signatures made by them do not verify against the current\ndocument. The new key keeps the current algorithm, so `algorithm` must be\nomitted. A signature made while either rotation lands names the key that made\nit.\n\nA proof or dossier captured before compromise may still verify against an old\nDID document embedded in that file. That proves consistency with the old\nsnapshot, not current key validity. Fetch the current DID document when\nchecking whether a compromised key is still trusted.\n\n`algorithm` is `EdDSA`, `ES256`, `ES384` or `ES512`. Absent, the new key has\nthe algorithm of the key it replaces, so a node that never chose another one\nstays on Ed25519. An algorithm not listed here is refused with `422`. `ES256`\nis the one every verifier is expected to support; `ES512` (P-521) is not\nverified everywhere, so it suits a deployment whose policy requires it.\n\n**Choosing an EC algorithm is one-way for this release.** Once the key store\nholds an EC key, even an archived one, a build from before dpp-core 0.25.0\nrefuses to open it, so the node cannot be rolled back to one. Back up the key\nstore first. `keyStoreHoldsEcKey` in the answer says whether the store now holds\none.\n\n**Send an `Idempotency-Key` with the first request.** A rotation cannot be\nundone, and a retry without a key rotates again. A retry under the same key within 24 hours replays the\nfirst answer, if the node recorded it. Past 24 hours, under a key added only\non the retry, or a minute after a rotation whose answer the node could not\nrecord (it logs that a retry may duplicate), the retry is a new request and\nrotates again: read the DID document first.\n\nRequires an admin-scoped key.\n",
         "tags": [
           "Signing key"
         ],
@@ -4288,7 +4288,7 @@
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
-            "description": "The `algorithm` is not one this node offers, or the body names a member the route does not take or gives `algorithm` as anything but a string. The key is unchanged.",
+            "description": "The algorithm is not one this node offers, a compromise rotation also names an algorithm, or the body names a member the route does not take or gives a field the wrong type. The key is unchanged.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5380,7 +5380,7 @@
       "post": {
         "operationId": "internalRotateKey",
         "summary": "Rotate an operator signing key (internal, mTLS)",
-        "description": "Archives the current key (so prior signatures still verify), installs\na new primary key in the same write (see the request for offered algorithms),\nand rebuilds the DID document. Service-to-service\nonly: gated by mTLS (`CN=odal-vault`).\n",
+        "description": "By default, archives the current key so prior signatures still verify. With\n`compromised: true`, revokes it and installs a new primary key in the same\nwrite; the new key keeps the current algorithm and the revoked key is omitted\nfrom the rebuilt DID document. Service-to-service only: gated by mTLS\n(`CN=odal-vault`).\n",
         "tags": [
           "Identity (internal)"
         ],
@@ -11273,7 +11273,12 @@
               "ES384",
               "ES512"
             ],
-            "description": "The algorithm of the new key. Absent, the new key has the algorithm of the key\nit replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).\nThe replaced key is archived under its own algorithm and stays published, so\nevery earlier signature stays verifiable and the DID document lists each key\nin its own JWK shape. Any algorithm not listed here is refused with `422`.\n"
+            "description": "The algorithm of the new key for a routine rotation. Absent, the new key has\nthe algorithm of the key it replaces. The replaced key stays published. A\ncompromise rotation keeps the current algorithm and does not accept this property.\nAny algorithm not listed here is refused with `422`.\n"
+          },
+          "compromised": {
+            "type": "boolean",
+            "default": false,
+            "description": "Revoke the replaced key atomically with rotation after a compromise. The new key keeps the current algorithm; `algorithm` cannot be supplied."
           }
         }
       },
@@ -12841,8 +12846,13 @@
               "ES384",
               "ES512"
             ],
-            "description": "The algorithm of the new key. Absent, the new key has the algorithm of the key\nit replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).\nThe replaced key is archived under its own algorithm and stays published.\nAny algorithm not listed here is refused with `422`.\n",
+            "description": "The algorithm of the new key. Absent, the new key has the algorithm of the key\nit replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).\nIn a routine rotation, the replaced key is archived under its own algorithm and\nstays published. A compromise rotation keeps the current algorithm and does\nnot accept this property.\nAny algorithm not listed here is refused with `422`.\n",
             "example": "ES256"
+          },
+          "compromised": {
+            "type": "boolean",
+            "default": false,
+            "description": "Revoke the replaced key atomically with rotation after a compromise. The new key keeps the current algorithm; `algorithm` cannot be supplied."
           }
         }
       },
