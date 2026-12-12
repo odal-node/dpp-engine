@@ -2,12 +2,11 @@
 //! [`DossierV1`] and produces a [`VerificationReport`] — a single tamper
 //! flips exactly one named check, never cascades into unrelated failures.
 
-use dpp_domain::transfer::TransferChain;
+use dpp_domain::transfer::{ChainReadError, TransferChain, TransferError};
 use dpp_types::audit::verify_audit_chain;
 use dpp_types::evidence::{
     CheckResult, CheckStatus, DossierV1, VerificationReport, compute_content_hashes, content_hash,
 };
-use dpp_types::transfer::core_refusal_message;
 use serde::Deserialize;
 
 use super::jws::{resolve_public_key, verify_jws_content};
@@ -43,8 +42,8 @@ pub fn verify_dossier(
 struct RefusedChainMember<'a> {
     /// The member as the document carries it.
     raw: &'a serde_json::Value,
-    /// Core's refusal, naming the passport and the record it cited.
-    refusal: String,
+    /// Core's structured refusal, naming the passport and record it cited.
+    refusal: TransferError,
 }
 
 /// [`verify_dossier`], for a dossier read without its `transferChain` member
@@ -397,63 +396,53 @@ pub fn verify_dossier_json(
     bytes: &[u8],
     seals: Option<&dyn dpp_types::SealInspector>,
 ) -> Result<VerificationReport, DossierParseError> {
-    let raw: serde_json::Value = serde_json::from_slice(bytes)?;
+    let mut raw: serde_json::Value = serde_json::from_slice(bytes)?;
+    if let Some(report) = verify_with_refused_chain(bytes, &mut raw, seals)? {
+        return Ok(report);
+    }
     // Parsed a second time directly from `bytes` rather than `raw.clone()` —
     // cheaper than deep-cloning an already-parsed `Value` tree, and this
     // function runs on every dossier verify (both stored and uploaded).
-    let dossier: DossierV1 = match serde_json::from_slice(bytes) {
-        Ok(dossier) => dossier,
-        Err(error) => return verify_with_refused_chain(bytes, raw, seals, error),
-    };
+    let dossier: DossierV1 = serde_json::from_slice(bytes)?;
 
     let mut report = verify_dossier(&dossier, seals);
     report.checks.push(input_fidelity_check(&raw, &dossier));
     Ok(report)
 }
 
-/// Verify a document that did not parse as a dossier, if the only thing in the
-/// way is a `transferChain` member that dpp-core refuses to read.
+/// Verify a dossier whose `transferChain` member alone is refused by dpp-core.
 ///
-/// That is a dossier whose transfer-chain check fails, not one that cannot be
-/// read. Four things must hold: `error`, the failure of the whole parse, is
-/// itself core's refusal of a chain (so a document that fails for another reason,
-/// such as a duplicated key ahead of the chain, keeps its error); no object in
-/// `bytes` holds a key twice; the member alone is refused by core; and the
-/// document without that member parses. Otherwise the duplicate's error, or
-/// `error`, is returned. `raw` is taken apart rather than copied.
+/// The member is checked before the whole dossier is deserialized, so no
+/// `serde_json::Error` from `DossierV1` needs to be classified. The document is
+/// still refused if any object in `bytes` holds a key twice, or if the dossier
+/// without the chain member is malformed. `raw` is taken apart rather than copied.
 fn verify_with_refused_chain(
     bytes: &[u8],
-    mut raw: serde_json::Value,
+    raw: &mut serde_json::Value,
     seals: Option<&dyn dpp_types::SealInspector>,
-    error: serde_json::Error,
-) -> Result<VerificationReport, DossierParseError> {
-    if core_refusal_message(&error).is_none() {
-        return Err(error.into());
-    }
-    // The parse that failed stopped at the chain, so no key after it was checked
-    // for a duplicate, and `raw` kept the last of any two. The document is read
-    // again for that alone.
+) -> Result<Option<VerificationReport>, DossierParseError> {
+    let Some(member) = raw.get("transferChain") else {
+        return Ok(None);
+    };
+    let Err(ChainReadError::Refused(refusal)) = TransferChain::from_value(member) else {
+        return Ok(None);
+    };
+    // Parsing into `Value` keeps the last of any two duplicate keys. Check the
+    // original bytes before using that parsed value.
     serde_json::from_slice::<UniqueKeys>(bytes)?;
-    let Some(chain) = raw
+    let chain = raw
         .as_object_mut()
         .and_then(|members| members.remove("transferChain"))
-    else {
-        return Err(error.into());
-    };
-    let refusal = TransferChain::deserialize(&chain)
-        .err()
-        .and_then(|e| core_refusal_message(&e));
-    let (Some(refusal), Ok(dossier)) = (refusal, DossierV1::deserialize(&raw)) else {
-        return Err(error.into());
-    };
+        .expect("transferChain was read above");
+    let dossier = DossierV1::deserialize(&*raw)?;
 
     let member = RefusedChainMember {
         raw: &chain,
         refusal,
     };
     let mut report = verify_members(&dossier, Some(&member), seals);
-    report.checks.push(input_fidelity_check(&raw, &dossier));
-    Ok(report)
+    report.checks.push(input_fidelity_check(raw, &dossier));
+    Ok(Some(report))
 }
 
 /// A JSON document in which no object holds the same key twice, at any depth.

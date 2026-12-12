@@ -81,8 +81,9 @@ signed payload means the verifier only checks that the signature covers this pay
 | `input_fidelity` | The canonical bytes of the input equal the canonical bytes of the parsed dossier (below) |
 
 Exit codes: `0` every check passed or was not applicable, `1` a check failed, `2` the
-input could not be read or parsed. The verify routes answer `422` for input that
-cannot be parsed.
+input could not be read or parsed. The uploaded-dossier verify route answers `422`
+when its document cannot be parsed. Malformed dossier data already stored by the
+node is an internal error on fetch or stored verification.
 
 ### Why the manifest hashes every member
 

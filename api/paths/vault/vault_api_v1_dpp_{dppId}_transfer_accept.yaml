@@ -59,3 +59,5 @@ post:
       $ref: ../../components/responses/BadRequest.yaml
     '403':
       $ref: ../../components/responses/Forbidden.yaml
+    '500':
+      $ref: ../../components/responses/InternalServerError.yaml

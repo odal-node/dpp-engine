@@ -776,6 +776,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /vault/api/v1/dpp/{dppId}/seal/repair:
     post:
       operationId: repairDppSeal
@@ -1344,6 +1346,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /vault/api/v1/dpp/{dppId}/transfer/initiate:
     post:
       operationId: initiateDppTransfer
@@ -1407,6 +1411,8 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /vault/api/v1/dpp/{dppId}/transfer/accept:
     post:
       operationId: acceptDppTransfer
@@ -1469,6 +1475,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /vault/api/v1/dpp/{dppId}/transfer/reject:
     post:
       operationId: rejectDppTransfer
@@ -1542,6 +1550,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /vault/api/v1/dpp/{dppId}/transfer/cancel:
     post:
       operationId: cancelDppTransfer
@@ -1613,6 +1623,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /vault/api/v1/dpp/{dppId}/evidence:
     post:
       operationId: generateDppEvidence
@@ -1668,6 +1680,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
     get:
       operationId: listDppEvidence
       summary: List stored evidence dossiers for a passport
@@ -1911,6 +1925,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /vault/api/v1/evidence/{id}/verify:
     post:
       operationId: verifyStoredEvidenceDossier
@@ -1961,6 +1977,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /vault/api/v1/evidence/verify:
     post:
       operationId: verifyUploadedEvidenceDossier
@@ -2048,6 +2066,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /vault/api/v1/dpp/{dppId}/registry/handle:
     post:
       operationId: recordDppRegistryHandle
