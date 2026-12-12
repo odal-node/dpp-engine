@@ -2378,6 +2378,13 @@ mod tests {
                 axum::http::StatusCode::BAD_REQUEST,
                 "content-type {content_type:?}"
             );
+            assert_eq!(
+                resp.headers()
+                    .get("content-type")
+                    .and_then(|value| value.to_str().ok()),
+                Some("application/problem+json"),
+                "content-type {content_type:?} must be an RFC 9457 problem"
+            );
             assert!(!polled.load(Ordering::SeqCst), "the body was read");
             assert_eq!(store.claims.load(Ordering::SeqCst), 0);
             assert_eq!(mock.create_hits.load(Ordering::SeqCst), 0);
@@ -2445,6 +2452,13 @@ mod tests {
         expected: axum::http::StatusCode,
     ) -> String {
         assert_eq!(resp.status(), expected);
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            Some("application/problem+json"),
+            "a refusal must be an RFC 9457 problem"
+        );
         response_json(resp).await["detail"]
             .as_str()
             .expect("a refusal carries a detail")
