@@ -214,6 +214,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   malformed URL and a country of two characters or fewer that is not two
   capitals, such as `d!`, were stored and served back, and reached the
   responsible-operator statement of a passport.
+- **The shared JSON extractor rejects NULs before they reach PostgreSQL (#747).**
+  NULs in JSON string values or object member names are refused with `400` before
+  a handler runs. This covers the vault's facilities, API-key, operator-identifier
+  and discard-record routes; standalone identity requests use the same extractor.
+  Integrator uploads use multipart request bodies.
 - **Transfer counterparty validation refuses hosts reserved for local networks (#805).**
   It rejects `localhost` and the known internal DNS suffixes, including trailing-dot
   forms, before accepting a public-HTTPS URL; request validation does not resolve DNS.
