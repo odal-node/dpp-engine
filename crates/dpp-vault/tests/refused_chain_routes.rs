@@ -5,8 +5,10 @@
 //! SQL, since no route can produce one: a completed record that carries no
 //! signature.
 //!
-//! A verify route reports such a chain as a failed transfer-chain check, and
-//! every other route refuses with `409`. Neither is a `500`.
+//! Verification reports such a chain as a failed transfer-chain check; routes
+//! that cannot continue with it refuse with `409`, except the EOL validation
+//! route, which returns `422` when the chain is not a completed waste handover.
+//! Malformed stored values keep their separate internal-error path.
 
 #![cfg(feature = "integration-tests")]
 
@@ -100,6 +102,24 @@ async fn store_refused_chain(pg: &PgContainer, passport_id: &str) {
     .expect("store the refused chain");
 }
 
+/// Store a value that does not have the shape of a transfer chain.
+async fn store_malformed_chain(pg: &PgContainer, passport_id: &str) {
+    let mut chain = refused_chain(passport_id);
+    chain
+        .as_object_mut()
+        .expect("chain object")
+        .remove("transfers");
+    sqlx::query(
+        "INSERT INTO odal.passport_transfer (passport_id, chain, updated_at) \
+         VALUES ($1, $2, now())",
+    )
+    .bind(Uuid::parse_str(passport_id).unwrap())
+    .bind(chain)
+    .execute(pg.dal.pool())
+    .await
+    .expect("store the malformed chain");
+}
+
 /// A body that names the passport and the record core cited.
 fn assert_names_passport_and_record(detail: &str, passport_id: &str) {
     assert!(detail.contains(passport_id), "names the passport: {detail}");
@@ -131,6 +151,15 @@ async fn dossier_with_refused_chain(client: &TestClient, passport_id: &str) -> s
         .unwrap();
     let mut dossier = record["dossier"].clone();
     dossier["transferChain"] = refused_chain(passport_id);
+    dossier
+}
+
+async fn dossier_with_malformed_chain(client: &TestClient, passport_id: &str) -> serde_json::Value {
+    let mut dossier = dossier_with_refused_chain(client, passport_id).await;
+    dossier["transferChain"]
+        .as_object_mut()
+        .expect("chain object")
+        .remove("transfers");
     dossier
 }
 
@@ -284,6 +313,27 @@ async fn fetching_a_stored_dossier_whose_chain_core_refuses_is_409() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_chain_in_a_stored_dossier_is_an_internal_error_on_get_and_verify() {
+    let pg = start_postgres().await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    let client = client_for(&vault_url);
+    let id = published(&pg, &client).await;
+    let dossier = dossier_with_malformed_chain(&client, &id).await;
+    let dossier_id = store_dossier(&pg, &id, &dossier).await;
+
+    let fetched = client.get(&format!("/api/v1/evidence/{dossier_id}")).await;
+    assert_eq!(fetched.status(), 500, "malformed stored dossier");
+
+    let verified = client
+        .post_json(
+            &format!("/api/v1/evidence/{dossier_id}/verify"),
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(verified.status(), 500, "malformed stored dossier");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn generating_evidence_over_a_chain_core_refuses_is_409() {
     let pg = start_postgres().await;
     let vault_url = start_vault(pg.dal.clone()).await;
@@ -336,4 +386,64 @@ async fn the_registry_status_over_a_chain_core_refuses_is_409() {
     let resp = client.get(&format!("/api/v1/dpp/{id}/registry")).await;
     assert_eq!(resp.status(), 409);
     assert_names_passport_and_record(&problem_detail(resp).await, &id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_stored_chain_is_an_internal_error_on_each_read_route() {
+    let pg = start_postgres().await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    let client = client_for(&vault_url);
+    let id = published(&pg, &client).await;
+    store_malformed_chain(&pg, &id).await;
+
+    let initiate = serde_json::json!({
+        "fromOperator": {"did":"did:web:acme.example","name":"Acme GmbH","role":"manufacturer","euOperatorId":null,"country":"DE"},
+        "toOperator": {"did":"did:web:reco.example","name":"ReCo","role":"recycler","euOperatorId":null,"country":"DE"},
+        "reason": "preparationForReuse"
+    });
+    for (action, body) in [
+        ("initiate", initiate),
+        ("accept", serde_json::json!({})),
+        ("reject", serde_json::json!({})),
+        ("cancel", serde_json::json!({})),
+    ] {
+        let resp = client
+            .post_json(&format!("/api/v1/dpp/{id}/transfer/{action}"), body)
+            .await;
+        assert_eq!(resp.status(), 500, "transfer/{action}");
+    }
+
+    let registry = client.get(&format!("/api/v1/dpp/{id}/registry")).await;
+    assert_eq!(registry.status(), 500, "registry status");
+
+    let evidence = client
+        .post_json(&format!("/api/v1/dpp/{id}/evidence"), serde_json::json!({}))
+        .await;
+    assert_eq!(evidence.status(), 500, "evidence generation");
+
+    let eol = client
+        .post_json(
+            &format!("/api/v1/dpp/{id}/eol"),
+            serde_json::json!({"reason": {"kind": "recycled"}}),
+        )
+        .await;
+    assert_eq!(eol.status(), 500, "end-of-life check");
+
+    sqlx::query("UPDATE odal.passport_transfer SET chain = $2 WHERE passport_id = $1")
+        .bind(Uuid::parse_str(&id).unwrap())
+        .bind(refused_chain(&id))
+        .execute(pg.dal.pool())
+        .await
+        .expect("replace with the core-refused chain");
+    let refused_eol = client
+        .post_json(
+            &format!("/api/v1/dpp/{id}/eol"),
+            serde_json::json!({"reason": {"kind": "recycled"}}),
+        )
+        .await;
+    assert_eq!(
+        refused_eol.status(),
+        422,
+        "a refused chain is not a completed waste handover"
+    );
 }

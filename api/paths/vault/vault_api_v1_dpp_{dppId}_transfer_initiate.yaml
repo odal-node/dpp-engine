@@ -60,3 +60,5 @@ post:
       $ref: ../../components/responses/UnsupportedMediaType.yaml
     '422':
       $ref: ../../components/responses/ValidationError.yaml
+    '500':
+      $ref: ../../components/responses/InternalServerError.yaml

@@ -3,7 +3,11 @@
 use async_trait::async_trait;
 use sqlx::Row;
 
-use dpp_domain::{DppError, passport::PassportId, transfer::TransferChain};
+use dpp_domain::{
+    DppError,
+    passport::PassportId,
+    transfer::{ChainReadError, TransferChain},
+};
 use dpp_types::TransferStore;
 use dpp_types::transfer::{ChainError, RefusedChain, VersionedChain, stale_chain};
 
@@ -35,15 +39,19 @@ impl TransferStore for PgTransferRepo {
         .await
         .map_err(db_err)?;
         row.map(|r| {
-            let chain =
-                serde_json::from_value(r.get::<serde_json::Value, _>("chain")).map_err(|e| {
-                    match RefusedChain::from_read_error(passport_id, &e) {
-                        Some(refused) => ChainError::Refused(refused),
-                        None => ChainError::Other(DppError::Internal(format!(
-                            "deserialize transfer chain: {e}"
-                        ))),
-                    }
-                })?;
+            let doc = r.get::<serde_json::Value, _>("chain");
+            let chain = TransferChain::from_value(&doc).map_err(|error| match error {
+                ChainReadError::Refused(refusal) => ChainError::Refused(RefusedChain {
+                    passport_id,
+                    refusal,
+                }),
+                ChainReadError::Malformed(error) => ChainError::Other(DppError::Internal(format!(
+                    "deserialize transfer chain: {error}"
+                ))),
+                error => ChainError::Other(DppError::Internal(format!(
+                    "deserialize transfer chain: {error}"
+                ))),
+            })?;
             Ok(VersionedChain {
                 chain,
                 revision: Some(r.get::<i64, _>("revision")),

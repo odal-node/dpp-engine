@@ -511,3 +511,27 @@ async fn a_stored_chain_core_refuses_makes_the_seal_read_409() {
     );
     assert!(detail.contains(record), "names the record: {detail}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_stored_chain_makes_the_seal_read_an_internal_error() {
+    let pg = start_postgres().await;
+    let base = start_vault(pg.dal.clone()).await;
+    let id = seed(&pg.dal, Some(envelope()), Some(JWS)).await;
+    let chain = serde_json::json!({
+        "passportId": id,
+        "originalOperator": {"did": "did:web:acme.example", "name": "Acme", "role": "distributor", "country": "DE"}
+    });
+    dpp_dal::pg::sqlx::query(
+        "INSERT INTO odal.passport_transfer (passport_id, chain, updated_at) \
+         VALUES ($1, $2, now())",
+    )
+    .bind(id.0)
+    .bind(chain)
+    .execute(pg.dal.pool())
+    .await
+    .expect("store the malformed chain");
+
+    let client = TestClient::new(&base, make_jwt(&op()));
+    let resp = client.get(&format!("/api/v1/dpp/{id}/seal")).await;
+    assert_eq!(resp.status(), 500);
+}

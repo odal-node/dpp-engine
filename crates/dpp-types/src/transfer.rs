@@ -13,7 +13,11 @@
 
 use async_trait::async_trait;
 
-use dpp_domain::{DppError, passport::PassportId, transfer::TransferChain};
+use dpp_domain::{
+    DppError,
+    passport::PassportId,
+    transfer::{ChainReadError, TransferChain, TransferError},
+};
 
 /// A transfer chain and the revision of the stored row it was read from.
 ///
@@ -63,40 +67,14 @@ pub fn stale_chain() -> DppError {
 /// dpp-core checks a chain as it reads it, and refuses one that breaks the
 /// chain's invariants: a record for another passport, a broken operator
 /// sequence, a record after a pending one, more than one outcome on a record, or
-/// a completion without both signatures. `message` is core's own sentence, which
-/// names the passport and the record it stopped at; it is carried as core wrote
-/// it. Only [`core_refusal_message`] reads it, to tell a refusal from any other
-/// fault.
-///
-/// dpp-core 0.24.0 offers no call that checks a chain and returns the
-/// [`TransferError`](dpp_domain::transfer::TransferError) itself. The refusal
-/// reaches the engine as the text of the `serde_json::Error` that reading the
-/// chain raised, and [`RefusedChain::from_read_error`] recognises it by the
-/// words core's `InvalidChain` renders with.
-/// `a_chain_core_refuses_is_recognised_as_core_refusing_it` fails if core words
-/// it differently.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// a completion without both signatures. `refusal` is core's structured error,
+/// including the passport and record it stopped at.
+#[derive(Debug, Clone, PartialEq)]
 pub struct RefusedChain {
     /// The passport whose stored row held the chain.
     pub passport_id: PassportId,
-    /// Core's refusal, naming the passport and the record it cited.
-    pub message: String,
-}
-
-impl RefusedChain {
-    /// The refusal `error` carries, when it is dpp-core refusing a chain.
-    ///
-    /// `error` is what `serde_json` raised reading a chain, or a dossier that
-    /// embeds one. `None` for any other fault, such as a missing field or a
-    /// value of the wrong type: those are a malformed document, not a chain core
-    /// refuses.
-    #[must_use]
-    pub fn from_read_error(passport_id: PassportId, error: &serde_json::Error) -> Option<Self> {
-        core_refusal_message(error).map(|message| Self {
-            passport_id,
-            message,
-        })
-    }
+    /// Core's refusal, including the invalid-chain fields as data.
+    pub refusal: TransferError,
 }
 
 impl RefusedChain {
@@ -112,29 +90,23 @@ impl RefusedChain {
         document: &serde_json::Value,
     ) -> Option<Self> {
         let member = document.get("transferChain")?;
-        let error = <TransferChain as serde::Deserialize>::deserialize(member).err()?;
-        Self::from_read_error(passport_id, &error)
+        match TransferChain::from_value(member) {
+            Err(ChainReadError::Refused(refusal)) => Some(Self {
+                passport_id,
+                refusal,
+            }),
+            _ => None,
+        }
     }
 }
 
 impl std::fmt::Display for RefusedChain {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        write!(f, "{}", self.refusal)
     }
 }
 
 impl std::error::Error for RefusedChain {}
-
-/// The text of dpp-core's refusal of a chain, when `error` is one.
-///
-/// Core words it `transfer chain for passport <id> is invalid at record <n>
-/// (<transfer id>): <reason>`. See [`RefusedChain`] for why this reads the text.
-#[must_use]
-pub fn core_refusal_message(error: &serde_json::Error) -> Option<String> {
-    let message = error.to_string();
-    let rest = message.strip_prefix("transfer chain for passport ")?;
-    rest.contains(" is invalid at record ").then_some(message)
-}
 
 /// Why a route that reads a stored transfer chain could not go on.
 ///
@@ -179,7 +151,7 @@ pub trait TransferStore: Send + Sync {
 
 #[cfg(test)]
 mod tests {
-    use dpp_domain::transfer::TransferChain;
+    use dpp_domain::transfer::TransferError;
     use serde_json::json;
 
     use super::*;
@@ -216,28 +188,28 @@ mod tests {
     }
 
     #[test]
-    fn a_chain_core_refuses_is_recognised_as_core_refusing_it() {
-        let error = serde_json::from_value::<TransferChain>(completed_without_signatures())
-            .expect_err("core refuses a completion without signatures");
-        let refused = RefusedChain::from_read_error(id(), &error)
-            .expect("core's refusal is recognised by its wording");
+    fn a_refused_chain_retains_core_error_fields() {
+        let document = json!({"transferChain": completed_without_signatures()});
+        let refused = RefusedChain::from_dossier_document(id(), &document)
+            .expect("core refuses a completion without signatures");
         assert_eq!(refused.passport_id, id());
-        assert!(refused.message.contains(PASSPORT), "{}", refused.message);
-        assert!(
-            refused
-                .message
-                .contains("01990000-0000-7000-8000-0000000000aa"),
-            "names the record: {}",
-            refused.message
-        );
+        assert!(matches!(
+            &refused.refusal,
+            TransferError::InvalidChain {
+                passport_id,
+                index: 0,
+                transfer_id,
+                ..
+            } if passport_id == PASSPORT
+                && transfer_id == "01990000-0000-7000-8000-0000000000aa"
+        ));
     }
 
     #[test]
-    fn a_malformed_chain_is_not_a_chain_core_refuses() {
+    fn a_malformed_dossier_chain_is_not_a_core_refusal() {
         let mut chain = completed_without_signatures();
         chain.as_object_mut().expect("object").remove("transfers");
-        let error = serde_json::from_value::<TransferChain>(chain)
-            .expect_err("a chain with no transfers member is malformed");
-        assert!(RefusedChain::from_read_error(id(), &error).is_none());
+        let document = json!({"transferChain": chain});
+        assert!(RefusedChain::from_dossier_document(id(), &document).is_none());
     }
 }

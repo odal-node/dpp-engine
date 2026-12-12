@@ -47,3 +47,5 @@ post:
         application/problem+json:
           schema:
             $ref: ../../components/schemas/errors/Problem.yaml
+    '500':
+      $ref: ../../components/responses/InternalServerError.yaml
