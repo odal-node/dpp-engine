@@ -217,3 +217,75 @@ fn every_demo_passport_carries_a_gtin() {
         );
     }
 }
+
+fn sample_file(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../ops/demo/samples")
+        .join(name)
+}
+
+/// The fields of a sample the category content table asks of it and the body
+/// leaves absent, as the publish gate reads them.
+fn missing_content(path: &Path) -> (usize, Vec<String>) {
+    let data = product_group_data(path);
+    let value = serde_json::to_value(&data).expect("product group data re-serialises");
+    let battery_type = value
+        .get("batteryType")
+        .and_then(serde_json::Value::as_str)
+        .expect("a battery sample states its type");
+    let asked: Vec<&str> =
+        passport_content::mandatory_fields(battery_type, battery_facts(path)).collect();
+    let missing = asked
+        .iter()
+        .filter(|f| value.get(**f).is_none_or(serde_json::Value::is_null))
+        .map(|f| (*f).to_owned())
+        .collect();
+    (asked.len(), missing)
+}
+
+/// The complete post-cutoff sample is what the runbook publishes once the
+/// registry identity is configured, so it must carry everything the table asks of
+/// it. The count keeps the check from passing because the table asked for nothing.
+#[test]
+fn the_complete_post_cutoff_sample_satisfies_the_content_gate() {
+    let (asked, missing) = missing_content(&sample_file("battery-post-cutoff.json"));
+    assert!(asked > 0, "the content table asked nothing of the sample");
+    assert!(missing.is_empty(), "missing: {}", missing.join(", "));
+}
+
+/// The incomplete counterpart is a well-formed battery that lacks one field the
+/// table asks for, so it reaches the content gate, which names that field. It must
+/// not lack a field the type itself requires: that would fail while the body is
+/// parsed, on either side of the cutoff, and show nothing about the gate.
+#[test]
+fn the_incomplete_post_cutoff_sample_reaches_the_gate_and_lacks_one_field() {
+    let (_, missing) = missing_content(&sample_file("battery-post-cutoff-incomplete.json"));
+    assert_eq!(missing, ["manufacturingPlace"]);
+}
+
+/// What lets the runbook say the pair isolates one thing each. The complete sample
+/// is `battery-full.json` with its placing date moved past 18 February 2027 and
+/// nothing else, and the incomplete one is the complete one without a field.
+#[test]
+fn the_post_cutoff_samples_differ_from_their_sources_only_as_the_runbook_says() {
+    let read = |name: &str| -> serde_json::Value {
+        let raw = fs::read_to_string(sample_file(name)).expect("read sample");
+        serde_json::from_str(&raw).expect("sample is JSON")
+    };
+    let full = read("battery-full.json");
+    let complete = read("battery-post-cutoff.json");
+    let incomplete = read("battery-post-cutoff-incomplete.json");
+
+    assert_eq!(full["placedOnMarketDate"], "2026-06-01");
+    assert_eq!(complete["placedOnMarketDate"], "2027-02-19");
+    let mut dated = full.clone();
+    dated["placedOnMarketDate"] = complete["placedOnMarketDate"].clone();
+    assert_eq!(dated, complete, "only the placing date may differ");
+
+    let mut trimmed = complete.clone();
+    trimmed["productGroupData"]
+        .as_object_mut()
+        .expect("productGroupData is an object")
+        .remove("manufacturingPlace");
+    assert_eq!(trimmed, incomplete, "only manufacturingPlace may differ");
+}

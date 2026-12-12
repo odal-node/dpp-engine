@@ -244,6 +244,7 @@ pub struct Recorded {
     /// The `Authorization` header, for the suites that pin which credential
     /// reaches which node.
     pub authorization: Option<String>,
+    pub idempotency_key: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -251,7 +252,7 @@ pub struct Recorded {
 /// hands back what each request carried.
 ///
 /// For the suites that pin what the CLI **sends** rather than how it renders
-/// what comes back: which route, and which bytes. Returns its origin and the
+/// what comes back: which route, headers, and bytes. Returns its origin and the
 /// receiving end of the requests, in arrival order. The thread runs until the
 /// test process exits.
 pub fn recording_server(
@@ -360,6 +361,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> Recorded {
         method,
         path,
         authorization: header("authorization"),
+        idempotency_key: header("idempotency-key"),
         body,
     }
 }

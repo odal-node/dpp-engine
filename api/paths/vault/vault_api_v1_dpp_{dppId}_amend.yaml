@@ -27,6 +27,10 @@ post:
     identical to the predecessor's, since those are read from the schema
     version's own annotations.
 
+    The final serialized successor response is limited to 64 MiB so it can be
+    recorded for idempotent replay. A larger response returns `422` before the
+    successor is published or the predecessor is changed.
+
     `patch.productGroupData.batteryStatus: waste` is refused with `422`. This
     node release does not expose the versioned `lifeStatus` waste-transition
     route. The transfer route accepts reason `wasteHandover` for the
@@ -34,12 +38,26 @@ post:
 
     Emits `dpp.passport.published` for the successor and
     `dpp.passport.superseded` for the predecessor.
+
+    **Retry with an `Idempotency-Key`.** If the first response is lost, resend
+    the same key and byte-identical body within 24 hours. When the outcome was
+    recorded, the node replays the original `201` and successor, with
+    `Idempotency-Replayed: true`, instead of trying to amend the now-superseded
+    predecessor again.
+
+    A committed amend whose outcome could not be recorded cannot be replayed.
+    The claim lease eventually expires, but that only releases the key; it does
+    not reconstruct the missing response. A retry may then reach the handler and
+    receive `409` because the predecessor is already superseded. In that
+    recovery case, read `GET /vault/api/v1/dpp/{dppId}/history` and follow its
+    `successorId`; do not assume that every lost response was recorded.
   tags:
     - DPP Lifecycle
   security:
     - BearerApiKey: []
     - BasicAuth: []
   parameters:
+    - $ref: ../../components/parameters/IdempotencyKey.yaml
     - name: dppId
       in: path
       required: true
@@ -70,7 +88,34 @@ post:
     '404':
       $ref: ../../components/responses/NotFound.yaml
     '409':
-      $ref: ../../components/responses/Conflict.yaml
+      description: |
+        One of two conflicts, told apart by the problem document.
+
+        **An earlier attempt carrying this `Idempotency-Key` is still running.**
+        Returned instead of letting a duplicate execute alongside it. Retry
+        shortly with the same key and the same body; `Retry-After` carries the
+        suggested delay. A claim left behind by a process that died mid-request
+        is reclaimed automatically after 60 seconds, so this can never wedge a
+        key permanently.
+
+        **The predecessor is not published.** The problem detail says only a
+        published DPP can be amended; drafts are edited in place, and a
+        suspended, retired, superseded or deactivated DPP cannot be superseded.
+        A committed amend whose outcome was not recorded can also leave the
+        predecessor superseded; read its history and follow `successorId` to
+        recover the committed successor.
+      headers:
+        Retry-After:
+          description: |
+            Present for an identical keyed request that is still in flight; its
+            value suggests when to retry.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml
     '415':
       $ref: ../../components/responses/UnsupportedMediaType.yaml
     '422':

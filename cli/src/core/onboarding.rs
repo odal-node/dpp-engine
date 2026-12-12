@@ -11,8 +11,71 @@ use super::types::{
 };
 use crate::{
     config::Config,
-    http::{OdalClient, describe_error},
+    http::{OdalClient, describe_error, idempotency_key},
 };
+use uuid::Uuid;
+
+/// What `odal key create` says when the node confirms the key's secret was already
+/// delivered to an earlier attempt.
+const KEY_CREATE_REPLAYED: &str = "This key was already created by an earlier attempt with the same `--idempotency-key`, \
+     and its secret cannot be shown again. Run `odal key list`, revoke the orphaned key \
+     with `odal key revoke <id>`, then create it again with `odal key create` and a new \
+     `--idempotency-key`.";
+
+/// What `odal bootstrap` says in the same case. The orphaned key is still active,
+/// so the node reads as bootstrapped and `--force` is what mints another key. That
+/// key takes a new name, and it is saved to this profile, so no API key is needed
+/// to run the command: only the admin credential. `key_name` is the key that was
+/// orphaned, which is `cli-bootstrap` for a first bootstrap and a suffixed name for
+/// a forced one, so the key named for revoking is the one whose secret was lost.
+fn bootstrap_replayed(key_name: &str) -> String {
+    format!(
+        "The first API key was already created by an earlier bootstrap with the same \
+         `--idempotency-key`, and its secret cannot be shown again. Run `odal bootstrap --force` \
+         with a new `--idempotency-key`, or none: it mints another key under a new name and saves \
+         it to this profile, using the admin credential. Then run `odal key list` and \
+         `odal key revoke <id>` to retire the orphaned `{key_name}` key."
+    )
+}
+
+/// The name `action_bootstrap` gives the key it mints. A bootstrap without
+/// `--force` keeps `cli-bootstrap`. One with it mints an additional key, which
+/// needs a name no earlier key holds: key names are unique and a revoked key keeps
+/// its name. The suffix comes from `--idempotency-key` when one was given, so a
+/// keyed retry sends the same name, and from a time-ordered id when none was.
+///
+/// `additional` is the `--force` flag as typed, never what the node reports. The
+/// name is part of the body the node fingerprints, and the node's state changes
+/// once the first request lands: a name that followed it would differ on the retry
+/// of a request whose response was lost.
+pub fn bootstrap_key_name(additional: bool) -> String {
+    if !additional {
+        return "cli-bootstrap".to_owned();
+    }
+    let suffix = match idempotency_key() {
+        Some(key) => Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("odal-cli-bootstrap:{key}").as_bytes(),
+        ),
+        None => Uuid::now_v7(),
+    };
+    format!("cli-bootstrap-{suffix}")
+}
+
+fn parse_api_key_secret(response: &serde_json::Value, replayed: &str) -> Result<String> {
+    if response
+        .get("secretAlreadyDelivered")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        bail!("{replayed}");
+    }
+    response
+        .get("secret")
+        .and_then(|secret| secret.as_str())
+        .context("response did not include a plaintext secret")
+        .map(str::to_owned)
+}
 
 /// The node answered a state read with a failure status. Kept as a type so a
 /// caller can tell a credential the node turned down from a node that did not
@@ -111,6 +174,7 @@ pub async fn action_bootstrap(
     params: &BootstrapParams,
     admin_client: &OdalClient,
     cfg: &Config,
+    key_name: &str,
 ) -> Result<BootstrapResult> {
     let mut patch = json!({});
     if let Some(v) = &params.legal_name {
@@ -144,7 +208,7 @@ pub async fn action_bootstrap(
 
     let key_url = format!("{}/api/v1/api-keys", cfg.vault_url);
     let (status, body) = admin_client
-        .post_json_creating(&key_url, &json!({ "name": "cli-bootstrap" }))
+        .post_json_creating(&key_url, &json!({ "name": key_name }))
         .await?;
     if !status.is_success() {
         bail!("API key creation failed: {}", describe_error(status, &body));
@@ -152,11 +216,7 @@ pub async fn action_bootstrap(
 
     let parsed: serde_json::Value =
         serde_json::from_str(&body).context("could not parse api-key response")?;
-    let secret = parsed
-        .get("secret")
-        .and_then(|s| s.as_str())
-        .context("api-key response did not include a plaintext secret")?
-        .to_owned();
+    let secret = parse_api_key_secret(&parsed, &bootstrap_replayed(key_name))?;
 
     Ok(BootstrapResult { api_key: secret })
 }
@@ -230,11 +290,7 @@ pub async fn action_key_create(
     }
     let parsed: serde_json::Value =
         serde_json::from_str(&body).context("could not parse response")?;
-    let secret = parsed
-        .get("secret")
-        .and_then(|s| s.as_str())
-        .context("response did not include a plaintext secret")?
-        .to_owned();
+    let secret = parse_api_key_secret(&parsed, KEY_CREATE_REPLAYED)?;
     Ok(KeyCreateResult {
         secret,
         name: params.name.clone(),
@@ -358,4 +414,82 @@ pub async fn action_key_revoke(
         bail!("revoke failed: {}", describe_error(status, &body));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        KEY_CREATE_REPLAYED, bootstrap_key_name, bootstrap_replayed, parse_api_key_secret,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn api_key_secret_is_parsed() {
+        assert_eq!(
+            parse_api_key_secret(&json!({"secret": "odal_sk_once"}), KEY_CREATE_REPLAYED).unwrap(),
+            "odal_sk_once"
+        );
+    }
+
+    #[test]
+    fn replayed_api_key_secret_explains_recovery() {
+        let error = parse_api_key_secret(
+            &json!({
+                "secretAlreadyDelivered": true,
+                "secret": "must-not-be-used",
+            }),
+            KEY_CREATE_REPLAYED,
+        )
+        .expect_err("a replay never returns a plaintext secret");
+        let message = format!("{error:#}");
+        assert!(message.contains("already"), "{message}");
+        assert!(message.contains("odal key list"), "{message}");
+        assert!(message.contains("odal key revoke"), "{message}");
+        assert!(message.contains("odal key create"), "{message}");
+    }
+
+    /// The orphaned key is active, so `--force` is the way to mint another, and it
+    /// needs no API key: the message must name it and not the admin-credential curl.
+    #[test]
+    fn a_replayed_bootstrap_says_how_to_mint_another_key() {
+        let error = parse_api_key_secret(
+            &json!({"secretAlreadyDelivered": true}),
+            &bootstrap_replayed("cli-bootstrap"),
+        )
+        .expect_err("a replay never returns a plaintext secret");
+        let message = format!("{error:#}");
+        assert!(message.contains("odal bootstrap --force"), "{message}");
+        assert!(message.contains("odal key revoke"), "{message}");
+        assert!(!message.contains("odal key create"), "{message}");
+        assert!(!message.contains("curl"), "{message}");
+    }
+
+    /// A forced bootstrap that loses its response orphans a suffixed key. Naming
+    /// `cli-bootstrap` there would send the operator to revoke the working first key
+    /// and leave the orphan active.
+    #[test]
+    fn a_replayed_bootstrap_names_the_key_that_was_orphaned() {
+        let orphan = "cli-bootstrap-0198f000-0000-7000-8000-0000000000cc";
+        let message = bootstrap_replayed(orphan);
+        assert!(message.contains(&format!("`{orphan}`")), "{message}");
+        assert!(!message.contains("`cli-bootstrap` key"), "{message}");
+        assert!(bootstrap_replayed("cli-bootstrap").contains("`cli-bootstrap` key"));
+    }
+
+    #[test]
+    fn the_first_bootstrap_key_keeps_its_name() {
+        assert_eq!(bootstrap_key_name(false), "cli-bootstrap");
+    }
+
+    #[test]
+    fn an_additional_bootstrap_key_gets_a_name_of_its_own() {
+        let name = bootstrap_key_name(true);
+        assert!(name.starts_with("cli-bootstrap-"), "{name}");
+        assert_ne!(name, "cli-bootstrap");
+    }
+
+    #[test]
+    fn missing_api_key_secret_is_an_error() {
+        assert!(parse_api_key_secret(&json!({}), KEY_CREATE_REPLAYED).is_err());
+    }
 }

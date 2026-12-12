@@ -61,10 +61,20 @@ pub fn validate_webhook_url(raw: &str, allow_private: bool) -> Result<String, St
     Ok(url.to_string())
 }
 
-/// Validate a public outbound `https` URL: rejects non-`https` schemes and
-/// IP-literal hosts in non-public ranges. For URLs that must be resolvable by
-/// anyone (e.g. a passport's cross-operator lineage reference) — unlike
-/// [`validate_webhook_url`], there is no `allow_private` opt-out.
+fn host_is_internal_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || [".local", ".internal", ".localdomain", ".home.arpa"]
+            .iter()
+            .any(|suffix| host.ends_with(suffix))
+}
+
+/// Validate the shape of a public outbound `https` URL, rejecting IP literals
+/// in non-public ranges and host names known to be internal. DNS resolution is
+/// still checked at fetch time, so this cannot identify other names that resolve
+/// internally. Unlike [`validate_webhook_url`], there is no `allow_private`
+/// opt-out.
 pub fn validate_public_https_url(raw: &str) -> Result<String, String> {
     let url = Url::parse(raw).map_err(|e| format!("invalid URL: {e}"))?;
     let host = url.host().ok_or("URL has no host")?;
@@ -74,7 +84,7 @@ pub fn validate_public_https_url(raw: &str) -> Result<String, String> {
     let disallowed = match host {
         Host::Ipv4(ip) => ip_is_disallowed(IpAddr::V4(ip)),
         Host::Ipv6(ip) => ip_is_disallowed(IpAddr::V6(ip)),
-        Host::Domain(_) => false,
+        Host::Domain(domain) => host_is_internal_name(domain),
     };
     if disallowed {
         return Err("URL host is a non-public address".into());
@@ -85,9 +95,10 @@ pub fn validate_public_https_url(raw: &str) -> Result<String, String> {
 /// Fetch-time SSRF check: require `https`, then **resolve the host now** and
 /// refuse if any answer is a non-public address.
 ///
-/// This is the authoritative guard, and the only one that holds for a host name:
-/// [`validate_webhook_url`] and [`validate_public_https_url`] can only range-check
-/// IP literals, so a name that resolves internally passes them.
+/// This is the authoritative DNS guard: the synchronous public URL validator
+/// rejects known-internal names but cannot tell where another name resolves;
+/// webhook validation does not resolve names and may opt out of the range check
+/// entirely.
 ///
 /// # This alone does not close DNS rebinding
 ///
@@ -283,6 +294,42 @@ mod tests {
         assert!(validate_public_https_url("https://169.254.169.254/latest/meta-data").is_err());
         assert!(validate_public_https_url("https://[::1]/dpp/x").is_err());
         assert!(validate_public_https_url("not a url").is_err());
+    }
+
+    #[test]
+    fn public_https_url_rejects_known_internal_names() {
+        for host in [
+            "localhost",
+            "LOCALHOST",
+            "localhost.",
+            "printer.localhost",
+            "printer.localhost.",
+            "printer.local",
+            "printer.local.",
+            "node.internal",
+            "node.internal.",
+            "host.localdomain",
+            "host.localdomain.",
+            "router.home.arpa",
+            "router.home.arpa.",
+        ] {
+            let url = format!("https://{host}/x");
+            assert!(
+                validate_public_https_url(&url).is_err(),
+                "known-internal host {host} must be refused"
+            );
+        }
+
+        for url in [
+            "https://example.com/x",
+            "https://notlocalhost.example/x",
+            "https://my.local.example/x",
+        ] {
+            assert!(
+                validate_public_https_url(url).is_ok(),
+                "{url} must be accepted"
+            );
+        }
     }
 
     /// The fetch-time guard refuses the same address ranges as the literal

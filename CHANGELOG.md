@@ -94,6 +94,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   node logs each rotation under the event code `SIGNING_KEY_ROTATED`. The
   [production runbook](docs/ops/PRODUCTION-RUNBOOK.md) says what to do before and
   after.
+- **`odal passport amend` can recover its first successor after a lost response (#803).**
+  The CLI passes `--idempotency-key`, and the route records and replays the
+  original successor for the same key and byte-identical body within 24 hours.
+  If a committed outcome was not recorded, a retry can still receive `409`; the
+  API description explains how to follow the predecessor's history to recover.
 
 - **A nightly Schemathesis run of the node's API (#637).** It generates requests
   from the OpenAPI description against a node started in the job and checks each
@@ -123,9 +128,17 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   words, taken from core's enum and no longer translated by hand, so an outcome core
   adds later is reported under core's name, where it used to be reported as
   `required`; the content gate still treats it as in scope. (#718)
+- **The demo runbook distinguishes passport-scope outcomes the dated fixtures can reach (#806).**
+  It explains `notYetBinding` versus `notCovered`, includes complete and incomplete
+  post-cutoff battery samples, and documents the publish gates verified against
+  those fixtures.
 
 ### Fixed
 
+- **The CLI refuses to remove its last profile (#802).** `odal profile remove` keeps
+  the sole configured profile and explains that another profile must be created
+  first; removing one of several profiles still selects a remaining profile when
+  needed.
 - **An amended passport keeps a responsible-operator statement naming another node (#754).**
   Publishing a successor no longer replaces that operator's identity with the
   publishing node's configuration; statements naming the publishing node are still
@@ -159,6 +172,20 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   not a `400` (#637).** A served method that is not keyed still refuses the key.
 - **An API key named like an existing one is a `422` (#741).** The unique
   constraint on the name answered `500`, as the insert's failure.
+- **CLI key and webhook creation explain unrecoverable secret replays (#804).**
+  When an idempotency replay confirms a secret was already delivered,
+  `odal key create` and `odal webhook add` direct operators to inspect and remove
+  the orphaned resource, then retry with a new key. `odal bootstrap` has no key
+  to list with, so it says to run `odal bootstrap --force`, which mints a
+  replacement under a new name with the admin credential.
+- **`odal bootstrap --force` mints an additional key under a new name (#816).**
+  On a bootstrapped node the command still sent `cli-bootstrap`, a name the first
+  key keeps after a revoke, so every `--force` run was refused as a duplicate. An
+  additional key is now named `cli-bootstrap-<suffix>`. The suffix is derived from
+  `--idempotency-key` when one is given, so a keyed retry sends the same body; with
+  no key it is time-ordered. The name follows the `--force` flag and not the node's
+  state, so a retry after a lost response still sends the same body. A bootstrap
+  without `--force` still uses `cli-bootstrap`.
 - **`PATCH /vault/api/v1/operator` refuses what the database would answer `500`
   for, and what its response schema calls malformed (#742).** A country that is
   not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a
@@ -172,6 +199,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   malformed URL and a country of two characters or fewer that is not two
   capitals, such as `d!`, were stored and served back, and reached the
   responsible-operator statement of a passport.
+- **Transfer counterparty validation refuses hosts reserved for local networks (#805).**
+  It rejects `localhost` and the known internal DNS suffixes, including trailing-dot
+  forms, before accepting a public-HTTPS URL; request validation does not resolve DNS.
 - **`POST /vault/api/v1/plugins` no longer names a path on the node in a refusal
   (#743).** The answer carried the staged copy of the plugin under the plugins
   directory. It now names the file as the product group's, and the log keeps the
