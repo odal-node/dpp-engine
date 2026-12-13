@@ -22,11 +22,9 @@
 //!
 //! # What these change, and what they deliberately do not
 //!
-//! Only the envelope. The status code and the message text are taken from
-//! axum's own rejection (`status()` and `body_text()`), so a caller sees the
-//! same code and the same words — now inside the document the rest of the API
-//! returns. Nothing is re-classified; a syntax error stays `400` and a shape
-//! mismatch stays `422`.
+//! The status is unchanged: syntax errors stay `400`, shape mismatches stay
+//! `422`, and JSON strings containing NUL are refused as `400`. These refusals
+//! use the same problem document as errors raised by a handler.
 //!
 //! # Who uses these
 //!
@@ -44,10 +42,11 @@
 use crate::http_problem::Problem;
 use axum::{
     extract::{FromRequest, FromRequestParts, Request, rejection::JsonRejection},
-    http::request::Parts,
+    http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
 };
 use serde::de::DeserializeOwned;
+use serde_json::value::RawValue;
 
 /// `axum::Json`, refusing in RFC 9457.
 ///
@@ -87,8 +86,8 @@ where
     type Rejection = Response;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        match axum::Json::<T>::from_request(req, state).await {
-            Ok(axum::Json(value)) => Ok(Self(value)),
+        match axum::Json::<Box<RawValue>>::from_request(req, state).await {
+            Ok(axum::Json(value)) => deserialize_json(&value).map(Self),
             Err(rejection) => Err(json_problem(&rejection)),
         }
     }
@@ -96,6 +95,59 @@ where
 
 fn json_problem(rejection: &JsonRejection) -> Response {
     problem_from(rejection.status(), rejection.body_text())
+}
+
+fn deserialize_json<T: DeserializeOwned>(raw: &RawValue) -> Result<T, Response> {
+    let contains_nul = contains_nul(raw.get()).map_err(|error| {
+        problem_from(
+            StatusCode::BAD_REQUEST,
+            format!("Failed to read the JSON body: {error}"),
+        )
+    })?;
+    if contains_nul {
+        return Err(problem_from(
+            StatusCode::BAD_REQUEST,
+            "JSON strings must not contain NUL characters".to_owned(),
+        ));
+    }
+
+    serde_json::from_str(raw.get()).map_err(|error| {
+        problem_from(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Failed to deserialize the JSON body into the target type: {error}"),
+        )
+    })
+}
+
+fn contains_nul(raw: &str) -> Result<bool, serde_json::Error> {
+    let bytes = raw.as_bytes();
+    let mut cursor = 0;
+
+    while cursor < bytes.len() {
+        if bytes[cursor] != b'"' {
+            cursor += 1;
+            continue;
+        }
+
+        let start = cursor;
+        cursor += 1;
+        while cursor < bytes.len() {
+            match bytes[cursor] {
+                b'\\' => cursor += 2,
+                b'"' => {
+                    cursor += 1;
+                    let value: String = serde_json::from_str(&raw[start..cursor])?;
+                    if value.contains('\0') {
+                        return Ok(true);
+                    }
+                    break;
+                }
+                _ => cursor += 1,
+            }
+        }
+    }
+
+    Ok(false)
 }
 
 /// `Option<Json<T>>` — a body that may legitimately be absent.
@@ -112,10 +164,12 @@ where
     type Rejection = Response;
 
     async fn from_request(req: Request, state: &S) -> Result<Option<Self>, Self::Rejection> {
-        match <axum::Json<T> as axum::extract::OptionalFromRequest<S>>::from_request(req, state)
-            .await
+        match <axum::Json<Box<RawValue>> as axum::extract::OptionalFromRequest<S>>::from_request(
+            req, state,
+        )
+        .await
         {
-            Ok(Some(axum::Json(value))) => Ok(Some(Self(value))),
+            Ok(Some(axum::Json(value))) => deserialize_json(&value).map(Self).map(Some),
             Ok(None) => Ok(None),
             Err(rejection) => Err(json_problem(&rejection)),
         }
@@ -150,10 +204,7 @@ mod tests {
         name: String,
     }
 
-    async fn refuse(
-        body: &'static str,
-        content_type: &str,
-    ) -> (axum::http::StatusCode, String, String) {
+    async fn refuse(body: &str, content_type: &str) -> (axum::http::StatusCode, String, String) {
         let app = Router::new().route("/j", post(|Json(_): Json<Payload>| async { "ok" }));
         let resp = app
             .oneshot(
@@ -161,7 +212,7 @@ mod tests {
                     .method("POST")
                     .uri("/j")
                     .header("content-type", content_type)
-                    .body(Body::from(body))
+                    .body(Body::from(body.to_owned()))
                     .expect("request"),
             )
             .await
@@ -201,6 +252,80 @@ mod tests {
         let (shape, _, _) = refuse("{}", "application/json").await;
         assert_eq!(syntax, axum::http::StatusCode::BAD_REQUEST);
         assert_ne!(syntax, shape, "the two must not collapse to one code");
+    }
+
+    #[tokio::test]
+    async fn nul_in_json_values_and_member_names_is_refused_before_the_handler() {
+        for body in [
+            r#"{"name":"k\u0000k"}"#,
+            r#"{"name":"valid","k\u0000k":"ignored by the handler"}"#,
+        ] {
+            let (status, content_type, response_body) = refuse(body, "application/json").await;
+            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+            assert!(
+                content_type.starts_with("application/problem+json"),
+                "got {content_type}"
+            );
+            assert!(
+                response_body.contains("\"status\":400"),
+                "got {response_body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn nul_in_an_overwritten_duplicate_member_is_refused() {
+        let (status, _, response_body) = refuse(
+            r#"{"name":"ok","extra":"bad\u0000","extra":"ok"}"#,
+            "application/json",
+        )
+        .await;
+
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert!(
+            response_body.contains("NUL characters"),
+            "got {response_body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_unknown_members_without_nul_remain_accepted() {
+        let (status, _, response_body) = refuse(
+            r#"{"name":"ok","extra":"first","extra":"second"}"#,
+            "application/json",
+        )
+        .await;
+
+        assert_eq!(status, axum::http::StatusCode::OK, "got {response_body}");
+        assert_eq!(response_body, "ok");
+    }
+
+    #[tokio::test]
+    async fn deeply_nested_unknown_non_nul_members_remain_accepted() {
+        let nested = format!("{}0{}", "[".repeat(130), "]".repeat(130));
+        let body = format!(r#"{{"name":"ok","extra":{nested}}}"#);
+
+        let (status, _, response_body) = refuse(&body, "application/json").await;
+
+        assert_eq!(status, axum::http::StatusCode::OK, "got {response_body}");
+        assert_eq!(response_body, "ok");
+    }
+
+    #[tokio::test]
+    async fn an_optional_json_body_refuses_nul_too() {
+        let app = Router::new().route("/j", post(|_: Option<Json<Payload>>| async { "ok" }));
+        let response = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/j")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"name":"k\u0000k"}"#))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
     }
 
     /// The wrong content-type is refused before the body is looked at, and is
