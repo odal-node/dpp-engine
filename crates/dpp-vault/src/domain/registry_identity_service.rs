@@ -348,7 +348,166 @@ fn validate_operator_identifier(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+
     use super::*;
+
+    #[derive(Default)]
+    struct MemoryRepo {
+        facilities: Mutex<Vec<Facility>>,
+        identifiers: Mutex<Vec<OperatorIdentifierRecord>>,
+        audit: Mutex<Vec<RegistryIdentityAuditEntry>>,
+    }
+
+    #[async_trait]
+    impl RegistryIdentityRepository for MemoryRepo {
+        async fn list_facilities(&self, operator_id: &str) -> Result<Vec<Facility>, DppError> {
+            assert_eq!(operator_id, STANDALONE_OPERATOR_ID);
+            Ok(self.facilities.lock().unwrap().clone())
+        }
+
+        async fn add_facility(
+            &self,
+            operator_id: &str,
+            facility: Facility,
+        ) -> Result<Facility, DppError> {
+            assert_eq!(operator_id, STANDALONE_OPERATOR_ID);
+            self.facilities.lock().unwrap().push(facility.clone());
+            Ok(facility)
+        }
+
+        async fn set_default_facility(
+            &self,
+            operator_id: &str,
+            id: Uuid,
+        ) -> Result<bool, DppError> {
+            assert_eq!(operator_id, STANDALONE_OPERATOR_ID);
+            let mut facilities = self.facilities.lock().unwrap();
+            if !facilities.iter().any(|facility| facility.id == id) {
+                return Ok(false);
+            }
+            for facility in facilities.iter_mut() {
+                facility.is_default = facility.id == id;
+            }
+            Ok(true)
+        }
+
+        async fn retire_facility(
+            &self,
+            operator_id: &str,
+            id: Uuid,
+        ) -> Result<Option<Facility>, DppError> {
+            assert_eq!(operator_id, STANDALONE_OPERATOR_ID);
+            let mut facilities = self.facilities.lock().unwrap();
+            let Some(index) = facilities.iter().position(|facility| facility.id == id) else {
+                return Ok(None);
+            };
+            let mut retired = facilities.remove(index);
+            retired.is_default = false;
+            Ok(Some(retired))
+        }
+
+        async fn list_operator_identifiers(
+            &self,
+            operator_id: &str,
+        ) -> Result<Vec<OperatorIdentifierRecord>, DppError> {
+            assert_eq!(operator_id, STANDALONE_OPERATOR_ID);
+            Ok(self.identifiers.lock().unwrap().clone())
+        }
+
+        async fn add_operator_identifier(
+            &self,
+            operator_id: &str,
+            identifier: OperatorIdentifierRecord,
+        ) -> Result<OperatorIdentifierRecord, DppError> {
+            assert_eq!(operator_id, STANDALONE_OPERATOR_ID);
+            self.identifiers.lock().unwrap().push(identifier.clone());
+            Ok(identifier)
+        }
+
+        async fn set_primary_operator_identifier(
+            &self,
+            operator_id: &str,
+            id: Uuid,
+        ) -> Result<bool, DppError> {
+            assert_eq!(operator_id, STANDALONE_OPERATOR_ID);
+            let mut identifiers = self.identifiers.lock().unwrap();
+            if !identifiers.iter().any(|identifier| identifier.id == id) {
+                return Ok(false);
+            }
+            for identifier in identifiers.iter_mut() {
+                identifier.is_primary = identifier.id == id;
+            }
+            Ok(true)
+        }
+
+        async fn retire_operator_identifier(
+            &self,
+            operator_id: &str,
+            id: Uuid,
+        ) -> Result<Option<OperatorIdentifierRecord>, DppError> {
+            assert_eq!(operator_id, STANDALONE_OPERATOR_ID);
+            let mut identifiers = self.identifiers.lock().unwrap();
+            let Some(index) = identifiers
+                .iter()
+                .position(|identifier| identifier.id == id)
+            else {
+                return Ok(None);
+            };
+            let mut retired = identifiers.remove(index);
+            retired.is_primary = false;
+            Ok(Some(retired))
+        }
+
+        async fn append_audit(&self, entry: RegistryIdentityAuditEntry) -> Result<(), DppError> {
+            self.audit.lock().unwrap().push(entry);
+            Ok(())
+        }
+
+        async fn list_registry_audit(
+            &self,
+            entity_type: &str,
+            entity_id: Uuid,
+        ) -> Result<Vec<RegistryIdentityAuditEntry>, DppError> {
+            Ok(self
+                .audit
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry.entity_type == entity_type && entry.entity_id == entity_id)
+                .cloned()
+                .collect())
+        }
+    }
+
+    fn service() -> (RegistryIdentityService, Arc<MemoryRepo>) {
+        let repo = Arc::new(MemoryRepo::default());
+        let service =
+            RegistryIdentityService::new(Arc::clone(&repo) as Arc<dyn RegistryIdentityRepository>);
+        (service, repo)
+    }
+
+    fn facility(name: &str, is_default: bool) -> CreateFacilityRequest {
+        CreateFacilityRequest {
+            name: name.into(),
+            identifier_scheme: "gln".into(),
+            identifier_value: "4012345000009".into(),
+            country: "de".into(),
+            address: Some("   ".into()),
+            is_default,
+        }
+    }
+
+    fn identifier(scheme: &str, value: &str, is_primary: bool) -> CreateOperatorIdentifierRequest {
+        CreateOperatorIdentifierRequest {
+            scheme: scheme.into(),
+            value: value.into(),
+            label: Some("  ".into()),
+            is_primary,
+        }
+    }
 
     fn gln_facility(value: &str) -> CreateFacilityRequest {
         CreateFacilityRequest {
@@ -392,5 +551,189 @@ mod tests {
     #[test]
     fn a_valid_gln_is_accepted() {
         assert!(validate_facility(&gln_facility("4012345000009")).is_ok());
+    }
+
+    #[test]
+    fn missing_facility_fields_are_refused_individually() {
+        let mut request = gln_facility("4012345000009");
+        request.name = "  ".into();
+        assert!(validate_facility(&request).is_err());
+
+        let mut request = gln_facility("4012345000009");
+        request.identifier_scheme = "  ".into();
+        assert!(validate_facility(&request).is_err());
+
+        let mut request = gln_facility("4012345000009");
+        request.identifier_value = "  ".into();
+        assert!(validate_facility(&request).is_err());
+    }
+
+    #[test]
+    fn missing_operator_identifier_fields_are_refused_individually() {
+        let mut request = identifier("vat", "DE123456789", false);
+        request.scheme = "  ".into();
+        assert!(validate_operator_identifier(&request, "DE").is_err());
+
+        let mut request = identifier("vat", "DE123456789", false);
+        request.value = "  ".into();
+        assert!(validate_operator_identifier(&request, "DE").is_err());
+    }
+
+    #[tokio::test]
+    async fn facility_lifecycle_normalizes_snapshots_audits_and_protects_the_default() {
+        let (service, _) = service();
+        let default = service
+            .add_facility(facility(" Main plant ", true), "operator")
+            .await
+            .expect("a valid facility is added");
+        let alternate = service
+            .add_facility(facility(" Alternate plant ", false), "operator")
+            .await
+            .expect("a second facility is added");
+
+        assert_eq!(default.name, "Main plant");
+        assert_eq!(default.identifier_scheme, "gln");
+        assert_eq!(default.country, "DE");
+        assert_eq!(default.address, None);
+        assert!(default.is_default);
+        assert_eq!(service.list_facilities().await.unwrap().len(), 2);
+
+        let added = service.facility_audit(default.id).await.unwrap();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].action, "added");
+        assert_eq!(added[0].actor, "operator");
+        assert_eq!(added[0].snapshot.as_ref().unwrap()["name"], "Main plant");
+
+        assert!(
+            service
+                .retire_facility(default.id, "operator")
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .set_default_facility(alternate.id, "operator")
+                .await
+                .is_ok()
+        );
+        assert!(
+            service
+                .list_facilities()
+                .await
+                .unwrap()
+                .iter()
+                .any(|facility| facility.id == alternate.id && facility.is_default)
+        );
+        assert!(
+            service
+                .retire_facility(default.id, "operator")
+                .await
+                .is_ok()
+        );
+        assert!(
+            service
+                .retire_facility(alternate.id, "operator")
+                .await
+                .is_ok()
+        );
+        assert!(
+            service
+                .retire_facility(alternate.id, "operator")
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .set_default_facility(Uuid::now_v7(), "operator")
+                .await
+                .is_err()
+        );
+
+        let actions: Vec<_> = service
+            .facility_audit(default.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.action)
+            .collect();
+        assert_eq!(actions, ["added", "retired"]);
+    }
+
+    #[tokio::test]
+    async fn operator_identifier_lifecycle_normalizes_audits_and_protects_the_primary() {
+        let (service, _) = service();
+        let primary = service
+            .add_operator_identifier(identifier(" VAT ", " DE123456789 ", true), "de", "operator")
+            .await
+            .expect("a valid VAT identifier is added");
+        let alternate = service
+            .add_operator_identifier(
+                identifier("lei", "529900T8BM49AURSDO55", false),
+                "DE",
+                "operator",
+            )
+            .await
+            .expect("a second identifier is added");
+
+        assert_eq!(primary.scheme, "vat");
+        assert_eq!(primary.value, "DE123456789");
+        assert_eq!(primary.label, None);
+        assert!(primary.is_primary);
+        assert_eq!(service.list_operator_identifiers().await.unwrap().len(), 2);
+
+        let added = service.operator_identifier_audit(primary.id).await.unwrap();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].action, "added");
+        assert_eq!(added[0].snapshot.as_ref().unwrap()["value"], "DE123456789");
+
+        assert!(
+            service
+                .retire_operator_identifier(primary.id, "operator")
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .set_primary_operator_identifier(alternate.id, "operator")
+                .await
+                .is_ok()
+        );
+        assert!(
+            service
+                .list_operator_identifiers()
+                .await
+                .unwrap()
+                .iter()
+                .find(|identifier| identifier.id == alternate.id)
+                .unwrap()
+                .is_primary
+        );
+        assert!(
+            service
+                .retire_operator_identifier(primary.id, "operator")
+                .await
+                .is_ok()
+        );
+        assert!(
+            service
+                .retire_operator_identifier(alternate.id, "operator")
+                .await
+                .is_ok()
+        );
+        assert!(
+            service
+                .set_primary_operator_identifier(Uuid::now_v7(), "operator")
+                .await
+                .is_err()
+        );
+
+        let actions: Vec<_> = service
+            .operator_identifier_audit(primary.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.action)
+            .collect();
+        assert_eq!(actions, ["added", "retired"]);
     }
 }

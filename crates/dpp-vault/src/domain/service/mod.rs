@@ -51,6 +51,8 @@ pub use query::{LabelResolution, StateAt, VersionAt, archived_passport};
 /// Public: the seal route and the evidence dossier both need `seal_digest` to
 /// state which digest a seal covers.
 pub mod seal;
+#[cfg(test)]
+pub(super) mod test_support;
 mod transfer;
 
 use std::sync::Arc;
@@ -762,6 +764,287 @@ fn schema_registry() -> &'static dpp_domain::schemas::VersionedSchemaRegistry {
     static REGISTRY: std::sync::OnceLock<dpp_domain::schemas::VersionedSchemaRegistry> =
         std::sync::OnceLock::new();
     REGISTRY.get_or_init(dpp_domain::schemas::VersionedSchemaRegistry::new)
+}
+
+#[cfg(test)]
+mod instrument_catalog_tests {
+    use dpp_domain::ProductGroup;
+
+    use super::{RETENTION_FLOOR_YEARS, instruments, retention_years_for};
+
+    #[test]
+    fn retention_uses_the_longest_known_act_and_the_floor_for_unknown_groups() {
+        assert!(instruments().retention_for("battery").is_some());
+        assert_eq!(retention_years_for(&ProductGroup::Battery), 10);
+        assert_eq!(
+            retention_years_for(&ProductGroup::Other("unknown-group".into())),
+            RETENTION_FLOOR_YEARS
+        );
+    }
+}
+
+#[cfg(test)]
+mod separate_commit_tests {
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use dpp_domain::{DppError, passport::PassportId, transfer::TransferChain};
+    use dpp_types::{
+        RegistryStatusIntent, RegistrySyncCounts, RegistrySyncOutbox, RegistrySyncRow,
+        RegistryTransferCounts, RegistryTransferOutbox, RegistryTransferRow, WebhookCounts,
+        WebhookDeliveryRow, WebhookOutbox, audit::PassportAuditEntry, transfer::VersionedChain,
+    };
+
+    use super::*;
+
+    #[derive(Default)]
+    struct CaptureRegistryOutbox {
+        published: Mutex<Vec<(PassportId, serde_json::Value)>>,
+    }
+
+    #[async_trait]
+    impl RegistrySyncOutbox for CaptureRegistryOutbox {
+        async fn commit_publish(
+            &self,
+            passport: &Passport,
+            payload: serde_json::Value,
+        ) -> Result<(), DppError> {
+            self.published.lock().unwrap().push((passport.id, payload));
+            Ok(())
+        }
+
+        async fn enqueue_status(
+            &self,
+            _: PassportId,
+            _: RegistryStatusIntent,
+        ) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn due(&self, _: i64) -> Result<Vec<RegistrySyncRow>, DppError> {
+            Ok(Vec::new())
+        }
+
+        async fn mark_submitted(&self, _: PassportId, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn mark_submitted_noting(&self, _: PassportId, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn record_handle(&self, _: PassportId, _: &str) -> Result<bool, DppError> {
+            Ok(false)
+        }
+
+        async fn abandon(&self, _: PassportId, _: String) -> Result<bool, DppError> {
+            Ok(false)
+        }
+
+        async fn mark_deactivated(&self, _: PassportId, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn mark_registered(&self, _: PassportId, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn mark_rejected(&self, _: PassportId, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn mark_attempt_failed(&self, _: PassportId, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn pending_for(&self, _: PassportId) -> Result<Option<RegistrySyncRow>, DppError> {
+            Ok(None)
+        }
+
+        async fn status_counts(&self, _: i32) -> Result<RegistrySyncCounts, DppError> {
+            Ok(RegistrySyncCounts::default())
+        }
+
+        async fn unregistered_published_count(&self) -> Result<i64, DppError> {
+            Ok(0)
+        }
+    }
+
+    #[derive(Default)]
+    struct CaptureWebhookOutbox(Mutex<Vec<(String, String)>>);
+
+    #[async_trait]
+    impl WebhookOutbox for CaptureWebhookOutbox {
+        async fn enqueue(&self, event_type: &str, body: &str) -> Result<u64, DppError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((event_type.to_owned(), body.to_owned()));
+            Ok(1)
+        }
+
+        async fn enqueue_for(&self, _: uuid::Uuid, _: &str, _: &str) -> Result<u64, DppError> {
+            Ok(0)
+        }
+
+        async fn due(&self, _: i64) -> Result<Vec<WebhookDeliveryRow>, DppError> {
+            Ok(Vec::new())
+        }
+
+        async fn mark_delivered(&self, _: uuid::Uuid) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn mark_attempt_failed(&self, _: uuid::Uuid, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn mark_exhausted(&self, _: uuid::Uuid, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn status_counts(&self) -> Result<WebhookCounts, DppError> {
+            Ok(WebhookCounts::default())
+        }
+    }
+
+    #[derive(Default)]
+    struct CaptureTransferOutbox(Mutex<Vec<(uuid::Uuid, serde_json::Value)>>);
+
+    #[async_trait]
+    impl RegistryTransferOutbox for CaptureTransferOutbox {
+        async fn commit_accept(
+            &self,
+            _: &TransferChain,
+            transfer_id: uuid::Uuid,
+            payload: serde_json::Value,
+        ) -> Result<(), DppError> {
+            self.0.lock().unwrap().push((transfer_id, payload));
+            Ok(())
+        }
+
+        async fn due(&self, _: i64) -> Result<Vec<RegistryTransferRow>, DppError> {
+            Ok(Vec::new())
+        }
+
+        async fn mark_notified(&self, _: uuid::Uuid, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn mark_rejected(&self, _: uuid::Uuid, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn mark_deferred(&self, _: uuid::Uuid, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn mark_attempt_failed(&self, _: uuid::Uuid, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn rows_for(&self, _: PassportId) -> Result<Vec<RegistryTransferRow>, DppError> {
+            Ok(Vec::new())
+        }
+
+        async fn status_counts(&self, _: i32) -> Result<RegistryTransferCounts, DppError> {
+            Ok(RegistryTransferCounts::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn separate_commit_uses_the_atomic_registration_outbox_for_publish() {
+        let mut harness = test_support::service();
+        let outbox = Arc::new(CaptureRegistryOutbox::default());
+        harness.service.registry_outbox = Some(Arc::clone(&outbox) as Arc<dyn RegistrySyncOutbox>);
+        let passport = test_support::draft();
+        let payload = serde_json::json!({ "registration": "frozen" });
+        let audit = PassportAuditEntry::new(
+            &passport.id.to_string(),
+            "published",
+            "operator",
+            None,
+            Some("published"),
+        );
+        let change = StateChange::new(audit)
+            .with_passport(PassportWrite::Replace(passport.clone()))
+            .with_registration(payload.clone());
+
+        let written = harness
+            .service
+            .commit_separately(change)
+            .await
+            .expect("the outbox commits the publish")
+            .expect("the publish writes a passport");
+
+        assert_eq!(written.id, passport.id);
+        assert_eq!(
+            outbox.published.lock().unwrap().as_slice(),
+            &[(passport.id, payload)]
+        );
+    }
+
+    #[tokio::test]
+    async fn separate_commit_serializes_and_enqueues_the_webhook_envelope() {
+        let mut harness = test_support::service();
+        let outbox = Arc::new(CaptureWebhookOutbox::default());
+        harness.service.webhooks = Some(Arc::clone(&outbox) as Arc<dyn WebhookOutbox>);
+        let event = DppEvent::v1(
+            dpp_common::event::subjects::PASSPORT_CREATED,
+            "operator",
+            serde_json::json!({ "passportId": "passport-1" }),
+        );
+
+        harness.service.enqueue_webhooks(&event).await;
+
+        let queued = outbox.0.lock().unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].0, event.event_type);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&queued[0].1).unwrap(),
+            serde_json::to_value(event).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn separate_commit_uses_the_transfer_outbox_for_acceptance() {
+        let mut harness = test_support::service();
+        let outbox = Arc::new(CaptureTransferOutbox::default());
+        harness.service.transfer_outbox =
+            Some(Arc::clone(&outbox) as Arc<dyn RegistryTransferOutbox>);
+        let passport_id = PassportId::new();
+        let original: dpp_domain::ResponsibleOperator = serde_json::from_value(serde_json::json!({
+            "did": "did:web:from.example",
+            "name": "From",
+            "role": "distributor",
+            "country": "DE",
+        }))
+        .unwrap();
+        let chain = TransferChain::new(passport_id, original);
+        let transfer_id = uuid::Uuid::now_v7();
+        let payload = serde_json::json!({ "transferId": transfer_id });
+        let audit = PassportAuditEntry::new(
+            &passport_id.to_string(),
+            "transferred",
+            "operator",
+            None,
+            None,
+        );
+        let change = StateChange::new(audit)
+            .with_transfer_chain(VersionedChain::unstored(chain))
+            .with_transfer_notice(transfer_id, payload.clone());
+
+        harness
+            .service
+            .commit_separately(change)
+            .await
+            .expect("the outbox atomically accepts the transfer");
+
+        assert_eq!(
+            outbox.0.lock().unwrap().as_slice(),
+            &[(transfer_id, payload)]
+        );
+    }
 }
 
 #[cfg(test)]

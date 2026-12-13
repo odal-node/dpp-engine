@@ -206,7 +206,7 @@ impl PassportService {
                 published_at,
                 retention_years_for(&passport.product_group),
             );
-            if Utc::now() < retention_end {
+            if retention_period_has_not_elapsed(Utc::now(), retention_end) {
                 tracing::warn!(
                     code = event_codes::RETENTION_BLOCKED,
                     passport_id = %id,
@@ -255,6 +255,59 @@ impl PassportService {
         self.enqueue_snapshot_reconcile(updated.id).await;
 
         Ok(updated)
+    }
+}
+
+fn retention_period_has_not_elapsed(
+    now: chrono::DateTime<Utc>,
+    deadline: chrono::DateTime<Utc>,
+) -> bool {
+    now < deadline
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{Duration, Utc};
+    use dpp_domain::status::PassportStatus;
+
+    use super::retention_period_has_not_elapsed;
+    use crate::domain::service::test_support::{auth, published, service};
+
+    #[test]
+    fn the_retention_deadline_is_inclusive_for_retirement() {
+        let deadline = Utc::now();
+        assert!(retention_period_has_not_elapsed(
+            deadline - Duration::nanoseconds(1),
+            deadline
+        ));
+        assert!(!retention_period_has_not_elapsed(deadline, deadline));
+        assert!(!retention_period_has_not_elapsed(
+            deadline + Duration::nanoseconds(1),
+            deadline
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unlocked_published_passport_can_be_retired() {
+        let harness = service();
+        let passport = harness.store(published()).await;
+
+        let retired = harness
+            .service
+            .retire(passport.id, &auth())
+            .await
+            .expect("an unlocked published passport can be retired");
+
+        assert_eq!(retired.status, PassportStatus::Retired);
+        assert!(
+            harness
+                .service
+                .history(passport.id)
+                .await
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "retired")
+        );
     }
 }
 

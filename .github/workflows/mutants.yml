@@ -1,0 +1,135 @@
+name: Mutation testing
+
+# Monthly report of domain mutations that the tests do not observe. The run is
+# intentionally separate from pull-request checks: a survivor is a test-design
+# question, not a defect in the change being reviewed.
+on:
+  schedule:
+    - cron: "0 2 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: 1
+  SHARDS: 4
+
+jobs:
+  mutants:
+    name: ${{ matrix.package }}, shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [dpp-integrator, dpp-vault]
+        shard: [0, 1, 2, 3]
+    defaults:
+      run:
+        working-directory: dpp-engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: dpp-engine
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+      # cargo-mutants builds in a copy of the tree, so this checkout's target
+      # cache would not be used.
+      - name: Install cargo-mutants and cargo-nextest
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-mutants,cargo-nextest
+      - name: Run scoped mutants
+        env:
+          PACKAGE: ${{ matrix.package }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          case "$PACKAGE" in
+            dpp-integrator) FILE_GLOB='crates/dpp-integrator/src/domain/validate/**' ;;
+            dpp-vault) FILE_GLOB='crates/dpp-vault/src/domain/**' ;;
+            *) echo "::error::Unexpected package: $PACKAGE"; exit 1 ;;
+          esac
+
+          mkdir -p out
+          start=$SECONDS
+          rc=0
+          cargo mutants --package "$PACKAGE" --file "$FILE_GLOB" \
+            --test-tool nextest --shard "$SHARD/$SHARDS" \
+            --cargo-arg=--locked --output out || rc=$?
+          echo "$((SECONDS - start))" > out/runtime_seconds.txt
+
+          case "$rc" in
+            0|2|3) ;;
+            *) echo "::error::cargo-mutants did not complete (exit status $rc)"; exit "$rc" ;;
+          esac
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-${{ matrix.package }}-${{ matrix.shard }}
+          path: |
+            dpp-engine/out/mutants.out/caught.txt
+            dpp-engine/out/mutants.out/missed.txt
+            dpp-engine/out/mutants.out/timeout.txt
+            dpp-engine/out/mutants.out/unviable.txt
+            dpp-engine/out/runtime_seconds.txt
+          if-no-files-found: error
+          retention-days: 90
+
+  report:
+    name: Surviving mutants
+    needs: mutants
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutants-*
+          path: results
+      - name: Put each survivor in the job summary
+        run: |
+          {
+            echo "### Mutants the tests did not catch"
+            echo
+            echo "A survivor is a question about the assertions, not a defect in a change."
+
+            for package in dpp-integrator dpp-vault; do
+              echo
+              echo "#### $package"
+              caught=$(cat results/mutants-"$package"-*/mutants.out/caught.txt 2>/dev/null | wc -l)
+              missed=$(cat results/mutants-"$package"-*/mutants.out/missed.txt 2>/dev/null | wc -l)
+              timeout=$(cat results/mutants-"$package"-*/mutants.out/timeout.txt 2>/dev/null | wc -l)
+              unviable=$(cat results/mutants-"$package"-*/mutants.out/unviable.txt 2>/dev/null | wc -l)
+              total_runtime=0
+              slowest_shard=0
+              for runtime_file in results/mutants-"$package"-*/runtime_seconds.txt; do
+                [ -f "$runtime_file" ] || continue
+                read -r runtime < "$runtime_file"
+                total_runtime=$((total_runtime + runtime))
+                if [ "$runtime" -gt "$slowest_shard" ]; then
+                  slowest_shard=$runtime
+                fi
+              done
+
+              echo
+              echo "caught $caught, **survived $missed**, timed out $timeout, unviable $unviable"
+              echo "Runtime: $((total_runtime / 60))m summed across shards; slowest shard $((slowest_shard / 60))m."
+              if [ "$missed" -gt 0 ]; then
+                echo
+                echo '```'
+                cat results/mutants-"$package"-*/mutants.out/missed.txt | sort
+                echo '```'
+              fi
+              if [ "$timeout" -gt 0 ]; then
+                echo
+                echo "Timed out:"
+                echo '```'
+                cat results/mutants-"$package"-*/mutants.out/timeout.txt | sort
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

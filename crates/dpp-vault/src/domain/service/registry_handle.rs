@@ -99,6 +99,10 @@ fn state_of(row: &RegistrySyncRow, correlation_id: &str) -> RowState {
     }
 }
 
+fn write_lost_race(took: bool) -> bool {
+    !took
+}
+
 impl PassportService {
     /// Record `correlation_id` as the handle of this passport's submission, once
     /// the registry has shown it to be the passport's.
@@ -153,7 +157,7 @@ impl PassportService {
             .record_handle(id, correlation_id)
             .await
             .map_err(RecordHandleError::Storage)?;
-        if !took {
+        if write_lost_race(took) {
             // The row moved between the read and the write: the drain ruled on it,
             // or another request recorded a handle. Say what it is now, which may
             // be this very handle, recorded by a concurrent request.
@@ -198,5 +202,65 @@ impl PassportService {
              will poll it from now on"
         );
         Ok(recorded(Some(report)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use dpp_domain::passport::PassportId;
+    use dpp_types::registry_sync::{RegistrySyncRow, RegistrySyncStatus};
+
+    use super::{RecordHandleError, RowState, state_of, write_lost_race};
+
+    fn row(status: RegistrySyncStatus, registry_id: Option<&str>) -> RegistrySyncRow {
+        RegistrySyncRow {
+            passport_id: PassportId::new(),
+            status,
+            status_intent: None,
+            registry_id: registry_id.map(str::to_owned),
+            payload: None,
+            message: None,
+            attempts: 1,
+            next_attempt_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn only_a_submitted_row_without_another_handle_is_open() {
+        assert!(matches!(
+            state_of(&row(RegistrySyncStatus::Submitted, None), "task-7"),
+            RowState::Open
+        ));
+        assert!(matches!(
+            state_of(&row(RegistrySyncStatus::Submitted, Some("  ")), "task-7"),
+            RowState::Open
+        ));
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Submitted, Some(" task-7 ")),
+                "task-7"
+            ),
+            RowState::Recorded
+        ));
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Submitted, Some("task-8")),
+                "task-7"
+            ),
+            RowState::Refused(RecordHandleError::HoldsAnotherHandle)
+        ));
+        assert!(matches!(
+            state_of(&row(RegistrySyncStatus::Pending, None), "task-7"),
+            RowState::Refused(RecordHandleError::NotAwaitingAHandle(
+                RegistrySyncStatus::Pending
+            ))
+        ));
+    }
+
+    #[test]
+    fn a_failed_conditional_handle_write_requires_a_fresh_row_read() {
+        assert!(write_lost_race(false));
+        assert!(!write_lost_race(true));
     }
 }

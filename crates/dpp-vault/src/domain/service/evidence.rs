@@ -430,3 +430,18 @@ async fn fetch_remote_did_document(did: &str) -> Result<serde_json::Value, DppEr
     .await
     .map_err(|e| DppError::Internal(format!("{url}: {e}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use dpp_domain::DppError;
+
+    use super::fetch_remote_did_document;
+
+    #[tokio::test]
+    async fn a_non_web_did_is_refused_before_any_document_fetch() {
+        assert!(matches!(
+            fetch_remote_did_document("did:key:z6Mk").await,
+            Err(DppError::Internal(_))
+        ));
+    }
+}

@@ -378,3 +378,16 @@ impl Termination {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Termination;
+
+    #[test]
+    fn termination_phases_and_verbs_match_the_recorded_outcomes() {
+        assert_eq!(Termination::Rejected.phase(), "rejected");
+        assert_eq!(Termination::Rejected.verb(), "reject");
+        assert_eq!(Termination::Cancelled.phase(), "cancelled");
+        assert_eq!(Termination::Cancelled.verb(), "cancel");
+    }
+}

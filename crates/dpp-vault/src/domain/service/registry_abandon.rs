@@ -99,6 +99,10 @@ fn state_of(row: &RegistrySyncRow, now: chrono::DateTime<chrono::Utc>) -> RowSta
     }
 }
 
+fn write_lost_race(took: bool) -> bool {
+    !took
+}
+
 impl PassportService {
     /// Give up on this passport's registration, once the registry has been shown to
     /// hold no submission for it.
@@ -161,7 +165,7 @@ impl PassportService {
             .abandon(id, message)
             .await
             .map_err(AbandonError::Storage)?;
-        if !took {
+        if write_lost_race(took) {
             // The row moved between the read and the write: the drain tried it, or
             // another request ended it. Say what it is now, which may be this very
             // outcome, reached by a concurrent request.
@@ -208,5 +212,74 @@ impl PassportService {
              and the node will no longer try"
         );
         Ok(Abandoned { already: false })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{Duration, Utc};
+    use dpp_domain::passport::PassportId;
+    use dpp_types::registry_sync::{RegistrySyncRow, RegistrySyncStatus};
+
+    use super::{AbandonError, RowState, state_of, write_lost_race};
+
+    fn row(
+        status: RegistrySyncStatus,
+        attempts: i32,
+        next_attempt_at: chrono::DateTime<Utc>,
+    ) -> RegistrySyncRow {
+        RegistrySyncRow {
+            passport_id: PassportId::new(),
+            status,
+            status_intent: None,
+            registry_id: None,
+            payload: None,
+            message: None,
+            attempts,
+            next_attempt_at,
+        }
+    }
+
+    #[test]
+    fn only_a_pending_row_between_attempts_can_be_abandoned() {
+        let now = Utc::now();
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Abandoned, 0, now + Duration::seconds(1)),
+                now
+            ),
+            RowState::Done
+        ));
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Pending, 0, now + Duration::seconds(1)),
+                now
+            ),
+            RowState::Refused(AbandonError::DueForAnAttempt)
+        ));
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Pending, 1, now + Duration::seconds(1)),
+                now
+            ),
+            RowState::Open
+        ));
+        assert!(matches!(
+            state_of(&row(RegistrySyncStatus::Pending, 1, now), now),
+            RowState::Refused(AbandonError::DueForAnAttempt)
+        ));
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Rejected, 2, now + Duration::seconds(1)),
+                now
+            ),
+            RowState::Refused(AbandonError::NotAbandonable(RegistrySyncStatus::Rejected))
+        ));
+    }
+
+    #[test]
+    fn a_failed_conditional_abandon_write_requires_a_fresh_row_read() {
+        assert!(write_lost_race(false));
+        assert!(!write_lost_race(true));
     }
 }
