@@ -630,9 +630,9 @@ tags:
       hot-swap a verified bundle without a node restart (admin-only).
   - name: Signing key
     description: >-
-      The key the node signs passports with, not an API key. Rotate it without a
-      restart; the old key stays published so earlier signatures verify
-      (admin-only).
+      The key the node signs passports with, not an API key. Routine rotation keeps
+      the old key published; compromise rotation revokes it and removes it from the
+      DID document (admin-only).
   - name: Node
     description: >-
       Node setup state, and what credential the caller presented. `/whoami`

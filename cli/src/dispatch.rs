@@ -164,8 +164,12 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
             command: KeyCommands::Revoke { id },
         } => run_key_revoke(&id).await,
         Commands::Key {
-            command: KeyCommands::Rotate { algorithm },
-        } => run_key_rotate(algorithm.as_deref()).await,
+            command:
+                KeyCommands::Rotate {
+                    algorithm,
+                    compromised,
+                },
+        } => run_key_rotate(algorithm.as_deref(), compromised).await,
         Commands::Key {
             command: KeyCommands::Use { secret },
         } => run_key_use(&resolve_api_secret(secret)?).await,
@@ -456,7 +460,7 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
             ..
         } => run_registry_abandon(&id, &reason, json).await,
         Commands::Registry { id, json, .. } => run_registry(id.as_deref(), json).await,
-        Commands::Verify { target } => run_verify(&target).await,
+        Commands::Verify { target, offline } => run_verify(&target, offline).await,
         Commands::Snapshot {
             command:
                 SnapshotCommands::Verify {

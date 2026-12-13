@@ -553,6 +553,21 @@ jobs:
         working-directory: dpp-engine
         run: bash scripts/no-rsa-private-key.sh
 
+  no-hardcoded-keystore-passphrases:
+    name: No hardcoded test keystore passphrases
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: dpp-engine
+          persist-credentials: false
+      - name: No literal passphrases in key-store calls
+        working-directory: dpp-engine
+        run: bash scripts/no-hardcoded-keystore-passphrases.sh
+      - name: Gate regression test
+        working-directory: dpp-engine
+        run: bash scripts/no-hardcoded-keystore-passphrases.test.sh
+
   ci-guard-check:
     name: Every guard script runs in CI
     runs-on: ubuntu-latest

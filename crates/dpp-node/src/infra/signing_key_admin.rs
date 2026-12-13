@@ -6,15 +6,14 @@
 //! `admin` scope as every other operator action, so the node still has no
 //! network-reachable signing surface.
 //!
-//! # A rotation cannot leave a passport signed by a key the DID document omits
+//! # Routine and compromise rotations
 //!
 //! Three facts hold it, and a test pins each:
 //!
-//! - core's `rotate_key_to` archives the current key and installs the new one in one
-//!   write, and the DID document is built from the store, current key first and
-//!   every archived key after it, so the two are never published apart;
-//! - the archive is *not* a revocation: the old key stays listed and keeps signing
-//!   for an entry that was loaded before the rotation landed;
+//! - a routine rotation archives the current key; a compromise rotation revokes it
+//!   and installs a replacement in one write. The DID document omits revoked keys;
+//! - the active key and document are read from the same store, so the new key is
+//!   never published apart from the operation that made it current;
 //! - every signer on this node (`LocalIdentityService` for passports,
 //!   `sign_access_credential` for credentials) loads the key **once** and takes the
 //!   `kid` and the signature from that one load, so the name on a token is always the
@@ -66,6 +65,20 @@ impl SigningKeyAdmin for KeyStoreSigningKeyAdmin {
         &self,
         algorithm: Option<&str>,
     ) -> Result<RotatedSigningKey, SigningKeyRotationError> {
+        self.rotate_with_mode(algorithm, false)
+    }
+
+    fn rotate_compromised(&self) -> Result<RotatedSigningKey, SigningKeyRotationError> {
+        self.rotate_with_mode(None, true)
+    }
+}
+
+impl KeyStoreSigningKeyAdmin {
+    fn rotate_with_mode(
+        &self,
+        algorithm: Option<&str>,
+        compromised: bool,
+    ) -> Result<RotatedSigningKey, SigningKeyRotationError> {
         let requested = algorithm
             .map(offered_by_name)
             .transpose()
@@ -83,9 +96,10 @@ impl SigningKeyAdmin for KeyStoreSigningKeyAdmin {
             .public_key()
             .map_err(failed)?;
 
-        let rotated = match requested {
-            Some(algorithm) => self.store.rotate_key_to(&self.key_id, algorithm),
-            None => self.store.rotate_key(&self.key_id),
+        let rotated = match (compromised, requested) {
+            (true, _) => self.store.revoke_and_rotate(&self.key_id),
+            (false, Some(algorithm)) => self.store.rotate_key_to(&self.key_id, algorithm),
+            (false, None) => self.store.rotate_key(&self.key_id),
         };
         let current = match rotated {
             Ok(rotated) => rotated.public_key(),
@@ -327,8 +341,8 @@ mod tests {
         assert_eq!(before, after, "a refused algorithm rotates nothing");
     }
 
-    /// 🚨 Rotating while the node signs. Every passport signed in the window names a
-    /// key the DID document lists once the dust settles, and verifies against it.
+    /// 🚨 Routine rotation while the node signs. Every passport signed in the window
+    /// names a key the DID document lists once the dust settles, and verifies against it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_passport_signed_while_the_key_rotates_names_a_key_the_did_document_lists() {
         let (admin, identity, _store, _dir) = node();

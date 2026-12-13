@@ -120,9 +120,18 @@ pub fn signed_snapshot_with(
     as_of: chrono::DateTime<chrono::Utc>,
     valid_until: chrono::DateTime<chrono::Utc>,
 ) -> SnapshotFixture {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::Builder::new()
+        .rand_bytes(24)
+        .tempdir()
+        .expect("temp dir");
+    let passphrase = dir
+        .path()
+        .file_name()
+        .expect("a named directory")
+        .to_string_lossy()
+        .into_owned();
     let store =
-        dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), &passphrase)
             .expect("create keystore");
     store
         .generate_key_with("root", algorithm)

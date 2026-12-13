@@ -6,15 +6,22 @@ post:
     **This is the node's signing key, not an API key.** API keys (`/api-keys`)
     are untouched and keep working.
 
-    The current key is archived, not revoked, and the new one is installed in one
-    write to the key store, so no state is saved in which one exists without the
-    other. The node's DID document then lists the new key first and every
-    archived key after it, each in its own JWK shape (`OKP`/`Ed25519` or
-    `EC`/`P-256`, `P-384` or `P-521`). A passport signed before the rotation still
-    verifies against the key that signed it; one published afterwards is signed by
-    the new key.
-    A signature being made while the rotation lands is made by the old key and
-    names it, or by the new key and names that, and both are published.
+    By default this is a routine rotation: the current key is archived, not
+    revoked, and the new one is installed in one write. The DID document lists the
+    new key first and the archived keys after it, each in its own JWK shape. Earlier
+    signatures continue to verify.
+
+    Set `compromised` to `true` for a compromise response. The current key is
+    revoked and a fresh key is installed atomically; revoked keys are omitted from
+    the DID document, and signatures made by them do not verify against the current
+    document. The new key keeps the current algorithm, so `algorithm` must be
+    omitted. A signature made while either rotation lands names the key that made
+    it.
+
+    A proof or dossier captured before compromise may still verify against an old
+    DID document embedded in that file. That proves consistency with the old
+    snapshot, not current key validity. Fetch the current DID document when
+    checking whether a compromised key is still trusted.
 
     `algorithm` is `EdDSA`, `ES256`, `ES384` or `ES512`. Absent, the new key has
     the algorithm of the key it replaces, so a node that never chose another one
@@ -29,8 +36,7 @@ post:
     one.
 
     **Send an `Idempotency-Key` with the first request.** A rotation cannot be
-    undone, because every key it archives stays published, and a retry without
-    a key rotates again. A retry under the same key within 24 hours replays the
+    undone, and a retry without a key rotates again. A retry under the same key within 24 hours replays the
     first answer, if the node recorded it. Past 24 hours, under a key added only
     on the retry, or a minute after a rotation whose answer the node could not
     record (it logs that a retry may duplicate), the retry is a new request and
@@ -69,8 +75,9 @@ post:
       $ref: ../../components/responses/UnsupportedMediaType.yaml
     '422':
       description: >-
-        The `algorithm` is not one this node offers, or the body names a member the route does not
-        take or gives `algorithm` as anything but a string. The key is unchanged.
+        The algorithm is not one this node offers, a compromise rotation also names
+        an algorithm, or the body names a member the route does not take or gives a
+        field the wrong type. The key is unchanged.
       content:
         application/problem+json:
           schema:
