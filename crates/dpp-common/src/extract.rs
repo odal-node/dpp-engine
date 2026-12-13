@@ -98,13 +98,13 @@ fn json_problem(rejection: &JsonRejection) -> Response {
 }
 
 fn deserialize_json<T: DeserializeOwned>(raw: &RawValue) -> Result<T, Response> {
-    let value: serde_json::Value = serde_json::from_str(raw.get()).map_err(|error| {
+    let contains_nul = contains_nul(raw.get()).map_err(|error| {
         problem_from(
             StatusCode::BAD_REQUEST,
             format!("Failed to read the JSON body: {error}"),
         )
     })?;
-    if contains_nul(&value) {
+    if contains_nul {
         return Err(problem_from(
             StatusCode::BAD_REQUEST,
             "JSON strings must not contain NUL characters".to_owned(),
@@ -119,17 +119,35 @@ fn deserialize_json<T: DeserializeOwned>(raw: &RawValue) -> Result<T, Response> 
     })
 }
 
-fn contains_nul(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::String(value) => value.contains('\0'),
-        serde_json::Value::Array(values) => values.iter().any(contains_nul),
-        serde_json::Value::Object(object) => object
-            .iter()
-            .any(|(key, value)| key.contains('\0') || contains_nul(value)),
-        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
-            false
+fn contains_nul(raw: &str) -> Result<bool, serde_json::Error> {
+    let bytes = raw.as_bytes();
+    let mut cursor = 0;
+
+    while cursor < bytes.len() {
+        if bytes[cursor] != b'"' {
+            cursor += 1;
+            continue;
+        }
+
+        let start = cursor;
+        cursor += 1;
+        while cursor < bytes.len() {
+            match bytes[cursor] {
+                b'\\' => cursor += 2,
+                b'"' => {
+                    cursor += 1;
+                    let value: String = serde_json::from_str(&raw[start..cursor])?;
+                    if value.contains('\0') {
+                        return Ok(true);
+                    }
+                    break;
+                }
+                _ => cursor += 1,
+            }
         }
     }
+
+    Ok(false)
 }
 
 /// `Option<Json<T>>` — a body that may legitimately be absent.
@@ -186,10 +204,7 @@ mod tests {
         name: String,
     }
 
-    async fn refuse(
-        body: &'static str,
-        content_type: &str,
-    ) -> (axum::http::StatusCode, String, String) {
+    async fn refuse(body: &str, content_type: &str) -> (axum::http::StatusCode, String, String) {
         let app = Router::new().route("/j", post(|Json(_): Json<Payload>| async { "ok" }));
         let resp = app
             .oneshot(
@@ -197,7 +212,7 @@ mod tests {
                     .method("POST")
                     .uri("/j")
                     .header("content-type", content_type)
-                    .body(Body::from(body))
+                    .body(Body::from(body.to_owned()))
                     .expect("request"),
             )
             .await
@@ -256,6 +271,44 @@ mod tests {
                 "got {response_body}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn nul_in_an_overwritten_duplicate_member_is_refused() {
+        let (status, _, response_body) = refuse(
+            r#"{"name":"ok","extra":"bad\u0000","extra":"ok"}"#,
+            "application/json",
+        )
+        .await;
+
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert!(
+            response_body.contains("NUL characters"),
+            "got {response_body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_unknown_members_without_nul_remain_accepted() {
+        let (status, _, response_body) = refuse(
+            r#"{"name":"ok","extra":"first","extra":"second"}"#,
+            "application/json",
+        )
+        .await;
+
+        assert_eq!(status, axum::http::StatusCode::OK, "got {response_body}");
+        assert_eq!(response_body, "ok");
+    }
+
+    #[tokio::test]
+    async fn deeply_nested_unknown_non_nul_members_remain_accepted() {
+        let nested = format!("{}0{}", "[".repeat(130), "]".repeat(130));
+        let body = format!(r#"{{"name":"ok","extra":{nested}}}"#);
+
+        let (status, _, response_body) = refuse(&body, "application/json").await;
+
+        assert_eq!(status, axum::http::StatusCode::OK, "got {response_body}");
+        assert_eq!(response_body, "ok");
     }
 
     #[tokio::test]
