@@ -634,9 +634,9 @@ mod tests {
     /// with restrictive permissions and removes it on drop; `env::temp_dir()`
     /// did neither, and left an Ed25519 private key behind on every run.
     fn publisher() -> (KeyStore, String, String, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let store = KeyStore::create(dir.path().join("publisher.enc"), "test-passphrase")
-            .expect("open keystore");
+        let (dir, passphrase) = dpp_dal::test_harness::temp_keystore_passphrase();
+        let store =
+            KeyStore::create(dir.path().join("publisher.enc"), &passphrase).expect("open keystore");
         let entry = store.generate_key("publisher").expect("generate key");
         let pubkey_b64 =
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(entry.public_key().as_bytes());
@@ -654,19 +654,7 @@ mod tests {
     /// An EC publisher: its store, key id, and the JWK a node would be
     /// configured with (`RULESET_PUBLISHER_PUBKEY`).
     fn ec_publisher(algorithm: KeyAlgorithm) -> (KeyStore, String, String, tempfile::TempDir) {
-        // The passphrase is the directory's own random name: a fresh one per
-        // fixture, and not a literal in the source.
-        let dir = tempfile::Builder::new()
-            .prefix("odal-publisher-")
-            .rand_bytes(24)
-            .tempdir()
-            .expect("temp dir");
-        let passphrase = dir
-            .path()
-            .file_name()
-            .expect("a named directory")
-            .to_string_lossy()
-            .into_owned();
+        let (dir, passphrase) = dpp_dal::test_harness::temp_keystore_passphrase();
         let store = KeyStore::create(dir.path().join("publisher.enc"), &passphrase).expect("store");
         let entry = store
             .generate_key_with("publisher", algorithm)

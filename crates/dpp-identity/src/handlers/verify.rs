@@ -104,6 +104,8 @@ mod tests {
     use serde_json::json;
     use tower::ServiceExt;
 
+    use crate::test_support::temp_keystore_passphrase;
+
     use super::*;
 
     /// A throwaway keystore in a directory that is removed when the returned
@@ -115,9 +117,9 @@ mod tests {
     /// restrictive permissions, which `env::temp_dir()` does not — this holds
     /// Ed25519 private keys, throwaway or not.
     fn temp_store() -> (dpp_crypto::keystore::KeyStore, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let (dir, passphrase) = temp_keystore_passphrase();
         let store =
-            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test")
+            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), &passphrase)
                 .expect("open store");
         (store, dir)
     }

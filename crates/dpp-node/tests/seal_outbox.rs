@@ -48,7 +48,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
 use dpp_dal::pg::{PgAuditRepo, PgPassportRepo, PgSealOutboxRepo};
-use dpp_dal::test_harness::start_pg;
+use dpp_dal::test_harness::{start_pg, temp_keystore_passphrase};
 use dpp_domain::passport::{ManufacturerInfo, Passport, PassportId};
 use dpp_domain::ports::compliance::ComplianceRegistry;
 use dpp_domain::ports::passport_repo::PassportRepository;
@@ -318,9 +318,9 @@ async fn publish_then_drain_seals_the_passport_end_to_end() {
     // Real signing. The keystore holds an Ed25519 private key even in a test, so
     // it goes in a `tempfile` directory — created with restrictive permissions
     // and removed on drop — rather than a predictable path in the shared temp dir.
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let key_path = key_dir.path().join("keystore.json");
-    let store = dpp_crypto::keystore::KeyStore::create(&key_path, "test-pass").expect("keystore");
+    let store = dpp_crypto::keystore::KeyStore::create(&key_path, &passphrase).expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
         Arc::new(store),
@@ -487,9 +487,9 @@ async fn a_republish_needs_and_gets_its_own_seal() {
     let mock = Arc::new(MockState::default());
     let base_url = spawn_mock(mock.clone()).await;
 
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let key_path = key_dir.path().join("keystore.json");
-    let store = dpp_crypto::keystore::KeyStore::create(&key_path, "test-pass").expect("keystore");
+    let store = dpp_crypto::keystore::KeyStore::create(&key_path, &passphrase).expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
         Arc::new(store),
@@ -666,9 +666,9 @@ async fn a_locally_sealed_passport_reports_that_no_provider_issued_it() {
     let _pg = start_pg().await;
     let dal = _pg.dal.clone();
 
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let key_path = key_dir.path().join("keystore.json");
-    let store = dpp_crypto::keystore::KeyStore::create(&key_path, "test-pass").expect("keystore");
+    let store = dpp_crypto::keystore::KeyStore::create(&key_path, &passphrase).expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
         Arc::new(store),
@@ -1026,9 +1026,9 @@ async fn a_seal_corrupted_at_rest_is_found_and_repaired() {
     let _pg = start_pg().await;
     let dal = _pg.dal.clone();
 
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let store =
-        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), &passphrase)
             .expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
@@ -1543,9 +1543,9 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
     let _pg = start_pg().await;
     let dal = _pg.dal.clone();
 
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let store =
-        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), &passphrase)
             .expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
@@ -1804,9 +1804,9 @@ async fn the_audit_renews_a_due_archive_timestamp_in_the_database() {
     let _pg = start_pg().await;
     let dal = _pg.dal.clone();
 
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let store =
-        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), &passphrase)
             .expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(

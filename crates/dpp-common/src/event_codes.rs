@@ -99,11 +99,10 @@ pub const KEYSTORE_INTEGRITY_FAIL: &str = "KEYSTORE_INTEGRITY_FAIL";
 /// service's `main`.
 pub const KEYSTORE_LOCKED: &str = "KEYSTORE_LOCKED";
 
-/// An admin rotated the node's signing key. The old key is archived and stays
-/// published, so this is a record of the act rather than an alarm; a rotation
-/// nobody asked for is the one to alert on. Carries who asked (`actor`,
-/// `api_key_id`) and the old and new key ids and algorithms. Fires in
-/// `dpp-vault::handlers::signing_key`.
+/// An admin rotated the node's signing key. Carries who asked (`actor`,
+/// `api_key_id`), the old and new key ids and algorithms, and whether the old key
+/// was revoked. Alert on an unrequested rotation or an unexpected revocation.
+/// Fires in `dpp-vault::handlers::signing_key`.
 pub const SIGNING_KEY_ROTATED: &str = "SIGNING_KEY_ROTATED";
 
 // ─── Cross-service passport-mutability contract ──────────────────────────────

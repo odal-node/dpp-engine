@@ -343,10 +343,15 @@ pub async fn action_signing_key_rotate(
     client: &OdalClient,
     cfg: &Config,
 ) -> Result<SigningKeyRotation> {
+    if params.compromised && params.algorithm.is_some() {
+        bail!("a compromise rotation keeps the current algorithm; omit --algorithm");
+    }
     let url = format!("{}/api/v1/signing-key/rotate", cfg.vault_url);
-    let request = match &params.algorithm {
-        Some(algorithm) => json!({ "algorithm": algorithm }),
-        None => json!({}),
+    let request = match (&params.algorithm, params.compromised) {
+        (Some(algorithm), false) => json!({ "algorithm": algorithm }),
+        (None, true) => json!({ "compromised": true }),
+        (None, false) => json!({}),
+        (Some(_), true) => unreachable!("checked above"),
     };
     // No answer is not a refusal. Unless the connection was never made, the node may
     // have rotated before the answer was lost, and a second run without the first
@@ -393,6 +398,7 @@ pub async fn action_signing_key_rotate(
         algorithm: text("algorithm")?,
         previous_key_id: text("previousKeyId")?,
         previous_algorithm: text("previousAlgorithm")?,
+        compromised: params.compromised,
         key_store_holds_ec_key: parsed
             .get("keyStoreHoldsEcKey")
             .and_then(|v| v.as_bool())

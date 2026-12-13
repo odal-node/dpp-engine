@@ -1,11 +1,9 @@
 //! `POST /api/v1/signing-key/rotate` — admin-only rotation of the node's own
 //! signing key.
 //!
-//! Delegates to the node's [`SigningKeyAdmin`] port, which archives the current key
-//! and installs a new one in one write to the key store. The old key stays
-//! published in the node's DID document, so every passport signed before the
-//! rotation still verifies; a passport published afterwards is signed by the new
-//! key.
+//! Delegates to the node's [`SigningKeyAdmin`] port. A routine rotation archives
+//! the current key and keeps it published; a compromise rotation revokes it and
+//! installs a fresh key atomically, removing the old key from the DID document.
 //!
 //! This is the node's signing key, not an API key: API keys are `/api-keys`.
 
@@ -35,6 +33,9 @@ pub struct RotateSigningKeyRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub algorithm: Option<String>,
+    /// Revoke the replaced key as part of this rotation, for a compromise response.
+    #[serde(default)]
+    pub compromised: bool,
 }
 
 /// `POST /api/v1/signing-key/rotate` — replace the key the node signs with.
@@ -43,8 +44,8 @@ pub struct RotateSigningKeyRequest {
 /// key it replaced, and whether the key store now holds an EC key (which ends the
 /// option of rolling the node back to a build from before dpp-core 0.25.0).
 ///
-/// Keyed (`Idempotency-Key`): a replay would rotate again, and a rotation cannot
-/// be undone, since each key it archives stays published.
+/// Keyed (`Idempotency-Key`): a replay would rotate again, and neither a routine
+/// nor a compromise rotation can be undone.
 pub async fn rotate_signing_key_handler(
     State(state): State<AppState>,
     // Before the body extractor, so a caller below `admin` is refused without the
@@ -62,14 +63,29 @@ pub async fn rotate_signing_key_handler(
     };
 
     // Rotation encrypts and writes the key store: keep it off the async workers.
+    if body.compromised && body.algorithm.is_some() {
+        return api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "COMPROMISE_ROTATION_ALGORITHM_UNSUPPORTED",
+            "A compromise rotation keeps the current algorithm; omit `algorithm`.",
+        );
+    }
+
     let requested = body.algorithm;
-    let rotated = tokio::task::spawn_blocking(move || admin.rotate(requested.as_deref())).await;
+    let compromised = body.compromised;
+    let rotated = tokio::task::spawn_blocking(move || {
+        if compromised {
+            admin.rotate_compromised()
+        } else {
+            admin.rotate(requested.as_deref())
+        }
+    })
+    .await;
     match rotated {
         Ok(Ok(rotated)) => {
-            // The record of the act, as an admin action that leaves no row of its own
-            // is recorded: a stable event code and who did it. What it did is also
-            // written to the key store, which keeps the replaced key, and to the DID
-            // document, which lists both.
+            // The structured log records who acted and whether this was a
+            // compromise rotation; the key store and DID document hold the resulting
+            // key state.
             tracing::info!(
                 code = event_codes::SIGNING_KEY_ROTATED,
                 actor = %auth.user_id,
@@ -78,6 +94,7 @@ pub async fn rotate_signing_key_handler(
                 algorithm = %rotated.algorithm,
                 previous_key_id = %rotated.previous_key_id,
                 previous_algorithm = %rotated.previous_algorithm,
+                previous_key_revoked = compromised,
                 "the node's signing key was rotated"
             );
             (StatusCode::OK, Json(rotated)).into_response()
@@ -123,6 +140,7 @@ mod tests {
         let ok: RotateSigningKeyRequest =
             serde_json::from_value(serde_json::json!({})).expect("an empty body is a request");
         assert!(ok.algorithm.is_none());
+        assert!(!ok.compromised);
         let named: RotateSigningKeyRequest =
             serde_json::from_value(serde_json::json!({"algorithm": "ES256"})).expect("named");
         assert_eq!(named.algorithm.as_deref(), Some("ES256"));
@@ -133,6 +151,10 @@ mod tests {
             .is_err(),
             "a member the route does not take is refused, not ignored"
         );
+        let compromised: RotateSigningKeyRequest =
+            serde_json::from_value(serde_json::json!({"compromised": true}))
+                .expect("compromise mode is a request");
+        assert!(compromised.compromised);
     }
 
     /// `{}` keeps the current algorithm; `{"algorithm": null}` is not the same body

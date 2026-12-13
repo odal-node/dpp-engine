@@ -453,6 +453,8 @@ pub struct SigningKeyRotateParams {
     /// `EdDSA`, `ES256`, `ES384` or `ES512`, as the node spells them. `None` asks
     /// for none, and the new key keeps the algorithm of the key it replaces.
     pub algorithm: Option<String>,
+    /// Revoke the key being replaced instead of preserving it for verification.
+    pub compromised: bool,
 }
 
 /// What the node reported after rotating the key it signs with.
@@ -461,6 +463,8 @@ pub struct SigningKeyRotation {
     pub algorithm: String,
     pub previous_key_id: String,
     pub previous_algorithm: String,
+    /// Whether this was a compromise rotation, which revokes the replaced key.
+    pub compromised: bool,
     /// Whether the node's key store now holds a key that is not Ed25519, which
     /// ends the option of rolling the node back past dpp-core 0.25.0.
     pub key_store_holds_ec_key: bool,

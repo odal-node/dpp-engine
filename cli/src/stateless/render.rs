@@ -727,10 +727,18 @@ pub fn render_signing_key_rotated(rotated: &SigningKeyRotation) {
         "  replaced:  {} ({})",
         rotated.previous_key_id, rotated.previous_algorithm
     );
-    println!(
-        "The replaced key stays in the node's DID document, so passports signed before this \
-         still verify."
-    );
+    if rotated.compromised {
+        println!(
+            "The replaced key was revoked and removed from the current DID document. Its \
+             signatures fail against that document; older evidence files may still verify \
+             against the old DID snapshot they embed."
+        );
+    } else {
+        println!(
+            "The replaced key stays in the node's DID document, so passports signed before this \
+             still verify."
+        );
+    }
     if rotated.key_store_holds_ec_key {
         println!();
         println!(

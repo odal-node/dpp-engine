@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::{
     Router,
     extract::{Path, Request, State},
-    http::{HeaderValue, Method, header},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware,
     response::IntoResponse,
     routing::get,
@@ -78,6 +78,7 @@ pub fn build(state: AppState) -> Router {
             get(resolver_description_handler),
         )
         .fallback(unserved_path_handler)
+        .method_not_allowed_fallback(method_not_allowed_handler)
         .layer(TraceLayer::new_for_http())
         .layer(middleware::from_fn(http_metrics_middleware))
         .layer(middleware::from_fn(inject_request_id))
@@ -85,6 +86,11 @@ pub fn build(state: AppState) -> Router {
         .layer(SetRequestIdLayer::x_request_id(UuidRequestId))
         .layer(cors())
         .with_state(state)
+}
+
+async fn method_not_allowed_handler() -> impl IntoResponse {
+    dpp_common::http_problem::Problem::new(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
+        .with_detail("This path does not serve that method.")
 }
 
 /// Cross-origin access for the whole resolver (GS1-CRSV1, 2.2).

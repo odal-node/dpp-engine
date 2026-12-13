@@ -20,6 +20,7 @@ use dpp_dal::pg::{
     PgRegistrySyncRepo, PgRegistryTransferRepo, PgScanTelemetryRepo, PgSealOutboxRepo,
     PgTransferRepo, PgWebhookRepo,
 };
+use dpp_dal::test_harness::temp_keystore_passphrase;
 use dpp_domain::{
     DppError, GhostBackup, GhostRegistrySync, PassthroughRegistry,
     credential::{PassportCredential, PassportCredentialSubject, SignedCredential},
@@ -301,9 +302,9 @@ pub struct RealSigner {
 }
 
 pub async fn real_signer() -> RealSigner {
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let store =
-        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), &passphrase)
             .expect("open keystore");
     store.generate_key("root").expect("generate key");
     let did_document = dpp_vc::build_did_document(&store, "signer-test.example.com", "root")
@@ -557,6 +558,9 @@ type CredentialWiring = (
 pub struct OptionalPorts {
     /// The runtime plugin installer. `None` is a node with no plugin host.
     pub plugin_admin: Option<Arc<dyn dpp_common::plugin_admin::PluginAdmin>>,
+    /// The records a passport's personal-data statement names. `None` is the
+    /// real PostgreSQL store; a test that wants to observe reads supplies one.
+    pub personal_data: Option<Arc<dyn dpp_domain::PersonalDataPort>>,
     /// The rotator of the node's own signing key. `None` is a deployment that
     /// holds no key of its own.
     pub signing_key_admin: Option<Arc<dyn dpp_common::signing_key_admin::SigningKeyAdmin>>,
@@ -702,7 +706,9 @@ async fn start_vault_wired(
     let scan_repo = Arc::new(PgScanTelemetryRepo::new(dal.clone()));
     let discard_records = Arc::new(dpp_dal::pg::PgDiscardRecordRepo::new(dal.clone()));
     let evidence_store = Arc::new(dpp_dal::pg::PgEvidenceFileRepo::new(dal.clone()));
-    let personal_data = Arc::new(dpp_dal::pg::PgPersonalDataRepo::new(dal.clone()));
+    let personal_data: Arc<dyn dpp_domain::PersonalDataPort> = ports
+        .personal_data
+        .unwrap_or_else(|| Arc::new(dpp_dal::pg::PgPersonalDataRepo::new(dal.clone())));
     let obligation_notices = Arc::new(dpp_dal::pg::PgObligationNoticeRepo::new(dal.clone()));
 
     let state = AppState {

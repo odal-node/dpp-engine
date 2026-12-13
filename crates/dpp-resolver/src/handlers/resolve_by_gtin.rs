@@ -99,7 +99,12 @@ pub async fn unserved_path_handler(
 
     if path.starts_with("/01/") {
         if !reads {
-            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+            return http_problem::Problem::new(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "Method Not Allowed",
+            )
+            .with_detail("This path does not serve that method.")
+            .into_response();
         }
         return match read_path(path) {
             Ok(link) => resolve_link(&state, link, &uri, &headers).await,
