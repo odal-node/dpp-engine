@@ -70,6 +70,7 @@ use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use chrono::{DateTime, Utc};
+use dpp_domain::ports::personal_data::HeldSummary;
 use dpp_domain::status::PassportStatus;
 use dpp_domain::{
     DppError, HeldRecord, PersonalDataRecordId, ProductGroup, ProductGroupCatalog,
@@ -177,6 +178,32 @@ impl From<HeldRecord> for PersonalDataRecordSummary {
                 erased_at: None,
             },
             HeldRecord::Erased(receipt) => Self {
+                record: receipt.record.to_string(),
+                field: receipt.field,
+                state: RecordState::Erased,
+                stored_at: None,
+                erased_at: Some(receipt.erased_at),
+            },
+        }
+    }
+}
+
+impl From<HeldSummary> for PersonalDataRecordSummary {
+    fn from(summary: HeldSummary) -> Self {
+        match summary {
+            HeldSummary::Present {
+                record,
+                field,
+                stored_at,
+                ..
+            } => Self {
+                record: record.to_string(),
+                field,
+                state: RecordState::Present,
+                stored_at: Some(stored_at),
+                erased_at: None,
+            },
+            HeldSummary::Erased(receipt) => Self {
                 record: receipt.record.to_string(),
                 field: receipt.field,
                 state: RecordState::Erased,
@@ -351,7 +378,7 @@ pub async fn personal_data_list_handler(
         Err(e) => return internal_error(e),
     }
 
-    match state.personal_data.records_for(passport_id).await {
+    match state.personal_data.summaries_for(passport_id).await {
         Ok(records) => Json(PersonalDataRecordList {
             records: records
                 .into_iter()
