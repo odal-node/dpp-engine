@@ -25,10 +25,16 @@
 mod helpers;
 
 use dpp_dal::pg::PgPersonalDataRepo;
+use dpp_domain::DppError;
 use dpp_domain::passport::PassportId;
-use dpp_domain::ports::personal_data::{HeldRecord, PersonalDataPort};
-use helpers::{TestClient, make_jwt, make_jwt_scoped, start_postgres, start_vault};
+use dpp_domain::personal_data::PersonalDataRecordId;
+use dpp_domain::ports::personal_data::{ErasureReceipt, HeldRecord, HeldSummary, PersonalDataPort};
+use helpers::{
+    OptionalPorts, TestClient, make_jwt, make_jwt_scoped, start_postgres, start_vault,
+    start_vault_with_ports,
+};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 const FIELD: &str = "repairHistoryUrl";
 
@@ -442,6 +448,53 @@ async fn listed(client: &TestClient, id: &str) -> Vec<Value> {
     assert_eq!(resp.status(), 200);
     let body: Value = resp.json().await.expect("a listing");
     body["records"].as_array().expect("records").clone()
+}
+
+struct SummaryOnlyHolder;
+
+#[async_trait::async_trait]
+impl PersonalDataPort for SummaryOnlyHolder {
+    async fn store(
+        &self,
+        _: PassportId,
+        _: &str,
+        _: &Value,
+    ) -> Result<PersonalDataRecordId, DppError> {
+        panic!("the route test does not store personal data")
+    }
+
+    async fn fetch(&self, _: &PersonalDataRecordId) -> Result<Option<HeldRecord>, DppError> {
+        panic!("the route test does not fetch personal data")
+    }
+
+    async fn records_for(&self, _: PassportId) -> Result<Vec<HeldRecord>, DppError> {
+        panic!("the listing must not read record contents")
+    }
+
+    async fn erase(&self, _: &PersonalDataRecordId) -> Result<ErasureReceipt, DppError> {
+        panic!("the route test does not erase personal data")
+    }
+
+    async fn summaries_for(&self, _: PassportId) -> Result<Vec<HeldSummary>, DppError> {
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listing_uses_the_content_free_personal_data_read() {
+    let pg = start_postgres().await;
+    let url = start_vault_with_ports(
+        pg.dal.clone(),
+        OptionalPorts {
+            personal_data: Some(Arc::new(SummaryOnlyHolder)),
+            ..OptionalPorts::default()
+        },
+    )
+    .await;
+    let client = admin(&url);
+    let id = a_draft(&client).await;
+
+    assert!(listed(&client, &id).await.is_empty());
 }
 
 /// 🚨 The whole path an operator takes, through the API and nothing else: store
