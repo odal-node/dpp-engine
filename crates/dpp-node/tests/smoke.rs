@@ -3709,6 +3709,16 @@ async fn publish_layered_battery(base: &str, token: &str, client: &reqwest::Clie
         resp.status()
     );
 
+    publish_layered_battery_record(base, token, client, "LOT-2026-09").await
+}
+
+/// Publish a unique batch after the battery operator context has been seeded.
+async fn publish_layered_battery_record(
+    base: &str,
+    token: &str,
+    client: &reqwest::Client,
+    batch_id: &str,
+) -> String {
     let resp = client
         .post(format!("{base}/vault/api/v1/dpp"))
         .bearer_auth(token)
@@ -3716,7 +3726,7 @@ async fn publish_layered_battery(base: &str, token: &str, client: &reqwest::Clie
             "productName": "Credential Loop Cell",
             "manufacturer": { "name": "Example Batteries GmbH", "address": "Berlin, DE" },
             "materials": [{ "name": "Lithium", "weightKg": 1.2 }],
-            "batchId": "LOT-2026-09",
+            "batchId": batch_id,
             "productGroupData": {
                 "productGroup": "battery",
                 "productIdentifier": { "scheme": "gs1", "gtin": "09506000134352" },
@@ -4697,6 +4707,352 @@ async fn rotate_signing_key(
         .send()
         .await
         .expect("POST signing-key/rotate failed")
+}
+
+async fn generate_evidence_file(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    id: &str,
+) -> Vec<u8> {
+    let response = client
+        .post(format!("{base}/vault/api/v1/dpp/{id}/evidence"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("evidence generation failed");
+    let status = response.status();
+    let record: serde_json::Value = response.json().await.expect("evidence record is JSON");
+    assert_eq!(status, 201, "evidence generation failed: {record}");
+    serde_json::to_vec(&record["dossier"]).expect("evidence dossier serialises")
+}
+
+async fn verify_evidence_file_in_node(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    file: &[u8],
+) -> serde_json::Value {
+    let response = client
+        .post(format!("{base}/vault/api/v1/evidence/verify"))
+        .bearer_auth(token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(file.to_vec())
+        .send()
+        .await
+        .expect("evidence verification failed");
+    let status = response.status();
+    let report: serde_json::Value = response.json().await.expect("verification report is JSON");
+    assert_eq!(status, 200, "evidence verification failed: {report}");
+    report
+}
+
+fn verify_evidence_file_offline(file: &[u8]) -> dpp_types::evidence::VerificationReport {
+    dpp_vault::domain::verify::verify_dossier_json(file, None)
+        .expect("the evidence file is a dossier")
+}
+
+fn node_report_all_verified(report: &serde_json::Value) -> bool {
+    serde_json::from_value::<dpp_types::evidence::VerificationReport>(report.clone())
+        .expect("node response is a verification report")
+        .all_verified()
+}
+
+fn node_report_has_failed_check(report: &serde_json::Value, name: &str) -> bool {
+    let report: dpp_types::evidence::VerificationReport =
+        serde_json::from_value(report.clone()).expect("node response is a verification report");
+    report
+        .checks
+        .iter()
+        .any(|check| check.name == name && check.status.is_failure())
+}
+
+/// A compromise rotation removes the old key from the current DID document.
+/// Active public reads keep the old proof until a successor replaces it; inactive
+/// records keep their lifecycle state and are inventoried rather than rewritten.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_published() {
+    let (base, _pg) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000077");
+    let client = reqwest::Client::new();
+
+    let original_id = publish_layered_battery(&base, &token, &client).await;
+    let suspended_id = publish_layered_battery_record(&base, &token, &client, "LOT-2026-10").await;
+    let suspension = client
+        .post(format!("{base}/vault/api/v1/dpp/{suspended_id}/suspend"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "reason": "recall investigation" }))
+        .send()
+        .await
+        .expect("suspending the second passport failed");
+    assert_eq!(suspension.status(), 200);
+    let suspended_before = client
+        .get(format!("{base}/vault/api/v1/dpp/{suspended_id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("suspended passport read failed");
+    assert_eq!(suspended_before.status(), 200);
+    let suspended_before: serde_json::Value = suspended_before
+        .json()
+        .await
+        .expect("suspended passport JSON");
+    assert_eq!(suspended_before["status"], "suspended");
+    let suspended_old_proof = suspended_before["publicJwsSignature"]
+        .as_str()
+        .expect("suspended passport retains its published proof")
+        .to_owned();
+
+    let original_read = client
+        .get(format!("{base}/vault/public/dpp/{original_id}"))
+        .send()
+        .await
+        .expect("initial public read failed");
+    assert_eq!(original_read.status(), 200);
+    let original_read: serde_json::Value = original_read.json().await.expect("public JSON");
+    assert_eq!(original_read["id"], original_id);
+    let old_proof = original_read["publicJwsSignature"]
+        .as_str()
+        .expect("published passport has a public proof")
+        .to_owned();
+    let old_key_id = protected_header(&old_proof)["kid"]
+        .as_str()
+        .expect("proof names its signing key")
+        .to_owned();
+    assert_eq!(
+        protected_header(&suspended_old_proof)["kid"],
+        old_key_id,
+        "the preserved suspended passport was signed by the compromised key"
+    );
+    let old_document = node_did_document(&client, &base).await;
+    assert_proof_verifies_under(&old_document, &old_proof, "EdDSA", &old_key_id);
+    assert_proof_verifies_under(&old_document, &suspended_old_proof, "EdDSA", &old_key_id);
+
+    let old_evidence_file = generate_evidence_file(&client, &base, &token, &original_id).await;
+    let old_node_report =
+        verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
+    assert!(node_report_all_verified(&old_node_report));
+    assert!(verify_evidence_file_offline(&old_evidence_file).all_verified());
+
+    // This is the operator's compromise rotation action. It is intentionally a
+    // distinct mode from routine rotation, which keeps the replaced key valid.
+    let rotated_response = rotate_signing_key(
+        &client,
+        &base,
+        &token,
+        serde_json::json!({ "compromised": true }),
+        None,
+    )
+    .await;
+    let status = rotated_response.status();
+    let rotated: serde_json::Value = rotated_response
+        .json()
+        .await
+        .expect("rotation response is JSON");
+    assert_eq!(status, 200, "compromise rotation failed: {rotated}");
+
+    let current_document = node_did_document(&client, &base).await;
+    let new_key_id = rotated["keyId"].as_str().expect("new key id");
+    assert_eq!(current_document["authentication"][0], new_key_id);
+    let methods = current_document["verificationMethod"]
+        .as_array()
+        .expect("DID document methods");
+    assert!(
+        methods.iter().all(|method| method["id"] != old_key_id),
+        "the compromised key is absent from the current DID document: {current_document}"
+    );
+    assert!(
+        dpp_crypto::jws::resolve_verification_key(&current_document, &old_proof).is_none(),
+        "offline verification against the current DID cannot resolve the old proof"
+    );
+
+    let suspended_after = client
+        .get(format!("{base}/vault/api/v1/dpp/{suspended_id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("inactive passport read after rotation failed");
+    assert_eq!(suspended_after.status(), 200);
+    let suspended_after: serde_json::Value = suspended_after
+        .json()
+        .await
+        .expect("suspended passport JSON");
+    assert_eq!(suspended_after["status"], "suspended");
+    assert_eq!(suspended_after["publicJwsSignature"], suspended_old_proof);
+    let suspended_public = client
+        .get(format!("{base}/vault/public/dpp/{suspended_id}"))
+        .send()
+        .await
+        .expect("suspended public read failed");
+    assert_eq!(suspended_public.status(), 410);
+
+    let inventory = client
+        .get(format!("{base}/vault/api/v1/dpps?limit=100"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("all-status inventory request failed");
+    assert_eq!(inventory.status(), 200);
+    let inventory: serde_json::Value = inventory.json().await.expect("inventory JSON");
+    let records = inventory["dpps"].as_array().expect("inventory records");
+    assert!(
+        records
+            .iter()
+            .any(|record| { record["id"] == original_id && record["status"] == "active" })
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| { record["id"] == suspended_id && record["status"] == "suspended" })
+    );
+
+    let still_public = client
+        .get(format!("{base}/vault/public/dpp/{original_id}"))
+        .send()
+        .await
+        .expect("public read after key revocation failed");
+    assert_eq!(still_public.status(), 200);
+    let still_public: serde_json::Value = still_public.json().await.expect("public JSON");
+    assert_eq!(still_public["id"], original_id);
+    assert_eq!(still_public["status"], "active");
+    assert!(
+        still_public.get("revoked").is_none(),
+        "public reads do not add a revoked marker"
+    );
+    assert_eq!(still_public["publicJwsSignature"], old_proof);
+    let authenticated_read = client
+        .get(format!("{base}/vault/api/v1/dpp/{original_id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("authenticated predecessor read failed");
+    assert_eq!(authenticated_read.status(), 200);
+    let authenticated_read: serde_json::Value =
+        authenticated_read.json().await.expect("predecessor JSON");
+    assert_eq!(authenticated_read["status"], "active");
+    assert_eq!(authenticated_read["publicJwsSignature"], old_proof);
+
+    // An old dossier is self-contained and still passes against its old DID
+    // snapshot. That result says nothing about the issuer's current DID document.
+    let stale_node_report =
+        verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
+    assert!(
+        node_report_all_verified(&stale_node_report),
+        "the old dossier verifies only against its embedded snapshot: {stale_node_report}"
+    );
+    assert!(verify_evidence_file_offline(&old_evidence_file).all_verified());
+
+    // A dossier generated now carries the current DID document, which no longer
+    // names the key that signed this passport.
+    let fresh_evidence_file = generate_evidence_file(&client, &base, &token, &original_id).await;
+    let fresh_node_report =
+        verify_evidence_file_in_node(&client, &base, &token, &fresh_evidence_file).await;
+    assert!(
+        !node_report_all_verified(&fresh_node_report),
+        "the current DID makes the old passport proof unverifiable: {fresh_node_report}"
+    );
+    let fresh_offline_report = verify_evidence_file_offline(&fresh_evidence_file);
+    assert!(
+        !fresh_offline_report.all_verified(),
+        "offline verification of the fresh dossier must fail too"
+    );
+    for name in ["full_view_signature", "public_view_signature"] {
+        assert!(
+            node_report_has_failed_check(&fresh_node_report, name),
+            "node must identify the revoked passport proof as {name}: {fresh_node_report}"
+        );
+        assert!(
+            fresh_offline_report
+                .checks
+                .iter()
+                .any(|check| check.name == name && check.status.is_failure()),
+            "offline verifier must identify the revoked passport proof as {name}"
+        );
+    }
+
+    // Reissue rather than alter the published passport. An empty patch preserves
+    // its product content while the ordinary publish path signs the successor.
+    let amendment = client
+        .post(format!("{base}/vault/api/v1/dpp/{original_id}/amend"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "patch": {},
+            "reason": "Successor issued after signing-key compromise"
+        }))
+        .send()
+        .await
+        .expect("successor publication failed");
+    let status = amendment.status();
+    let successor: serde_json::Value = amendment.json().await.expect("successor is JSON");
+    assert_eq!(status, 201, "successor publication failed: {successor}");
+    let successor_id = successor["id"].as_str().expect("successor id").to_owned();
+    assert_eq!(successor["supersedesId"], original_id);
+    assert_ne!(successor_id, original_id);
+
+    let predecessor = client
+        .get(format!("{base}/vault/api/v1/dpp/{original_id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("predecessor read failed");
+    assert_eq!(predecessor.status(), 200);
+    let predecessor: serde_json::Value = predecessor.json().await.expect("predecessor JSON");
+    assert_eq!(predecessor["status"], "superseded");
+    assert_eq!(predecessor["publicJwsSignature"], old_proof);
+
+    let successor_read = client
+        .get(format!("{base}/vault/public/dpp/{original_id}"))
+        .send()
+        .await
+        .expect("public successor read failed");
+    assert_eq!(successor_read.status(), 200);
+    assert_eq!(
+        successor_read
+            .headers()
+            .get(reqwest::header::CONTENT_LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some(format!("./{successor_id}").as_str())
+    );
+    let successor_read: serde_json::Value = successor_read.json().await.expect("successor JSON");
+    assert_eq!(successor_read["id"], successor_id);
+    assert_eq!(successor_read["supersedesId"], original_id);
+    assert_proof_verifies_under(
+        &current_document,
+        successor_read["publicJwsSignature"]
+            .as_str()
+            .expect("successor public proof"),
+        "EdDSA",
+        new_key_id,
+    );
+
+    let successor_evidence_file =
+        generate_evidence_file(&client, &base, &token, &successor_id).await;
+    let successor_node_report =
+        verify_evidence_file_in_node(&client, &base, &token, &successor_evidence_file).await;
+    assert!(node_report_all_verified(&successor_node_report));
+    assert!(verify_evidence_file_offline(&successor_evidence_file).all_verified());
+
+    let final_document = node_did_document(&client, &base).await;
+    assert!(
+        final_document["verificationMethod"]
+            .as_array()
+            .expect("final DID methods")
+            .iter()
+            .all(|method| method["id"] != old_key_id),
+        "publishing a successor does not restore the revoked key"
+    );
+
+    // Both old files retain their snapshot verdict after the successor exists:
+    // the stale file passes its embedded old document, the fresh old-passport
+    // dossier fails against the current document.
+    let stale_after_successor =
+        verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
+    assert!(node_report_all_verified(&stale_after_successor));
+    assert!(verify_evidence_file_offline(&old_evidence_file).all_verified());
+    let fresh_after_successor =
+        verify_evidence_file_in_node(&client, &base, &token, &fresh_evidence_file).await;
+    assert!(!node_report_all_verified(&fresh_after_successor));
+    assert!(!verify_evidence_file_offline(&fresh_evidence_file).all_verified());
 }
 
 /// A node that published one passport under its Ed25519 key and was then rotated

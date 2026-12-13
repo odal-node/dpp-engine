@@ -13,20 +13,12 @@
 //! was not superseded. A successor issued before it carried the serial is
 //! reached by walking forward from the superseded record.
 //!
-//! The predecessor's own `/public/dpp/{id}` URL **serves**, and no longer
-//! `404`s — see `public_view::serves_publicly`. This module used to argue the
-//! other way: that the honest answer was a redirect to the successor rather
-//! than "serving a signed view that still says `\"status\": \"active\"`". The
-//! staleness is real and unavoidable — the public payload is frozen at publish
-//! and `status` is a Public field, so the served body does report `active`, and
-//! rewriting it is precisely what `publicJwsSignature` exists to make
-//! detectable. What changed is the comparison. The alternative was never the
-//! redirect, which was never built; it was the `404`, which made a retained
-//! record indistinguishable from one that never existed. ESPR Art. 9(2)(i)
-//! keeps the record available for the product's expected lifetime, and a reader
-//! who reaches a retired passport is better served by the signed document than
-//! by nothing. The live status stays on the authenticated route, which reads
-//! the row rather than the proof.
+//! The predecessor's public `/public/dpp/{id}` URL resolves to its published
+//! successor, so a carrier already in the field reaches the current record. The
+//! authenticated `/api/v1/dpp/{id}` route still returns the retained predecessor
+//! and its live `superseded` status. The public resolver serves the successor's
+//! signed view and names the record it returned; it does not rewrite the
+//! predecessor's frozen proof.
 //!
 //! The mechanism this uses was modelled before it had a caller.
 //! `PassportStatus::Superseded`, `Passport::version`, `Passport::supersedes_id`
@@ -60,8 +52,8 @@ impl PassportService {
     /// predecessor to `Superseded`. The predecessor keeps its signatures, its
     /// seal and its retention lock, and stays readable on `/api/v1/dpp/{id}` and
     /// in the audit trail — superseding a passport withdraws it from being
-    /// *current*, never from being *stored*. Its public by-id URL keeps serving
-    /// too, carrying the status it was signed with; see the module doc.
+    /// *current*, never from being *stored*. Its public by-id URL resolves to the
+    /// published successor; see the module doc.
     ///
     /// # Ordering
     ///
