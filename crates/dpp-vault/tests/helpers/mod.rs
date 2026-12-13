@@ -558,6 +558,9 @@ type CredentialWiring = (
 pub struct OptionalPorts {
     /// The runtime plugin installer. `None` is a node with no plugin host.
     pub plugin_admin: Option<Arc<dyn dpp_common::plugin_admin::PluginAdmin>>,
+    /// The records a passport's personal-data statement names. `None` is the
+    /// real PostgreSQL store; a test that wants to observe reads supplies one.
+    pub personal_data: Option<Arc<dyn dpp_domain::PersonalDataPort>>,
     /// The rotator of the node's own signing key. `None` is a deployment that
     /// holds no key of its own.
     pub signing_key_admin: Option<Arc<dyn dpp_common::signing_key_admin::SigningKeyAdmin>>,
@@ -703,7 +706,9 @@ async fn start_vault_wired(
     let scan_repo = Arc::new(PgScanTelemetryRepo::new(dal.clone()));
     let discard_records = Arc::new(dpp_dal::pg::PgDiscardRecordRepo::new(dal.clone()));
     let evidence_store = Arc::new(dpp_dal::pg::PgEvidenceFileRepo::new(dal.clone()));
-    let personal_data = Arc::new(dpp_dal::pg::PgPersonalDataRepo::new(dal.clone()));
+    let personal_data: Arc<dyn dpp_domain::PersonalDataPort> = ports
+        .personal_data
+        .unwrap_or_else(|| Arc::new(dpp_dal::pg::PgPersonalDataRepo::new(dal.clone())));
     let obligation_notices = Arc::new(dpp_dal::pg::PgObligationNoticeRepo::new(dal.clone()));
 
     let state = AppState {

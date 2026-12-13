@@ -122,6 +122,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Changed
 
+- **`GET /api/v1/dpp/{dppId}/personal-data` reads summaries without loading personal data (#723).**
+  The PostgreSQL listing selects only record metadata and tombstone state, and
+  the handler uses `PersonalDataPort::summaries_for`; present and erased records
+  remain listed in storage order, without exposing content.
 - **`GET /integrator/api/v1/templates/{productGroup}` answers `406` for any format
   but `csv` (#637).** `?format=xlsx` answered `501`. A malformed query on that
   route, a duplicated `asOf` on `/versions`, and a failed bearer check on
