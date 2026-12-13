@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [dpp-integrator, dpp-vault]
+        package: [dpp-integrator, dpp-vault, dpp-identity]
         shard: [0, 1, 2, 3]
     defaults:
       run:
@@ -51,6 +51,7 @@ jobs:
           case "$PACKAGE" in
             dpp-integrator) FILE_GLOB='crates/dpp-integrator/src/domain/validate/**' ;;
             dpp-vault) FILE_GLOB='crates/dpp-vault/src/domain/**' ;;
+            dpp-identity) FILE_GLOB='crates/dpp-identity/src/**' ;;
             *) echo "::error::Unexpected package: $PACKAGE"; exit 1 ;;
           esac
 
@@ -97,7 +98,7 @@ jobs:
             echo
             echo "A survivor is a question about the assertions, not a defect in a change."
 
-            for package in dpp-integrator dpp-vault; do
+            for package in dpp-integrator dpp-vault dpp-identity; do
               echo
               echo "#### $package"
               caught=$(cat results/mutants-"$package"-*/mutants.out/caught.txt 2>/dev/null | wc -l)

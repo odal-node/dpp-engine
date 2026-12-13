@@ -72,11 +72,58 @@ review: `validate_operator_identifier` in
 guard variants in `create.rs`; and the `should_refuse_missing_statement` guard
 in `publish.rs`.
 
+## `dpp-identity` baseline
+
+Recorded on 2026-12-13 with the same toolchain and default-feature, database-free
+test setup. The full crate source scope was run with ignored local caches
+excluded:
+
+```text
+cargo mutants --package dpp-identity \
+  --file 'crates/dpp-identity/src/**' --test-tool nextest \
+  --cargo-arg=--locked --gitignore true \
+  --output target/mutants-identity-baseline
+```
+
+| Module | Runtime | Caught | Missed | Timed out | Unviable | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| `dpp-identity` source | 6 min | 32 | 13 | 0 | 14 | 59 |
+
+The unmutated baseline passed (57s build + 8s test). All 13 survivors were
+actionable assertion gaps, not equivalent mutants:
+
+| Mutant group | Follow-up assertion |
+|---|---|
+| `main.rs` startup result (1) | `tests/startup.rs` runs the binary with an isolated, empty environment and requires prompt failure identifying `KEY_STORE_PATH`. |
+| `config.rs` required-variable result (2) | A test calls `var` with a unique absent variable and asserts the error names it. |
+| `NotOffered` display formatting (7) | A full-string assertion checks separators, ordering, and the default marker across all offered algorithms. |
+| `open_or_create` missing-store guard (1) | A wrong-passphrase open of an existing store must preserve the open error rather than return a create error. |
+| `report_open_failure` body and branch (2) | Captured tracing output checks both locked and integrity failures, including their event codes and branch-specific diagnostics. |
+
+The identity scope was rerun on 2026-12-13 after these tests were added, using
+`cargo-mutants 27.1.0`, `cargo-nextest 0.9.148`, default features, and the same
+database-free package source scope:
+
+```text
+cargo mutants --package dpp-identity \
+  --file 'crates/dpp-identity/src/**' --test-tool nextest \
+  --cargo-arg=--locked --gitignore true \
+  --output target/mutants-identity-reviewed
+```
+
+| Run | Runtime | Caught | Missed | Timed out | Unviable | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| `dpp-identity` source, post-review | 6 min | 45 | 0 | 0 | 14 | 59 |
+
+The unmutated baseline passed again (54s build + 8s test); all 13 reviewed
+survivors were caught. `dpp-identity` is now included in the monthly workflow.
+
 ## Schedule and report
 
 `.github/workflows/mutants.yml` runs on the first day of each month at 02:00 UTC
-and supports manual dispatch. It uses four shards per package, `cargo-nextest`,
-the same scoped globs as the baseline, and default features only. Survivors and
+and supports manual dispatch. It uses four shards per package for
+`dpp-integrator`, `dpp-vault`, and `dpp-identity`, `cargo-nextest`, the same
+scoped globs as the baselines, and default features only. Survivors and
 timeouts are listed in the workflow summary; exits `0`, `2` (survivors), and `3`
 (timeouts) are reportable outcomes, not blockers. Other tool failures remain
 visible as failed scheduled runs. The workflow does not run on pull requests.
