@@ -5,10 +5,11 @@ post:
   operationId: internalRotateKey
   summary: Rotate an operator signing key (internal, mTLS)
   description: |
-    Archives the current key (so prior signatures still verify), installs
-    a new primary key in the same write (see the request for offered algorithms),
-    and rebuilds the DID document. Service-to-service
-    only: gated by mTLS (`CN=odal-vault`).
+    By default, archives the current key so prior signatures still verify. With
+    `compromised: true`, revokes it and installs a new primary key in the same
+    write; the new key keeps the current algorithm and the revoked key is omitted
+    from the rebuilt DID document. Service-to-service only: gated by mTLS
+    (`CN=odal-vault`).
   tags:
     - Identity (internal)
   security:

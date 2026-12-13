@@ -3,9 +3,9 @@
 //!
 //! This lives in `dpp-common`, not `dpp-core`: *when* an operator replaces the key
 //! the node signs with, and who may ask, is an operations concern (the Golden
-//! Rule). What a key store is, and how it archives a key so that earlier
-//! signatures still verify, is core's, and stays there. The vault does not depend
-//! on the identity service, so the trait sits at the floor `dpp-vault` and
+//! Rule). What a key store is, and how it archives or revokes a key, is core's,
+//! and stays there. The vault does not depend on the identity service, so the
+//! trait sits at the floor `dpp-vault` and
 //! `dpp-node` already share, the same placement argument as [`crate::plugin_admin`]
 //! and [`crate::ruleset_admin`].
 //!
@@ -26,8 +26,8 @@ pub struct RotatedSigningKey {
     pub key_id: String,
     /// The new key's algorithm, as its JOSE name.
     pub algorithm: String,
-    /// The verification-method id of the key this rotation replaced. It stays
-    /// published, so what it signed still verifies.
+    /// The verification-method id of the key this rotation replaced. A routine
+    /// rotation keeps it published; a compromise rotation removes it.
     pub previous_key_id: String,
     /// The replaced key's algorithm, as its JOSE name.
     pub previous_algorithm: String,
@@ -40,8 +40,10 @@ pub struct RotatedSigningKey {
 
 /// Failure rotating the signing key.
 ///
-/// Both variants leave the key as it was: a rotation archives the old key and
-/// installs the new one in one write, so a failed one changes nothing.
+/// [`SigningKeyRotationError::NotOffered`] changes nothing. A
+/// [`SigningKeyRotationError::Failed`] error can mean either the write did not
+/// happen or the replacement landed but syncing its directory failed; inspect the
+/// DID document before retrying.
 #[derive(Debug, thiserror::Error)]
 pub enum SigningKeyRotationError {
     /// The requested algorithm is not one this node offers. Names what was asked
@@ -61,10 +63,10 @@ pub trait SigningKeyAdmin: Send + Sync {
     /// the algorithm of the key being replaced, so a node that never chose
     /// another one stays on Ed25519.
     ///
-    /// The replaced key is archived, not revoked: the DID document keeps listing
-    /// it, and every signature it made still verifies. A signature being made
-    /// while the rotation lands is made by the old key and names it, or by the
-    /// new key and names that, and both are published afterwards.
+    /// This is a routine rotation: the replaced key is archived, not revoked, and
+    /// the DID document keeps listing it. A signature being made while the
+    /// rotation lands is made by the old key and names it, or by the new key and
+    /// names that, and both are published afterwards.
     ///
     /// Blocking (it encrypts and writes the key store): call it off the async
     /// workers.
@@ -76,4 +78,12 @@ pub trait SigningKeyAdmin: Send + Sync {
     /// written.
     fn rotate(&self, algorithm: Option<&str>)
     -> Result<RotatedSigningKey, SigningKeyRotationError>;
+
+    /// Revoke the current key and install a fresh key in one write, for a
+    /// compromise response. The replacement keeps the current key's algorithm.
+    ///
+    /// # Errors
+    ///
+    /// [`SigningKeyRotationError::Failed`] when the store could not be written.
+    fn rotate_compromised(&self) -> Result<RotatedSigningKey, SigningKeyRotationError>;
 }

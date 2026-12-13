@@ -27,8 +27,10 @@ fn render_supersession(result: &Supersession, verb: &str) {
     );
     println!("  Successor: {}", result.successor);
     println!();
-    println!("The superseded record keeps its signatures and stays readable, and its public");
-    println!("URL keeps serving — a carrier already in the field still resolves.");
+    println!(
+        "The superseded record keeps its signatures and remains readable on the authenticated route."
+    );
+    println!("Its public URL resolves to the published successor.");
 }
 
 /// `odal passport amend` — correct a published passport by issuing a successor.

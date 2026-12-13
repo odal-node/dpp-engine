@@ -388,9 +388,18 @@ mod tests {
     /// permissions and removes it on drop. The `TempDir` is returned so it
     /// outlives the store.
     fn keystore() -> (tempfile::TempDir, dpp_crypto::keystore::KeyStore, String) {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = tempfile::Builder::new()
+            .rand_bytes(24)
+            .tempdir()
+            .expect("temp dir");
+        let passphrase = dir
+            .path()
+            .file_name()
+            .expect("a named directory")
+            .to_string_lossy()
+            .into_owned();
         let store =
-            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test-pass")
+            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), &passphrase)
                 .expect("create keystore");
         store.generate_key("root").expect("generate key");
         let did = dpp_vc::build_did_document(&store, "snapshot-test.example.com", "root")

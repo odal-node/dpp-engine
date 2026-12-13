@@ -14,8 +14,13 @@ properties:
       - ES384
       - ES512
     description: |
-      The algorithm of the new key. Absent, the new key has the algorithm of the key
-      it replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).
-      The replaced key is archived under its own algorithm and stays published, so
-      every earlier signature stays verifiable and the DID document lists each key
-      in its own JWK shape. Any algorithm not listed here is refused with `422`.
+      The algorithm of the new key for a routine rotation. Absent, the new key has
+      the algorithm of the key it replaces. The replaced key stays published. A
+      compromise rotation keeps the current algorithm and does not accept this property.
+      Any algorithm not listed here is refused with `422`.
+  compromised:
+    type: boolean
+    default: false
+    description: >-
+      Revoke the replaced key atomically with rotation after a compromise. The new
+      key keeps the current algorithm; `algorithm` cannot be supplied.

@@ -55,6 +55,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Added
 
+- **Compromise rotation revokes the signing key and supersedes affected passports (#681).**
+  `odal key rotate --compromised` atomically revokes the current key and installs a
+  replacement; the revoked key is absent from the DID document, so its existing
+  proofs fail against the current document. Existing proof files can still verify
+  against their embedded historical DID snapshot. The production runbook records the
+  ordered inventory, verification and successor steps; the node integration test
+  pins the public read, node/offline dossier checks, DID document and successor.
 - **ES256, ES384 and ES512 are opt-in signing algorithms, at key generation and at
   rotation (#610, #768).** `SIGNING_KEY_ALGORITHM` accepts any of those JOSE names and
   makes the key a node generates the first time its key store has none a P-256,
@@ -115,6 +122,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Changed
 
+- **`GET /api/v1/dpp/{dppId}/personal-data` reads summaries without loading personal data (#723).**
+  The PostgreSQL listing selects only record metadata and tombstone state, and
+  the handler uses `PersonalDataPort::summaries_for`; present and erased records
+  remain listed in storage order, without exposing content.
 - **`GET /integrator/api/v1/templates/{productGroup}` answers `406` for any format
   but `csv` (#637).** `?format=xlsx` answered `501`. A malformed query on that
   route, a duplicated `asOf` on `/versions`, and a failed bearer check on
