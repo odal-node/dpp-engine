@@ -105,6 +105,23 @@ fn list_naming_authority(
     )
 }
 
+fn inspector_with_list(list: crate::trustlist::VerifiedTrustedList) -> CadesInspector {
+    let territory = list
+        .territory()
+        .expect("a test list has a territory")
+        .to_owned();
+    CadesInspector::new().with_trusted_lists(crate::trustlist::TrustedListSnapshot {
+        lists: vec![list],
+        unchecked: vec![],
+        coverage: dpp_types::TrustedListCoverage {
+            state: dpp_types::TrustedListCoverageState::Settled,
+            verified: vec![territory],
+            unavailable: vec![],
+            not_yet_read: vec![],
+        },
+    })
+}
+
 fn granted_since(date: &str) -> TrustServiceStatusPeriod {
     TrustServiceStatusPeriod {
         status: TrustServiceStatus::Granted,
@@ -357,7 +374,7 @@ fn a_qualified_authoritys_time_makes_an_expired_certificate_a_failure() {
         &authority.cert_der,
         vec![granted_since("2000-01-01T00:00:00Z")],
     );
-    let inspector = CadesInspector::new().with_trusted_lists(vec![list], vec![]);
+    let inspector = inspector_with_list(list);
 
     let (standing, status) = verdict_of(&inspector, &stored(&seal));
 
@@ -493,7 +510,7 @@ async fn production_renews_only_from_an_authority_the_lists_name() {
         &renewing.cert_der,
         vec![granted_since("2000-01-01T00:00:00Z")],
     );
-    let listed = CadesInspector::new().with_trusted_lists(vec![list], vec![]);
+    let listed = inspector_with_list(list);
     let renewed = listed
         .renew_archive_timestamp(&envelope, &source, now, true)
         .await

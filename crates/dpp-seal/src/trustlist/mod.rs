@@ -91,7 +91,7 @@ mod verify;
 mod verify_tests;
 
 mod cache;
-pub use cache::from_cache;
+pub use cache::{TrustedListSnapshot, from_cache};
 
 pub use anchor::{EU_LOTL_ANCHOR, LotlAnchor};
 pub use fetch::{

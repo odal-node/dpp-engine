@@ -1,15 +1,20 @@
 //! Unit tests for `cache.rs`.
 
 use super::*;
-use dpp_types::trust::CachedTrustedList;
+use dpp_types::{
+    qualification::TrustedListCoverageState,
+    trust::{CachedTrustedList, TrustedListCache},
+};
 
-fn cache(
-    entries: Vec<(&str, CachedTrustedList)>,
-) -> std::collections::BTreeMap<String, CachedTrustedList> {
-    entries
+fn cache(entries: Vec<(&str, CachedTrustedList)>) -> TrustedListCache {
+    let entries: std::collections::BTreeMap<_, _> = entries
         .into_iter()
-        .map(|(t, e)| (t.to_owned(), e))
-        .collect()
+        .map(|(territory, entry)| (territory.to_owned(), entry))
+        .collect();
+    TrustedListCache {
+        expected_territories: Some(entries.keys().cloned().collect()),
+        entries,
+    }
 }
 
 fn verified(territory: &str) -> CachedTrustedList {
@@ -23,11 +28,13 @@ fn verified(territory: &str) -> CachedTrustedList {
 /// A verified entry becomes a list to search.
 #[test]
 fn a_verified_entry_is_a_list_the_verdict_consults() {
-    let (lists, unchecked) = from_cache(&cache(vec![("FI", verified("FI"))]));
+    let snapshot = from_cache(&cache(vec![("FI", verified("FI"))]));
 
-    assert_eq!(lists.len(), 1);
-    assert_eq!(lists[0].territory(), Some("FI"));
-    assert!(unchecked.is_empty());
+    assert_eq!(snapshot.lists.len(), 1);
+    assert_eq!(snapshot.lists[0].territory(), Some("FI"));
+    assert!(snapshot.unchecked.is_empty());
+    assert_eq!(snapshot.coverage.state, TrustedListCoverageState::Settled);
+    assert_eq!(snapshot.coverage.verified, ["FI"]);
 }
 
 /// An unavailable entry becomes a territory the verdict admits it missed.
@@ -37,20 +44,22 @@ fn a_verified_entry_is_a_list_the_verdict_consults() {
 /// would let `notListed` claim a completeness it does not have.
 #[test]
 fn an_unavailable_entry_is_a_territory_the_verdict_admits_it_missed() {
-    let (lists, unchecked) = from_cache(&cache(vec![(
+    let snapshot = from_cache(&cache(vec![(
         "DE",
         CachedTrustedList::Unavailable {
             reason: "did not verify".to_owned(),
         },
     )]));
 
-    assert!(lists.is_empty());
-    assert_eq!(unchecked.len(), 1);
-    assert_eq!(unchecked[0].territory, "DE");
+    assert!(snapshot.lists.is_empty());
+    assert_eq!(snapshot.unchecked.len(), 1);
+    assert_eq!(snapshot.unchecked[0].territory, "DE");
     assert_eq!(
-        unchecked[0].reason, "did not verify",
+        snapshot.unchecked[0].reason, "did not verify",
         "and the reason survives to the operator"
     );
+    assert_eq!(snapshot.coverage.unavailable.len(), 1);
+    assert_eq!(snapshot.coverage.state, TrustedListCoverageState::Settled);
 }
 
 /// 🚨 A cached entry that will not read back is **unavailable**, not dropped.
@@ -65,7 +74,7 @@ fn an_unavailable_entry_is_a_territory_the_verdict_admits_it_missed() {
 /// gets tested only if somebody writes the test.
 #[test]
 fn a_cached_entry_that_will_not_read_back_is_unavailable_rather_than_dropped() {
-    let (lists, unchecked) = from_cache(&cache(vec![(
+    let snapshot = from_cache(&cache(vec![(
         "FR",
         CachedTrustedList::Verified {
             content: serde_json::json!({ "providers": "not an array" }),
@@ -75,26 +84,28 @@ fn a_cached_entry_that_will_not_read_back_is_unavailable_rather_than_dropped() {
     )]));
 
     assert!(
-        lists.is_empty(),
+        snapshot.lists.is_empty(),
         "an entry that will not deserialize is not a list to search"
     );
     assert_eq!(
-        unchecked.len(),
+        snapshot.unchecked.len(),
         1,
         "and it is admitted rather than quietly narrowing the verdict"
     );
-    assert_eq!(unchecked[0].territory, "FR");
+    assert_eq!(snapshot.unchecked[0].territory, "FR");
     assert!(
-        unchecked[0].reason.contains("could not be read back"),
+        snapshot.unchecked[0]
+            .reason
+            .contains("could not be read back"),
         "naming the cache as the problem, not the Member State: {}",
-        unchecked[0].reason
+        snapshot.unchecked[0].reason
     );
 }
 
 /// Both halves come out of one pass over the cache.
 #[test]
 fn a_mixed_cache_yields_both_halves() {
-    let (lists, unchecked) = from_cache(&cache(vec![
+    let snapshot = from_cache(&cache(vec![
         ("FI", verified("FI")),
         (
             "DE",
@@ -105,8 +116,11 @@ fn a_mixed_cache_yields_both_halves() {
         ("EE", verified("EE")),
     ]));
 
-    assert_eq!(lists.len(), 2);
-    assert_eq!(unchecked.len(), 1);
+    assert_eq!(snapshot.lists.len(), 2);
+    assert_eq!(snapshot.unchecked.len(), 1);
+    assert_eq!(snapshot.coverage.verified.len(), 2);
+    assert_eq!(snapshot.coverage.unavailable.len(), 1);
+    assert_eq!(snapshot.coverage.state, TrustedListCoverageState::Settled);
 }
 
 /// A verified copy past the age limit is not relied on, and the territory is
@@ -119,9 +133,66 @@ fn a_verified_copy_past_the_age_limit_is_unchecked() {
         signed_by: "a base64 digest".to_owned(),
         verified_at: now - MAX_CACHED_LIST_AGE - chrono::Duration::days(1),
     };
-    let (lists, unchecked) = from_cache_at(&cache(vec![("FI", stale)]), now);
+    let snapshot = from_cache_at(&cache(vec![("FI", stale)]), now);
 
-    assert!(lists.is_empty());
-    assert_eq!(unchecked.len(), 1);
-    assert_eq!(unchecked[0].territory, "FI");
+    assert!(snapshot.lists.is_empty());
+    assert_eq!(snapshot.unchecked.len(), 1);
+    assert_eq!(snapshot.unchecked[0].territory, "FI");
+    assert_eq!(snapshot.coverage.unavailable.len(), 1);
+}
+
+/// A cold cache does not mean the expected set is empty or complete.
+#[test]
+fn a_cold_cache_reports_unknown_coverage() {
+    let snapshot = from_cache(&TrustedListCache::default());
+
+    assert_eq!(snapshot.coverage.state, TrustedListCoverageState::Unknown);
+    assert!(snapshot.coverage.verified.is_empty());
+    assert!(snapshot.coverage.unavailable.is_empty());
+    assert!(snapshot.coverage.not_yet_read.is_empty());
+}
+
+/// A partially read scope retains useful answers without looking settled.
+#[test]
+fn a_filling_cache_reports_verified_unavailable_and_not_yet_read_separately() {
+    let snapshot = from_cache(&TrustedListCache {
+        expected_territories: Some(["DE", "FI", "FR"].into_iter().map(str::to_owned).collect()),
+        entries: [
+            ("DE".to_owned(), CachedTrustedList::Pending),
+            (
+                "FI".to_owned(),
+                CachedTrustedList::Unavailable {
+                    reason: "fetch failed".to_owned(),
+                },
+            ),
+            ("FR".to_owned(), verified("FR")),
+        ]
+        .into_iter()
+        .collect(),
+    });
+
+    assert_eq!(snapshot.coverage.state, TrustedListCoverageState::Filling);
+    assert_eq!(snapshot.coverage.verified, ["FR"]);
+    assert_eq!(snapshot.coverage.unavailable[0].territory, "FI");
+    assert_eq!(snapshot.coverage.not_yet_read, ["DE"]);
+    assert_eq!(snapshot.unchecked.len(), 2);
+}
+
+/// A fully attempted but partly unavailable scope is settled, not fully covered.
+#[test]
+fn a_settled_partial_cache_is_distinct_from_a_filling_cache() {
+    let snapshot = from_cache(&cache(vec![
+        (
+            "DE",
+            CachedTrustedList::Unavailable {
+                reason: "failed".into(),
+            },
+        ),
+        ("FI", verified("FI")),
+    ]));
+
+    assert_eq!(snapshot.coverage.state, TrustedListCoverageState::Settled);
+    assert_eq!(snapshot.coverage.verified, ["FI"]);
+    assert_eq!(snapshot.coverage.unavailable.len(), 1);
+    assert!(snapshot.coverage.not_yet_read.is_empty());
 }

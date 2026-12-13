@@ -58,11 +58,17 @@
 
 use std::sync::Arc;
 
-use dpp_seal::trustlist::{
-    TrustedListPointer, fetch_lotl_pointers, fetch_trusted_list_xml, national_pointers,
-    verify_trusted_list,
+use dpp_seal::{
+    CadesInspector,
+    trustlist::{
+        TrustedListPointer, fetch_lotl_pointers, fetch_trusted_list_xml, from_cache,
+        national_pointers, verify_trusted_list,
+    },
 };
-use dpp_types::trust::{CachedTrustedList, TrustedListStore};
+use dpp_types::{
+    qualification::UncheckedTerritory,
+    trust::{CachedTrustedList, TrustedListStore},
+};
 
 /// What belongs in the cache for one territory, given what the fetch returned.
 ///
@@ -102,47 +108,48 @@ fn entry_for(pointer: &TrustedListPointer, fetched: Result<String, String>) -> C
     entry.unwrap_or_else(|reason| CachedTrustedList::Unavailable { reason })
 }
 
-/// Give every named territory a row before any of them is read.
+/// Establish the expected territory set and claim unread rows before fetching.
 ///
 /// 🚨 **This is what makes the verdict's completeness claim true.** A territory
-/// present-and-unavailable is one the reader knows was missed; a territory
-/// *absent* means the list of trusted lists never named it. So a cache holding
-/// five rows out of twenty-seven answers `unchecked: 0` and reads as "as
-/// complete as the list of trusted lists allows" — the exact overclaim the two
-/// counts exist to prevent.
+/// present-and-pending is one the reader knows has not been read; a territory
+/// *absent* means the list of trusted lists never named it. The expected set is
+/// stored with those rows, so no reader can treat a partially claimed set as
+/// complete.
 ///
 /// That state is reachable without anything going wrong: a node booting while
 /// the first pass is still running, or after one that was interrupted, holds
 /// exactly that partial cache.
 ///
-/// Only territories the cache does not already hold are written, so a node
-/// refreshing a complete cache seeds nothing and never drops a good list to
-/// `unavailable` on its way to re-reading it. Returns how many were claimed.
-async fn claim_unheld(store: &Arc<dyn TrustedListStore>, national: &[&TrustedListPointer]) -> u32 {
-    let held = store.load().await.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "could not read the trusted-list cache before a pass");
-        std::collections::BTreeMap::new()
-    });
+/// Only territories the cache does not already hold are seeded, so a node
+/// refreshing a complete cache never drops a good list to `pending` on its way
+/// to re-reading it. Returns how many were claimed.
+async fn claim_unheld(
+    store: &Arc<dyn TrustedListStore>,
+    national: &[&TrustedListPointer],
+) -> Result<u32, dpp_domain::DppError> {
+    let territories: Vec<String> = national
+        .iter()
+        .filter_map(|pointer| pointer.territory.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let previously_held = match store.load().await {
+        Ok(cache) => cache.entries,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read the trusted-list cache before a pass");
+            std::collections::BTreeMap::new()
+        }
+    };
+    let seeded = territories
+        .iter()
+        .filter(|territory| !previously_held.contains_key(*territory))
+        .count() as u32;
 
-    let mut seeded = 0;
-    for pointer in national {
-        let Some(territory) = pointer.territory.as_deref() else {
-            continue;
-        };
-        if held.contains_key(territory) {
-            continue;
-        }
-        let entry = CachedTrustedList::Unavailable {
-            reason: "named by the EU list of trusted lists and not read in this pass yet"
-                .to_owned(),
-        };
-        if let Err(e) = store.put(territory, &entry).await {
-            tracing::warn!(%territory, error = %e, "could not claim a territory before reading it");
-        } else {
-            seeded += 1;
-        }
-    }
-    seeded
+    // The store updates the expected set and claims all missing rows in one
+    // transaction; no reader can observe an incomplete set of newly named
+    // territories between these writes.
+    store.begin_refresh(&territories).await?;
+    Ok(seeded)
 }
 
 /// Classify one territory's fetch and write it to the cache.
@@ -196,6 +203,7 @@ async fn record(
     match &entry {
         CachedTrustedList::Verified { .. } => stats.verified += 1,
         CachedTrustedList::Unavailable { .. } => stats.unavailable += 1,
+        CachedTrustedList::Pending => unreachable!("a territory result is never pending"),
     }
 }
 
@@ -242,7 +250,10 @@ pub struct RefreshStats {
 ///
 /// Returns `None` when the list of trusted lists could not be established, which
 /// abandons the pass without touching the cache — see the module header.
-pub async fn refresh_once(store: &Arc<dyn TrustedListStore>) -> Option<RefreshStats> {
+pub async fn refresh_once(
+    store: &Arc<dyn TrustedListStore>,
+    inspector: &CadesInspector,
+) -> Option<RefreshStats> {
     let pointers = match fetch_lotl_pointers().await {
         Ok(p) => p,
         Err(e) => {
@@ -284,7 +295,16 @@ pub async fn refresh_once(store: &Arc<dyn TrustedListStore>) -> Option<RefreshSt
     // Cheap, because it only writes territories the cache does not already hold:
     // a node refreshing a complete cache seeds nothing and never drops a good
     // list to `unavailable` on its way to re-reading it.
-    let seeded = claim_unheld(store, &national).await;
+    let seeded = match claim_unheld(store, &national).await {
+        Ok(seeded) => seeded,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not establish the trusted-list coverage set");
+            return Some(RefreshStats {
+                unwritten: 1,
+                ..RefreshStats::default()
+            });
+        }
+    };
     if seeded > 0 {
         tracing::info!(
             seeded,
@@ -292,6 +312,8 @@ pub async fn refresh_once(store: &Arc<dyn TrustedListStore>) -> Option<RefreshSt
              pass finishes reports them as unchecked rather than omitting them"
         );
     }
+
+    publish_cache(store, inspector, &[]).await;
 
     let mut stats = RefreshStats::default();
     for pointer in national {
@@ -310,6 +332,7 @@ pub async fn refresh_once(store: &Arc<dyn TrustedListStore>) -> Option<RefreshSt
             .await
             .map_err(|e| format!("could not be fetched: {e}"));
         record(store, territory, pointer, fetched, &mut stats).await;
+        publish_cache(store, inspector, &stats.unwritten_territories).await;
     }
 
     if stats.unwritten > 0 {
@@ -332,10 +355,65 @@ pub async fn refresh_once(store: &Arc<dyn TrustedListStore>) -> Option<RefreshSt
     Some(stats)
 }
 
+/// Publish what is durably held, narrowing results whose writes failed this pass.
+async fn publish_cache(
+    store: &Arc<dyn TrustedListStore>,
+    inspector: &CadesInspector,
+    unwritten_territories: &[String],
+) {
+    let cached = match store.load().await {
+        Ok(cached) => cached,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read trusted-list coverage for publication");
+            return;
+        }
+    };
+    let mut snapshot = from_cache(&cached);
+    for territory in unwritten_territories {
+        snapshot
+            .lists
+            .retain(|list| list.territory() != Some(territory.as_str()));
+        snapshot
+            .coverage
+            .verified
+            .retain(|verified| verified != territory);
+        snapshot
+            .coverage
+            .unavailable
+            .retain(|entry| &entry.territory != territory);
+        snapshot
+            .coverage
+            .not_yet_read
+            .retain(|unread| unread != territory);
+        snapshot
+            .unchecked
+            .retain(|entry| &entry.territory != territory);
+
+        let failed_write = UncheckedTerritory {
+            territory: territory.clone(),
+            reason: "this node could not store the result of its last read; the cache may be stale"
+                .to_owned(),
+        };
+        snapshot.coverage.unavailable.push(failed_write.clone());
+        snapshot.unchecked.push(failed_write);
+    }
+    snapshot.coverage.verified.sort();
+    snapshot
+        .coverage
+        .unavailable
+        .sort_by(|left, right| left.territory.cmp(&right.territory));
+    snapshot.coverage.not_yet_read.sort();
+    snapshot
+        .unchecked
+        .sort_by(|left, right| left.territory.cmp(&right.territory));
+    inspector.publish(snapshot);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use dpp_seal::trustlist::verify_lotl;
+    use dpp_types::trust::TrustedListCache;
 
     // The real published documents rather than fixtures assembled here. What is
     // being tested is the decision made about a Member State's actual list, and
@@ -466,15 +544,25 @@ mod tests {
 
     /// A store that records what it was asked to hold.
     #[derive(Default)]
-    struct Recording(std::sync::Mutex<std::collections::BTreeMap<String, CachedTrustedList>>);
+    struct Recording(std::sync::Mutex<TrustedListCache>);
 
     #[async_trait::async_trait]
     impl TrustedListStore for Recording {
-        async fn load(
-            &self,
-        ) -> Result<std::collections::BTreeMap<String, CachedTrustedList>, dpp_domain::DppError>
-        {
+        async fn load(&self) -> Result<TrustedListCache, dpp_domain::DppError> {
             Ok(self.0.lock().expect("lock").clone())
+        }
+
+        async fn begin_refresh(&self, territories: &[String]) -> Result<(), dpp_domain::DppError> {
+            let mut cache = self.0.lock().expect("lock");
+            let expected: std::collections::BTreeSet<_> = territories.iter().cloned().collect();
+            cache.expected_territories = Some(expected.clone());
+            for territory in expected {
+                cache
+                    .entries
+                    .entry(territory)
+                    .or_insert(CachedTrustedList::Pending);
+            }
+            Ok(())
         }
 
         async fn put(
@@ -485,6 +573,7 @@ mod tests {
             self.0
                 .lock()
                 .expect("lock")
+                .entries
                 .insert(territory.to_owned(), entry.clone());
             Ok(())
         }
@@ -495,11 +584,14 @@ mod tests {
 
     #[async_trait::async_trait]
     impl TrustedListStore for RefusesToWrite {
-        async fn load(
-            &self,
-        ) -> Result<std::collections::BTreeMap<String, CachedTrustedList>, dpp_domain::DppError>
-        {
-            Ok(std::collections::BTreeMap::new())
+        async fn load(&self) -> Result<TrustedListCache, dpp_domain::DppError> {
+            Ok(TrustedListCache::default())
+        }
+
+        async fn begin_refresh(&self, _territories: &[String]) -> Result<(), dpp_domain::DppError> {
+            Err(dpp_domain::DppError::Validation(
+                "the database is down".into(),
+            ))
         }
 
         async fn put(
@@ -606,7 +698,10 @@ mod tests {
 
         let held = store.load().await.expect("load");
         assert!(
-            matches!(held.get("FI"), Some(CachedTrustedList::Unavailable { .. })),
+            matches!(
+                held.entries.get("FI"),
+                Some(CachedTrustedList::Unavailable { .. })
+            ),
             "the territory must be present and unavailable, never absent: {held:?}"
         );
         assert_eq!(stats.unavailable, 1);
@@ -629,16 +724,17 @@ mod tests {
         let mut de = fi.clone();
         de.territory = Some("DE".to_owned());
 
-        let seeded = claim_unheld(&store, &[&fi, &de]).await;
+        let seeded = claim_unheld(&store, &[&fi, &de]).await.expect("claim");
         assert_eq!(seeded, 2);
 
         let held = store.load().await.expect("load");
+        assert_eq!(
+            held.expected_territories.as_ref().expect("known set").len(),
+            2
+        );
         for territory in ["FI", "DE"] {
-            match held.get(territory) {
-                Some(CachedTrustedList::Unavailable { reason }) => assert!(
-                    reason.contains("not read in this pass yet"),
-                    "and it says why it is not an answer: {reason}"
-                ),
+            match held.entries.get(territory) {
+                Some(CachedTrustedList::Pending) => {}
                 other => panic!(
                     "{territory} must hold a row before it is read, not be absent: {other:?}"
                 ),
@@ -659,12 +755,12 @@ mod tests {
         let mut stats = RefreshStats::default();
         record(&store, "FI", &fi, Ok(FI_LIST.to_owned()), &mut stats).await;
 
-        let seeded = claim_unheld(&store, &[&fi]).await;
+        let seeded = claim_unheld(&store, &[&fi]).await.expect("claim");
         assert_eq!(seeded, 0, "nothing to claim — it is already held");
 
         assert!(
             matches!(
-                store.load().await.expect("load").get("FI"),
+                store.load().await.expect("load").entries.get("FI"),
                 Some(CachedTrustedList::Verified { .. })
             ),
             "and the verified list it held survives the claim pass"
@@ -688,7 +784,10 @@ mod tests {
 
         let held = store.load().await.expect("load");
         assert!(
-            matches!(held.get("FI"), Some(CachedTrustedList::Verified { .. })),
+            matches!(
+                held.entries.get("FI"),
+                Some(CachedTrustedList::Verified { .. })
+            ),
             "{held:?}"
         );
         assert_eq!(stats.verified, 1);

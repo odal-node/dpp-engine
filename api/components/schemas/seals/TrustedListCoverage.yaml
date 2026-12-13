@@ -1,0 +1,33 @@
+type: object
+description: >-
+  Coverage of the territories named by the verified EU list of trusted lists
+  held by this node. This describes qualification-data availability; it is
+  distinct from the seal's digest `coverage`.
+required:
+  - state
+  - verified
+  - unavailable
+  - notYetRead
+properties:
+  state:
+    $ref: ./TrustedListCoverageState.yaml
+    description: >-
+      `unknown` means no verified list of trusted lists established the
+      expected set; `filling` means at least one named territory has not yet
+      been read; `settled` means every named territory has been attempted.
+      Settled does not imply full availability.
+  verified:
+    type: array
+    items:
+      type: string
+    description: Territories with a verified national trusted list available to consult.
+  unavailable:
+    type: array
+    items:
+      $ref: ./UncheckedTerritory.yaml
+    description: Named territories whose national trusted list could not be verified.
+  notYetRead:
+    type: array
+    items:
+      type: string
+    description: Named territories not yet attempted in the current initial fill.

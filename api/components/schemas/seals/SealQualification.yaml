@@ -26,6 +26,7 @@ required:
   - issuer
   - creationDevice
   - unchecked
+  - trustedListCoverage
 properties:
   issuer:
     $ref: ./IssuerStanding.yaml
@@ -36,11 +37,12 @@ properties:
     items:
       $ref: ./UncheckedTerritory.yaml
     description: >-
-      The territories the EU list of trusted lists names and this node could not
-      consult, with the reason for each.
+      Named territories this node could not consult or has not yet read, with
+      the reason for each.
 
 
-      **Read this before acting on a `notListed` issuer.** The two states a
-      caller must tell apart (*this issuer is on no list* and *the list it would
-      be on could not be read*) are otherwise identical at the point of the
-      verdict. Empty means every territory the list of lists names was read.
+      **Read this before acting on a `notListed` issuer.** A list not yet read
+      and an unavailable list both leave an issuer unconsulted; `trustedListCoverage`
+      distinguishes the latter from initial fill progress.
+  trustedListCoverage:
+    $ref: ./TrustedListCoverage.yaml

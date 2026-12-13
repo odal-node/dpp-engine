@@ -1,0 +1,10 @@
+type: string
+enum:
+  - unknown
+  - filling
+  - settled
+description: >-
+  `unknown` means no verified list of trusted lists established the expected
+  set; `filling` means at least one named territory has not yet been read;
+  `settled` means every named territory has been attempted. Settled does not
+  imply full availability.

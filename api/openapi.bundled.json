@@ -943,7 +943,7 @@
       "get": {
         "operationId": "getSealSummary",
         "summary": "Operator-wide sealing state",
-        "description": "How many published passports carry no seal, plus the outbox totals\nbehind that number.\n\n`unsealedPublished` counts the live ones and `unsealedTerminal` the ones\nthat have since been retired, superseded or deactivated. Terminal\npassports still serve publicly and still owe a seal, so the repair sweep\nseals them; they are counted apart so that the number to act on is not\npadded with records whose product ended long ago.\n\n`unsealedPublished` is the headline; the three row counts are context.\nThey answer different questions and can legitimately disagree: the\ncounts describe outbox **rows**, while the obligation is about\n**passports**. Enqueueing happens after the publish commits, so a crash\nin that window publishes a passport that no row will ever cover:\n`pending: 0, exhausted: 0` is therefore consistent with any number of\nunsealed passports, and a summary built on rows alone would report all\nclear. A repair sweep queues those passports on its next pass.\n\nA passport whose seal covers a *superseded* signature is not counted\nhere: it carries a seal, and that seal remains a valid attestation of\nthe signature it was bought for. `GET /vault/api/v1/dpp/{dppId}/seal`\nreports that case per passport as `coverage`.\n\nWhen `sealingConfigured` is `false` no seal provider is selected, so\nevery count is `0` because this node has no outbox, not because it has\nnothing outstanding.\n",
+        "description": "How many published passports carry no seal, plus the outbox totals\nbehind that number.\n\n`unsealedPublished` counts the live ones and `unsealedTerminal` the ones\nthat have since been retired, superseded or deactivated. Terminal\npassports still serve publicly and still owe a seal, so the repair sweep\nseals them; they are counted apart so that the number to act on is not\npadded with records whose product ended long ago.\n\n`unsealedPublished` is the headline; the three row counts are context.\nThey answer different questions and can legitimately disagree: the\ncounts describe outbox **rows**, while the obligation is about\n**passports**. Enqueueing happens after the publish commits, so a crash\nin that window publishes a passport that no row will ever cover:\n`pending: 0, exhausted: 0` is therefore consistent with any number of\nunsealed passports, and a summary built on rows alone would report all\nclear. A repair sweep queues those passports on its next pass.\n\nA passport whose seal covers a *superseded* signature is not counted\nhere: it carries a seal, and that seal remains a valid attestation of\nthe signature it was bought for. `GET /vault/api/v1/dpp/{dppId}/seal`\nreports that case per passport as `coverage`.\n\nWhen `sealingConfigured` is `false` no seal provider is selected, so\nevery count is `0` because this node has no outbox, not because it has\nnothing outstanding.\n\n`trustedListCoverage` reports the trusted-list scope used by per-passport\nissuer qualification. It is returned even when sealing is not configured:\nexternally issued seals may still be held and inspected. `unknown` means\nno verified EU list of trusted lists established the expected territories;\n`filling` means some named territories have not been read yet; `settled`\nmeans all named territories were attempted, not that every national list\nwas available. Per-passport qualification returns the same coverage object.\n",
         "tags": [
           "DPP Management"
         ],
@@ -8826,14 +8826,15 @@
       },
       "SealSummaryResponse": {
         "type": "object",
-        "description": "Operator-wide sealing state. Read `sealingConfigured` first: when it is false every count is `0` because this node has no outbox, **not** because nothing is outstanding.",
+        "description": "Operator-wide sealing state. Read `sealingConfigured` first: when it is false every count is `0` because this node has no outbox, **not** because nothing is outstanding. `trustedListCoverage` is reported independently, including when sealing is not configured, because the node may still hold externally issued seals whose qualification depends on these lists.",
         "required": [
           "unsealedPublished",
           "unsealedTerminal",
           "pending",
           "sealed",
           "exhausted",
-          "sealingConfigured"
+          "sealingConfigured",
+          "trustedListCoverage"
         ],
         "properties": {
           "unsealedPublished": {
@@ -8880,6 +8881,9 @@
               null
             ],
             "description": "The tier the **currently configured** sealing backend resolved to. The counts say how much sealing is outstanding; this says whether the sealing that does happen is worth anything: a node can sit at `unsealedPublished: 0` while every one of those seals was signed by a key it generated itself, and no count would show it.\n\nA different question from the per-passport `origin`, and neither substitutes for the other: this describes the backend running now, that describes the certificate inside one stored seal. A node moved from a local backend to a QTSP last week reports `live` here and `selfIssued: true` on everything sealed before the move, and both are correct.\n\nNull on a deployment that resolved no seal port at all. That is **not** `ghost`: a port nobody wired and a port that landed on a placeholder are different states, and only the second blocks a production boot."
+          },
+          "trustedListCoverage": {
+            "$ref": "#/components/schemas/TrustedListCoverage"
           }
         }
       },
@@ -12349,7 +12353,7 @@
       },
       "UncheckedTerritory": {
         "type": "object",
-        "description": "A territory the EU list of trusted lists names and this node could not consult.\n\nCarried rather than dropped because the two states a caller must tell apart (*this issuer is on no list* and *the list it would be on could not be read*) are otherwise identical at the point of the verdict.",
+        "description": "A territory the verified EU list of trusted lists names that this node could not consult or has not yet read.\n\nCarried rather than dropped because an unread or unavailable territory cannot support a claim that no listed issuer matches.",
         "required": [
           "territory",
           "reason"
@@ -12361,7 +12365,53 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why this node could not consult it, in terms an operator can act on.\n\nFree text on purpose. What stops a list being consulted is not an enumerable set: a signature that does not verify, a document over a parser ceiling, a fetch that failed, a scheme operator mid-rotation whose entry has not caught up. An operator needs the sentence; a caller deciding what to do needs only that the territory is absent."
+            "description": "Why this node could not consult it, or that it has not yet been read, in terms an operator can act on.\n\nFree text on purpose. What stops a list being consulted is not an enumerable set: an unread territory, a signature that does not verify, a document over a parser ceiling, a fetch that failed, or a scheme operator mid-rotation whose entry has not caught up. An operator needs the sentence; a caller deciding what to do needs only that the territory was not consulted."
+          }
+        }
+      },
+      "TrustedListCoverageState": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "filling",
+          "settled"
+        ],
+        "description": "`unknown` means no verified list of trusted lists established the expected set; `filling` means at least one named territory has not yet been read; `settled` means every named territory has been attempted. Settled does not imply full availability."
+      },
+      "TrustedListCoverage": {
+        "type": "object",
+        "description": "Coverage of the territories named by the verified EU list of trusted lists held by this node. This describes qualification-data availability; it is distinct from the seal's digest `coverage`.",
+        "required": [
+          "state",
+          "verified",
+          "unavailable",
+          "notYetRead"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/TrustedListCoverageState",
+            "description": "`unknown` means no verified list of trusted lists established the expected set; `filling` means at least one named territory has not yet been read; `settled` means every named territory has been attempted. Settled does not imply full availability."
+          },
+          "verified": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Territories with a verified national trusted list available to consult."
+          },
+          "unavailable": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UncheckedTerritory"
+            },
+            "description": "Named territories whose national trusted list could not be verified."
+          },
+          "notYetRead": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Named territories not yet attempted in the current initial fill."
           }
         }
       },
@@ -12371,7 +12421,8 @@
         "required": [
           "issuer",
           "creationDevice",
-          "unchecked"
+          "unchecked",
+          "trustedListCoverage"
         ],
         "properties": {
           "issuer": {
@@ -12385,7 +12436,10 @@
             "items": {
               "$ref": "#/components/schemas/UncheckedTerritory"
             },
-            "description": "The territories the EU list of trusted lists names and this node could not consult, with the reason for each.\n\n**Read this before acting on a `notListed` issuer.** The two states a caller must tell apart (*this issuer is on no list* and *the list it would be on could not be read*) are otherwise identical at the point of the verdict. Empty means every territory the list of lists names was read."
+            "description": "Named territories this node could not consult or has not yet read, with the reason for each.\n\n**Read this before acting on a `notListed` issuer.** A list not yet read and an unavailable list both leave an issuer unconsulted; `trustedListCoverage` distinguishes the latter from initial fill progress."
+          },
+          "trustedListCoverage": {
+            "$ref": "#/components/schemas/TrustedListCoverage"
           }
         }
       },

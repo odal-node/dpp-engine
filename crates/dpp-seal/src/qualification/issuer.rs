@@ -8,7 +8,7 @@ use crate::error::SealError;
 use crate::trustlist::VerifiedTrustedList;
 
 use super::listed::{decoded, subject_der};
-use super::{IssuerStanding, SealQualification, UncheckedTerritory};
+use super::{IssuerStanding, SealQualification, TrustedListCoverage, UncheckedTerritory};
 
 /// Report what the Trusted Lists say about a seal's issuer.
 ///
@@ -34,11 +34,36 @@ pub fn qualify(
     unchecked: &[UncheckedTerritory],
     sealed_at: DateTime<Utc>,
 ) -> Result<SealQualification, SealError> {
+    qualify_with_coverage(
+        seal_der,
+        lists,
+        unchecked,
+        &TrustedListCoverage::default(),
+        sealed_at,
+    )
+}
+
+/// Report the issuer's standing and attach coverage from the same cache snapshot.
+///
+/// The `trusted_list_coverage` must describe the `lists` and `unchecked` passed
+/// alongside it. Use [`qualify`] when the caller has no cache coverage to report.
+///
+/// # Errors
+///
+/// [`SealError::Backend`] when the bytes are not a readable CMS seal.
+pub fn qualify_with_coverage(
+    seal_der: &[u8],
+    lists: &[VerifiedTrustedList],
+    unchecked: &[UncheckedTerritory],
+    trusted_list_coverage: &TrustedListCoverage,
+    sealed_at: DateTime<Utc>,
+) -> Result<SealQualification, SealError> {
     let certificate = signer_certificate(seal_der)?;
     Ok(SealQualification {
         issuer: standing(seal_der, &certificate, lists, unchecked.len(), sealed_at),
         creation_device: certificate.creation_device,
         unchecked: unchecked.to_vec(),
+        trusted_list_coverage: trusted_list_coverage.clone(),
     })
 }
 

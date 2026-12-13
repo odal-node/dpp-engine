@@ -636,6 +636,7 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("SealOrigin", fixtures::seal_origin());
     case!("SealBinding", fixtures::seal_binding());
     case!("SealQualification", fixtures::seal_qualification());
+    case!("TrustedListCoverage", fixtures::trusted_list_coverage());
     case!(
         "UncheckedTerritory",
         dpp_types::qualification::UncheckedTerritory {
@@ -831,6 +832,14 @@ fn enum_cases() -> Vec<EnumCase> {
         EnumCase {
             name: "SealCoverage",
             variants: wire(&fixtures::all_coverages()),
+        },
+        EnumCase {
+            name: "TrustedListCoverageState",
+            variants: wire(&[
+                dpp_types::TrustedListCoverageState::Unknown,
+                dpp_types::TrustedListCoverageState::Filling,
+                dpp_types::TrustedListCoverageState::Settled,
+            ]),
         },
         // `DateBasis` and `RetentionBasis` match variant for variant today and
         // are checked separately on purpose. They are two enumerations in core
@@ -4436,6 +4445,19 @@ mod fixtures {
         }
     }
 
+    pub fn trusted_list_coverage() -> dpp_types::TrustedListCoverage {
+        dpp_types::TrustedListCoverage {
+            state: dpp_types::TrustedListCoverageState::Settled,
+            verified: (0..26).map(|i| format!("T{i:02}")).collect(),
+            unavailable: vec![dpp_types::qualification::UncheckedTerritory {
+                territory: "DE".into(),
+                reason: "did not verify against the certificates the list of trusted lists names"
+                    .into(),
+            }],
+            not_yet_read: vec![],
+        }
+    }
+
     /// The Art. 32(1) verdict, in the state a client most has to reason about.
     ///
     /// `notListed` with **both** counts non-zero: some lists were consulted and
@@ -4457,6 +4479,7 @@ mod fixtures {
                 reason: "did not verify against the certificates the list of trusted lists names"
                     .into(),
             }],
+            trusted_list_coverage: trusted_list_coverage(),
         }
     }
 
@@ -4624,6 +4647,7 @@ mod fixtures {
             exhausted: 0,
             sealing_configured: true,
             trust_mode: Some("live"),
+            trusted_list_coverage: trusted_list_coverage(),
             audit: Some(seal_audit_report()),
         }
     }

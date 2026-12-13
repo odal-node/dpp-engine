@@ -74,6 +74,8 @@ struct TrustedListSet {
     /// The territories the list of trusted lists names and this node could not
     /// read — carried so the verdict can say how wide it is.
     unchecked: Vec<dpp_types::qualification::UncheckedTerritory>,
+    /// Coverage of the same expected set and entries as `lists` and `unchecked`.
+    coverage: dpp_types::qualification::TrustedListCoverage,
 }
 
 impl CadesInspector {
@@ -88,31 +90,26 @@ impl CadesInspector {
     /// The builder form of [`publish`](Self::publish), for a caller that has the
     /// set before it has an inspector.
     #[must_use]
-    pub fn with_trusted_lists(
-        self,
-        lists: Vec<crate::trustlist::VerifiedTrustedList>,
-        unchecked: Vec<dpp_types::qualification::UncheckedTerritory>,
-    ) -> Self {
-        self.publish(lists, unchecked);
+    pub fn with_trusted_lists(self, snapshot: crate::trustlist::TrustedListSnapshot) -> Self {
+        self.publish(snapshot);
         self
     }
 
     /// Replace the held set on a running inspector.
     ///
     /// Takes `&self` so the background refresh can call it through the same
-    /// handle the read path holds. Publish only what a **completed** pass
-    /// produced: a set from half the Union reads exactly like a set from all of
-    /// it — the rule the seal audit already took in migration
-    /// `ops/pg/0038_seal_audit_state.sql`, which keeps its report NULL until a
-    /// walk reaches the end of the estate.
+    /// handle the read path holds. The refresh publishes a coherent snapshot
+    /// after establishing the LOTL scope and after each territory result, so
+    /// verified territories remain usable while others are still unread. A
+    /// failed LOTL fetch leaves the currently published snapshot in place.
     ///
     /// 🚨 Both halves or neither — see [`TrustedListSet`].
-    pub fn publish(
-        &self,
-        lists: Vec<crate::trustlist::VerifiedTrustedList>,
-        unchecked: Vec<dpp_types::qualification::UncheckedTerritory>,
-    ) {
-        let next = std::sync::Arc::new(TrustedListSet { lists, unchecked });
+    pub fn publish(&self, snapshot: crate::trustlist::TrustedListSnapshot) {
+        let next = std::sync::Arc::new(TrustedListSet {
+            lists: snapshot.lists,
+            unchecked: snapshot.unchecked,
+            coverage: snapshot.coverage,
+        });
         // A poisoned lock is not a reason to stop answering. The only writer is
         // this function and the only reader clones and leaves, so nothing here
         // can observe a half-written set — recovering the inner value keeps a
@@ -381,8 +378,13 @@ impl SealInspector for CadesInspector {
         // ASN.1 and signature work below, so a refresh publishing mid-verdict
         // never blocks a read and never changes the set underneath one.
         let held = self.snapshot();
-        match crate::qualification::qualify(&der, &held.lists, &held.unchecked, envelope.sealed_at)
-        {
+        match crate::qualification::qualify_with_coverage(
+            &der,
+            &held.lists,
+            &held.unchecked,
+            &held.coverage,
+            envelope.sealed_at,
+        ) {
             Ok(verdict) => Some(verdict),
             // Not read, rather than a verdict drawn from bytes nobody could
             // parse. `readable` has already refused what it can see — a
@@ -395,6 +397,10 @@ impl SealInspector for CadesInspector {
                 None
             }
         }
+    }
+
+    fn trusted_list_coverage(&self) -> dpp_types::qualification::TrustedListCoverage {
+        self.snapshot().coverage.clone()
     }
 }
 

@@ -214,7 +214,7 @@ pub struct SealQualification {
     /// device holding its key.
     pub creation_device: CreationDevice,
     /// The territories the list of trusted lists names that could **not** be
-    /// consulted for this verdict, and why.
+    /// consulted or have not yet been read for this verdict, and why.
     ///
     /// Empty means either that every named territory was searched, or that
     /// nothing was — [`IssuerStanding::NotListed`]'s `consulted` count is what
@@ -234,6 +234,40 @@ pub struct SealQualification {
     /// That is the failure this field exists to make visible rather than
     /// prevent: it cannot be prevented from here.
     pub unchecked: Vec<UncheckedTerritory>,
+    /// What the verified list of trusted lists says this node is expected to
+    /// cover, and which of those national lists it has read.
+    pub trusted_list_coverage: TrustedListCoverage,
+}
+
+/// Lifecycle of the territory set behind a trusted-list coverage report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrustedListCoverageState {
+    /// No verified list of trusted lists has established the expected set.
+    #[default]
+    Unknown,
+    /// The expected set is known and at least one named territory is not yet read.
+    Filling,
+    /// Every named territory has been attempted; some may still be unavailable.
+    Settled,
+}
+
+/// Coverage of the verified list of trusted lists' expected territory set.
+///
+/// This is distinct from a seal's digest `coverage`: it describes the breadth of
+/// qualification data the node holds, not which passport signature a seal covers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedListCoverage {
+    /// `unknown` before a verified LOTL establishes the set, `filling` while
+    /// named territories remain unread, and `settled` after all were attempted.
+    pub state: TrustedListCoverageState,
+    /// Territories with a verified national trusted list available to consult.
+    pub verified: Vec<String>,
+    /// Named territories whose national trusted list could not be verified.
+    pub unavailable: Vec<UncheckedTerritory>,
+    /// Named territories not yet attempted since this coverage set was established.
+    pub not_yet_read: Vec<String>,
 }
 
 impl SealQualification {
@@ -660,23 +694,23 @@ impl std::fmt::Display for TimestampStanding {
     }
 }
 
-/// A territory the list of trusted lists names and this node could not consult.
+/// A named territory this node could not consult or has not yet read.
 ///
-/// Carried rather than dropped because the two states a caller must tell apart —
-/// *this issuer is on no list* and *the list it would be on could not be read* —
-/// are otherwise identical at the point of the verdict.
+/// Carried rather than dropped because a territory not yet read or unavailable
+/// cannot support the claim that an issuer is on no list.
 ///
 /// The reason is free text on purpose. What stops a list being consulted is not
-/// an enumerable set: a signature that does not verify, a document over a parser
-/// ceiling, a fetch that failed, a scheme operator mid-rotation whose entry has
-/// not caught up. An operator reading this needs the sentence, and a caller
-/// deciding what to do needs only that the territory is absent.
+/// an enumerable set: an unread territory, a signature that does not verify, a
+/// document over a parser ceiling, a fetch that failed, a scheme operator
+/// mid-rotation whose entry has not caught up. An operator needs the sentence;
+/// a caller deciding what to do needs only that the territory was not consulted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UncheckedTerritory {
     /// The `SchemeTerritory` the list of trusted lists names.
     pub territory: String,
-    /// Why this node could not consult it, in terms an operator can act on.
+    /// Why this node could not consult it, or that it has not yet been read, in
+    /// terms an operator can act on.
     pub reason: String,
 }
 
