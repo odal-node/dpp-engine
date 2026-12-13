@@ -91,6 +91,7 @@ mod verify;
 mod verify_tests;
 
 mod cache;
+pub(crate) use cache::MAX_CACHED_LIST_AGE;
 pub use cache::from_cache;
 
 pub use anchor::{EU_LOTL_ANCHOR, LotlAnchor};

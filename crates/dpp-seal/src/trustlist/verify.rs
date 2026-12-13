@@ -413,6 +413,7 @@ impl std::error::Error for TrustedListRejected {}
 pub struct VerifiedTrustedList {
     content: super::model::UnverifiedTrustedList,
     signed_by: String,
+    verified_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl VerifiedTrustedList {
@@ -442,8 +443,9 @@ impl VerifiedTrustedList {
     /// territory it could not verify is recorded as unverifiable rather than
     /// written with content — so a row carrying content is a verification that
     /// happened. What the row cannot tell you is whether it would still verify
-    /// *now*: a list is re-fetched and re-verified on its own `NextUpdate`, and
-    /// the freshness policy is the store's business, not this type's.
+    /// *now*: a list is re-fetched and re-verified on its own `NextUpdate`. The
+    /// verification time is carried with the parsed result so a caller can stop
+    /// relying on it after the cache freshness limit.
     ///
     /// The alternative was re-verifying on every read, which means canonicalising
     /// and checking an XAdES signature over a multi-megabyte document each time a
@@ -454,11 +456,19 @@ impl VerifiedTrustedList {
     /// reason — it is part of the record, not something to re-derive from
     /// content the signature no longer accompanies.
     #[must_use]
-    pub fn from_store(content: super::model::UnverifiedTrustedList, signed_by: String) -> Self {
-        Self { content, signed_by }
+    pub fn from_store(
+        content: super::model::UnverifiedTrustedList,
+        signed_by: String,
+        verified_at: chrono::DateTime<chrono::Utc>,
+    ) -> Self {
+        Self {
+            content,
+            signed_by,
+            verified_at,
+        }
     }
 
-    /// Assert verification, for tests only.
+    /// Assert verification, for tests only, at a chosen instant.
     ///
     /// The type has no public constructor so that nothing outside this module
     /// can claim a list was verified when it was not, and that stays true: this
@@ -473,14 +483,47 @@ impl VerifiedTrustedList {
     /// a test can generate its own certificate authority and check that a
     /// genuinely issued certificate is genuinely recognised.
     #[cfg(test)]
-    pub(crate) fn asserted_for_tests(
+    pub(crate) fn asserted_for_tests_at(
         content: super::model::UnverifiedTrustedList,
         signed_by: impl Into<String>,
+        verified_at: chrono::DateTime<chrono::Utc>,
     ) -> Self {
         Self {
             content,
             signed_by: signed_by.into(),
+            verified_at,
         }
+    }
+
+    /// When this node verified the list it carries.
+    #[must_use]
+    pub fn verified_at(&self) -> chrono::DateTime<chrono::Utc> {
+        self.verified_at
+    }
+
+    /// Whether this verification is still within the cache freshness limit.
+    pub(crate) fn is_fresh_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        now - self.verified_at <= super::MAX_CACHED_LIST_AGE
+    }
+
+    /// The unchecked territory to report after this verification expires.
+    pub(crate) fn unchecked_at(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<dpp_types::qualification::UncheckedTerritory> {
+        if self.is_fresh_at(now) {
+            return None;
+        }
+
+        self.territory()
+            .map(|territory| dpp_types::qualification::UncheckedTerritory {
+                territory: territory.to_owned(),
+                reason: format!(
+                    "the cached copy was verified {} days ago, past the {}-day limit",
+                    (now - self.verified_at).num_days(),
+                    super::MAX_CACHED_LIST_AGE.num_days(),
+                ),
+            })
     }
 
     /// The `SchemeTerritory`, where the list gives one.
@@ -580,6 +623,7 @@ pub fn verify_trusted_list(
         content,
         signed_by: base64::engine::general_purpose::STANDARD
             .encode(<sha2::Sha256 as sha2::Digest>::digest(&der)),
+        verified_at: chrono::Utc::now(),
     })
 }
 

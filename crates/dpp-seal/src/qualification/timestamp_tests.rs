@@ -87,13 +87,21 @@ fn list_naming_authority(
     certificate_der: &[u8],
     history: Vec<TrustServiceStatusPeriod>,
 ) -> VerifiedTrustedList {
+    list_naming_authority_at(certificate_der, history, Utc::now())
+}
+
+fn list_naming_authority_at(
+    certificate_der: &[u8],
+    history: Vec<TrustServiceStatusPeriod>,
+    verified_at: chrono::DateTime<Utc>,
+) -> VerifiedTrustedList {
     let service = crate::trustlist::ListedService {
         service_type: TrustServiceType::new(TrustServiceType::QUALIFIED_TIMESTAMP_AUTHORITY),
         name: Some("Test Qualified Timestamp".to_owned()),
         history: TrustServiceHistory::new(history),
         certificates: vec![base64::engine::general_purpose::STANDARD.encode(certificate_der)],
     };
-    VerifiedTrustedList::asserted_for_tests(
+    VerifiedTrustedList::asserted_for_tests_at(
         crate::trustlist::UnverifiedTrustedList {
             territory: Some("FI".to_owned()),
             providers: vec![crate::trustlist::ListedProvider {
@@ -102,6 +110,7 @@ fn list_naming_authority(
             }],
         },
         "test",
+        verified_at,
     )
 }
 
@@ -411,6 +420,32 @@ fn an_unlisted_authoritys_time_cannot_settle_a_certificate_finding() {
             .timestamp_authority(&envelope)
             .is_some_and(|s| !s.counts_as_proof_of_existence()),
         "and the standing says why it carries no weight"
+    );
+}
+
+/// A timestamp authority from an expired list cannot settle a certificate finding.
+#[test]
+fn a_stale_timestamp_authority_cannot_settle_a_certificate_finding() {
+    let ca = timestamp_ca("Test Timestamp CA");
+    let authority = authority_issued_by(&ca);
+    let (seal, _dir) = expired_seal_stamped_by(&authority);
+    let list = list_naming_authority_at(
+        &authority.cert_der,
+        vec![granted_since("2000-01-01T00:00:00Z")],
+        Utc::now() - crate::trustlist::MAX_CACHED_LIST_AGE - chrono::Duration::seconds(1),
+    );
+    let inspector = CadesInspector::new().with_trusted_lists(vec![list], vec![]);
+
+    let (standing, status) = verdict_of(&inspector, &stored(&seal));
+
+    assert!(
+        !standing.judged_at.attested,
+        "a stale list must not make the timestamp a proof of existence: {standing:?}"
+    );
+    assert_eq!(status.indication, ValidationIndication::Indeterminate);
+    assert_eq!(
+        status.sub_indication,
+        Some(ValidationSubIndication::OutOfBoundsNoPoe)
     );
 }
 

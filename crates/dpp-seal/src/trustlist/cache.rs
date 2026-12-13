@@ -68,10 +68,16 @@ pub fn from_cache_at(
                 });
             }
             dpp_types::trust::CachedTrustedList::Verified {
-                content, signed_by, ..
+                content,
+                signed_by,
+                verified_at,
             } => match serde_json::from_value::<UnverifiedTrustedList>(content.clone()) {
                 Ok(parsed) => {
-                    lists.push(VerifiedTrustedList::from_store(parsed, signed_by.clone()));
+                    lists.push(VerifiedTrustedList::from_store(
+                        parsed,
+                        signed_by.clone(),
+                        *verified_at,
+                    ));
                 }
                 Err(e) => unchecked.push(dpp_types::qualification::UncheckedTerritory {
                     territory: territory.clone(),

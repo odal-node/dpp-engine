@@ -30,6 +30,27 @@ fn a_verified_entry_is_a_list_the_verdict_consults() {
     assert!(unchecked.is_empty());
 }
 
+/// Restoring a cache row does not make an old verification look new.
+#[test]
+fn a_verified_entry_keeps_its_original_verification_time() {
+    let verified_at = chrono::Utc::now();
+    let now = verified_at + chrono::Duration::days(1);
+    let entry = CachedTrustedList::Verified {
+        content: serde_json::json!({ "territory": "FI", "providers": [] }),
+        signed_by: "a base64 digest".to_owned(),
+        verified_at,
+    };
+
+    let (lists, unchecked) = from_cache_at(&cache(vec![("FI", entry)]), now);
+
+    assert_eq!(lists.len(), 1);
+    assert!(unchecked.is_empty());
+    assert_eq!(lists[0].verified_at(), verified_at);
+    assert!(
+        !lists[0].is_fresh_at(verified_at + MAX_CACHED_LIST_AGE + chrono::Duration::seconds(1))
+    );
+}
+
 /// An unavailable entry becomes a territory the verdict admits it missed.
 ///
 /// 🚨 It must not simply be absent. Absent means the list of trusted lists
