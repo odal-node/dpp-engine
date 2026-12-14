@@ -64,8 +64,11 @@ jobs:
         with:
           workspaces: dpp-engine/fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Pinned: unversioned, this built whatever release was newest that night.
+      # `taiki-e/install-action` has no prebuilt cargo-fuzz, so it is still built
+      # from source, but always the same one.
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --locked --version 0.13.2
       # A minute a night from an empty corpus starts over every night. The
       # corpus each run grows is saved under a key of its own, and the next run
       # restores the newest, so coverage builds up across runs. Not saved when

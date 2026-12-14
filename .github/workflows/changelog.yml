@@ -14,10 +14,17 @@ on:
 permissions:
   contents: read
 
+# Every label added or removed is an event, so a pull request labelled three
+# times started three runs side by side. Only the newest can be right.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   entry:
     name: CHANGELOG entry for this pull request
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       # Full history: the gate compares with the base by commit, and CI's
       # checkout of a pull request has no `origin/main`.

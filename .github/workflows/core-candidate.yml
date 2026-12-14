@@ -36,6 +36,7 @@ jobs:
   candidate:
     name: This branch against an unpublished dpp-core
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       ODAL_TEST_S3_ENDPOINT: http://127.0.0.1:9000
     steps:
@@ -53,7 +54,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: stable
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: dpp-engine
@@ -65,32 +66,12 @@ jobs:
       - name: Name the candidate
         working-directory: dpp-core
         run: echo "Built against dpp-core $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
-      # The same server ci.yml's integration job starts, so the S3 suites run here
-      # too rather than skipping.
+      # The same server ci.yml's integration job starts, from the same script, so
+      # the S3 suites run here too rather than skipping. It used to be a copy of
+      # that step, and the two had already drifted apart.
       - name: Start S3 test server
-        run: |
-          access_key=$(openssl rand -hex 16)
-          secret_key=$(openssl rand -hex 16)
-          echo "::add-mask::$access_key"
-          echo "::add-mask::$secret_key"
-          echo "ODAL_TEST_S3_ACCESS_KEY=$access_key" >> "$GITHUB_ENV"
-          echo "ODAL_TEST_S3_SECRET_KEY=$secret_key" >> "$GITHUB_ENV"
-          docker run -d --name s3 \
-            -p 9000:9000 \
-            --add-host version.rustfs.com:127.0.0.1 \
-            -e RUSTFS_ACCESS_KEY="$access_key" \
-            -e RUSTFS_SECRET_KEY="$secret_key" \
-            rustfs/rustfs:1.0.0
-          for _ in $(seq 1 30); do
-            if curl -fsS --max-time 2 http://127.0.0.1:9000/health/ready >/dev/null 2>&1; then
-              echo "s3 server ready"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "s3 server did not become ready in 30s"
-          docker logs s3
-          exit 1
+        working-directory: dpp-engine
+        run: bash scripts/start-s3-test-server.sh
       # `just` drops `--locked` while the patch is in place: it rewrites the lock
       # by design (see LOCKED in the justfile).
       - name: Patch onto the candidate

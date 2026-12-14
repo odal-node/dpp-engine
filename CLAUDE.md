@@ -323,7 +323,7 @@ cp .env.example .env
 just check          # THE gate: fmt-check, clippy over every target (the Docker-gated
                     # suites included), the guard scripts (debug/subject/mod-rs,
                     # vocabulary, outbound, grants, migrations, harness, the RSA
-                    # claim, ci-guard, core-shadows (skipped without a nightly
+                    # claim, ci-guard, toolchain pins, core-shadows (skipped without a nightly
                     # toolchain; CI always runs it)), spec-version check, unit
                     # tests, security audit
 just openapi-check  # lints the bundle; needs Node, so NOT in `just check` — CI
