@@ -206,7 +206,7 @@ jsonschema            = { version = "0.60", features = ["idna"], default-feature
 
 # Wasm plugin runtime
 wasmtime       = { version = "50.0.4", default-features = false, features = ["cranelift", "async", "component-model"] }
-wasmtime-wasi  = "50.0.4"
+wasmtime-wasi  = "51.0.1"
 
 # GS1 / JSON-LD
 json-ld        = "0.21"
