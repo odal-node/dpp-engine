@@ -239,7 +239,11 @@ fn assemble(
 mod tests {
     //! What the statement holds, and what it will not be made without.
 
-    use dpp_domain::{OperatorRole, ResponsibilityBasis};
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use dpp_domain::{DppError, OperatorRole, ResponsibilityBasis};
+    use dpp_types::operator::{OperatorConfigRepository, UpdateOperatorConfig};
 
     use super::*;
 
@@ -253,11 +257,86 @@ mod tests {
         config
     }
 
+    struct FixedOperatorReader(OperatorConfig);
+
+    #[async_trait]
+    impl OperatorConfigRepository for FixedOperatorReader {
+        async fn get(&self, operator_id: &str) -> Result<Option<OperatorConfig>, DppError> {
+            assert_eq!(operator_id, STANDALONE_OPERATOR_ID);
+            Ok(Some(self.0.clone()))
+        }
+
+        async fn upsert(&self, config: OperatorConfig) -> Result<OperatorConfig, DppError> {
+            Ok(config)
+        }
+
+        async fn update(
+            &self,
+            _: &str,
+            _: &UpdateOperatorConfig,
+        ) -> Result<OperatorConfig, DppError> {
+            Ok(self.0.clone())
+        }
+    }
+
     fn manufacturer_under_art_4() -> OperatorResponsibility {
         OperatorResponsibility {
             role: OperatorRole::Manufacturer,
             basis: ResponsibilityBasis::MarketSurveillanceArt4,
         }
+    }
+
+    #[test]
+    fn gaps_name_missing_responsibility_and_configuration_fields() {
+        assert_eq!(
+            gaps(None, None),
+            [NO_RESPONSIBILITY, "operator configuration"]
+        );
+
+        let incomplete = OperatorConfig::empty(STANDALONE_OPERATOR_ID);
+        assert_eq!(
+            gaps(Some(&manufacturer_under_art_4()), Some(&incomplete)),
+            ["operator legalName", "operator country"]
+        );
+        assert!(gaps(Some(&manufacturer_under_art_4()), Some(&configured())).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_responsibility_preview_refuses_missing_node_configuration() {
+        let harness = crate::domain::service::test_support::service();
+
+        assert!(
+            harness
+                .service
+                .check_responsibility_statable(&manufacturer_under_art_4())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            harness.service.own_did().await.unwrap(),
+            "did:web:test.mock"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_statement_for_another_operator_is_kept_as_stated() {
+        let mut harness = crate::domain::service::test_support::service();
+        harness.service.registry_reader = Some(Arc::new(FixedOperatorReader(configured())));
+        let primary = ("lei".to_owned(), "529900T8BM49AURSDO55".to_owned());
+        let kept = assemble(
+            &configured(),
+            &manufacturer_under_art_4(),
+            "did:web:another-operator.example",
+            Some(&primary),
+        );
+
+        let result = harness
+            .service
+            .responsible_operator_statement(Some(kept.clone()), None, Some(&primary))
+            .await
+            .expect("the configured operator can be read");
+
+        assert_eq!(result, Statement::Made(Box::new(kept)));
     }
 
     #[test]

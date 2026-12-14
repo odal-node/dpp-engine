@@ -213,7 +213,47 @@ pub fn provision(store: &KeyStore, key_id: &str, algorithm: KeyAlgorithm) -> any
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl MakeWriter<'_> for Captured {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self {
+            self.clone()
+        }
+    }
+
+    fn capture_open_failure(error: &anyhow::Error) -> String {
+        let logs = Captured::default();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        report_open_failure(error);
+
+        String::from_utf8(logs.0.lock().unwrap().clone()).expect("log is utf-8")
+    }
 
     /// A directory for a throwaway store, and its passphrase: the directory's
     /// own random name, fresh per test and not a literal in the source.
@@ -230,6 +270,18 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         (dir, passphrase)
+    }
+
+    #[test]
+    fn not_offered_lists_the_exact_accepted_algorithms() {
+        let error = NotOffered {
+            requested: "RS256".into(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "\"RS256\" is not a signing algorithm this node offers: use \"EdDSA\" (the default), \"ES256\", \"ES384\" or \"ES512\""
+        );
     }
 
     #[test]
@@ -365,6 +417,57 @@ mod tests {
             "a store that exists is never replaced by a new one"
         );
         assert!(path.exists());
+    }
+
+    #[test]
+    fn an_open_failure_is_not_replaced_with_a_create_failure() {
+        let (dir, passphrase) = store_dir();
+        let path = dir.path().join("keystore.enc");
+        drop(open_or_create(&path, &passphrase).expect("make the store"));
+
+        let Err(error) = open_or_create(&path, &format!("{passphrase}-wrong")) else {
+            panic!("a wrong passphrase is refused");
+        };
+
+        assert!(
+            !format!("{error:#}").contains("make a key store at"),
+            "the original open failure should be returned, not a create failure: {error:#}"
+        );
+    }
+
+    #[test]
+    fn open_failures_are_logged_with_their_operational_classification() {
+        let (dir, passphrase) = store_dir();
+        let path = dir.path().join("keystore.enc");
+        let held = open_or_create(&path, &passphrase).expect("make the store");
+        let Err(locked) = open_or_create(&path, &passphrase) else {
+            panic!("a store another handle holds is refused");
+        };
+
+        let locked_log = capture_open_failure(&locked);
+        assert!(
+            locked_log.contains(event_codes::KEYSTORE_LOCKED),
+            "{locked_log}"
+        );
+        assert!(locked_log.contains("lock_path="), "{locked_log}");
+        assert!(
+            locked_log.contains("key store is held by another process"),
+            "{locked_log}"
+        );
+
+        drop(held);
+        let Err(integrity) = open_or_create(&path, &format!("{passphrase}-wrong")) else {
+            panic!("a wrong passphrase is refused");
+        };
+        let integrity_log = capture_open_failure(&integrity);
+        assert!(
+            integrity_log.contains(event_codes::KEYSTORE_INTEGRITY_FAIL),
+            "{integrity_log}"
+        );
+        assert!(
+            integrity_log.contains("integrity check failed"),
+            "{integrity_log}"
+        );
     }
 
     #[test]

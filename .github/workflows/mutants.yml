@@ -1,0 +1,233 @@
+name: Mutation testing
+
+# Monthly report of domain mutations that the tests do not observe. The run is
+# intentionally separate from pull-request checks: a survivor is a test-design
+# question, not a defect in the change being reviewed.
+on:
+  schedule:
+    - cron: "0 2 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: 1
+  SHARDS: 4
+
+jobs:
+  mutants:
+    name: ${{ matrix.package }}, shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [dpp-integrator, dpp-vault, dpp-identity]
+        shard: [0, 1, 2, 3]
+    defaults:
+      run:
+        working-directory: dpp-engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: dpp-engine
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.100.1
+      # cargo-mutants builds in a copy of the tree, so this checkout's target
+      # cache would not be used.
+      - name: Install cargo-mutants and cargo-nextest
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-mutants,cargo-nextest
+      - name: Run scoped mutants
+        env:
+          PACKAGE: ${{ matrix.package }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          case "$PACKAGE" in
+            dpp-integrator) FILE_GLOB='crates/dpp-integrator/src/domain/validate/**' ;;
+            dpp-vault) FILE_GLOB='crates/dpp-vault/src/domain/**' ;;
+            dpp-identity) FILE_GLOB='crates/dpp-identity/src/**' ;;
+            *) echo "::error::Unexpected package: $PACKAGE"; exit 1 ;;
+          esac
+
+          mkdir -p out
+          start=$SECONDS
+          rc=0
+          cargo mutants --package "$PACKAGE" --file "$FILE_GLOB" \
+            --test-tool nextest --shard "$SHARD/$SHARDS" \
+            --cargo-arg=--locked --output out || rc=$?
+          echo "$((SECONDS - start))" > out/runtime_seconds.txt
+
+          case "$rc" in
+            0|2|3) ;;
+            *) echo "::error::cargo-mutants did not complete (exit status $rc)"; exit "$rc" ;;
+          esac
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-${{ matrix.package }}-${{ matrix.shard }}
+          path: |
+            dpp-engine/out/mutants.out/caught.txt
+            dpp-engine/out/mutants.out/missed.txt
+            dpp-engine/out/mutants.out/timeout.txt
+            dpp-engine/out/mutants.out/unviable.txt
+            dpp-engine/out/runtime_seconds.txt
+          if-no-files-found: error
+          retention-days: 90
+
+  report:
+    name: Surviving mutants
+    needs: mutants
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: mutants-*
+          path: results
+      - name: Put each survivor in the job summary
+        run: |
+          {
+            echo "### Mutants the tests did not catch"
+            echo
+            echo "A survivor is a question about the assertions, not a defect in a change."
+
+            for package in dpp-integrator dpp-vault dpp-identity; do
+              echo
+              echo "#### $package"
+              expected_shards=$SHARDS
+              completed_shards=0
+              missing_shards=()
+              missing_files=()
+              caught_total=0
+              caught_files=0
+              missed_total=0
+              missed_files_count=0
+              missed_files=()
+              timeout_total=0
+              timeout_files_count=0
+              timeout_files=()
+              unviable_total=0
+              unviable_files=0
+              total_runtime=0
+              runtime_files=0
+              slowest_shard=0
+
+              for ((shard = 0; shard < expected_shards; shard++)); do
+                artifact_dir=results/mutants-"$package"-"$shard"
+                shard_complete=1
+                if [ ! -d "$artifact_dir" ]; then
+                  missing_shards+=("$shard")
+                  shard_complete=0
+                fi
+
+                for category in caught missed timeout unviable; do
+                  result_file="$artifact_dir/mutants.out/$category.txt"
+                  if [ -f "$result_file" ]; then
+                    count=$(wc -l < "$result_file")
+                    case "$category" in
+                      caught)
+                        caught_total=$((caught_total + count))
+                        caught_files=$((caught_files + 1))
+                        ;;
+                      missed)
+                        missed_total=$((missed_total + count))
+                        missed_files_count=$((missed_files_count + 1))
+                        missed_files+=("$result_file")
+                        ;;
+                      timeout)
+                        timeout_total=$((timeout_total + count))
+                        timeout_files_count=$((timeout_files_count + 1))
+                        timeout_files+=("$result_file")
+                        ;;
+                      unviable)
+                        unviable_total=$((unviable_total + count))
+                        unviable_files=$((unviable_files + 1))
+                        ;;
+                    esac
+                  else
+                    shard_complete=0
+                    if [ -d "$artifact_dir" ]; then
+                      missing_files+=("shard $shard: mutants.out/$category.txt")
+                    fi
+                  fi
+                done
+
+                runtime_file="$artifact_dir/runtime_seconds.txt"
+                if [ -f "$runtime_file" ] && IFS= read -r runtime < "$runtime_file" && [[ "$runtime" =~ ^[0-9]+$ ]]; then
+                  total_runtime=$((total_runtime + runtime))
+                  runtime_files=$((runtime_files + 1))
+                  if [ "$runtime" -gt "$slowest_shard" ]; then
+                    slowest_shard=$runtime
+                  fi
+                else
+                  shard_complete=0
+                  if [ -d "$artifact_dir" ]; then
+                    missing_files+=("shard $shard: runtime_seconds.txt (missing or invalid)")
+                  fi
+                fi
+
+                if [ "$shard_complete" -eq 1 ]; then
+                  completed_shards=$((completed_shards + 1))
+                fi
+              done
+
+              format_count() {
+                local count=$1
+                local files=$2
+                if [ "$files" -eq "$expected_shards" ]; then
+                  printf '%s' "$count"
+                elif [ "$files" -eq 0 ]; then
+                  printf 'unavailable (0/%s shard files)' "$expected_shards"
+                else
+                  printf '%s observed (%s/%s shard files)' "$count" "$files" "$expected_shards"
+                fi
+              }
+
+              if [ "$completed_shards" -eq "$expected_shards" ]; then
+                echo "Shard results: complete ($completed_shards/$expected_shards)."
+              else
+                echo "Shard results: **INCOMPLETE** ($completed_shards/$expected_shards complete)."
+                if [ "${#missing_shards[@]}" -gt 0 ]; then
+                  echo "Missing shard artifacts: ${missing_shards[*]}"
+                fi
+                if [ "${#missing_files[@]}" -gt 0 ]; then
+                  echo "Missing or invalid result files: ${missing_files[*]}"
+                fi
+              fi
+
+              caught=$(format_count "$caught_total" "$caught_files")
+              missed=$(format_count "$missed_total" "$missed_files_count")
+              timeout=$(format_count "$timeout_total" "$timeout_files_count")
+              unviable=$(format_count "$unviable_total" "$unviable_files")
+              echo
+              echo "caught $caught, **survived $missed**, timed out $timeout, unviable $unviable"
+              if [ "$runtime_files" -eq "$expected_shards" ]; then
+                echo "Runtime: $((total_runtime / 60))m summed across $runtime_files shards; slowest shard $((slowest_shard / 60))m."
+              elif [ "$runtime_files" -gt 0 ]; then
+                echo "Runtime: partial, $((total_runtime / 60))m summed across $runtime_files/$expected_shards shards; slowest observed shard $((slowest_shard / 60))m."
+              else
+                echo "Runtime: unavailable (0/$expected_shards shard files)."
+              fi
+              if [ "$missed_total" -gt 0 ]; then
+                echo
+                echo '```'
+                for result_file in "${missed_files[@]}"; do cat -- "$result_file"; done | sort
+                echo '```'
+              fi
+              if [ "$timeout_total" -gt 0 ]; then
+                echo
+                echo "Timed out:"
+                echo '```'
+                for result_file in "${timeout_files[@]}"; do cat -- "$result_file"; done | sort
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
