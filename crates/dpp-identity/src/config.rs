@@ -88,4 +88,26 @@ mod tests {
             "{rendered}"
         );
     }
+
+    #[test]
+    fn a_missing_required_variable_reports_its_name() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let name = format!(
+            "DPP_IDENTITY_TEST_MISSING_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("the system clock is after the Unix epoch")
+                .as_nanos()
+        );
+        assert!(std::env::var_os(&name).is_none(), "{name} must be unset");
+
+        let error = var(&name).expect_err("a required variable must not default");
+
+        assert_eq!(
+            error.to_string(),
+            format!("missing required env var: {name}")
+        );
+    }
 }
