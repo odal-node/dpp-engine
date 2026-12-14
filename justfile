@@ -465,6 +465,18 @@ core-shadows-self-test:
 ci-guard-check-self-test:
     bash scripts/ci-guard-check.test.sh
 
+# One compiler everywhere, and every base image pinned by digest.
+#
+# rust-toolchain.toml, the Dockerfiles' builder images and every workflow's
+# `toolchain:` input must name the same channel (workflows may also say
+# `nightly`), and every image a Dockerfile pulls carries its digest.
+toolchain-pin-check:
+    bash scripts/toolchain-pin-check.sh
+
+# Prove toolchain-pin-check still refuses what it claims to.
+toolchain-pin-check-self-test:
+    bash scripts/toolchain-pin-check.test.sh
+
 # Record CI time per job and print the partitioning trigger.
 #
 # Requires an authenticated `gh` CLI. Run at each release cut and paste the
@@ -566,7 +578,7 @@ doc:
 # Fast gate (no Docker): fmt, clippy over every target (the Docker-gated suites
 # included — see `lint`), the repository's guard scripts, unit tests and the audit
 # `check-tree` runs last so it only records the tree when every other gate passed.
-check: fmt-check lint debug-check no-rsa-private-key no-hardcoded-keystore-passphrases no-hardcoded-keystore-passphrases-self-test no-xml-entity-resolution no-xml-entity-resolution-self-test subjects-check vocabulary-check vocabulary-check-self-test mod-rs-check harness-check contract-fixture-check contract-fixture-check-self-test spec-version-check outbound-check grants-check migrations-check migrations-check-self-test ci-guard-check ci-guard-check-self-test changelog-check-self-test release-tag-check-self-test fuzz-targets-check fuzz-targets-check-self-test core-shadows core-shadows-self-test check-plugins test audit check-tree-self-test check-tree
+check: fmt-check lint debug-check no-rsa-private-key no-hardcoded-keystore-passphrases no-hardcoded-keystore-passphrases-self-test no-xml-entity-resolution no-xml-entity-resolution-self-test subjects-check vocabulary-check vocabulary-check-self-test mod-rs-check harness-check contract-fixture-check contract-fixture-check-self-test spec-version-check outbound-check grants-check migrations-check migrations-check-self-test ci-guard-check ci-guard-check-self-test toolchain-pin-check toolchain-pin-check-self-test changelog-check-self-test release-tag-check-self-test fuzz-targets-check fuzz-targets-check-self-test core-shadows core-shadows-self-test check-plugins test audit check-tree-self-test check-tree
 
 # Full local CI mirror — adds the Docker tiers (needs Docker running)
 ci: check test-integration test-pg
