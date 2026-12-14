@@ -22,6 +22,7 @@ jobs:
   verify-tag:
     name: The tag is a release of main
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # Full history: the check asks whether the tagged commit is on main, and a
       # shallow checkout holds no main to ask.
@@ -39,6 +40,7 @@ jobs:
     name: Build & push ${{ matrix.image }}
     needs: verify-tag
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     # The one job that pushes images, so the one that may write packages. Granted
     # here and not for the whole workflow, so a job added later does not inherit it.
     permissions:
@@ -116,12 +118,14 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # Reads the layer cache ci.yml's images job writes on every push to
-          # `main`; see that job for why it is a GHCR package of its own. A tag
-          # is cut from a commit on `main`, so once that commit's CI run has
-          # finished the cache holds this build's layers. Read only: `main` is
-          # the one writer.
-          cache-from: type=registry,ref=ghcr.io/odal-node/${{ matrix.image }}-buildcache
+          # Built from source alone: no `cache-from`. This read the layer cache
+          # ci.yml's images job writes, but that job holds `packages: write` on
+          # every pull_request run from a branch of this repository, and such a
+          # run executes the branch's own ci.yml. Any branch could therefore put
+          # layers into the cache, and the next release would have shipped
+          # them, under a provenance attestation that names only the tagged
+          # source. A release is rare, so the slower build is the cheaper side.
+          no-cache: true
           # Two attestations, pushed alongside the image and readable with
           # `docker buildx imagetools inspect ghcr.io/odal-node/<image>:<tag>`.
           #

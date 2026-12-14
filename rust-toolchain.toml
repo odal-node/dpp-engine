@@ -1,5 +1,13 @@
 [toolchain]
-channel = "1.100.0"
+# The newest patch of the 1.100 series. This series is kept for a long run of
+# releases: patch releases of 1.100 are taken, a newer minor is not, and the
+# MSRV (`rust-version = "1.100"` in Cargo.toml) stays where it is.
+#
+# Every place that names the compiler names this channel: the builder image in
+# docker/*.Dockerfile and the `toolchain:` input of every workflow that builds
+# the workspace. `scripts/toolchain-pin-check.sh` (in `just check` and CI) fails
+# when any of them differs, so they move together or not at all.
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 # Deploy target is Linux (images build via docker/*.Dockerfile). No wasm targets:
 # the platform *loads* prebuilt product group plugins through the Wasm host, it does not

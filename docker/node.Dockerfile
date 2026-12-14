@@ -16,16 +16,22 @@
 # runtime below (rust:1.100-slim tracks newer Debian and would link glibc 2.38+).
 #
 # 🚨 The tag's Rust version MUST equal `rust-toolchain.toml`'s channel — the
-# toolchain CI tests with. The images job fails when they differ. The toolchain
-# file is kept OUT of the build context (see node.Dockerfile.dockerignore), so
-# the compiler is this digest-recorded base image's and nothing else: when the
-# file was in the context, rustup quietly fetched the channel it names over the
-# base image, and the images were built by a compiler neither the tag nor the
-# provenance attestation named.
+# toolchain CI tests with; `scripts/toolchain-pin-check.sh` fails when they
+# differ. The toolchain file is kept OUT of the build context (see
+# node.Dockerfile.dockerignore), so the compiler is this digest-recorded base
+# image's and nothing else: when the file was in the context, rustup quietly
+# fetched the channel it names over the base image, and the images were built by
+# a compiler neither the tag nor the provenance attestation named.
+#
+# Both base images are pinned by digest as well as tag: a tag can be moved to
+# other content, a digest cannot, so the release's provenance names exactly
+# what it was built from. Dependabot refreshes the debian digest in a reviewed
+# PR. It ignores `rust`, which moves by hand with `rust-toolchain.toml`: take
+# the new digest from the registry with the new tag.
 ARG BUILD_MODE=published
 
 # ── Build deps shared by both modes ─────────────────────────────────────────────
-FROM rust:1.100.0-slim-bookworm AS builder-base
+FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS builder-base
 WORKDIR /build
 ENV RUSTC_WRAPPER=""
 # The shipped binary carries no symbol table. It names every internal function
@@ -165,7 +171,7 @@ RUN cargo fetch \
 FROM builder-${BUILD_MODE} AS builder
 
 # ── Runtime stage (shared by both build modes) ──────────────────────────────────
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 
 # `upgrade` pulls whatever Debian security patches exist for bookworm-slim's
 # packages as of build time, ahead of the base tag's next upstream rebuild —

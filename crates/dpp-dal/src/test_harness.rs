@@ -257,8 +257,11 @@ fn with_database(url: &str, database: &str) -> String {
 
 /// Give this test its own database, cloned from the migrated template.
 ///
-/// `CREATE DATABASE ... TEMPLATE` is a file copy inside Postgres — measured at
-/// roughly 190ms here, against 12–16s to boot a container and migrate it.
+/// `CREATE DATABASE ... TEMPLATE` copies the template inside Postgres — measured
+/// at roughly 190ms here, against 12–16s to boot a container and migrate it.
+/// Since Postgres 15 the copy is WAL-logged block by block, so many clones write
+/// a great deal of WAL; CI turns durability off on its throwaway server
+/// (`scripts/tune-test-postgres.sh`) so that writing costs no fsyncs.
 async fn clone_from_template(admin_url: &str) -> TestPg {
     ensure_template(admin_url).await;
 
