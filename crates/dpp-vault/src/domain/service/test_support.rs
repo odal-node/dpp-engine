@@ -258,3 +258,208 @@ pub(crate) fn service() -> ServiceHarness {
         audit,
     }
 }
+
+/// A registry queue whose conditional writes always lose the race.
+///
+/// The first read answers `before`, the row as the service finds it; every later
+/// read answers `after`, the row as another request or the drain left it between
+/// the service's read and its write. `abandon` and `record_handle` take nothing,
+/// as the store's conditional `UPDATE` does when the row no longer matches.
+pub(crate) struct RacedRegistryOutbox {
+    before: dpp_types::RegistrySyncRow,
+    after: dpp_types::RegistrySyncRow,
+    pub(crate) reads: Mutex<usize>,
+}
+
+impl RacedRegistryOutbox {
+    pub(crate) fn new(
+        before: dpp_types::RegistrySyncRow,
+        after: dpp_types::RegistrySyncRow,
+    ) -> Self {
+        Self {
+            before,
+            after,
+            reads: Mutex::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl dpp_types::RegistrySyncOutbox for RacedRegistryOutbox {
+    async fn commit_publish(&self, _: &Passport, _: serde_json::Value) -> Result<(), DppError> {
+        Ok(())
+    }
+
+    async fn enqueue_status(
+        &self,
+        _: PassportId,
+        _: dpp_types::RegistryStatusIntent,
+    ) -> Result<(), DppError> {
+        Ok(())
+    }
+
+    async fn due(&self, _: i64) -> Result<Vec<dpp_types::RegistrySyncRow>, DppError> {
+        Ok(Vec::new())
+    }
+
+    async fn mark_submitted(&self, _: PassportId, _: String) -> Result<(), DppError> {
+        Ok(())
+    }
+
+    async fn mark_submitted_noting(&self, _: PassportId, _: String) -> Result<(), DppError> {
+        Ok(())
+    }
+
+    async fn record_handle(&self, _: PassportId, _: &str) -> Result<bool, DppError> {
+        Ok(false)
+    }
+
+    async fn abandon(&self, _: PassportId, _: String) -> Result<bool, DppError> {
+        Ok(false)
+    }
+
+    async fn mark_deactivated(&self, _: PassportId, _: String) -> Result<(), DppError> {
+        Ok(())
+    }
+
+    async fn mark_registered(&self, _: PassportId, _: String) -> Result<(), DppError> {
+        Ok(())
+    }
+
+    async fn mark_rejected(&self, _: PassportId, _: String) -> Result<(), DppError> {
+        Ok(())
+    }
+
+    async fn mark_attempt_failed(&self, _: PassportId, _: String) -> Result<(), DppError> {
+        Ok(())
+    }
+
+    async fn pending_for(
+        &self,
+        _: PassportId,
+    ) -> Result<Option<dpp_types::RegistrySyncRow>, DppError> {
+        let mut reads = self.reads.lock().unwrap();
+        *reads += 1;
+        Ok(Some(if *reads == 1 {
+            self.before.clone()
+        } else {
+            self.after.clone()
+        }))
+    }
+
+    async fn status_counts(&self, _: i32) -> Result<dpp_types::RegistrySyncCounts, DppError> {
+        Ok(dpp_types::RegistrySyncCounts::default())
+    }
+
+    async fn unregistered_published_count(&self) -> Result<i64, DppError> {
+        Ok(0)
+    }
+}
+
+/// A registry that has read its whole task list and holds nothing for the
+/// passport, and that confirms any handle a person supplies as the passport's.
+/// Everything else is the ghost's.
+pub(crate) struct AgreeableRegistry;
+
+#[async_trait]
+impl dpp_domain::ports::registry_sync::RegistrySyncPort for AgreeableRegistry {
+    async fn register(
+        &self,
+        request: dpp_domain::ports::registry_sync::RegistrationRequest,
+    ) -> Result<dpp_domain::ports::registry_sync::SubmissionAcknowledgement, DppError> {
+        GhostRegistrySync.register(request).await
+    }
+
+    async fn check_submission(
+        &self,
+        correlation_id: &str,
+    ) -> Result<dpp_domain::ports::registry_sync::SubmissionReport, DppError> {
+        GhostRegistrySync.check_submission(correlation_id).await
+    }
+
+    async fn find_submission(
+        &self,
+        _: &dpp_domain::ports::registry_sync::RegistrationRequest,
+    ) -> Result<dpp_domain::ports::registry_sync::SubmissionLookup, DppError> {
+        Ok(dpp_domain::ports::registry_sync::SubmissionLookup::NotFound { exhaustive: true })
+    }
+
+    async fn confirm_submission(
+        &self,
+        _: &dpp_domain::ports::registry_sync::RegistrationRequest,
+        _: &str,
+    ) -> Result<dpp_domain::ports::registry_sync::SubmissionConfirmation, DppError> {
+        Ok(
+            dpp_domain::ports::registry_sync::SubmissionConfirmation::Confirmed {
+                report: dpp_domain::ports::registry_sync::SubmissionReport::Processing,
+            },
+        )
+    }
+
+    async fn check_status(
+        &self,
+        registration_id: &str,
+    ) -> Result<dpp_domain::ports::registry_sync::RegistryRecord, DppError> {
+        GhostRegistrySync.check_status(registration_id).await
+    }
+
+    async fn notify_transfer(
+        &self,
+        record: &dpp_domain::transfer::TransferRecord,
+        registration_id: &str,
+    ) -> Result<dpp_domain::ports::registry_sync::TransferReport, DppError> {
+        GhostRegistrySync
+            .notify_transfer(record, registration_id)
+            .await
+    }
+}
+
+/// A registry queue row for `passport_id` carrying a readable frozen payload.
+pub(crate) fn registry_row(
+    passport_id: PassportId,
+    status: dpp_types::RegistrySyncStatus,
+    registry_id: Option<&str>,
+) -> dpp_types::RegistrySyncRow {
+    let request = dpp_domain::ports::registry_sync::RegistrationRequest {
+        request_id: uuid::Uuid::now_v7(),
+        passport_id,
+        operator_identifier: "did:web:test.example".into(),
+        operator_identifier_scheme: "did".into(),
+        operator_name: "Test Operator GmbH".into(),
+        facility_identifier: "4012345000009".into(),
+        facility: None,
+        product_category: "battery".into(),
+        data_carrier_uri: "https://id.example.com/01/09506000134352/21/abc123".into(),
+        schema_version: "2.7.0".into(),
+        jws_signature: None,
+        published_at: None,
+        country_code: "DE".into(),
+        granularity: dpp_domain::ports::registry_sync::RegistrationGranularity::Item,
+        model_id: None,
+        commodity_code: None,
+        backup_url: None,
+        product_identifier: None,
+        batch_id: None,
+        item_serial: None,
+        service_provider: None,
+    };
+    dpp_types::RegistrySyncRow {
+        passport_id,
+        status,
+        status_intent: None,
+        registry_id: registry_id.map(str::to_owned),
+        payload: Some(serde_json::to_value(request).expect("a request serialises")),
+        message: None,
+        attempts: 1,
+        next_attempt_at: chrono::Utc::now() + chrono::Duration::hours(1),
+    }
+}
+
+/// The harness with `outbox` as its registry queue and [`AgreeableRegistry`] as
+/// its registry.
+pub(crate) fn raced_registry_service(outbox: Arc<RacedRegistryOutbox>) -> ServiceHarness {
+    let mut harness = service();
+    harness.service.registry_sync = Arc::new(AgreeableRegistry);
+    harness.service.registry_outbox = Some(outbox as Arc<dyn dpp_types::RegistrySyncOutbox>);
+    harness
+}

@@ -36,10 +36,13 @@ service read/write paths, lifecycle and audit behavior, outbox delivery, exact
 numeric/date/graph boundaries, and fail-closed verification. The in-memory
 service ports keep these checks on the default-feature path and do not need a
 database. The expanded default-feature suites pass `742` tests (`1` skipped).
-The lost-conditional-write re-read paths in `registry_abandon.rs` and
-`registry_handle.rs` remain untested: `test_support::service()` constructs the
-service without a `RegistrySyncOutbox` or a mutable registry row, so it cannot
-make a conditional write fail and change the stored row.
+The re-read after a lost conditional write in `registry_abandon.rs` and
+`registry_handle.rs` has a service test of its own:
+`an_abandon_that_loses_the_race_reports_the_rows_current_state` and
+`a_handle_that_loses_the_race_reports_the_rows_current_state`. Each gives the
+service a registry queue whose write takes nothing and whose row has moved by
+the second read, and asserts that the answer is the row's new state and that no
+audit entry is written.
 
 Seven of the first run's survivors were equivalent for the scoped behavior. The
 final Vault run confirms the Vault cases and adds the catalog accessors and the
@@ -94,9 +97,11 @@ uncommitted working tree at that head). The single-run outcomes are saved at
 `target/mutants-vault-issue825-final-success/mutants.out/outcomes.json`.
 
 The 18 missed mutants are classified above: nine equivalent cases, seven caught
-by the database-backed integration tests, and the two conditional-write race
-paths that the default-feature in-memory service cannot exercise. The new
-service-level tests catch the publish reevaluation and blank-identity mutants.
+by the database-backed integration tests, and the two `if !took` guards on the
+lost-race re-read. Those two had no test when the run was made; the race tests
+named above were added after it, and each fails when its guard is flipped by
+hand. They have not been through a mutation run yet. The new service-level
+tests catch the publish reevaluation and blank-identity mutants.
 
 ## `dpp-identity` baseline
 
