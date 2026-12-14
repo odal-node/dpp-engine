@@ -36,41 +36,67 @@ service read/write paths, lifecycle and audit behavior, outbox delivery, exact
 numeric/date/graph boundaries, and fail-closed verification. The in-memory
 service ports keep these checks on the default-feature path and do not need a
 database. The expanded default-feature suites pass `742` tests (`1` skipped).
+The lost-conditional-write re-read paths in `registry_abandon.rs` and
+`registry_handle.rs` remain untested: `test_support::service()` constructs the
+service without a `RegistrySyncOutbox` or a mutable registry row, so it cannot
+make a conditional write fail and change the stored row.
 
-Seven of the first run's survivors are equivalent for the scoped behavior and
-are recorded rather than hidden:
+Seven of the first run's survivors were equivalent for the scoped behavior. The
+final Vault run confirms the Vault cases and adds the catalog accessors and the
+exact-deadline boundary; these are recorded rather than hidden:
 
 | Mutant | Why it is equivalent |
 |---|---|
 | Integrator `BatteryFacts.placed_on_market` field deletion | This branch runs only when the parsed date is absent and explicitly sets `None`, the same value as `BatteryFacts::default()`. |
 | Integrator `BatteryFacts.operator_scope` field deletion | With no placing date, `undetermined_fields` reports the missing date before it consults the due-diligence operator declaration. |
 | Vault `scope_note` `PassportScope::Required` arm deletion | That arm returns `None`, the same result as the match's fallback arm. |
+| Vault `catalog()` default replacement | `ProductGroupCatalog::default()` delegates to `new()`, so it returns the same embedded descriptors; service callers do not depend on instance identity. |
+| Vault `instruments()` default replacement | `InstrumentCatalog::default()` delegates to `new()`, so it returns the same embedded instruments; service callers do not depend on instance identity. |
+| Vault `schema_registry()` default replacement | `VersionedSchemaRegistry::default()` delegates to `new()`, so it returns the same embedded schemas; service callers do not depend on instance identity. |
 | Vault `UniqueKeysVisitor::expecting` replacement | The `serde_json` visitor handles every JSON value type directly; `expecting` is not used for this parse path. |
-| Vault `verify_transfer_chain` completed-record signature guards (3) | `TransferChain` refuses completed records missing either signature; a focused test verifies core rejects both malformed forms before the verifier can receive them. |
+| Vault `verify_transfer_chain`: line 126 guard replaced with `true` | `TransferChain` validates required signatures on append and deserialization, so a record missing its from-signature cannot reach the verifier. |
+| Vault `verify_transfer_chain`: line 126 guard replaced with `false` | Core refuses a completed record without its from-signature before the verifier can receive it. |
+| Vault `verify_transfer_chain`: line 165 guard replaced with `false` | Core refuses a completed record without its acceptance attestation before the verifier can receive it. |
+| Vault retention guard `<` replaced with `<=` | This differs only when the service's `Utc::now()` sample exactly equals the deadline; the service has no injectable clock to make that instant deterministic. |
 
-The metrics above are the pre-follow-up baseline. After adding focused assertions,
-the same Vault domain scope was rerun on 2026-12-13 with `cargo-mutants 27.1.0`
-and `cargo-nextest 0.9.148` (default features; database-backed integration tests
-disabled). The first pass reached the local one-hour command limit after
-classifying 495 of 521 mutants; `--iterate` resumed from the saved results and
-classified the remaining 35.
+## Caught by the integration-tests suite
+
+The default-feature mutation run does not include database-backed tests. These
+surviving mutants are caught by the integration-tests suite:
+
+| Mutant | Test that catches it |
+|---|---|
+| `lifecycle.rs`: replace `<` with `==` in `PassportService::retire` | `tests/error_paths.rs::retire_recently_published_returns_422_retention_guard` |
+| `lifecycle.rs`: replace `<` with `>` in `PassportService::retire` | `tests/error_paths.rs::retire_recently_published_returns_422_retention_guard` |
+| `publish.rs`: replace `==` with `!=` in `publish_with_response_limit` | `tests/facility_operator_stamping.rs::a_draft_is_published_under_the_operators_current_primary_identifier` |
+| `publish.rs`: replace the `refused` match guard with `true` | `tests/facility_operator_stamping.rs::an_unregistrable_identity_is_refused_only_before_a_registration_was_queued` |
+| `publish.rs`: replace the `refused` match guard with `false` | `tests/facility_operator_stamping.rs::a_vat_primary_identifier_is_refused_at_publish_where_a_registration_is_owed` |
+| `publish.rs`: replace the `passport_obligation_live` match guard with `true` | `tests/facility_operator_stamping.rs::a_vat_primary_identifier_is_refused_at_publish_where_a_registration_is_owed` |
+| `publish.rs`: replace the `passport_obligation_live` match guard with `false` | `tests/facility_operator_stamping.rs::a_vat_primary_identifier_is_refused_at_publish_where_a_registration_is_owed` |
+
+The metrics above are the pre-follow-up baseline. The first pass reached the
+local one-hour command limit after classifying 495 of 521 mutants; `--iterate`
+resumed from the saved outcomes and classified the remaining 26.
+
+After the production helper extractions were reverted and the service tests were
+updated, the Vault scope was run once on 2026-12-14 with `cargo-mutants 27.1.0`
+and `cargo-nextest 0.9.148`. It used default features, `--locked`, and the same
+Vault domain glob; database-backed integration tests were not enabled. The
+unmutated baseline passed (104s build + 6s test). Compiler temporary files were
+placed under ignored `target/` to avoid exhausting `/tmp`.
 
 | Run | Runtime | Caught | Missed | Timed out | Unviable | Total |
 |---|---:|---:|---:|---:|---:|---:|
-| `dpp-vault` domain, post-follow-up | 67m 22s* | 361 | 12 | 0 | 148 | 521 |
+| `dpp-vault` domain, post-review | 60m | 340 | 18 | 0 | 147 | 505 |
 
-\* Cumulative mutation runtime: the one-hour initial pass plus a 7m22s
-continuation. The unmutated baseline passed again (111s build + 6s test). The run
-used `--gitignore true` to omit ignored local build caches.
+Head commit: `cade46d7d34fbf47ccaaca2322f69b149e6b64ef` (the run used the
+uncommitted working tree at that head). The single-run outcomes are saved at
+`target/mutants-vault-issue825-final-success/mutants.out/outcomes.json`.
 
-Five of the 12 surviving Vault mutants are the equivalent cases already listed
-above. Seven additional survivors remain unclassified and warrant focused
-review: `validate_operator_identifier` in
-`crates/dpp-vault/src/domain/registry_identity_service.rs`; the `catalog`,
-`instruments`, and `schema_registry` accessors in
-`crates/dpp-vault/src/domain/service/mod.rs`; both `responsibility.is_some()`
-guard variants in `create.rs`; and the `should_refuse_missing_statement` guard
-in `publish.rs`.
+The 18 missed mutants are classified above: nine equivalent cases, seven caught
+by the database-backed integration tests, and the two conditional-write race
+paths that the default-feature in-memory service cannot exercise. The new
+service-level tests catch the publish reevaluation and blank-identity mutants.
 
 ## `dpp-identity` baseline
 

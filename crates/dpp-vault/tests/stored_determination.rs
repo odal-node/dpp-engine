@@ -551,12 +551,18 @@ async fn a_republish_keeps_the_determination_it_was_first_published_with() {
         .await
         .expect("suspend");
 
+    let calls_before_republish = h.registry.calls();
     let again = h
         .service
         .publish(created.id, &auth())
         .await
         .expect("re-publish");
 
+    assert_eq!(
+        h.registry.calls(),
+        calls_before_republish + 1,
+        "republishing a live passport recomputes its determination"
+    );
     assert_eq!(stated(&again), stated(&first));
 }
 

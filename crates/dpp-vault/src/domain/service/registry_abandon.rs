@@ -99,10 +99,6 @@ fn state_of(row: &RegistrySyncRow, now: chrono::DateTime<chrono::Utc>) -> RowSta
     }
 }
 
-fn write_lost_race(took: bool) -> bool {
-    !took
-}
-
 impl PassportService {
     /// Give up on this passport's registration, once the registry has been shown to
     /// hold no submission for it.
@@ -165,7 +161,7 @@ impl PassportService {
             .abandon(id, message)
             .await
             .map_err(AbandonError::Storage)?;
-        if write_lost_race(took) {
+        if !took {
             // The row moved between the read and the write: the drain tried it, or
             // another request ended it. Say what it is now, which may be this very
             // outcome, reached by a concurrent request.
@@ -221,7 +217,7 @@ mod tests {
     use dpp_domain::passport::PassportId;
     use dpp_types::registry_sync::{RegistrySyncRow, RegistrySyncStatus};
 
-    use super::{AbandonError, RowState, state_of, write_lost_race};
+    use super::{AbandonError, RowState, state_of};
 
     fn row(
         status: RegistrySyncStatus,
@@ -275,11 +271,5 @@ mod tests {
             ),
             RowState::Refused(AbandonError::NotAbandonable(RegistrySyncStatus::Rejected))
         ));
-    }
-
-    #[test]
-    fn a_failed_conditional_abandon_write_requires_a_fresh_row_read() {
-        assert!(write_lost_race(false));
-        assert!(!write_lost_race(true));
     }
 }

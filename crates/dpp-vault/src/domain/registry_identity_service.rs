@@ -568,15 +568,22 @@ mod tests {
         assert!(validate_facility(&request).is_err());
     }
 
-    #[test]
-    fn missing_operator_identifier_fields_are_refused_individually() {
-        let mut request = identifier("vat", "DE123456789", false);
-        request.scheme = "  ".into();
-        assert!(validate_operator_identifier(&request, "DE").is_err());
+    #[tokio::test]
+    async fn adding_an_operator_identifier_requires_nonblank_fields() {
+        let (service, _) = service();
+        let blank_scheme = identifier("  ", "DE123456789", false);
+        let blank_value = identifier("vat", "  ", false);
 
-        let mut request = identifier("vat", "DE123456789", false);
-        request.value = "  ".into();
-        assert!(validate_operator_identifier(&request, "DE").is_err());
+        for request in [blank_scheme, blank_value] {
+            let error = service
+                .add_operator_identifier(request, "DE", "operator")
+                .await
+                .expect_err("blank identifier fields are refused");
+            assert_eq!(
+                error.to_string(),
+                "validation failed: scheme and value are required"
+            );
+        }
     }
 
     #[tokio::test]

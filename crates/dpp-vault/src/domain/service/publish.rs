@@ -183,38 +183,6 @@ fn gate_outcome(
     }
 }
 
-fn should_evaluate_determination(first_publish: bool, live: bool) -> bool {
-    first_publish || live
-}
-
-fn should_refuse_missing_statement(stated_already: bool, live: bool) -> bool {
-    live && !stated_already
-}
-
-fn unregistrable_identity_error(why: Option<String>, refused: bool) -> Option<String> {
-    match why {
-        Some(why) if refused => Some(why),
-        _ => None,
-    }
-}
-
-enum RegistrationOutcome<T, E> {
-    Built(T),
-    OptionalFailure((&'static str, E)),
-    RequiredFailure((&'static str, E)),
-}
-
-fn registration_outcome<T, E>(
-    built: Result<T, (&'static str, E)>,
-    live: bool,
-) -> RegistrationOutcome<T, E> {
-    match built {
-        Ok(registration) => RegistrationOutcome::Built(registration),
-        Err(reason) if live => RegistrationOutcome::RequiredFailure(reason),
-        Err(reason) => RegistrationOutcome::OptionalFailure(reason),
-    }
-}
-
 impl PassportService {
     /// Record how signing went, on the durable signal when one is wired; a failure
     /// is also counted on the Prometheus counter. A record that cannot be written
@@ -455,11 +423,8 @@ impl PassportService {
                 // nothing else: it refuses an incomplete operator identity before
                 // publish is reached, so the operator's name cannot have gone
                 // blank under a statement made earlier.
-                Statement::Missing(missing)
-                    if should_refuse_missing_statement(stated_already, live) =>
-                {
-                    return Err(refused(&missing));
-                }
+                Statement::Missing(_) if stated_already => {}
+                Statement::Missing(missing) if live => return Err(refused(&missing)),
                 Statement::Missing(_) => {}
             }
         }
@@ -536,7 +501,7 @@ impl PassportService {
             let product_group = product_group_data.product_group();
             let catalog_key = product_group.catalog_key();
             let live = super::passport_obligation_live(catalog_key);
-            if should_evaluate_determination(first_publish, live) {
+            if first_publish || live {
                 determination = match gate_outcome(
                     catalog_key,
                     self.compliance.compute(
@@ -754,10 +719,11 @@ impl PassportService {
                 // was stamped — we cannot say what scheme it is in, so the
                 // scheme is left empty and the registration fails validation
                 // rather than claiming a scheme that may be wrong.
-                let identifier_scheme = scheme_for_current_identifier(
-                    primary_identifier.as_ref(),
-                    passport.operator_identifier.as_deref(),
-                );
+                let identifier_scheme = primary_identifier
+                    .as_ref()
+                    .filter(|(_, value)| Some(value) == passport.operator_identifier.as_ref())
+                    .map(|(scheme, _)| scheme.as_str())
+                    .unwrap_or_default();
                 let unregistrable = unregistrable_identity(identifier_scheme, &passport);
                 // An identity the registry cannot take is refused only for a
                 // passport that has never queued a registration. One that has
@@ -773,9 +739,9 @@ impl PassportService {
                     Some(_) => outbox.pending_for(id).await?.is_none(),
                     None => false,
                 };
-                let built = match unregistrable_identity_error(unregistrable, refused) {
-                    Some(why) => Err((REASON_UNREGISTRABLE_IDENTITY, why.into())),
-                    None => RegistrationRequest::from_published_passport(
+                let built = match unregistrable {
+                    Some(why) if refused => Err((REASON_UNREGISTRABLE_IDENTITY, why.into())),
+                    _ => RegistrationRequest::from_published_passport(
                         &passport,
                         RegisteringOperator {
                             legal_name: &self.operator.legal_name,
@@ -789,11 +755,8 @@ impl PassportService {
                     )
                     .map_err(|missing| (REASON_MISSING_REGISTRY_IDENTITY, missing)),
                 };
-                match registration_outcome(
-                    built,
-                    super::passport_obligation_live(passport.product_group.catalog_key()),
-                ) {
-                    RegistrationOutcome::Built(mut reg_req) => {
+                match built {
+                    Ok(mut reg_req) => {
                         declare_backup(
                             &mut reg_req,
                             self.snapshot_public_base_url.as_deref(),
@@ -803,10 +766,14 @@ impl PassportService {
                             .map_err(|e| DppError::Serialisation(e.to_string()))?;
                         Some(payload)
                     }
-                    RegistrationOutcome::RequiredFailure((reason, missing)) => {
+                    Err((reason, missing))
+                        if super::passport_obligation_live(
+                            passport.product_group.catalog_key(),
+                        ) =>
+                    {
                         return Err(reject(reason, DppError::Validation(missing)));
                     }
-                    RegistrationOutcome::OptionalFailure((_, missing)) => {
+                    Err((_, missing)) => {
                         tracing::warn!(
                             passport_id = %id,
                             missing = %missing,
@@ -992,15 +959,6 @@ fn unregistrable_identity(operator_scheme: &str, passport: &Passport) -> Option<
     None
 }
 
-fn scheme_for_current_identifier<'a>(
-    primary_identifier: Option<&'a (String, String)>,
-    passport_identifier: Option<&str>,
-) -> &'a str {
-    primary_identifier
-        .filter(|(_, value)| Some(value.as_str()) == passport_identifier)
-        .map_or("", |(scheme, _)| scheme)
-}
-
 /// The independently-hosted back-up URL declared to the EU registry.
 ///
 /// The path is [`snapshot_json_key`], which is the same definition the snapshot
@@ -1161,11 +1119,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        RegistrationOutcome, build_carrier_url, declare_backup, ensure_response_is_recordable,
-        gate_outcome, registration_outcome, scheme_for_current_identifier, serialized_json_size,
-        should_evaluate_determination, should_refuse_missing_statement, snapshot_backup_url,
-        snapshot_json_key, stamp_publish_obligations, unregistrable_identity,
-        unregistrable_identity_error, validate_schema_for_publish,
+        build_carrier_url, declare_backup, ensure_response_is_recordable, gate_outcome,
+        serialized_json_size, snapshot_backup_url, snapshot_json_key, stamp_publish_obligations,
+        unregistrable_identity, validate_schema_for_publish,
     };
     use async_trait::async_trait;
     use chrono::Utc;
@@ -1261,73 +1217,6 @@ mod tests {
         );
         assert!(ensure_response_is_recordable(&passport, size).is_ok());
         assert!(ensure_response_is_recordable(&passport, size - 1).is_err());
-    }
-
-    #[test]
-    fn publish_evaluates_new_content_or_content_with_a_live_obligation() {
-        assert!(should_evaluate_determination(true, false));
-        assert!(should_evaluate_determination(false, true));
-        assert!(should_evaluate_determination(true, true));
-        assert!(!should_evaluate_determination(false, false));
-    }
-
-    #[test]
-    fn a_missing_operator_statement_blocks_only_when_required_and_not_already_stated() {
-        assert!(should_refuse_missing_statement(false, true));
-        assert!(!should_refuse_missing_statement(true, true));
-        assert!(!should_refuse_missing_statement(false, false));
-        assert!(!should_refuse_missing_statement(true, false));
-    }
-
-    #[test]
-    fn only_a_matching_primary_identifier_supplies_its_scheme() {
-        let primary = ("lei".to_owned(), "529900T8BM49AURSDO55".to_owned());
-
-        assert_eq!(
-            scheme_for_current_identifier(Some(&primary), Some(&primary.1)),
-            "lei"
-        );
-        assert_eq!(
-            scheme_for_current_identifier(Some(&primary), Some("a different identifier")),
-            ""
-        );
-        assert_eq!(scheme_for_current_identifier(Some(&primary), None), "");
-        assert_eq!(scheme_for_current_identifier(None, Some(&primary.1)), "");
-    }
-
-    #[test]
-    fn an_unregistrable_identifier_blocks_only_without_an_existing_registration() {
-        assert_eq!(
-            unregistrable_identity_error(Some("unsupported scheme".into()), true),
-            Some("unsupported scheme".into())
-        );
-        assert_eq!(
-            unregistrable_identity_error(Some("unsupported scheme".into()), false),
-            None
-        );
-        assert_eq!(unregistrable_identity_error(None, true), None);
-    }
-
-    #[test]
-    fn a_registration_build_failure_blocks_only_when_its_obligation_is_live() {
-        assert!(matches!(
-            registration_outcome::<(), dpp_domain::ValidationErrors>(Ok(()), false),
-            RegistrationOutcome::Built(())
-        ));
-        assert!(matches!(
-            registration_outcome::<(), dpp_domain::ValidationErrors>(
-                Err(("missing", "identity".to_owned().into())),
-                true
-            ),
-            RegistrationOutcome::RequiredFailure(("missing", _))
-        ));
-        assert!(matches!(
-            registration_outcome::<(), dpp_domain::ValidationErrors>(
-                Err(("missing", "identity".to_owned().into())),
-                false
-            ),
-            RegistrationOutcome::OptionalFailure(("missing", _))
-        ));
     }
 
     #[test]
