@@ -243,7 +243,12 @@ pub fn validate_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, ENVELOPE_COLUMNS, SUPPORTED_PRODUCT_GROUPS, columns_for, template_header};
+    use std::collections::BTreeSet;
+
+    use super::{
+        Column, ENVELOPE_COLUMNS, SUPPORTED_PRODUCT_GROUPS, columns_for, importable_keys,
+        is_importable, template_header,
+    };
 
     /// The committed CSV template must be the header this product group's column
     /// list generates.
@@ -330,6 +335,51 @@ mod tests {
                 "{group} is listed as supported but declares no columns"
             );
         }
+    }
+
+    #[test]
+    fn importability_accepts_supported_groups_and_battery_template_keys_only() {
+        for key in [
+            "battery",
+            "battery-ev",
+            "battery-lmt",
+            "battery-industrial",
+            "textile",
+            "detergent",
+        ] {
+            assert!(is_importable(key), "{key} must be importable");
+        }
+
+        for key in ["", "battery-unknown", "unsold-goods", "unknown"] {
+            assert!(!is_importable(key), "{key:?} must not be importable");
+        }
+    }
+
+    #[test]
+    fn importable_keys_lists_every_supported_key_for_refusal_messages() {
+        let keys = importable_keys();
+        let actual: BTreeSet<_> = keys.iter().copied().collect();
+        let expected: BTreeSet<_> = [
+            "aluminium",
+            "battery-ev",
+            "battery-industrial",
+            "battery-lmt",
+            "construction",
+            "detergent",
+            "electronics",
+            "furniture",
+            "mattress",
+            "steel",
+            "textile",
+            "toy",
+            "tyre",
+        ]
+        .into_iter()
+        .collect();
+
+        assert_eq!(keys.len(), expected.len(), "keys must not be duplicated");
+        assert_eq!(actual, expected);
+        assert!(!actual.contains("battery"));
     }
 
     /// A column list with a repeated name would produce a template with two

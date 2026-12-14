@@ -275,3 +275,37 @@ impl PassportService {
         Ok(superseded)
     }
 }
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use dpp_domain::DppError;
+
+    use crate::domain::service::test_support::{auth, draft, service};
+
+    #[tokio::test]
+    async fn an_unpublished_draft_cannot_be_amended_as_a_successor() {
+        let harness = service();
+        let predecessor = harness.store(draft()).await;
+
+        let result = harness
+            .service
+            .amend(
+                predecessor.id,
+                serde_json::json!({ "productName": "Corrected passport" }),
+                None,
+                &auth(),
+            )
+            .await;
+
+        assert!(matches!(result, Err(DppError::InvalidTransition { .. })));
+        assert_eq!(
+            harness
+                .service
+                .find_by_id(predecessor.id)
+                .await
+                .unwrap()
+                .status,
+            dpp_domain::status::PassportStatus::Draft
+        );
+    }
+}

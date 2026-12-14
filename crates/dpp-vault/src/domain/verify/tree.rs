@@ -384,6 +384,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_node_at_the_depth_cap_is_admitted() {
+        let map = HashMap::from([("u://a".into(), node_json("asig", &[]))]);
+        let report = verify_tree(&[r("u://a", "asig")], fetcher(map), 1, 1).await;
+
+        assert!(
+            report.verified,
+            "a path equal to the cap is within the limit"
+        );
+        assert_eq!(report.nodes.len(), 1);
+        assert_eq!(report.nodes[0].path, ["u://a"]);
+    }
+
+    #[tokio::test]
     async fn node_cap_is_enforced_for_wide_graphs() {
         let map = HashMap::from([
             ("u://c1".into(), node_json("s1", &[])),

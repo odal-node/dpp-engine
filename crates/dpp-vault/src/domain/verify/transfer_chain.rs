@@ -316,6 +316,32 @@ mod tests {
     }
 
     #[test]
+    fn core_refuses_completed_transfer_records_missing_either_signature() {
+        let from_key = SigningKey::from_bytes(&[1u8; 32]);
+        let node_key = SigningKey::from_bytes(&[2u8; 32]);
+
+        let mut missing_from = record_with_signatures(
+            &from_key,
+            &node_key,
+            "did:web:from.example",
+            "did:web:to.example",
+        );
+        missing_from.completed_at = Some(Utc::now());
+        missing_from.from_signature = None;
+        assert_core_refuses(missing_from);
+
+        let mut missing_acceptance = record_with_signatures(
+            &from_key,
+            &node_key,
+            "did:web:from.example",
+            "did:web:to.example",
+        );
+        missing_acceptance.completed_at = Some(Utc::now());
+        missing_acceptance.node_acceptance_attestation = None;
+        assert_core_refuses(missing_acceptance);
+    }
+
+    #[test]
     fn intact_chain_verifies() {
         let from_key = SigningKey::from_bytes(&[1u8; 32]);
         let node_key = SigningKey::from_bytes(&[2u8; 32]);

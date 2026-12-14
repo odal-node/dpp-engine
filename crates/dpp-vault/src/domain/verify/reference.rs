@@ -195,4 +195,9 @@ mod tests {
             RefVerification::Unverifiable(RefUnverifiable::Unreachable)
         );
     }
+
+    #[tokio::test]
+    async fn production_fetch_refuses_a_malformed_url() {
+        assert!(fetch_public_json("not a URL".into()).await.is_err());
+    }
 }
