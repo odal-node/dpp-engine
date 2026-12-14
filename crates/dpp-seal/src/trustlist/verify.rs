@@ -414,6 +414,11 @@ pub struct VerifiedTrustedList {
     content: super::model::UnverifiedTrustedList,
     signed_by: String,
     verified_at: chrono::DateTime<chrono::Utc>,
+    /// The territory the list was read for: the pointer's `SchemeTerritory` when
+    /// it was verified here, the cache key when it was restored. Kept apart from
+    /// the content because a list need not name its own territory, and an
+    /// expired list still has to be reported under one.
+    named_as: Option<String>,
 }
 
 impl VerifiedTrustedList {
@@ -454,17 +459,20 @@ impl VerifiedTrustedList {
     ///
     /// `signed_by` is carried through rather than recomputed for the same
     /// reason — it is part of the record, not something to re-derive from
-    /// content the signature no longer accompanies.
+    /// content the signature no longer accompanies. `territory` is the key the
+    /// store keeps the row under.
     #[must_use]
     pub fn from_store(
         content: super::model::UnverifiedTrustedList,
         signed_by: String,
         verified_at: chrono::DateTime<chrono::Utc>,
+        territory: &str,
     ) -> Self {
         Self {
             content,
             signed_by,
             verified_at,
+            named_as: Some(territory.to_owned()),
         }
     }
 
@@ -492,6 +500,7 @@ impl VerifiedTrustedList {
             content,
             signed_by: signed_by.into(),
             verified_at,
+            named_as: None,
         }
     }
 
@@ -503,10 +512,16 @@ impl VerifiedTrustedList {
 
     /// Whether this verification is still within the cache freshness limit.
     pub(crate) fn is_fresh_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
-        now - self.verified_at <= super::MAX_CACHED_LIST_AGE
+        super::is_fresh(self.verified_at, now)
     }
 
-    /// The unchecked territory to report after this verification expires.
+    /// The unchecked territory to report once this verification has expired.
+    ///
+    /// `Some` for every expired list. Dropping one whose content names no
+    /// territory would take it out of both the consulted and the unchecked
+    /// counts, and the verdict would overclaim. It is reported under the
+    /// territory it was read for, else the one its content names, and as
+    /// `unnamed` only when neither exists.
     pub(crate) fn unchecked_at(
         &self,
         now: chrono::DateTime<chrono::Utc>,
@@ -514,16 +529,15 @@ impl VerifiedTrustedList {
         if self.is_fresh_at(now) {
             return None;
         }
-
-        self.territory()
-            .map(|territory| dpp_types::qualification::UncheckedTerritory {
-                territory: territory.to_owned(),
-                reason: format!(
-                    "the cached copy was verified {} days ago, past the {}-day limit",
-                    (now - self.verified_at).num_days(),
-                    super::MAX_CACHED_LIST_AGE.num_days(),
-                ),
-            })
+        let territory = self
+            .named_as
+            .as_deref()
+            .or_else(|| self.territory())
+            .unwrap_or("unnamed");
+        Some(dpp_types::qualification::UncheckedTerritory {
+            territory: territory.to_owned(),
+            reason: super::stale_reason(self.verified_at),
+        })
     }
 
     /// The `SchemeTerritory`, where the list gives one.
@@ -624,6 +638,7 @@ pub fn verify_trusted_list(
         signed_by: base64::engine::general_purpose::STANDARD
             .encode(<sha2::Sha256 as sha2::Digest>::digest(&der)),
         verified_at: chrono::Utc::now(),
+        named_as: pointer.territory.clone(),
     })
 }
 

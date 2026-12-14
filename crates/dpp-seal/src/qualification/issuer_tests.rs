@@ -399,7 +399,7 @@ fn a_published_list_stops_qualifying_after_an_abandoned_refresh_ages_past_the_li
     );
     assert_eq!(stale.unchecked.len(), 1);
     assert_eq!(stale.unchecked[0].territory, "FI");
-    assert!(stale.unchecked[0].reason.contains("14-day"));
+    assert!(stale.unchecked[0].reason.contains("more than 14 days ago"));
 }
 
 /// The walk climbs an intermediate the seal carries to reach a listed root.

@@ -146,3 +146,43 @@ fn a_verified_copy_past_the_age_limit_is_unchecked() {
     assert_eq!(unchecked.len(), 1);
     assert_eq!(unchecked[0].territory, "FI");
 }
+
+/// A list whose content names no territory is still reported once it expires,
+/// under the key the cache kept it by.
+///
+/// Restored while fresh, it is held and consulted. Judged after the limit, it
+/// must move to `unchecked`: dropped instead, it would leave both counts and
+/// the verdict would read as covering more than it did.
+#[test]
+fn an_expired_list_without_its_own_territory_is_reported_under_its_cache_key() {
+    let verified_at = chrono::Utc::now();
+    let entry = CachedTrustedList::Verified {
+        content: serde_json::json!({ "providers": [] }),
+        signed_by: "a base64 digest".to_owned(),
+        verified_at,
+    };
+
+    let (lists, unchecked) = from_cache_at(&cache(vec![("FI", entry)]), verified_at);
+    assert_eq!(lists.len(), 1, "restored while fresh");
+    assert!(unchecked.is_empty());
+    assert_eq!(lists[0].territory(), None, "the content names no territory");
+
+    let expired = lists[0]
+        .unchecked_at(verified_at + MAX_CACHED_LIST_AGE + chrono::Duration::seconds(1))
+        .expect("an expired list is always reported");
+    assert_eq!(expired.territory, "FI");
+}
+
+/// The reason names the verification instant, not a rounded-down day count.
+#[test]
+fn the_expiry_reason_does_not_contradict_the_limit() {
+    let verified_at: chrono::DateTime<chrono::Utc> =
+        "2026-11-30T10:00:00Z".parse().expect("an instant");
+
+    let reason = stale_reason(verified_at);
+
+    assert_eq!(
+        reason,
+        "the cached copy was verified at 2026-11-30T10:00:00Z, more than 14 days ago"
+    );
+}

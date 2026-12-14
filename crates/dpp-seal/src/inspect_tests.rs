@@ -276,6 +276,7 @@ fn a_published_set_reaches_a_verdict_through_a_clone_of_the_inspector() {
         parsed,
         "a digest".to_owned(),
         chrono::Utc::now(),
+        "FI",
     );
 
     refresher.publish(

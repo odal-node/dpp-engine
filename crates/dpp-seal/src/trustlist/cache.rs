@@ -8,6 +8,30 @@ use super::verify::VerifiedTrustedList;
 /// value is a policy choice, not a figure from the regulation.
 pub const MAX_CACHED_LIST_AGE: chrono::Duration = chrono::Duration::days(14);
 
+/// Whether a list verified at `verified_at` may still be relied on at `now`.
+///
+/// The one statement of the freshness rule: the cache read and every verdict
+/// that holds a list call this, so the boundary cannot differ between them.
+pub(crate) fn is_fresh(
+    verified_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    now - verified_at <= MAX_CACHED_LIST_AGE
+}
+
+/// Why a list verified at `verified_at` is no longer relied on.
+///
+/// States the instant rather than a count of days: a whole-day count rounds
+/// down, so a list fourteen days and some hours old would read as "verified 14
+/// days ago, past the 14-day limit".
+pub(crate) fn stale_reason(verified_at: chrono::DateTime<chrono::Utc>) -> String {
+    format!(
+        "the cached copy was verified at {}, more than {} days ago",
+        verified_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        MAX_CACHED_LIST_AGE.num_days(),
+    )
+}
+
 /// Turn a node's trusted-list cache into what [`crate::qualification::qualify`]
 /// consults.
 ///
@@ -56,15 +80,11 @@ pub fn from_cache_at(
     for (territory, entry) in cached {
         match entry {
             dpp_types::trust::CachedTrustedList::Verified { verified_at, .. }
-                if now - *verified_at > MAX_CACHED_LIST_AGE =>
+                if !is_fresh(*verified_at, now) =>
             {
                 unchecked.push(dpp_types::qualification::UncheckedTerritory {
                     territory: territory.clone(),
-                    reason: format!(
-                        "the cached copy was verified {} days ago, past the {}-day limit",
-                        (now - *verified_at).num_days(),
-                        MAX_CACHED_LIST_AGE.num_days(),
-                    ),
+                    reason: stale_reason(*verified_at),
                 });
             }
             dpp_types::trust::CachedTrustedList::Verified {
@@ -77,6 +97,7 @@ pub fn from_cache_at(
                         parsed,
                         signed_by.clone(),
                         *verified_at,
+                        territory,
                     ));
                 }
                 Err(e) => unchecked.push(dpp_types::qualification::UncheckedTerritory {

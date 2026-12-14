@@ -33,7 +33,7 @@ pub fn qualify_timestamp(
     unchecked: &[UncheckedTerritory],
 ) -> Result<TimestampStanding, SealError> {
     Ok(match crate::cades::signature_timestamp_token(seal_der)? {
-        Some(token) => timestamp_standing(&token, lists, unchecked.len()),
+        Some(token) => timestamp_standing(&token, lists, unchecked.len(), chrono::Utc::now()),
         None => TimestampStanding::NoAttestedTime,
     })
 }
@@ -47,8 +47,8 @@ pub(crate) fn timestamp_standing(
     token: &crate::cades::TimestampToken,
     lists: &[VerifiedTrustedList],
     unchecked: usize,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> TimestampStanding {
-    let now = chrono::Utc::now();
     let unchecked = unchecked + lists.iter().filter(|list| !list.is_fresh_at(now)).count();
     let consulted = lists.iter().filter(|list| list.is_fresh_at(now)).count();
     let authority = token.subject();

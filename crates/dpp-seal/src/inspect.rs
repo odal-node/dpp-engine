@@ -332,6 +332,7 @@ impl SealInspector for CadesInspector {
                     &token,
                     &held.lists,
                     held.unchecked.len(),
+                    now,
                 )
                 .counts_as_proof_of_existence() =>
             {
@@ -459,6 +460,7 @@ impl CadesInspector {
                     token,
                     &held.lists,
                     held.unchecked.len(),
+                    now,
                 );
                 if require_qualified && !standing.counts_as_proof_of_existence() {
                     Err(standing)

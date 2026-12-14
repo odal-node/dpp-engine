@@ -597,6 +597,7 @@ fn a_verified_list_survives_the_store_round_trip() {
         restored,
         verified.signed_by().to_owned(),
         verified.verified_at(),
+        "FI",
     );
 
     assert_eq!(from_store.territory(), verified.territory());
