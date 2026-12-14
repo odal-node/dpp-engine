@@ -65,10 +65,7 @@ use dpp_seal::{
         national_pointers, verify_trusted_list,
     },
 };
-use dpp_types::{
-    qualification::UncheckedTerritory,
-    trust::{CachedTrustedList, TrustedListStore},
-};
+use dpp_types::trust::{CachedTrustedList, TrustedListCache, TrustedListStore};
 
 /// What belongs in the cache for one territory, given what the fetch returned.
 ///
@@ -111,7 +108,7 @@ fn entry_for(pointer: &TrustedListPointer, fetched: Result<String, String>) -> C
 /// Establish the expected territory set and claim unread rows before fetching.
 ///
 /// 🚨 **This is what makes the verdict's completeness claim true.** A territory
-/// present-and-pending is one the reader knows has not been read; a territory
+/// present-and-pending is one the reader knows has not been attempted; a territory
 /// *absent* means the list of trusted lists never named it. The expected set is
 /// stored with those rows, so no reader can treat a partially claimed set as
 /// complete.
@@ -170,7 +167,7 @@ async fn record(
     pointer: &TrustedListPointer,
     fetched: Result<String, String>,
     stats: &mut RefreshStats,
-) {
+) -> CachedTrustedList {
     let entry = entry_for(pointer, fetched);
 
     if let CachedTrustedList::Unavailable { reason } = &entry {
@@ -197,14 +194,24 @@ async fn record(
         tracing::warn!(%territory, error = %e, "could not store a trusted list");
         stats.unwritten += 1;
         stats.unwritten_territories.push(territory.to_owned());
-        return;
+        // 🚨 Answered as unavailable, whatever the stored row says. A list that
+        // verified last week and failed to verify today keeps its old
+        // `Verified` row when this write fails; serving that row would let a
+        // verdict answer `notListed` from a list this node knows it could not
+        // refresh. Narrow and honest beats wide and wrong.
+        return CachedTrustedList::Unavailable {
+            reason: "this node could not store the result of its last read of this \
+                     territory, so what its cache holds is not what the read found"
+                .to_owned(),
+        };
     }
 
-    match &entry {
-        CachedTrustedList::Verified { .. } => stats.verified += 1,
-        CachedTrustedList::Unavailable { .. } => stats.unavailable += 1,
-        CachedTrustedList::Pending => unreachable!("a territory result is never pending"),
+    if matches!(entry, CachedTrustedList::Verified { .. }) {
+        stats.verified += 1;
+    } else {
+        stats.unavailable += 1;
     }
+    entry
 }
 
 /// What one pass over the Union found.
@@ -223,20 +230,23 @@ pub struct RefreshStats {
     /// be filed under one, and the cache is keyed by territory. Counted so that
     /// a Union which grew such a pointer is visible rather than silently short.
     pub unnamed: u32,
+    /// The set of territories the list of trusted lists named could not be
+    /// stored, so the pass read nothing.
+    ///
+    /// A write failure like those below, and retried as soon: the cause is this
+    /// node's own database. Kept apart from `unwritten` because no territory was
+    /// decided about, so there is none to name.
+    pub scope_unwritten: bool,
     /// Territories this pass decided about and could **not** write.
     ///
     /// 🚨 Counted apart from the two above because the cache does not reflect
     /// them, and it is the cache a verdict is answered from. A territory in here
     /// still holds whatever the last successful pass left — which for a list
     /// that verified last week and failed today is a `Verified` row the
-    /// fail-closed rule exists to replace.
-    ///
-    /// They are named in [`Self::unwritten_territories`] rather than only
-    /// counted, because the publish step has to admit them: see
-    /// `spawn_trusted_list_refresh`.
+    /// fail-closed rule exists to replace. The running node answers from it as
+    /// unavailable all the same: see `record`.
     pub unwritten: u32,
-    /// Which territories those were, so a caller can narrow its verdict to
-    /// match what the cache actually holds.
+    /// Which territories those were.
     ///
     /// The database being briefly unavailable is the ordinary cause, and it hits
     /// every territory in the pass at once — so this is a list rather than a
@@ -245,11 +255,21 @@ pub struct RefreshStats {
     pub unwritten_territories: Vec<String>,
 }
 
+impl RefreshStats {
+    /// Whether the pass failed to write anything it decided, which brings the
+    /// next pass forward.
+    #[must_use]
+    pub fn wrote_short(&self) -> bool {
+        self.scope_unwritten || self.unwritten > 0
+    }
+}
+
 /// Run one pass: verify the list of trusted lists, then every national list it
-/// names.
+/// names, publishing to `inspector` as it goes.
 ///
 /// Returns `None` when the list of trusted lists could not be established, which
-/// abandons the pass without touching the cache — see the module header.
+/// abandons the pass without touching the cache or the published set — see the
+/// module header.
 pub async fn refresh_once(
     store: &Arc<dyn TrustedListStore>,
     inspector: &CadesInspector,
@@ -277,30 +297,29 @@ pub async fn refresh_once(
         "the EU list of trusted lists verified against the pinned Official Journal anchor"
     );
 
-    // 🚨 Claim every named territory **before** reading any of them.
+    // 🚨 Store the named set, and claim every territory in it, **before**
+    // reading any of them.
     //
-    // The verdict's completeness comes from the cache's own contents: a
-    // territory present-and-unavailable is one the reader knows was missed, and
-    // a territory *absent* means the list of trusted lists never named it. So a
-    // cache holding five rows out of twenty-seven answers `unchecked: 0` and
-    // reads as "as complete as the list of trusted lists allows" — which is the
-    // exact overclaim the two counts exist to prevent.
+    // A territory present-and-pending is one a reader knows has not been
+    // attempted; a territory *absent* means the list of trusted lists never named
+    // it. Without the claim, a node booting while the first pass is still
+    // running, or after one that was interrupted, would hold five rows out of
+    // twenty-seven and answer as though the Union had five territories.
     //
-    // That is reachable without anything going wrong: a node booting while the
-    // first pass is still running, or after one that was interrupted, has
-    // exactly that partial cache. Seeding closes it — from the moment the list
-    // of trusted lists is verified, every territory it names has a row, and the
-    // loop below replaces each one with what it found.
-    //
-    // Cheap, because it only writes territories the cache does not already hold:
-    // a node refreshing a complete cache seeds nothing and never drops a good
-    // list to `unavailable` on its way to re-reading it.
+    // The set is rewritten on every pass, in one transaction with the claims.
+    // Territories the cache already holds keep their rows, so a node refreshing
+    // a complete cache never drops a good list to `pending` on its way to
+    // re-reading it.
     let seeded = match claim_unheld(store, &national).await {
         Ok(seeded) => seeded,
         Err(e) => {
-            tracing::warn!(error = %e, "could not establish the trusted-list coverage set");
+            tracing::warn!(
+                error = %e,
+                "could not store the set of territories the EU list of trusted lists names — \
+                 this pass reads nothing, and the next one comes sooner"
+            );
             return Some(RefreshStats {
-                unwritten: 1,
+                scope_unwritten: true,
                 ..RefreshStats::default()
             });
         }
@@ -309,11 +328,25 @@ pub async fn refresh_once(
         tracing::info!(
             seeded,
             "claimed territories the cache did not hold, so a verdict given before this \
-             pass finishes reports them as unchecked rather than omitting them"
+             pass finishes reports them as not yet read rather than omitting them"
         );
     }
 
-    publish_cache(store, inspector, &[]).await;
+    // The cache, read once and then kept in step with each result as it is
+    // written, so the running node's verdicts widen territory by territory
+    // without reading the whole cache back from the database after each one.
+    let mut held = match store.load().await {
+        Ok(cache) => Some(cache),
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "could not read the trusted-list cache back; this pass still refreshes it, \
+                 and seal verdicts keep the set they had until a pass can read it"
+            );
+            None
+        }
+    };
+    publish(held.as_ref(), inspector);
 
     let mut stats = RefreshStats::default();
     for pointer in national {
@@ -331,8 +364,11 @@ pub async fn refresh_once(
         let fetched = fetch_trusted_list_xml(&pointer.location)
             .await
             .map_err(|e| format!("could not be fetched: {e}"));
-        record(store, territory, pointer, fetched, &mut stats).await;
-        publish_cache(store, inspector, &stats.unwritten_territories).await;
+        let answered = record(store, territory, pointer, fetched, &mut stats).await;
+        if let Some(cache) = held.as_mut() {
+            cache.entries.insert(territory.to_owned(), answered);
+        }
+        publish(held.as_ref(), inspector);
     }
 
     if stats.unwritten > 0 {
@@ -355,65 +391,20 @@ pub async fn refresh_once(
     Some(stats)
 }
 
-/// Publish what is durably held, narrowing results whose writes failed this pass.
-async fn publish_cache(
-    store: &Arc<dyn TrustedListStore>,
-    inspector: &CadesInspector,
-    unwritten_territories: &[String],
-) {
-    let cached = match store.load().await {
-        Ok(cached) => cached,
-        Err(e) => {
-            tracing::warn!(error = %e, "could not read trusted-list coverage for publication");
-            return;
-        }
-    };
-    let mut snapshot = from_cache(&cached);
-    for territory in unwritten_territories {
-        snapshot
-            .lists
-            .retain(|list| list.territory() != Some(territory.as_str()));
-        snapshot
-            .coverage
-            .verified
-            .retain(|verified| verified != territory);
-        snapshot
-            .coverage
-            .unavailable
-            .retain(|entry| &entry.territory != territory);
-        snapshot
-            .coverage
-            .not_yet_read
-            .retain(|unread| unread != territory);
-        snapshot
-            .unchecked
-            .retain(|entry| &entry.territory != territory);
-
-        let failed_write = UncheckedTerritory {
-            territory: territory.clone(),
-            reason: "this node could not store the result of its last read; the cache may be stale"
-                .to_owned(),
-        };
-        snapshot.coverage.unavailable.push(failed_write.clone());
-        snapshot.unchecked.push(failed_write);
+/// Publish `held` into the running node's seal verdicts.
+///
+/// `None` is a cache this pass could not read, and publishes nothing: the
+/// verdicts keep the set they had rather than answering from an empty one.
+fn publish(held: Option<&TrustedListCache>, inspector: &CadesInspector) {
+    if let Some(cache) = held {
+        inspector.publish(from_cache(cache));
     }
-    snapshot.coverage.verified.sort();
-    snapshot
-        .coverage
-        .unavailable
-        .sort_by(|left, right| left.territory.cmp(&right.territory));
-    snapshot.coverage.not_yet_read.sort();
-    snapshot
-        .unchecked
-        .sort_by(|left, right| left.territory.cmp(&right.territory));
-    inspector.publish(snapshot);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use dpp_seal::trustlist::verify_lotl;
-    use dpp_types::trust::TrustedListCache;
 
     // The real published documents rather than fixtures assembled here. What is
     // being tested is the decision made about a Member State's actual list, and
@@ -673,6 +664,49 @@ mod tests {
         );
         assert_eq!(stats.unwritten, 1);
         assert_eq!(stats.unwritten_territories, vec!["DE".to_owned()]);
+    }
+
+    /// 🚨 A territory whose result could not be stored is served as unavailable,
+    /// and the coverage it leaves is decided like any other: the last territory
+    /// attempted settles the set even when its write failed.
+    ///
+    /// Before, the failed write was moved out of `notYetRead` after the state had
+    /// been decided, so the set read `filling` with nothing left to read.
+    #[tokio::test]
+    async fn a_result_that_cannot_be_stored_is_served_unavailable_and_settles_the_set() {
+        let store: Arc<dyn TrustedListStore> = Arc::new(RefusesToWrite);
+        let mut stats = RefreshStats::default();
+        let mut held = TrustedListCache {
+            expected_territories: Some(["DE".to_owned()].into()),
+            entries: [("DE".to_owned(), CachedTrustedList::Pending)].into(),
+        };
+
+        let answered = record(
+            &store,
+            "DE",
+            &finnish_pointer(),
+            Err("could not be fetched: connection refused".to_owned()),
+            &mut stats,
+        )
+        .await;
+        held.entries.insert("DE".to_owned(), answered);
+        let served = from_cache(&held);
+
+        assert!(stats.wrote_short(), "the next pass comes sooner");
+        assert_eq!(
+            served.coverage.state,
+            dpp_types::qualification::TrustedListCoverageState::Settled
+        );
+        assert!(served.coverage.not_yet_read.is_empty());
+        assert_eq!(served.coverage.unavailable.len(), 1);
+        assert!(
+            served.coverage.unavailable[0]
+                .reason
+                .contains("could not store the result"),
+            "{:?}",
+            served.coverage.unavailable[0]
+        );
+        assert!(served.lists.is_empty());
     }
 
     /// 🚨 An unreachable Member State reaches the cache as **unavailable**.

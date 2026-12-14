@@ -214,7 +214,9 @@ pub struct SealQualification {
     /// device holding its key.
     pub creation_device: CreationDevice,
     /// The territories the list of trusted lists names that could **not** be
-    /// consulted or have not yet been read for this verdict, and why.
+    /// consulted for this verdict, and why: the union of
+    /// `trusted_list_coverage.unavailable` and `trusted_list_coverage.not_yet_read`,
+    /// which that object keeps apart.
     ///
     /// Empty means either that every named territory was searched, or that
     /// nothing was — [`IssuerStanding::NotListed`]'s `consulted` count is what
@@ -234,21 +236,27 @@ pub struct SealQualification {
     /// That is the failure this field exists to make visible rather than
     /// prevent: it cannot be prevented from here.
     pub unchecked: Vec<UncheckedTerritory>,
-    /// What the verified list of trusted lists says this node is expected to
-    /// cover, and which of those national lists it has read.
+    /// Which territories the verified list of trusted lists names, and what this
+    /// node holds for each, as it stood when this verdict was given.
     pub trusted_list_coverage: TrustedListCoverage,
 }
 
-/// Lifecycle of the territory set behind a trusted-list coverage report.
+/// How far this node has got through the territories the verified list of
+/// trusted lists names.
+///
+/// The one definition of the three states: the API description and the
+/// [`TrustedListCoverage`] fields refer here rather than restate it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrustedListCoverageState {
-    /// No verified list of trusted lists has established the expected set.
+    /// No verified list of trusted lists has named the set yet.
     #[default]
     Unknown,
-    /// The expected set is known and at least one named territory is not yet read.
+    /// The set is known, and at least one named territory has not been attempted
+    /// since the list of trusted lists named it.
     Filling,
-    /// Every named territory has been attempted; some may still be unavailable.
+    /// Every named territory has been attempted. Not a claim that every national
+    /// list was available: those that were not are in `unavailable`.
     Settled,
 }
 
@@ -259,15 +267,36 @@ pub enum TrustedListCoverageState {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrustedListCoverage {
-    /// `unknown` before a verified LOTL establishes the set, `filling` while
-    /// named territories remain unread, and `settled` after all were attempted.
+    /// See [`TrustedListCoverageState`].
     pub state: TrustedListCoverageState,
     /// Territories with a verified national trusted list available to consult.
     pub verified: Vec<String>,
-    /// Named territories whose national trusted list could not be verified.
+    /// Named territories that were attempted and whose national trusted list
+    /// cannot be consulted, and why: it did not verify, could not be fetched or
+    /// stored, or has aged past the freshness limit.
     pub unavailable: Vec<UncheckedTerritory>,
-    /// Named territories not yet attempted since this coverage set was established.
+    /// Named territories not attempted since the list of trusted lists named them.
     pub not_yet_read: Vec<String>,
+}
+
+impl TrustedListCoverage {
+    /// Decide [`state`](Self::state) from what is left unattempted.
+    ///
+    /// `Unknown` is left alone: it means no verified list of trusted lists has
+    /// named the set, and nothing done to the entries can change that. Otherwise
+    /// the state follows `not_yet_read` and nothing else, so a caller that moves
+    /// territories between the lists calls this once afterwards rather than
+    /// deciding the state itself.
+    pub fn settle_state(&mut self) {
+        if self.state == TrustedListCoverageState::Unknown {
+            return;
+        }
+        self.state = if self.not_yet_read.is_empty() {
+            TrustedListCoverageState::Settled
+        } else {
+            TrustedListCoverageState::Filling
+        };
+    }
 }
 
 impl SealQualification {

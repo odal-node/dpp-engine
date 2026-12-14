@@ -31,11 +31,9 @@ get:
 
     `trustedListCoverage` reports the trusted-list scope used by per-passport
     issuer qualification. It is returned even when sealing is not configured:
-    externally issued seals may still be held and inspected. `unknown` means
-    no verified EU list of trusted lists established the expected territories;
-    `filling` means some named territories have not been read yet; `settled`
-    means all named territories were attempted, not that every national list
-    was available. Per-passport qualification returns the same coverage object.
+    externally issued seals may still be held and inspected. Its `state` is
+    defined on `TrustedListCoverageState`. Per-passport qualification returns
+    the same coverage object.
   tags:
     - DPP Management
   security:

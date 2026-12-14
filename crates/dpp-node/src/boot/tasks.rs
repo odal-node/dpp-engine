@@ -1061,18 +1061,24 @@ pub fn spawn_trusted_list_refresh(
             if let Some(stats) =
                 dpp_node::infra::trusted_list_refresh::refresh_once(&store, &inspector).await
             {
-                // The refresher publishes one coherent cache snapshot after
-                // establishing the LOTL scope and after each durable territory
-                // result. Keep metrics tied to the pass result, not ahead of
-                // cache publication.
+                // 🚨 The gauges describe the set the node is **answering from**,
+                // not the pass: the second is documented as the width of every
+                // `notListed` verdict until the next pass, which is only true of
+                // a set the inspector holds. So they are read back from what was
+                // published. A pass whose cache could not be read published
+                // nothing, and the gauges then keep describing the set still
+                // being served.
+                let served =
+                    dpp_types::seal::SealInspector::trusted_list_coverage(inspector.as_ref());
                 tracing::info!(
-                    verified = stats.verified,
-                    unavailable = stats.unavailable,
+                    verified = served.verified.len(),
+                    unavailable = served.unavailable.len(),
+                    not_yet_read = served.not_yet_read.len(),
                     unwritten = stats.unwritten,
-                    "trusted-list refresh progress published to seal verdicts"
+                    "trusted-list refresh pass published to seal verdicts"
                 );
-                metrics::gauge!("trusted_list_verified").set(f64::from(stats.verified));
-                metrics::gauge!("trusted_list_unavailable").set(f64::from(stats.unavailable));
+                metrics::gauge!("trusted_list_verified").set(served.verified.len() as f64);
+                metrics::gauge!("trusted_list_unavailable").set(served.unavailable.len() as f64);
                 if stats.unavailable > 0 {
                     tracing::warn!(
                         unavailable = stats.unavailable,
@@ -1082,7 +1088,7 @@ pub fn spawn_trusted_list_refresh(
                          one listed nowhere. The verdict reports the territories by name"
                     );
                 }
-                unwritten = stats.unwritten > 0;
+                unwritten = stats.wrote_short();
             }
 
             // 🚨 A pass that could not write comes back sooner than a day.

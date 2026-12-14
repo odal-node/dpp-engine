@@ -37,12 +37,13 @@ properties:
     items:
       $ref: ./UncheckedTerritory.yaml
     description: >-
-      Named territories this node could not consult or has not yet read, with
-      the reason for each.
+      Named territories this node could not consult for this verdict, with the
+      reason for each: the union of `trustedListCoverage.unavailable` and
+      `trustedListCoverage.notYetRead`.
 
 
       **Read this before acting on a `notListed` issuer.** A list not yet read
       and an unavailable list both leave an issuer unconsulted; `trustedListCoverage`
-      distinguishes the latter from initial fill progress.
+      tells the two apart.
   trustedListCoverage:
     $ref: ./TrustedListCoverage.yaml

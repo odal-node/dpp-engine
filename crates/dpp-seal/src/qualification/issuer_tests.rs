@@ -306,6 +306,10 @@ fn test_chain(with_intermediate: bool) -> TestChain {
 
 /// A trusted list naming `ca_der` as a qualified CA, granted since 2000.
 fn list_naming(ca_der: &[u8]) -> VerifiedTrustedList {
+    list_naming_at(ca_der, Utc::now())
+}
+
+fn list_naming_at(ca_der: &[u8], verified_at: DateTime<Utc>) -> VerifiedTrustedList {
     use dpp_domain::trusted_list::{TrustServiceHistory, TrustServiceStatusPeriod};
 
     let service = crate::trustlist::ListedService {
@@ -317,7 +321,7 @@ fn list_naming(ca_der: &[u8]) -> VerifiedTrustedList {
         }]),
         certificates: vec![base64::engine::general_purpose::STANDARD.encode(ca_der)],
     };
-    VerifiedTrustedList::asserted_for_tests(
+    VerifiedTrustedList::asserted_for_tests_at(
         crate::trustlist::UnverifiedTrustedList {
             territory: Some("FI".to_owned()),
             providers: vec![crate::trustlist::ListedProvider {
@@ -326,6 +330,7 @@ fn list_naming(ca_der: &[u8]) -> VerifiedTrustedList {
             }],
         },
         "test",
+        verified_at,
     )
 }
 
@@ -345,6 +350,74 @@ fn a_certificate_a_listed_ca_really_issued_is_qualified() {
         panic!("a genuinely issued certificate: {:?}", verdict.issuer);
     };
     assert_eq!(provider.as_deref(), Some("Test Provider Oy"));
+}
+
+/// A held list stops qualifying a seal when an abandoned refresh ages it out.
+#[test]
+fn a_published_list_stops_qualifying_after_an_abandoned_refresh_ages_past_the_limit() {
+    let chain = test_chain(false);
+    let (seal, _dir) = seal_carrying(&[chain.leaf.clone(), chain.root.clone()]);
+    let verified_at = Utc::now();
+    let lists = [list_naming_at(&chain.root, verified_at)];
+    let sealed_at = verified_at;
+    // The coverage published with the set, when the list was fresh.
+    let published = crate::qualification::TrustedListCoverage {
+        state: crate::qualification::TrustedListCoverageState::Settled,
+        verified: vec!["FI".to_owned()],
+        ..Default::default()
+    };
+
+    let fresh = qualify_at(
+        &seal,
+        &lists,
+        &[],
+        &published,
+        sealed_at,
+        verified_at + crate::trustlist::MAX_CACHED_LIST_AGE - chrono::Duration::seconds(1),
+    )
+    .expect("readable seal");
+    assert!(
+        matches!(fresh.issuer, IssuerStanding::QualifiedAtSealing { .. }),
+        "the list remains usable just before the limit: {:?}",
+        fresh.issuer
+    );
+
+    // Keep the same published set, as the refresh task does when the LOTL
+    // cannot be verified, and judge it after the 14-day limit instead.
+    let stale = qualify_at(
+        &seal,
+        &lists,
+        &[],
+        &published,
+        sealed_at,
+        verified_at + crate::trustlist::MAX_CACHED_LIST_AGE + chrono::Duration::seconds(1),
+    )
+    .expect("readable seal");
+    assert!(
+        matches!(
+            stale.issuer,
+            IssuerStanding::NotListed {
+                consulted: 0,
+                unchecked: 1,
+                ..
+            }
+        ),
+        "a stale list is not qualifying evidence and is reported unchecked: {:?}",
+        stale.issuer
+    );
+    assert_eq!(stale.unchecked.len(), 1);
+    assert_eq!(stale.unchecked[0].territory, "FI");
+    assert!(stale.unchecked[0].reason.contains("more than 14 days ago"));
+    assert_eq!(
+        fresh.trusted_list_coverage, published,
+        "a fresh list leaves the published coverage as it was"
+    );
+    assert!(
+        stale.trusted_list_coverage.verified.is_empty(),
+        "the coverage beside the verdict stops calling the expired territory verified"
+    );
+    assert_eq!(stale.trusted_list_coverage.unavailable.len(), 1);
+    assert_eq!(stale.trusted_list_coverage.unavailable[0].territory, "FI");
 }
 
 /// The walk climbs an intermediate the seal carries to reach a listed root.

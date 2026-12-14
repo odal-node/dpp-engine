@@ -58,12 +58,41 @@ pub fn qualify_with_coverage(
     trusted_list_coverage: &TrustedListCoverage,
     sealed_at: DateTime<Utc>,
 ) -> Result<SealQualification, SealError> {
+    qualify_at(
+        seal_der,
+        lists,
+        unchecked,
+        trusted_list_coverage,
+        sealed_at,
+        Utc::now(),
+    )
+}
+
+/// [`qualify_with_coverage`] judged at `now`: the one instant both the lists'
+/// freshness and the coverage reported beside the verdict are read at.
+fn qualify_at(
+    seal_der: &[u8],
+    lists: &[VerifiedTrustedList],
+    unchecked: &[UncheckedTerritory],
+    trusted_list_coverage: &TrustedListCoverage,
+    sealed_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<SealQualification, SealError> {
     let certificate = signer_certificate(seal_der)?;
+    let mut unchecked = unchecked.to_vec();
+    unchecked.extend(lists.iter().filter_map(|list| list.unchecked_at(now)));
     Ok(SealQualification {
-        issuer: standing(seal_der, &certificate, lists, unchecked.len(), sealed_at),
+        issuer: standing(
+            seal_der,
+            &certificate,
+            lists,
+            unchecked.len(),
+            sealed_at,
+            now,
+        ),
         creation_device: certificate.creation_device,
-        unchecked: unchecked.to_vec(),
-        trusted_list_coverage: trusted_list_coverage.clone(),
+        unchecked,
+        trusted_list_coverage: crate::trustlist::coverage_at(trusted_list_coverage, lists, now),
     })
 }
 
@@ -74,6 +103,7 @@ fn standing(
     lists: &[VerifiedTrustedList],
     unchecked: usize,
     sealed_at: DateTime<Utc>,
+    now: DateTime<Utc>,
 ) -> IssuerStanding {
     if certificate.self_issued {
         return IssuerStanding::SelfIssued {
@@ -89,7 +119,7 @@ fn standing(
     // issuer alone would select nothing and report an unlisted provider — with
     // the chain to prove otherwise sitting inside the seal.
     let names = crate::cades::chain_issuer_names(seal_der).unwrap_or_default();
-    let candidates = find_issuer_candidates(&names, lists);
+    let candidates = find_issuer_candidates(&names, lists, now);
     let Some(first) = candidates.first() else {
         // Nothing matched — but *why* nothing matched decides what may be said.
         // A chain that ends at a self-issued root has told its whole story, and
@@ -108,7 +138,7 @@ fn standing(
             // statement is the safe one.
             Ok(crate::cades::ChainTerminus::SelfIssuedRoot { .. }) => IssuerStanding::NotListed {
                 issuer,
-                consulted: lists.len(),
+                consulted: lists.iter().filter(|list| list.is_fresh_at(now)).count(),
                 unchecked,
             },
             Err(_) => IssuerStanding::ChainIncomplete {
@@ -230,9 +260,13 @@ struct Candidate<'a> {
 fn find_issuer_candidates<'a>(
     issuer_names: &[Vec<u8>],
     lists: &'a [VerifiedTrustedList],
+    now: DateTime<Utc>,
 ) -> Vec<Candidate<'a>> {
     let mut found = Vec::new();
     for list in lists {
+        if !list.is_fresh_at(now) {
+            continue;
+        }
         for (provider, services) in
             list.providers_offering(TrustServiceType::QUALIFIED_CERTIFICATE_CA)
         {

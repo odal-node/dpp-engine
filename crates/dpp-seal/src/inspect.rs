@@ -329,6 +329,7 @@ impl SealInspector for CadesInspector {
                     &token,
                     &held.lists,
                     held.unchecked.len(),
+                    now,
                 )
                 .counts_as_proof_of_existence() =>
             {
@@ -399,8 +400,11 @@ impl SealInspector for CadesInspector {
         }
     }
 
+    /// As it stands now: a held list that has aged past the freshness limit is
+    /// reported unavailable here, as the verdicts already treat it.
     fn trusted_list_coverage(&self) -> dpp_types::qualification::TrustedListCoverage {
-        self.snapshot().coverage.clone()
+        let held = self.snapshot();
+        crate::trustlist::coverage_at(&held.coverage, &held.lists, chrono::Utc::now())
     }
 }
 
@@ -465,6 +469,7 @@ impl CadesInspector {
                     token,
                     &held.lists,
                     held.unchecked.len(),
+                    now,
                 );
                 if require_qualified && !standing.counts_as_proof_of_existence() {
                     Err(standing)

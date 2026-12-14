@@ -1,8 +1,10 @@
 type: object
 description: >-
-  Coverage of the territories named by the verified EU list of trusted lists
-  held by this node. This describes qualification-data availability; it is
-  distinct from the seal's digest `coverage`.
+  The territories the verified EU list of trusted lists names, and what this
+  node holds for each, as it stands when the response is given. A list that has
+  aged past the freshness limit is reported in `unavailable`. This describes the
+  qualification data the node holds; it is distinct from a seal's digest
+  `coverage`.
 required:
   - state
   - verified
@@ -11,11 +13,6 @@ required:
 properties:
   state:
     $ref: ./TrustedListCoverageState.yaml
-    description: >-
-      `unknown` means no verified list of trusted lists established the
-      expected set; `filling` means at least one named territory has not yet
-      been read; `settled` means every named territory has been attempted.
-      Settled does not imply full availability.
   verified:
     type: array
     items:
@@ -25,9 +22,12 @@ properties:
     type: array
     items:
       $ref: ./UncheckedTerritory.yaml
-    description: Named territories whose national trusted list could not be verified.
+    description: >-
+      Named territories that were attempted and whose national trusted list
+      cannot be consulted, with the reason: it did not verify, could not be
+      fetched or stored, or has aged past the freshness limit.
   notYetRead:
     type: array
     items:
       type: string
-    description: Named territories not yet attempted in the current initial fill.
+    description: Named territories not attempted since the list of trusted lists named them.

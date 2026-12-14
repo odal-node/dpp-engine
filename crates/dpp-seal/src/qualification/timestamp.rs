@@ -33,7 +33,7 @@ pub fn qualify_timestamp(
     unchecked: &[UncheckedTerritory],
 ) -> Result<TimestampStanding, SealError> {
     Ok(match crate::cades::signature_timestamp_token(seal_der)? {
-        Some(token) => timestamp_standing(&token, lists, unchecked.len()),
+        Some(token) => timestamp_standing(&token, lists, unchecked.len(), chrono::Utc::now()),
         None => TimestampStanding::NoAttestedTime,
     })
 }
@@ -47,7 +47,10 @@ pub(crate) fn timestamp_standing(
     token: &crate::cades::TimestampToken,
     lists: &[VerifiedTrustedList],
     unchecked: usize,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> TimestampStanding {
+    let unchecked = unchecked + lists.iter().filter(|list| !list.is_fresh_at(now)).count();
+    let consulted = lists.iter().filter(|list| list.is_fresh_at(now)).count();
     let authority = token.subject();
     let claimed_issuer = token.issuer();
     let gen_time = token.gen_time();
@@ -72,7 +75,7 @@ pub(crate) fn timestamp_standing(
         }
     };
     let names = token.chain_issuer_names();
-    let candidates = find_authority_candidates(&signer_der, &names, lists);
+    let candidates = find_authority_candidates(&signer_der, &names, lists, now);
 
     let found = if let Some(direct) = candidates.iter().find(|c| c.direct) {
         // A directly listed certificate needs no path: it *is* the entry.
@@ -101,7 +104,7 @@ pub(crate) fn timestamp_standing(
                 crate::cades::ChainTerminus::SelfIssuedRoot { .. } => {
                     TimestampStanding::NotListed {
                         authority,
-                        consulted: lists.len(),
+                        consulted,
                         unchecked,
                     }
                 }
@@ -194,9 +197,13 @@ fn find_authority_candidates<'a>(
     signer_der: &[u8],
     issuer_names: &[Vec<u8>],
     lists: &'a [VerifiedTrustedList],
+    now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<AuthorityCandidate<'a>> {
     let mut found = Vec::new();
     for list in lists {
+        if !list.is_fresh_at(now) {
+            continue;
+        }
         for (provider, services) in
             list.providers_offering(TrustServiceType::QUALIFIED_TIMESTAMP_AUTHORITY)
         {

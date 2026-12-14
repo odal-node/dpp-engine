@@ -276,7 +276,12 @@ fn a_published_set_reaches_a_verdict_through_a_clone_of_the_inspector() {
     let parsed: crate::trustlist::UnverifiedTrustedList =
         serde_json::from_value(serde_json::json!({ "territory": "FI", "providers": [] }))
             .expect("a minimal parsed list");
-    let fi = crate::trustlist::VerifiedTrustedList::from_store(parsed, "a digest".to_owned());
+    let fi = crate::trustlist::VerifiedTrustedList::from_store(
+        parsed,
+        "a digest".to_owned(),
+        chrono::Utc::now(),
+        "FI",
+    );
 
     let unavailable = dpp_types::qualification::UncheckedTerritory {
         territory: "DE".to_owned(),
