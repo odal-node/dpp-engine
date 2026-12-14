@@ -68,7 +68,9 @@ allowlist=(
 
 violations=""
 exemptions=""
-seen_ids=""
+# Newline-delimited, and starting with one, so a lookup can anchor both ends.
+seen_ids=$'\n'
+seen_crates=$'\n'
 checked=0
 
 for file in "$@"; do
@@ -92,6 +94,8 @@ for file in "$@"; do
         # budget, so they are routinely under it — warning on that would fire
         # most runs and teach everyone to ignore the warning.
         seen_ids="${seen_ids}${id}
+"
+        seen_crates="${seen_crates}${class%%::*}
 "
 
         # Integer compare on whole seconds: the budget is a round number and
@@ -139,10 +143,18 @@ fi
 # An entry naming a test that no longer exists protects nothing and reads as
 # though it does. Renaming or deleting an allowlisted test should shrink this
 # list, and neither does unless something says so.
+#
+# An entry is judged only where its crate ran. Each CI job runs some crates and
+# not others (`test-postgres` runs dpp-dal, `test-integration` the rest), so an
+# entry for a crate this job never ran is not stale, only checked elsewhere.
 for entry in ${allowlist[@]+"${allowlist[@]}"}; do
     allowed="${entry%%|*}"
+    case "$seen_crates" in
+        *$'\n'"${allowed%%::*}"$'\n'*) ;;
+        *) continue ;;
+    esac
     case "$seen_ids" in
-        *"${allowed}"$'\n'*) ;;
+        *$'\n'"${allowed}"$'\n'*) ;;
         *) echo "::warning::slow-test-check: allowlist entry names a test that did not run — renamed or removed? ${allowed}" ;;
     esac
 done

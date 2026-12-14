@@ -80,9 +80,9 @@ updates:
       - docker
     ignore:
       # The builder's `rust` tag follows rust-toolchain.toml — the toolchain CI
-      # tests with — and the images job fails when they differ. A bump here
-      # alone is how the images came to name 1.98 while compiling with 1.96.
-      # Move the toolchain file and both FROM lines together, by hand.
+      # tests with — and scripts/toolchain-pin-check.sh fails when they differ.
+      # A bump here alone is how the images came to name 1.98 while compiling
+      # with 1.96. Move the toolchain file and both FROM lines together, by hand.
       - dependency-name: "rust"
     cooldown:
       default-days: 7

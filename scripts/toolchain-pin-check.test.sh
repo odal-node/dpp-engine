@@ -5,6 +5,10 @@
 # a synthetic tree (the gate reads `rust-toolchain.toml`, `docker/` and
 # `.github/workflows/` relative to TOOLCHAIN_PIN_ROOT) and asserts what it says.
 # No network, no cargo.
+#
+# Each case's mutation is single-quoted on purpose: run_case evals it inside
+# that case's own tree, where $DIGEST_A and $DIGEST_B expand.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 GATE="$(cd "$(dirname "$0")" && pwd)/toolchain-pin-check.sh"
@@ -93,13 +97,47 @@ run_case "a_workflow_on_stable_is_refused" reject \
 run_case "a_workflow_on_another_version_is_refused" reject \
     'sed -i "s/toolchain: 1.100.1/toolchain: 1.99.0/" .github/workflows/ci.yml'
 
-# 6. A quoted or commented pin is still the pin.
+# 6. A quoted or commented pin is still the pin, in either YAML quote.
 run_case "a_quoted_pin_with_a_comment_is_accepted" accept \
     "sed -i 's/toolchain: 1.100.1/toolchain: \"1.100.1\" # the pin/' .github/workflows/ci.yml"
+run_case "a_single_quoted_pin_is_accepted" accept \
+    "sed -i \"s/toolchain: 1.100.1/toolchain: '1.100.1'/\" .github/workflows/ci.yml"
+run_case "a_single_quoted_pin_with_a_comment_is_accepted" accept \
+    "sed -i \"s/toolchain: 1.100.1/toolchain: '1.100.1' # the pin/\" .github/workflows/ci.yml"
+run_case "a_quoted_nightly_with_a_comment_is_accepted" accept \
+    "sed -i \"s/toolchain: nightly/toolchain: 'nightly' # rustdoc JSON/\" .github/workflows/ci.yml"
+run_case "a_single_quoted_other_version_is_refused" reject \
+    "sed -i \"s/toolchain: 1.100.1/toolchain: '1.99.0'/\" .github/workflows/ci.yml"
 
 # 7. A Dockerfile the pattern cannot read is refused, not skipped.
 run_case "an_unreadable_builder_line_is_refused" reject \
     'sed -i "s/ AS builder-base/ AS base/" docker/node.Dockerfile'
+
+# 8. An untagged image is an image (`latest`), not a stage, with or without a
+#    flag before it, and in either case of the keyword.
+run_case "an_untagged_image_is_refused" reject \
+    'sed -i "s/^FROM debian:bookworm-slim@$DIGEST_B/FROM debian/" docker/node.Dockerfile'
+run_case "a_flagged_image_by_tag_alone_is_refused" reject \
+    'sed -i "s/^FROM debian:bookworm-slim@$DIGEST_B/FROM --platform=linux\/amd64 debian:bookworm-slim/" docker/node.Dockerfile'
+run_case "a_flagged_untagged_image_is_refused" reject \
+    'sed -i "s/^FROM debian:bookworm-slim@$DIGEST_B/FROM --platform=linux\/amd64 debian/" docker/node.Dockerfile'
+run_case "a_flagged_image_by_digest_is_accepted" accept \
+    'sed -i "s/^FROM debian:/FROM --platform=linux\/amd64 debian:/" docker/node.Dockerfile'
+run_case "a_lowercase_from_by_tag_alone_is_refused" reject \
+    'sed -i "s/^FROM debian:bookworm-slim@$DIGEST_B/from debian:bookworm-slim/" docker/node.Dockerfile'
+
+# 9. A stage is not an image, however it is spelled; a build argument that
+#    matches no stage could be any image, so it is refused.
+run_case "scratch_and_a_stage_in_another_case_are_accepted" accept \
+    'printf "%s\n" "FROM scratch AS empty" "FROM Builder-Base AS again" >> docker/node.Dockerfile'
+run_case "an_image_named_by_a_build_argument_is_refused" reject \
+    'printf "%s\n" "FROM \${BASE_IMAGE} AS extra" >> docker/node.Dockerfile'
+
+# 10. A second rust image on another compiler, even pinned by digest.
+run_case "a_second_rust_image_on_another_compiler_is_refused" reject \
+    'printf "%s\n" "FROM rust:1.99.0-slim-bookworm@$DIGEST_A AS tools" >> docker/node.Dockerfile'
+run_case "a_rust_image_without_a_tag_is_refused" reject \
+    'printf "%s\n" "FROM rust@$DIGEST_A AS tools" >> docker/node.Dockerfile'
 
 echo
 echo "$pass passed, $fail failed"

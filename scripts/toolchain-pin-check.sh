@@ -10,9 +10,15 @@
 #    about the shipped compiler: the images once named `rust:1.98` while
 #    compiling with 1.96, and the provenance attestation recorded a base image
 #    whose compiler built nothing.
-# 2. Every `FROM` that pulls an image (one with a `:` in it, as opposed to an
-#    earlier stage) is pinned by digest, `@sha256:<64 hex>`. A tag can be moved
-#    to other content; a digest cannot, so the provenance names what was built.
+# 2. Every `FROM` that pulls an image is pinned by digest, `@sha256:<64 hex>`.
+#    A tag can be moved to other content; a digest cannot, so the provenance
+#    names what was built. A `FROM` pulls an image unless it names `scratch` or
+#    an earlier stage, and an untagged name (`FROM debian`) pulls `latest`, so
+#    it is an image too. Flags such as `--platform=` are read past, the keyword
+#    is matched in any case, and a name built from a build argument
+#    (`builder-${BUILD_MODE}`) must match an earlier stage or it is refused: the
+#    script cannot tell which image it would pull. Any `rust` image names the
+#    pinned channel, not only the builder.
 # 3. Every `toolchain:` input in `.github/workflows/*.yml` is the pinned channel
 #    or `nightly` (the jobs that need nightly-only features: rustdoc JSON,
 #    cargo-fuzz). `stable` is refused. It installs a compiler the workspace
@@ -53,22 +59,76 @@ for dockerfile in "${dockerfiles[@]}"; do
     fail "$dockerfile: the builder is rust:$builder but rust-toolchain.toml pins $pinned. Move both together."
   fi
 
+  # Stage names declared so far, lowercased: Docker matches them in any case.
+  stages=()
   while IFS= read -r line; do
-    image="$(printf '%s\n' "$line" | awk '{print $2}')"
-    case "$image" in
-      *:*) ;;
-      *) continue ;;
-    esac
-    if ! printf '%s\n' "$image" | grep -qE '@sha256:[0-9a-f]{64}$'; then
-      fail "$dockerfile: '$image' is pinned by tag alone. Add its digest: FROM $image@sha256:<digest>"
+    # FROM [--flag=value ...] <image> [AS <name>]
+    read -r -a words <<< "$line"
+    i=1
+    while [ "$i" -lt "${#words[@]}" ] && [[ "${words[$i]}" == --* ]]; do
+      i=$((i + 1))
+    done
+    image="${words[$i]:-}"
+    lower="${image,,}"
+    keyword="${words[$((i + 1))]:-}"
+    stage=""
+    if [ "${keyword,,}" = "as" ]; then
+      stage="${words[$((i + 2))]:-}"
+      stage="${stage,,}"
     fi
-  done < <(grep -E '^FROM ' "$dockerfile")
+
+    is_stage=false
+    if [ "$lower" = "scratch" ]; then
+      is_stage=true
+    elif [[ "$lower" == *'$'* ]]; then
+      # Every `${VAR}` or `$VAR` becomes a wildcard, then it has to match a stage.
+      # A name that is nothing but arguments (`${BASE_IMAGE}`) matches every
+      # stage as a wildcard and names nothing, so it never counts as one.
+      pattern="$(printf '%s' "$lower" | sed -E 's/\$\{[^}]*\}|\$[a-z_][a-z0-9_]*/*/g')"
+      [ -z "${pattern//\*/}" ] && pattern=""
+      for known in ${pattern:+${stages[@]+"${stages[@]}"}}; do
+        # shellcheck disable=SC2053 # the right side is a glob on purpose
+        if [[ "$known" == $pattern ]]; then
+          is_stage=true
+          break
+        fi
+      done
+      if [ "$is_stage" = false ]; then
+        fail "$dockerfile: '$image' is built from a build argument and matches no earlier stage, so which image it pulls cannot be checked. Name the image, pinned by digest."
+        is_stage=true
+      fi
+    else
+      for known in ${stages[@]+"${stages[@]}"}; do
+        if [ "$lower" = "$known" ]; then
+          is_stage=true
+          break
+        fi
+      done
+    fi
+
+    if [ "$is_stage" = false ]; then
+      if [ -z "$image" ]; then
+        fail "$dockerfile: cannot read the image in '$line'"
+      elif ! printf '%s\n' "$image" | grep -qE '@sha256:[0-9a-f]{64}$'; then
+        fail "$dockerfile: '$image' is not pinned by digest. Name a tag and its digest: FROM <image>:<tag>@sha256:<digest>"
+      fi
+      if [[ "$lower" =~ ^(docker\.io/)?(library/)?rust(:([^@]*))?(@|$) ]]; then
+        tag="${BASH_REMATCH[4]}"
+        if [ -z "$tag" ] || [ "${tag%%-*}" != "$pinned" ]; then
+          fail "$dockerfile: '$image' names rust:$tag, but rust-toolchain.toml pins $pinned"
+        fi
+      fi
+    fi
+
+    [ -n "$stage" ] && stages+=("$stage")
+  done < <(grep -iE '^[[:space:]]*FROM[[:space:]]' "$dockerfile")
 done
 
 workflows=(.github/workflows/*.yml)
 for workflow in "${workflows[@]}"; do
   while IFS=: read -r lineno value; do
-    value="$(printf '%s' "$value" | sed -E 's/^[[:space:]]*toolchain:[[:space:]]*//; s/[[:space:]]*(#.*)?$//; s/^"(.*)"$/\1/')"
+    # Quotes are YAML's delimiters, not part of the value: '1.100.1' is 1.100.1.
+    value="$(printf '%s' "$value" | sed -E "s/^[[:space:]]*toolchain:[[:space:]]*//; s/[[:space:]]*(#.*)?\$//; s/^\"(.*)\"\$/\\1/; s/^'(.*)'\$/\\1/")"
     case "$value" in
       "$pinned" | nightly) ;;
       *) fail "$workflow:$lineno: toolchain '$value' is neither rust-toolchain.toml's $pinned nor nightly" ;;
