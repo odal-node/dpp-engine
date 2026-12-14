@@ -2666,24 +2666,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dsa"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c8573b60d07b5b5cecadc1f978c9b71d5504151e703cbb0439ee4ad301338f3"
-dependencies = [
- "crypto-bigint",
- "crypto-common 0.2.2",
- "crypto-primes",
- "der 0.8.3",
- "digest 0.11.3",
- "pkcs8",
- "rfc6979",
- "sha2 0.11.3",
- "signature",
- "zeroize",
-]
-
-[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2716,7 +2698,6 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
 dependencies = [
- "pkcs8",
  "signature",
 ]
 
@@ -2729,37 +2710,10 @@ dependencies = [
  "curve25519-dalek",
  "ed25519",
  "rand_core 0.10.1",
- "serde",
  "sha2 0.11.3",
  "signature",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "ed448"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae112a25f86ae3598d4e8533ed1e65149cec6eb21918e7a6f4c06dddec370263"
-dependencies = [
- "pkcs8",
- "signature",
-]
-
-[[package]]
-name = "ed448-goldilocks"
-version = "0.14.0-pre.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b805154de2e68f59874ec217ca36790dcffe500cd872c60fe509d28d0814a74d"
-dependencies = [
- "ed448",
- "elliptic-curve",
- "hash2curve",
- "rand_core 0.10.1",
- "serdect",
- "shake",
- "signature",
- "subtle",
 ]
 
 [[package]]
@@ -3301,16 +3255,6 @@ dependencies = [
  "cfg-if",
  "crunchy",
  "zerocopy",
-]
-
-[[package]]
-name = "hash2curve"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1eaf40612d7d854743e7189228a6d528f0f6e8502cf6a0cb831d28a218b7f3f6"
-dependencies = [
- "digest 0.11.3",
- "elliptic-curve",
 ]
 
 [[package]]
@@ -4097,16 +4041,6 @@ dependencies = [
  "num-traits",
  "serde_json",
  "zmij",
-]
-
-[[package]]
-name = "keccak"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.3.2",
 ]
 
 [[package]]
@@ -5849,24 +5783,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
 
 [[package]]
-name = "sad-rsa"
-version = "0.10.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e129988453430a6c5debcd017f4cb3e3da566dadc70dfd6c2af3621ee5eb9bf4"
-dependencies = [
- "const-oid 0.10.3",
- "crypto-bigint",
- "crypto-primes",
- "digest 0.11.3",
- "hmac",
- "rand_core 0.10.1",
- "sha1",
- "sha2 0.11.3",
- "signature",
- "zeroize",
-]
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6195,17 +6111,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shake"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
-dependencies = [
- "digest 0.11.3",
- "keccak",
- "sponge-cursor",
-]
-
-[[package]]
 name = "sharded-slab"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6367,15 +6272,6 @@ checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
  "der 0.8.3",
-]
-
-[[package]]
-name = "sponge-cursor"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
-dependencies = [
- "zeroize",
 ]
 
 [[package]]
@@ -6607,9 +6503,9 @@ dependencies = [
 
 [[package]]
 name = "structured-asn1"
-version = "0.20.3"
+version = "0.30.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13565462936fd37617bf7856ed78e73d71efeecdea63bd5b9952f30dd9c04634"
+checksum = "02faf98df27ac09b733290f48b76661afc1265e65727b8da7f236495c02afe06"
 dependencies = [
  "allocator-api2 0.2.21",
  "allocator-api2 0.4.0",
@@ -6619,10 +6515,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "structured-cms"
-version = "0.20.3"
+name = "structured-base64"
+version = "0.30.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5bf60205400362afb7f2e0480e4ef15b0f49a2fa148195688898643f42364cd8"
+checksum = "70a887c6e8b27d627e5bbbe9838f3c0be31d6bb1463bd857ab37ed3e4277a8f0"
+
+[[package]]
+name = "structured-cms"
+version = "0.30.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39b521e3d58fc2df1d9b81edc9b583fce8b812723d243cdca7d34bd35fa1006b"
 dependencies = [
  "structured-asn1",
  "structured-pkix",
@@ -6642,9 +6544,9 @@ dependencies = [
 
 [[package]]
 name = "structured-pkix"
-version = "0.20.3"
+version = "0.30.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "79df4d6eae01960fa8fd1d4d13b093f2048c309c918a6caf55fe63d917ede452"
+checksum = "da160cf0d4e8966f76040effd456fbd63f5c48316383917fa62d2ab24bfc1c2b"
 dependencies = [
  "structured-asn1",
  "structured-email-address",
@@ -8418,22 +8320,13 @@ dependencies = [
 
 [[package]]
 name = "xml-sec"
-version = "0.4.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "288c13e4faf720c404b3b8aefc00dc5d87de4dc5d8a7056743321ecbd8f417f5"
+checksum = "325e4ef25743b11d6302b425886e3791a625e9ea7b64a36237252aa488512a3e"
 dependencies = [
- "base64 0.23.1",
- "crypto-bigint",
- "curve25519-dalek",
  "der 0.8.3",
- "dsa",
- "ed25519-dalek",
- "ed448-goldilocks",
  "encoding_rs",
- "hmac",
- "keccak",
  "libm",
- "md-5",
  "p256",
  "p384",
  "p521",
@@ -8441,14 +8334,11 @@ dependencies = [
  "pkcs8",
  "portable-atomic",
  "primeorder",
- "sad-rsa",
  "self_cell",
- "sha1",
  "sha2 0.11.3",
- "signature",
  "snafu",
- "sponge-cursor",
  "structured-asn1",
+ "structured-base64",
  "structured-cms",
  "structured-pkix",
  "subtle",
