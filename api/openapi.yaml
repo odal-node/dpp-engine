@@ -299,6 +299,8 @@ components:
       $ref: components/schemas/unsold-goods/EvidenceRequirement.yaml
     EvidenceKind:
       $ref: components/schemas/unsold-goods/EvidenceKind.yaml
+    DeliveryFigure:
+      $ref: components/schemas/unsold-goods/DeliveryFigure.yaml
     CreatedApiKeyResponse:
       $ref: components/schemas/access/CreatedApiKeyResponse.yaml
     WebhookSubscription:
