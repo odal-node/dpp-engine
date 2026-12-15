@@ -785,6 +785,9 @@ pub struct SealSummaryResponse {
     /// nobody wired and a port that landed on a placeholder are different states,
     /// and only the second blocks a production boot.
     pub trust_mode: Option<&'static str>,
+    /// Coverage of the trusted lists used for issuer qualification, independent
+    /// of whether this node currently has a sealing outbox configured.
+    pub trusted_list_coverage: dpp_types::TrustedListCoverage,
     /// What the last completed pass over every stored seal found.
     ///
     /// The counts above describe **outbox rows** and passports carrying *no*
@@ -826,6 +829,13 @@ pub async fn seal_summary_handler(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthContext>,
 ) -> impl IntoResponse {
+    let trusted_list_coverage = state
+        .service
+        .seal_inspector
+        .as_ref()
+        .map_or_else(dpp_types::TrustedListCoverage::default, |inspector| {
+            inspector.trusted_list_coverage()
+        });
     let Some(outbox) = state.service.seal_outbox.as_ref() else {
         return (
             StatusCode::OK,
@@ -837,6 +847,7 @@ pub async fn seal_summary_handler(
                 exhausted: 0,
                 sealing_configured: false,
                 trust_mode: seal_trust_mode(&state),
+                trusted_list_coverage,
                 // Reported even with no outbox: a node that has stopped sealing
                 // still holds the seals it bought, and those are exactly the
                 // ones nothing else is watching.
@@ -865,6 +876,7 @@ pub async fn seal_summary_handler(
             exhausted: counts.exhausted,
             sealing_configured: true,
             trust_mode: seal_trust_mode(&state),
+            trusted_list_coverage,
             audit: state.seal_audit.as_ref().and_then(|a| a.last()),
         }),
     )

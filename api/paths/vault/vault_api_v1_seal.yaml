@@ -28,6 +28,12 @@ get:
     When `sealingConfigured` is `false` no seal provider is selected, so
     every count is `0` because this node has no outbox, not because it has
     nothing outstanding.
+
+    `trustedListCoverage` reports the trusted-list scope used by per-passport
+    issuer qualification. It is returned even when sealing is not configured:
+    externally issued seals may still be held and inspected. Its `state` is
+    defined on `TrustedListCoverageState`. Per-passport qualification returns
+    the same coverage object.
   tags:
     - DPP Management
   security:

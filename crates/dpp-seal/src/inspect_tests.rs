@@ -258,6 +258,10 @@ fn a_published_set_reaches_a_verdict_through_a_clone_of_the_inspector() {
         "a node that has not refreshed admits no territories: {:?}",
         before.unchecked
     );
+    assert_eq!(
+        before.trusted_list_coverage.state,
+        dpp_types::TrustedListCoverageState::Unknown
+    );
 
     assert_eq!(
         read_path.held_counts(),
@@ -272,15 +276,27 @@ fn a_published_set_reaches_a_verdict_through_a_clone_of_the_inspector() {
     let parsed: crate::trustlist::UnverifiedTrustedList =
         serde_json::from_value(serde_json::json!({ "territory": "FI", "providers": [] }))
             .expect("a minimal parsed list");
-    let fi = crate::trustlist::VerifiedTrustedList::from_store(parsed, "a digest".to_owned());
-
-    refresher.publish(
-        vec![fi],
-        vec![dpp_types::qualification::UncheckedTerritory {
-            territory: "DE".to_owned(),
-            reason: "over the parser ceiling".to_owned(),
-        }],
+    let fi = crate::trustlist::VerifiedTrustedList::from_store(
+        parsed,
+        "a digest".to_owned(),
+        chrono::Utc::now(),
+        "FI",
     );
+
+    let unavailable = dpp_types::qualification::UncheckedTerritory {
+        territory: "DE".to_owned(),
+        reason: "over the parser ceiling".to_owned(),
+    };
+    refresher.publish(crate::trustlist::TrustedListSnapshot {
+        lists: vec![fi],
+        unchecked: vec![unavailable.clone()],
+        coverage: dpp_types::TrustedListCoverage {
+            state: dpp_types::TrustedListCoverageState::Settled,
+            verified: vec!["FI".to_owned()],
+            unavailable: vec![unavailable],
+            not_yet_read: vec![],
+        },
+    });
 
     assert_eq!(
         read_path.held_counts(),
@@ -300,5 +316,14 @@ fn a_published_set_reaches_a_verdict_through_a_clone_of_the_inspector() {
     assert_eq!(
         after.unchecked[0].reason, "over the parser ceiling",
         "and the reason travels with it, so the verdict can say why it is narrow"
+    );
+    assert_eq!(
+        after.trusted_list_coverage,
+        read_path.trusted_list_coverage(),
+        "the per-seal verdict and operator-wide source report the same snapshot"
+    );
+    assert_eq!(
+        after.trusted_list_coverage.state,
+        dpp_types::TrustedListCoverageState::Settled
     );
 }

@@ -535,3 +535,114 @@ async fn a_malformed_stored_chain_makes_the_seal_read_an_internal_error() {
     let resp = client.get(&format!("/api/v1/dpp/{id}/seal")).await;
     assert_eq!(resp.status(), 500);
 }
+
+/// **A node holding no trusted lists says it does not know their coverage.**
+///
+/// The summary reports trusted-list coverage whether or not sealing is
+/// configured, so the field is always present. An empty `settled` set would read
+/// as "every territory attempted, none verified"; with no inspector there is no
+/// set at all, and the answer is `unknown`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_summary_reports_unknown_coverage_without_trusted_lists() {
+    let pg = start_postgres().await;
+    let base = start_vault(pg.dal.clone()).await;
+    let client = TestClient::new(&base, make_jwt(&op()));
+
+    let resp = client.get("/api/v1/seal").await;
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+
+    assert_eq!(
+        body["trustedListCoverage"],
+        serde_json::json!({
+            "state": "unknown",
+            "verified": [],
+            "unavailable": [],
+            "notYetRead": [],
+        }),
+        "{body}"
+    );
+}
+
+/// An inspector that reads no seal and holds the given trusted-list coverage.
+struct CoverageOnly(dpp_types::TrustedListCoverage);
+
+impl dpp_types::SealInspector for CoverageOnly {
+    fn origin(&self, _: &SealedEnvelope) -> Option<dpp_types::SealOrigin> {
+        None
+    }
+
+    fn binding(&self, _: &SealedEnvelope, _: &str) -> dpp_types::SealBinding {
+        dpp_types::SealBinding::Unknown
+    }
+
+    fn evidenced_level(
+        &self,
+        _: &SealedEnvelope,
+    ) -> Option<dpp_domain::seal::SealConformanceLevel> {
+        None
+    }
+
+    fn attested_sealing_time(&self, _: &SealedEnvelope) -> Option<chrono::DateTime<Utc>> {
+        None
+    }
+
+    fn archival_freshness(
+        &self,
+        _: &SealedEnvelope,
+        _: chrono::DateTime<Utc>,
+    ) -> dpp_types::ArchivalFreshness {
+        dpp_types::ArchivalFreshness::NotArchived
+    }
+
+    fn certificate_standing(
+        &self,
+        _: &SealedEnvelope,
+        _: chrono::DateTime<Utc>,
+    ) -> Option<dpp_types::CertificateStanding> {
+        None
+    }
+
+    fn trusted_list_coverage(&self) -> dpp_types::TrustedListCoverage {
+        self.0.clone()
+    }
+}
+
+/// The summary forwards the coverage the inspector holds, field for field.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_summary_reports_the_coverage_the_inspector_holds() {
+    let pg = start_postgres().await;
+    let held = dpp_types::TrustedListCoverage {
+        state: dpp_types::TrustedListCoverageState::Filling,
+        verified: vec!["FI".to_owned()],
+        unavailable: vec![dpp_types::UncheckedTerritory {
+            territory: "DE".to_owned(),
+            reason: "did not verify".to_owned(),
+        }],
+        not_yet_read: vec!["AT".to_owned()],
+    };
+    let base = helpers::start_vault_with_seal(
+        pg.dal.clone(),
+        helpers::SealWiring {
+            inspector: Some(std::sync::Arc::new(CoverageOnly(held))),
+            outbox: true,
+        },
+    )
+    .await;
+    let client = TestClient::new(&base, make_jwt(&op()));
+
+    let resp = client.get("/api/v1/seal").await;
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+
+    assert_eq!(
+        body["trustedListCoverage"],
+        serde_json::json!({
+            "state": "filling",
+            "verified": ["FI"],
+            "unavailable": [{ "territory": "DE", "reason": "did not verify" }],
+            "notYetRead": ["AT"],
+        }),
+        "{body}"
+    );
+}

@@ -55,6 +55,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Added
 
+- **Seal qualification reports trusted-list coverage during refresh (#344).** Per-seal
+  qualification and `GET /api/v1/seal` now include `trustedListCoverage`, separating
+  verified, unavailable and not-yet-read territories and identifying coverage as
+  `unknown`, `filling` or `settled`. Verified lists remain usable while a fill is in
+  progress; `settled` means every territory named by the verified EU list was
+  attempted, not that every list was available. Expected scope and pending entries
+  persist across restarts, and a failed EU-list fetch leaves the current snapshot in
+  place.
 - **Compromise rotation revokes the signing key and supersedes affected passports (#681).**
   `odal key rotate --compromised` atomically revokes the current key and installs a
   replacement; the revoked key is absent from the DID document, so its existing

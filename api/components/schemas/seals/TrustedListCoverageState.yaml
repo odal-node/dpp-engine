@@ -1,0 +1,11 @@
+type: string
+enum:
+  - unknown
+  - filling
+  - settled
+description: >-
+  `unknown`: no verified list of trusted lists has named the set yet.
+  `filling`: the set is known, and at least one named territory has not been
+  attempted since the list of trusted lists named it. `settled`: every named
+  territory has been attempted; this is not a claim that every national list
+  was available, and those that were not are in `unavailable`.

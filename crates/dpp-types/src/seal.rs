@@ -1337,6 +1337,15 @@ pub trait SealInspector: Send + Sync {
     ) -> Option<crate::qualification::SealQualification> {
         None
     }
+
+    /// What this adapter's current trusted-list snapshot covers.
+    ///
+    /// The operator-wide seal summary uses this even when no individual seal is
+    /// being read. Adapters without trusted-list support report `unknown` rather
+    /// than implying an empty, complete set.
+    fn trusted_list_coverage(&self) -> crate::qualification::TrustedListCoverage {
+        crate::qualification::TrustedListCoverage::default()
+    }
 }
 
 #[cfg(test)]

@@ -885,6 +885,12 @@ paths:
         When `sealingConfigured` is `false` no seal provider is selected, so
         every count is `0` because this node has no outbox, not because it has
         nothing outstanding.
+
+        `trustedListCoverage` reports the trusted-list scope used by per-passport
+        issuer qualification. It is returned even when sealing is not configured:
+        externally issued seals may still be held and inspected. Its `state` is
+        defined on `TrustedListCoverageState`. Per-passport qualification returns
+        the same coverage object.
       tags:
         - DPP Management
       security:
@@ -7783,7 +7789,7 @@ components:
           description: 'Stated, not implied: this node did not cryptographically validate the CAdES. A detached CAdES must be checked by an independent AdES validator against the EU Trusted List.'
     SealSummaryResponse:
       type: object
-      description: 'Operator-wide sealing state. Read `sealingConfigured` first: when it is false every count is `0` because this node has no outbox, **not** because nothing is outstanding.'
+      description: 'Operator-wide sealing state. Read `sealingConfigured` first: when it is false every count is `0` because this node has no outbox, **not** because nothing is outstanding. `trustedListCoverage` is reported independently, including when sealing is not configured, because the node may still hold externally issued seals whose qualification depends on these lists.'
       required:
         - unsealedPublished
         - unsealedTerminal
@@ -7791,6 +7797,7 @@ components:
         - sealed
         - exhausted
         - sealingConfigured
+        - trustedListCoverage
       properties:
         unsealedPublished:
           type: integer
@@ -7838,6 +7845,8 @@ components:
             A different question from the per-passport `origin`, and neither substitutes for the other: this describes the backend running now, that describes the certificate inside one stored seal. A node moved from a local backend to a QTSP last week reports `live` here and `selfIssued: true` on everything sealed before the move, and both are correct.
 
             Null on a deployment that resolved no seal port at all. That is **not** `ghost`: a port nobody wired and a port that landed on a placeholder are different states, and only the second blocks a production boot.
+        trustedListCoverage:
+          $ref: '#/components/schemas/TrustedListCoverage'
     SealDeclarer:
       type: object
       description: |
@@ -11020,9 +11029,9 @@ components:
     UncheckedTerritory:
       type: object
       description: |-
-        A territory the EU list of trusted lists names and this node could not consult.
+        A territory the verified EU list of trusted lists names that this node could not consult or has not yet read.
 
-        Carried rather than dropped because the two states a caller must tell apart (*this issuer is on no list* and *the list it would be on could not be read*) are otherwise identical at the point of the verdict.
+        Carried rather than dropped because an unread or unavailable territory cannot support a claim that no listed issuer matches.
       required:
         - territory
         - reason
@@ -11033,9 +11042,42 @@ components:
         reason:
           type: string
           description: |-
-            Why this node could not consult it, in terms an operator can act on.
+            Why this node could not consult it, or that it has not yet been read, in terms an operator can act on.
 
-            Free text on purpose. What stops a list being consulted is not an enumerable set: a signature that does not verify, a document over a parser ceiling, a fetch that failed, a scheme operator mid-rotation whose entry has not caught up. An operator needs the sentence; a caller deciding what to do needs only that the territory is absent.
+            Free text on purpose. What stops a list being consulted is not an enumerable set: an unread territory, a signature that does not verify, a document over a parser ceiling, a fetch that failed, or a scheme operator mid-rotation whose entry has not caught up. An operator needs the sentence; a caller deciding what to do needs only that the territory was not consulted.
+    TrustedListCoverageState:
+      type: string
+      enum:
+        - unknown
+        - filling
+        - settled
+      description: '`unknown`: no verified list of trusted lists has named the set yet. `filling`: the set is known, and at least one named territory has not been attempted since the list of trusted lists named it. `settled`: every named territory has been attempted; this is not a claim that every national list was available, and those that were not are in `unavailable`.'
+    TrustedListCoverage:
+      type: object
+      description: The territories the verified EU list of trusted lists names, and what this node holds for each, as it stands when the response is given. A list that has aged past the freshness limit is reported in `unavailable`. This describes the qualification data the node holds; it is distinct from a seal's digest `coverage`.
+      required:
+        - state
+        - verified
+        - unavailable
+        - notYetRead
+      properties:
+        state:
+          $ref: '#/components/schemas/TrustedListCoverageState'
+        verified:
+          type: array
+          items:
+            type: string
+          description: Territories with a verified national trusted list available to consult.
+        unavailable:
+          type: array
+          items:
+            $ref: '#/components/schemas/UncheckedTerritory'
+          description: 'Named territories that were attempted and whose national trusted list cannot be consulted, with the reason: it did not verify, could not be fetched or stored, or has aged past the freshness limit.'
+        notYetRead:
+          type: array
+          items:
+            type: string
+          description: Named territories not attempted since the list of trusted lists named them.
     SealQualification:
       type: object
       description: |-
@@ -11056,6 +11098,7 @@ components:
         - issuer
         - creationDevice
         - unchecked
+        - trustedListCoverage
       properties:
         issuer:
           $ref: '#/components/schemas/IssuerStanding'
@@ -11066,9 +11109,11 @@ components:
           items:
             $ref: '#/components/schemas/UncheckedTerritory'
           description: |-
-            The territories the EU list of trusted lists names and this node could not consult, with the reason for each.
+            Named territories this node could not consult for this verdict, with the reason for each: the union of `trustedListCoverage.unavailable` and `trustedListCoverage.notYetRead`.
 
-            **Read this before acting on a `notListed` issuer.** The two states a caller must tell apart (*this issuer is on no list* and *the list it would be on could not be read*) are otherwise identical at the point of the verdict. Empty means every territory the list of lists names was read.
+            **Read this before acting on a `notListed` issuer.** A list not yet read and an unavailable list both leave an issuer unconsulted; `trustedListCoverage` tells the two apart.
+        trustedListCoverage:
+          $ref: '#/components/schemas/TrustedListCoverage'
     TimestampStanding:
       type: object
       description: |-
