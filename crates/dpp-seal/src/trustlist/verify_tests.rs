@@ -593,11 +593,16 @@ fn a_verified_list_survives_the_store_round_trip() {
     let json = serde_json::to_value(verified.content()).expect("the parsed form serialises");
     let restored: super::model::UnverifiedTrustedList =
         serde_json::from_value(json).expect("and reads back");
-    let from_store =
-        super::verify::VerifiedTrustedList::from_store(restored, verified.signed_by().to_owned());
+    let from_store = super::verify::VerifiedTrustedList::from_store(
+        restored,
+        verified.signed_by().to_owned(),
+        verified.verified_at(),
+        "FI",
+    );
 
     assert_eq!(from_store.territory(), verified.territory());
     assert_eq!(from_store.signed_by(), verified.signed_by());
+    assert_eq!(from_store.verified_at(), verified.verified_at());
     assert_eq!(
         from_store.providers().len(),
         verified.providers().len(),

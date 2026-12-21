@@ -214,7 +214,9 @@ pub struct SealQualification {
     /// device holding its key.
     pub creation_device: CreationDevice,
     /// The territories the list of trusted lists names that could **not** be
-    /// consulted for this verdict, and why.
+    /// consulted for this verdict, and why: the union of
+    /// `trusted_list_coverage.unavailable` and `trusted_list_coverage.not_yet_read`,
+    /// which that object keeps apart.
     ///
     /// Empty means either that every named territory was searched, or that
     /// nothing was — [`IssuerStanding::NotListed`]'s `consulted` count is what
@@ -234,6 +236,67 @@ pub struct SealQualification {
     /// That is the failure this field exists to make visible rather than
     /// prevent: it cannot be prevented from here.
     pub unchecked: Vec<UncheckedTerritory>,
+    /// Which territories the verified list of trusted lists names, and what this
+    /// node holds for each, as it stood when this verdict was given.
+    pub trusted_list_coverage: TrustedListCoverage,
+}
+
+/// How far this node has got through the territories the verified list of
+/// trusted lists names.
+///
+/// The one definition of the three states: the API description and the
+/// [`TrustedListCoverage`] fields refer here rather than restate it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrustedListCoverageState {
+    /// No verified list of trusted lists has named the set yet.
+    #[default]
+    Unknown,
+    /// The set is known, and at least one named territory has not been attempted
+    /// since the list of trusted lists named it.
+    Filling,
+    /// Every named territory has been attempted. Not a claim that every national
+    /// list was available: those that were not are in `unavailable`.
+    Settled,
+}
+
+/// Coverage of the verified list of trusted lists' expected territory set.
+///
+/// This is distinct from a seal's digest `coverage`: it describes the breadth of
+/// qualification data the node holds, not which passport signature a seal covers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedListCoverage {
+    /// See [`TrustedListCoverageState`].
+    pub state: TrustedListCoverageState,
+    /// Territories with a verified national trusted list available to consult.
+    pub verified: Vec<String>,
+    /// Named territories that were attempted and whose national trusted list
+    /// cannot be consulted, and why: it did not verify, could not be fetched or
+    /// stored, or has aged past the freshness limit.
+    pub unavailable: Vec<UncheckedTerritory>,
+    /// Named territories not attempted since the list of trusted lists named them.
+    pub not_yet_read: Vec<String>,
+}
+
+impl TrustedListCoverage {
+    /// Decide [`state`](Self::state) from what is left unattempted.
+    ///
+    /// `Unknown` is left alone: it means no verified list of trusted lists has
+    /// named the set, and nothing done to the entries can change that. Otherwise
+    /// the state follows `not_yet_read` and nothing else, so a caller that moves
+    /// territories between the lists calls this once afterwards rather than
+    /// deciding the state itself.
+    pub fn settle_state(&mut self) {
+        if self.state == TrustedListCoverageState::Unknown {
+            return;
+        }
+        self.state = if self.not_yet_read.is_empty() {
+            TrustedListCoverageState::Settled
+        } else {
+            TrustedListCoverageState::Filling
+        };
+    }
 }
 
 impl SealQualification {
@@ -660,23 +723,23 @@ impl std::fmt::Display for TimestampStanding {
     }
 }
 
-/// A territory the list of trusted lists names and this node could not consult.
+/// A named territory this node could not consult or has not yet read.
 ///
-/// Carried rather than dropped because the two states a caller must tell apart —
-/// *this issuer is on no list* and *the list it would be on could not be read* —
-/// are otherwise identical at the point of the verdict.
+/// Carried rather than dropped because a territory not yet read or unavailable
+/// cannot support the claim that an issuer is on no list.
 ///
 /// The reason is free text on purpose. What stops a list being consulted is not
-/// an enumerable set: a signature that does not verify, a document over a parser
-/// ceiling, a fetch that failed, a scheme operator mid-rotation whose entry has
-/// not caught up. An operator reading this needs the sentence, and a caller
-/// deciding what to do needs only that the territory is absent.
+/// an enumerable set: an unread territory, a signature that does not verify, a
+/// document over a parser ceiling, a fetch that failed, a scheme operator
+/// mid-rotation whose entry has not caught up. An operator needs the sentence;
+/// a caller deciding what to do needs only that the territory was not consulted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UncheckedTerritory {
     /// The `SchemeTerritory` the list of trusted lists names.
     pub territory: String,
-    /// Why this node could not consult it, in terms an operator can act on.
+    /// Why this node could not consult it, or that it has not yet been read, in
+    /// terms an operator can act on.
     pub reason: String,
 }
 

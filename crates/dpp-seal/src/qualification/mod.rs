@@ -110,9 +110,10 @@ mod timestamp;
 /// they moved to join `SealOrigin`, `SealBinding`, `CertificateStanding` and
 /// `ArchivalFreshness`, which were already declared there and computed here.
 pub use dpp_types::qualification::{
-    IssuerStanding, SealQualification, TimestampStanding, UncheckedTerritory,
+    IssuerStanding, SealQualification, TimestampStanding, TrustedListCoverage,
+    TrustedListCoverageState, UncheckedTerritory,
 };
 
-pub use issuer::qualify;
+pub use issuer::{qualify, qualify_with_coverage};
 pub use timestamp::qualify_timestamp;
 pub(crate) use timestamp::timestamp_standing;

@@ -228,3 +228,62 @@ fn capitalise(s: &str) -> String {
         None => String::new(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use dpp_domain::{
+        ports::compliance::ComplianceStrategy,
+        product_group::{BatteryData, ProductGroupData},
+    };
+
+    use super::{CalcBatteryStrategy, capitalise};
+
+    fn industrial_battery(nominal_capacity_ah: f64) -> ProductGroupData {
+        let battery: BatteryData = serde_json::from_value(serde_json::json!({
+            "productGroup": "battery",
+            "productIdentifier": { "scheme": "gs1", "gtin": "09506000134352" },
+            "batteryChemistry": "NMC",
+            "batteryType": "industrial",
+            "nominalVoltageV": 48.0,
+            "nominalCapacityAh": nominal_capacity_ah,
+            "co2ePerUnitKg": 85.4,
+        }))
+        .expect("a minimal industrial battery deserialises");
+        ProductGroupData::Battery(Box::new(battery))
+    }
+
+    #[test]
+    fn strategy_is_registered_for_the_battery_product_group() {
+        assert_eq!(CalcBatteryStrategy.product_group_key(), "battery");
+    }
+
+    #[test]
+    fn nominal_voltage_and_capacity_determine_the_two_kwh_scope_boundary() {
+        let strategy = CalcBatteryStrategy;
+        let below = strategy
+            .compute(&industrial_battery(40.0), None)
+            .expect("an industrial battery below the threshold is valid");
+        assert!(
+            !below
+                .warnings
+                .iter()
+                .any(|warning| warning.code.starts_with("battery.recycled_content."))
+        );
+
+        // 48 V × 41.6875 Ah = 2.001 kWh: the Art. 8 category is covered, so
+        // without a market date the strategy must say why it cannot assess it.
+        let above = strategy
+            .compute(&industrial_battery(41.6875), None)
+            .expect("an in-scope battery without a date is still valid input");
+        assert!(above.warnings.iter().any(|warning| {
+            warning.code == "battery.recycled_content.market_date_missing"
+                && warning.field == "/placedOnMarketDate"
+        }));
+    }
+
+    #[test]
+    fn shortfall_fields_capitalise_the_metal_name() {
+        assert_eq!(capitalise("cobalt"), "Cobalt");
+        assert_eq!(capitalise(""), "");
+    }
+}

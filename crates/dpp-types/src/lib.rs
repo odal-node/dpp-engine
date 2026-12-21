@@ -69,7 +69,10 @@ pub use operator::{
 pub use passport_request::{
     CreatePassportRequest, battery_status_waste_problem, carrier_serial_problem,
 };
-pub use qualification::{IssuerStanding, SealQualification, TimestampStanding, UncheckedTerritory};
+pub use qualification::{
+    IssuerStanding, SealQualification, TimestampStanding, TrustedListCoverage,
+    TrustedListCoverageState, UncheckedTerritory,
+};
 pub use registry_identity::{
     CreateFacilityRequest, CreateOperatorIdentifierRequest, Facility, OperatorIdentifierRecord,
     RegistryIdentityRepository,

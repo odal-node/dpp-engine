@@ -210,3 +210,100 @@ impl PassportService {
         Ok(Abandoned { already: false })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use chrono::{Duration, Utc};
+    use dpp_domain::passport::PassportId;
+    use dpp_types::registry_sync::{RegistrySyncRow, RegistrySyncStatus};
+
+    use super::{AbandonError, RowState, state_of};
+    use crate::domain::service::test_support::{
+        RacedRegistryOutbox, auth, raced_registry_service, registry_row,
+    };
+
+    /// The row was open when read, and the drain rejected it before the write
+    /// landed: the answer is the rejection, read afresh, and nothing is audited
+    /// as abandoned.
+    #[tokio::test]
+    async fn an_abandon_that_loses_the_race_reports_the_rows_current_state() {
+        let id = PassportId::new();
+        let outbox = std::sync::Arc::new(RacedRegistryOutbox::new(
+            registry_row(id, RegistrySyncStatus::Pending, None),
+            registry_row(id, RegistrySyncStatus::Rejected, None),
+        ));
+        let harness = raced_registry_service(std::sync::Arc::clone(&outbox));
+
+        let answer = harness
+            .service
+            .abandon_registration(id, "never accepted", &auth())
+            .await;
+
+        assert!(
+            matches!(
+                answer,
+                Err(AbandonError::NotAbandonable(RegistrySyncStatus::Rejected))
+            ),
+            "the answer is the row's state after the lost write, got {answer:?}"
+        );
+        assert_eq!(*outbox.reads.lock().unwrap(), 2, "the row is read again");
+        assert!(
+            harness.audit.entries.lock().unwrap().is_empty(),
+            "a write that took nothing is not recorded as an abandonment"
+        );
+    }
+
+    fn row(
+        status: RegistrySyncStatus,
+        attempts: i32,
+        next_attempt_at: chrono::DateTime<Utc>,
+    ) -> RegistrySyncRow {
+        RegistrySyncRow {
+            passport_id: PassportId::new(),
+            status,
+            status_intent: None,
+            registry_id: None,
+            payload: None,
+            message: None,
+            attempts,
+            next_attempt_at,
+        }
+    }
+
+    #[test]
+    fn only_a_pending_row_between_attempts_can_be_abandoned() {
+        let now = Utc::now();
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Abandoned, 0, now + Duration::seconds(1)),
+                now
+            ),
+            RowState::Done
+        ));
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Pending, 0, now + Duration::seconds(1)),
+                now
+            ),
+            RowState::Refused(AbandonError::DueForAnAttempt)
+        ));
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Pending, 1, now + Duration::seconds(1)),
+                now
+            ),
+            RowState::Open
+        ));
+        assert!(matches!(
+            state_of(&row(RegistrySyncStatus::Pending, 1, now), now),
+            RowState::Refused(AbandonError::DueForAnAttempt)
+        ));
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Rejected, 2, now + Duration::seconds(1)),
+                now
+            ),
+            RowState::Refused(AbandonError::NotAbandonable(RegistrySyncStatus::Rejected))
+        ));
+    }
+}

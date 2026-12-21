@@ -413,6 +413,12 @@ impl std::error::Error for TrustedListRejected {}
 pub struct VerifiedTrustedList {
     content: super::model::UnverifiedTrustedList,
     signed_by: String,
+    verified_at: chrono::DateTime<chrono::Utc>,
+    /// The territory the list was read for: the pointer's `SchemeTerritory` when
+    /// it was verified here, the cache key when it was restored. Kept apart from
+    /// the content because a list need not name its own territory, and an
+    /// expired list still has to be reported under one.
+    named_as: Option<String>,
 }
 
 impl VerifiedTrustedList {
@@ -442,8 +448,9 @@ impl VerifiedTrustedList {
     /// territory it could not verify is recorded as unverifiable rather than
     /// written with content — so a row carrying content is a verification that
     /// happened. What the row cannot tell you is whether it would still verify
-    /// *now*: a list is re-fetched and re-verified on its own `NextUpdate`, and
-    /// the freshness policy is the store's business, not this type's.
+    /// *now*: a list is re-fetched and re-verified on its own `NextUpdate`. The
+    /// verification time is carried with the parsed result so a caller can stop
+    /// relying on it after the cache freshness limit.
     ///
     /// The alternative was re-verifying on every read, which means canonicalising
     /// and checking an XAdES signature over a multi-megabyte document each time a
@@ -452,13 +459,24 @@ impl VerifiedTrustedList {
     ///
     /// `signed_by` is carried through rather than recomputed for the same
     /// reason — it is part of the record, not something to re-derive from
-    /// content the signature no longer accompanies.
+    /// content the signature no longer accompanies. `territory` is the key the
+    /// store keeps the row under.
     #[must_use]
-    pub fn from_store(content: super::model::UnverifiedTrustedList, signed_by: String) -> Self {
-        Self { content, signed_by }
+    pub fn from_store(
+        content: super::model::UnverifiedTrustedList,
+        signed_by: String,
+        verified_at: chrono::DateTime<chrono::Utc>,
+        territory: &str,
+    ) -> Self {
+        Self {
+            content,
+            signed_by,
+            verified_at,
+            named_as: Some(territory.to_owned()),
+        }
     }
 
-    /// Assert verification, for tests only.
+    /// Assert verification, for tests only, at a chosen instant.
     ///
     /// The type has no public constructor so that nothing outside this module
     /// can claim a list was verified when it was not, and that stays true: this
@@ -473,14 +491,53 @@ impl VerifiedTrustedList {
     /// a test can generate its own certificate authority and check that a
     /// genuinely issued certificate is genuinely recognised.
     #[cfg(test)]
-    pub(crate) fn asserted_for_tests(
+    pub(crate) fn asserted_for_tests_at(
         content: super::model::UnverifiedTrustedList,
         signed_by: impl Into<String>,
+        verified_at: chrono::DateTime<chrono::Utc>,
     ) -> Self {
         Self {
             content,
             signed_by: signed_by.into(),
+            verified_at,
+            named_as: None,
         }
+    }
+
+    /// When this node verified the list it carries.
+    #[must_use]
+    pub fn verified_at(&self) -> chrono::DateTime<chrono::Utc> {
+        self.verified_at
+    }
+
+    /// Whether this verification is still within the cache freshness limit.
+    pub(crate) fn is_fresh_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        super::is_fresh(self.verified_at, now)
+    }
+
+    /// The unchecked territory to report once this verification has expired.
+    ///
+    /// `Some` for every expired list. Dropping one whose content names no
+    /// territory would take it out of both the consulted and the unchecked
+    /// counts, and the verdict would overclaim. It is reported under the
+    /// territory it was read for, else the one its content names, and as
+    /// `unnamed` only when neither exists.
+    pub(crate) fn unchecked_at(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<dpp_types::qualification::UncheckedTerritory> {
+        if self.is_fresh_at(now) {
+            return None;
+        }
+        let territory = self
+            .named_as
+            .as_deref()
+            .or_else(|| self.territory())
+            .unwrap_or("unnamed");
+        Some(dpp_types::qualification::UncheckedTerritory {
+            territory: territory.to_owned(),
+            reason: super::stale_reason(self.verified_at),
+        })
     }
 
     /// The `SchemeTerritory`, where the list gives one.
@@ -580,6 +637,8 @@ pub fn verify_trusted_list(
         content,
         signed_by: base64::engine::general_purpose::STANDARD
             .encode(<sha2::Sha256 as sha2::Digest>::digest(&der)),
+        verified_at: chrono::Utc::now(),
+        named_as: pointer.territory.clone(),
     })
 }
 

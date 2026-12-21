@@ -478,11 +478,9 @@ mod tests {
 
 /// One territory's row in the trusted-list cache.
 ///
-/// A row is in exactly one of two states, and keeping them apart is the whole
-/// value of the cache. A qualification verdict that says "no list names this
-/// issuer" is a statement about the Union only when nothing is
-/// [`Unavailable`](Self::Unavailable); while any territory is, a provider listed
-/// *there* is indistinguishable from one listed nowhere.
+/// A row is in exactly one of three states. `Pending` means the verified list of
+/// trusted lists named the territory, but this node has not read its national
+/// list yet; unlike `Unavailable`, that is progress rather than a failed read.
 ///
 /// The parsed list travels as `serde_json::Value` rather than a typed list
 /// because the type belongs to `dpp-seal` and this crate sits below it. The
@@ -490,6 +488,8 @@ mod tests {
 /// unchanged — so a type here would buy nothing and invert the dependency.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CachedTrustedList {
+    /// Named by a verified list of trusted lists; the national list is not read yet.
+    Pending,
     /// The list verified, and this is what it said.
     Verified {
         /// The parsed list, as `dpp_seal::trustlist::UnverifiedTrustedList`.
@@ -508,6 +508,19 @@ pub enum CachedTrustedList {
         /// Why, in terms an operator can act on.
         reason: String,
     },
+}
+
+/// One coherent view of the trusted-list cache.
+///
+/// `expected_territories` is `None` until a verified list of trusted lists has
+/// established the set to cover. Once known, it remains present even when the
+/// expected set is empty; entries are the persisted state for named territories.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrustedListCache {
+    /// The territories named by the last verified list of trusted lists.
+    pub expected_territories: Option<std::collections::BTreeSet<String>>,
+    /// Persisted state for territories this node has recorded.
+    pub entries: BTreeMap<String, CachedTrustedList>,
 }
 
 /// Where a node keeps the trusted lists it has verified.
@@ -530,18 +543,27 @@ pub enum CachedTrustedList {
 /// published list, and must never be presented as an attestation.
 #[async_trait]
 pub trait TrustedListStore: Send + Sync {
-    /// Every territory the cache holds, verified or not.
+    /// One coherent view of the known territory set and its cached states.
     ///
-    /// Returned together because a caller needs both halves to know how wide its
-    /// answer is: the verified lists to search, and the unavailable ones to
-    /// admit. Splitting them into two calls would make it possible to read one
-    /// and forget the other, which is the exact failure the cache exists to
-    /// prevent.
+    /// Returned together because a caller needs the expected set and every
+    /// territory state to know how wide its answer is: verified lists to search,
+    /// unavailable territories to admit, and pending territories not yet read.
+    /// Splitting these into calls would let one answer mix different snapshots.
     ///
     /// # Errors
     ///
     /// Propagates the store's own failure.
-    async fn load(&self) -> Result<BTreeMap<String, CachedTrustedList>, DppError>;
+    async fn load(&self) -> Result<TrustedListCache, DppError>;
+
+    /// Atomically establish the expected set and claim any territory not yet
+    /// cached as pending. Existing recorded states are retained until that
+    /// territory is read in the current pass.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the store's own failure. Implementations must leave the prior
+    /// expected set and entries unchanged when this operation fails.
+    async fn begin_refresh(&self, territories: &[String]) -> Result<(), DppError>;
 
     /// Write one territory's state, replacing whatever was there.
     ///

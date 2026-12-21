@@ -1058,93 +1058,27 @@ pub fn spawn_trusted_list_refresh(
             // and an abandoned pass (`None`) leaves it false so the cadence
             // stays daily rather than spinning on a Union that cannot be reached.
             let mut unwritten = false;
-            if let Some(stats) = dpp_node::infra::trusted_list_refresh::refresh_once(&store).await {
-                // 🚨 Publish into the running inspector, and only here — after a
-                // pass that **completed**.
-                //
-                // `refresh_once` returns `None` when it abandoned the pass, so
-                // this is never reached with a set that cannot describe its own
-                // width. A set from half the Union reads exactly like a set from
-                // all of it — the rule the seal audit already took in migration
-                // `ops/pg/0038_seal_audit_state.sql`, which keeps its report
-                // NULL until a walk reaches the end of the estate. The
-                // difference is that here the cache is re-read rather
-                // than assembled from `stats`, so what reaches the verdicts is
-                // the same thing a restart would have loaded.
-                //
-                // Without this the set is whatever boot read, and on a fresh
-                // node that is the empty one — the first pass runs a minute
-                // after boot, so every verdict would answer `consulted: 0` until
-                // an unrelated restart.
-                match store.load().await {
-                    Ok(cached) => {
-                        let (mut lists, mut unchecked) = dpp_seal::trustlist::from_cache(&cached);
-
-                        // 🚨 **A territory this pass could not write is admitted
-                        // as unchecked, whatever the cache says about it.**
-                        //
-                        // Without this the fix above makes the hole worse rather
-                        // than better. A list that verified last week and failed
-                        // to verify today keeps its old `Verified` row when the
-                        // `Unavailable` write fails — and this step re-reads the
-                        // cache, so that stale row would be published straight
-                        // into the served verdict, with nothing in `unchecked`
-                        // naming it. The verdict would then answer `notListed`
-                        // for a provider on the strength of a list this node
-                        // knows it could not refresh, which is exactly the
-                        // overclaim the two counts exist to prevent.
-                        //
-                        // Dropped from `lists` as well as added to `unchecked`,
-                        // because leaving it in both would let the stale copy
-                        // answer while the verdict merely admitted doubt about
-                        // it. Narrow and honest beats wide and wrong.
-                        for territory in &stats.unwritten_territories {
-                            lists.retain(|l| l.territory() != Some(territory.as_str()));
-                            unchecked.retain(|u| &u.territory != territory);
-                            unchecked.push(dpp_types::qualification::UncheckedTerritory {
-                                territory: territory.clone(),
-                                reason: "this node could not write the result of its last pass \
-                                         for this territory, so what the cache holds is not \
-                                         what the pass found"
-                                    .to_owned(),
-                            });
-                        }
-
-                        tracing::info!(
-                            consulted = lists.len(),
-                            unchecked = unchecked.len(),
-                            unwritten = stats.unwritten,
-                            "trusted lists published to the running node's seal verdicts"
-                        );
-                        inspector.publish(lists, unchecked);
-                        // 🚨 Set **after** the publish, and only on this branch.
-                        //
-                        // These are gauges about the set the node is answering
-                        // from, not about the pass — the second one is
-                        // documented as the width of every `notListed` verdict
-                        // until the next pass, and that is only true of a set
-                        // the inspector actually holds. Moving them ahead of the
-                        // publish, or setting them on the branch below, would
-                        // describe a set no verdict is using: the same shape as
-                        // counting a cache write that did not land (#362).
-                        //
-                        // On the `Err` arm they are deliberately left at their
-                        // previous values, because the previous set is what is
-                        // still being served.
-                        metrics::gauge!("trusted_list_verified").set(f64::from(stats.verified));
-                        metrics::gauge!("trusted_list_unavailable")
-                            .set(f64::from(stats.unavailable));
-                    }
-                    // The cache was written and cannot be read back. The
-                    // previous set stays in place rather than being replaced by
-                    // an empty one: stale and wide beats fresh and vacuous, and
-                    // the next pass tries again.
-                    Err(e) => tracing::warn!(
-                        error = %e,
-                        "a trusted-list pass completed and the cache could not be read back; \
-                         seal verdicts keep the set they had"
-                    ),
-                }
+            if let Some(stats) =
+                dpp_node::infra::trusted_list_refresh::refresh_once(&store, &inspector).await
+            {
+                // 🚨 The gauges describe the set the node is **answering from**,
+                // not the pass: the second is documented as the width of every
+                // `notListed` verdict until the next pass, which is only true of
+                // a set the inspector holds. So they are read back from what was
+                // published. A pass whose cache could not be read published
+                // nothing, and the gauges then keep describing the set still
+                // being served.
+                let served =
+                    dpp_types::seal::SealInspector::trusted_list_coverage(inspector.as_ref());
+                tracing::info!(
+                    verified = served.verified.len(),
+                    unavailable = served.unavailable.len(),
+                    not_yet_read = served.not_yet_read.len(),
+                    unwritten = stats.unwritten,
+                    "trusted-list refresh pass published to seal verdicts"
+                );
+                metrics::gauge!("trusted_list_verified").set(served.verified.len() as f64);
+                metrics::gauge!("trusted_list_unavailable").set(served.unavailable.len() as f64);
                 if stats.unavailable > 0 {
                     tracing::warn!(
                         unavailable = stats.unavailable,
@@ -1154,7 +1088,7 @@ pub fn spawn_trusted_list_refresh(
                          one listed nowhere. The verdict reports the territories by name"
                     );
                 }
-                unwritten = stats.unwritten > 0;
+                unwritten = stats.wrote_short();
             }
 
             // 🚨 A pass that could not write comes back sooner than a day.

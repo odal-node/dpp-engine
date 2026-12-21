@@ -679,9 +679,19 @@ pub(crate) fn validate_component_ref(c: &ComponentRef, index: usize) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_compliance, apply_patch, validate_component_ref};
+    use std::{
+        io::{self, Write},
+        sync::{Arc, Mutex},
+    };
+
+    use super::{
+        apply_compliance, apply_lint, apply_patch, check_new_draft, determine,
+        validate_component_ref,
+    };
+    use async_trait::async_trait;
     use chrono::Utc;
     use dpp_domain::{
+        OperatorRole, ResponsibilityBasis,
         compliance::{ComplianceError, ComplianceErrorKind, ComplianceResult},
         error::DppError,
         passport::{ComponentRef, ManufacturerInfo, Passport, PassportId},
@@ -689,6 +699,8 @@ mod tests {
         product_group::{ProductGroup, ProductGroupData},
         status::PassportStatus,
     };
+    use dpp_types::operator::{OperatorConfig, OperatorConfigRepository, UpdateOperatorConfig};
+    use tracing_subscriber::fmt::MakeWriter;
 
     fn stub() -> Passport {
         Passport {
@@ -755,6 +767,58 @@ mod tests {
                 message: "noop".into(),
             })
         }
+    }
+
+    struct BrokenRegistry;
+
+    impl ComplianceRegistry for BrokenRegistry {
+        fn compute(
+            &self,
+            _: &str,
+            _: &ProductGroupData,
+            _: Option<chrono::NaiveDate>,
+        ) -> Result<ComplianceResult, ComplianceError> {
+            Err(ComplianceError {
+                kind: ComplianceErrorKind::Internal,
+                message: "plugin unavailable".into(),
+            })
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Captured {
+        type Writer = Captured;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn capture_warning(
+        f: impl FnOnce() -> Option<ComplianceResult>,
+    ) -> (Option<ComplianceResult>, String) {
+        let captured = Captured::default();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(captured.clone())
+            .finish();
+        let result = tracing::subscriber::with_default(subscriber, f);
+        let output = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        (result, output)
     }
 
     // ── apply_patch ──────────────────────────────────────────────────────────
@@ -984,6 +1048,16 @@ mod tests {
         assert!(
             apply_patch(
                 &mut p,
+                &serde_json::json!({ "componentRefs": qualified(0.0) })
+            )
+            .is_ok(),
+            "zero is finite and non-negative"
+        );
+
+        let mut p = stub();
+        assert!(
+            apply_patch(
+                &mut p,
                 &serde_json::json!({ "componentRefs": qualified(-1.0) })
             )
             .is_err(),
@@ -1105,6 +1179,197 @@ mod tests {
         apply_compliance(&mut p, &NoopRegistry).expect("the content hashes");
         assert!(p.co2e_per_unit.is_none());
         assert!(p.repairability_score.is_none());
+    }
+
+    #[test]
+    fn determine_warns_for_a_broken_evaluator_but_not_an_unregistered_one() {
+        let passport = crate::domain::service::test_support::battery_draft();
+        let (broken_result, broken_log) = capture_warning(|| determine(&passport, &BrokenRegistry));
+        assert!(broken_result.is_none());
+        assert!(
+            broken_log.contains("compliance determination could not be computed"),
+            "{broken_log}"
+        );
+
+        let (unknown_result, unknown_log) = capture_warning(|| determine(&passport, &NoopRegistry));
+        assert!(unknown_result.is_none());
+        assert!(!unknown_log.contains("compliance determination could not be computed"));
+    }
+
+    fn responsibility() -> dpp_types::operator::OperatorResponsibility {
+        dpp_types::operator::OperatorResponsibility {
+            role: OperatorRole::Manufacturer,
+            basis: ResponsibilityBasis::MarketSurveillanceArt4,
+        }
+    }
+
+    struct FailingOperatorConfigReader;
+
+    #[async_trait]
+    impl OperatorConfigRepository for FailingOperatorConfigReader {
+        async fn get(&self, _: &str) -> Result<Option<OperatorConfig>, DppError> {
+            Err(DppError::Validation(
+                "operator config read failed".to_owned().into(),
+            ))
+        }
+
+        async fn upsert(&self, config: OperatorConfig) -> Result<OperatorConfig, DppError> {
+            Ok(config)
+        }
+
+        async fn update(
+            &self,
+            _: &str,
+            _: &UpdateOperatorConfig,
+        ) -> Result<OperatorConfig, DppError> {
+            unreachable!("create does not write operator configuration")
+        }
+    }
+
+    #[tokio::test]
+    async fn create_propagates_operator_config_read_failure_for_explicit_responsibility() {
+        let mut harness = crate::domain::service::test_support::service();
+        harness.service.registry_reader = Some(Arc::new(FailingOperatorConfigReader));
+
+        let error = harness
+            .service
+            .create_stating(
+                stub(),
+                &crate::domain::service::test_support::auth(),
+                Some(&responsibility()),
+            )
+            .await
+            .expect_err("an explicit responsibility must not be silently dropped");
+
+        assert!(matches!(&error, DppError::Validation(_)), "{error}");
+        assert!(error.to_string().contains("operator config read failed"));
+    }
+
+    #[tokio::test]
+    async fn create_keeps_draft_when_operator_config_read_fails_without_responsibility() {
+        let mut harness = crate::domain::service::test_support::service();
+        harness.service.registry_reader = Some(Arc::new(FailingOperatorConfigReader));
+
+        let created = harness
+            .service
+            .create_stating(stub(), &crate::domain::service::test_support::auth(), None)
+            .await
+            .expect("an unstated responsibility is left for publish to assess");
+
+        assert_eq!(created.status, PassportStatus::Draft);
+        assert!(created.responsible_operator.is_none());
+    }
+
+    #[tokio::test]
+    async fn create_refuses_an_explicit_responsibility_it_cannot_state() {
+        let harness = crate::domain::service::test_support::service();
+
+        let error = harness
+            .service
+            .create_stating(
+                stub(),
+                &crate::domain::service::test_support::auth(),
+                Some(&responsibility()),
+            )
+            .await
+            .expect_err("an explicit legal statement cannot be dropped");
+
+        assert!(matches!(error, DppError::Validation(_)));
+    }
+
+    #[tokio::test]
+    async fn create_without_a_responsibility_keeps_the_draft_and_lint_notice() {
+        let harness = crate::domain::service::test_support::service();
+
+        let created = harness
+            .service
+            .create_stating(stub(), &crate::domain::service::test_support::auth(), None)
+            .await
+            .expect("an unstated responsibility is left for publish to assess");
+
+        assert_eq!(created.status, PassportStatus::Draft);
+        assert!(created.responsible_operator.is_none());
+        assert!(
+            created.lint_result.unwrap().findings.iter().any(|finding| {
+                finding.code == super::super::lint::RESPONSIBLE_OPERATOR_UNSTATED
+            })
+        );
+    }
+
+    fn component_ref(id: PassportId) -> ComponentRef {
+        serde_json::from_value(serde_json::json!({
+            "reference": {
+                "uri": format!("https://id.example/dpp/{id}"),
+                "publicJwsHash": "a".repeat(64),
+            },
+            "quantity": null,
+        }))
+        .expect("a local component reference is well-formed")
+    }
+
+    #[tokio::test]
+    async fn local_component_edges_refuse_more_than_256_distinct_seeds() {
+        let harness = crate::domain::service::test_support::service();
+        let at_limit: Vec<_> = (0..256).map(|_| PassportId::new()).collect();
+        let over_limit: Vec<_> = (0..257).map(|_| PassportId::new()).collect();
+
+        assert!(
+            harness
+                .service
+                .local_component_edges(&at_limit)
+                .await
+                .is_some()
+        );
+        assert!(
+            harness
+                .service
+                .local_component_edges(&over_limit)
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_local_component_edge_that_closes_a_cycle_is_refused() {
+        let harness = crate::domain::service::test_support::service();
+        let parent = PassportId::new();
+        let child = PassportId::new();
+        let mut stored_child = crate::domain::service::test_support::draft();
+        stored_child.id = child;
+        stored_child.component_refs = vec![component_ref(parent)];
+        harness.store(stored_child).await;
+
+        assert!(matches!(
+            harness
+                .service
+                .guard_component_graph(parent, &[component_ref(child)])
+                .await,
+            Err(DppError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn a_draft_with_an_unparseable_schema_version_is_refused() {
+        let mut p = stub();
+        p.schema_version = "not-a-version".into();
+
+        assert!(check_new_draft(&p).is_err());
+    }
+
+    #[test]
+    fn lint_enrichment_records_an_unstated_operator_notice() {
+        let mut p = stub();
+
+        apply_lint(&mut p);
+
+        let findings = &p
+            .lint_result
+            .expect("the envelope has a lint finding")
+            .findings;
+        assert!(findings.iter().any(|finding| {
+            finding.code == super::super::lint::RESPONSIBLE_OPERATOR_UNSTATED
+                && finding.severity == dpp_domain::LintSeverity::Notice
+        }));
     }
 
     #[test]

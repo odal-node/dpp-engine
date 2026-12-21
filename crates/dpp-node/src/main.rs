@@ -304,39 +304,39 @@ async fn main() -> anyhow::Result<()> {
     // a backend change, still holds seals whose origin a reader needs — and
     // those are precisely the ones least self-explanatory. Gating this would
     // withdraw the answer exactly where it is worth most.
-    // The trusted lists are read here at boot, and **republished by the refresh
-    // task** as each pass completes — see `spawn_trusted_list_refresh` below.
+    // The trusted lists are read here at boot, and progressively republished by
+    // the refresh task after it establishes the LOTL scope and after each
+    // territory result — see `spawn_trusted_list_refresh` below.
     //
     // 🚨 Read here rather than per request, and that part is a deliberate limit:
     // the inspector is called from read handlers, and one that could reach the
     // database — let alone the network — would put that work on the path of a
     // request somebody is waiting on.
     //
-    // What a boot-time read alone could not do is reach a node that is already
-    // running. The first pass starts a minute *after* boot, so on a fresh
-    // deployment the set read here is always the empty one: the node answered
-    // `consulted: 0` for every seal until somebody restarted it for an unrelated
-    // reason, and nothing said so beyond a count nobody was looking at. The
-    // inspector handle is therefore kept and handed to the refresh task, which
-    // publishes into it.
-    let (lists, unchecked) = match db.trusted_lists.load().await {
+    // A boot-time read alone cannot reflect progress made later. The inspector
+    // handle is therefore kept and handed to the refresh task, which publishes
+    // cache updates into it without putting database or network work on a read
+    // request's path.
+    let trusted_list_snapshot = match db.trusted_lists.load().await {
         Ok(cached) => dpp_seal::trustlist::from_cache(&cached),
         Err(e) => {
             // Not fatal. A node that cannot read its cache answers
-            // `consulted: 0` — the verdict is about nothing and says so — which
-            // is the same answer a node that has never refreshed gives.
+            // from an unknown coverage state; no list is silently treated as a
+            // complete empty set.
             tracing::warn!(error = %e, "could not read the trusted-list cache; seal \
                  qualification verdicts will report that no list was consulted");
-            (Vec::new(), Vec::new())
+            dpp_seal::trustlist::TrustedListSnapshot::default()
         }
     };
     tracing::info!(
-        consulted = lists.len(),
-        unchecked = unchecked.len(),
+        verified = trusted_list_snapshot.coverage.verified.len(),
+        unavailable = trusted_list_snapshot.coverage.unavailable.len(),
+        not_yet_read = trusted_list_snapshot.coverage.not_yet_read.len(),
+        state = ?trusted_list_snapshot.coverage.state,
         "trusted lists loaded for seal qualification"
     );
     let seal_inspector = Arc::new(dpp_seal::CadesInspector::new());
-    seal_inspector.publish(lists, unchecked);
+    seal_inspector.publish(trusted_list_snapshot);
     passport_service = passport_service.with_seal_inspector(seal_inspector.clone());
     let service = Arc::new(passport_service);
     let operator_service = Arc::new(OperatorService::new(db.operator_repo.clone()));
