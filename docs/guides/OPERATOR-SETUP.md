@@ -265,7 +265,7 @@ Back up two things together. Losing either one is unrecoverable.
    the key.
 
 ```bash
-docker compose -f docker/docker-compose.yml cp node:/data/keystore.enc ./keystore-backup.enc
+docker compose --env-file .env -f docker/docker-compose.yml cp node:/data/keystore.enc ./keystore-backup.enc
 docker run --rm -v odal-node_node-data:/data -v "$PWD":/backup alpine \
   tar czf /backup/node-data.tar.gz -C /data .
 ```
@@ -273,6 +273,13 @@ docker run --rm -v odal-node_node-data:/data -v "$PWD":/backup alpine \
 Store the key store backup encrypted, and keep `KEY_STORE_PASSPHRASE` separately: the
 file is useless without it. Without the key store you cannot sign new passports or
 re-sign existing ones.
+
+If you installed plugins, copy the `node-plugins` volume as well. A node restored
+without them still starts, and runs those product groups with no compliance check.
+
+```bash
+docker compose --env-file .env -f docker/docker-compose.yml cp node:/plugins ./plugins-backup
+```
 
 ## Network and domain
 

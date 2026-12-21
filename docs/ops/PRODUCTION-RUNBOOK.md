@@ -213,7 +213,7 @@ refused, since a limit that was never exceeded is untested.
 ### 5. First start
 
 ```bash
-docker compose -f docker/docker-compose.yml up -d
+docker compose --env-file .env -f docker/docker-compose.yml up -d
 ```
 
 With `ODAL_VERSION` pinned this runs the published images; add `--build` to compile the
@@ -242,18 +242,22 @@ Do all seven and record the results. They are also the baseline for later incide
 
 ### Backups
 
-Back up two things, together and off the VM:
+Back up these together, and off the VM:
 
 - `pg_dump -Fc` of the `odal` database, nightly.
 - `keystore.enc` from the `node-data` volume.
+- The `node-plugins` volume, if plugins are installed: each plugin with its `.sig` file.
+  A node restored without them still starts, and those product groups then run with no
+  compliance check. The command is under
+  [Upgrading with plugins installed](#upgrading-with-plugins-installed).
 
-Send both to versioned object storage with a retention period. Never store
+Send them to versioned object storage with a retention period. Never store
 `KEY_STORE_PASSPHRASE` beside them. Redis and NATS hold caches and replayable events;
 leave them out.
 
-**Restore monthly** on a scratch VM: restore the dump and the key store, start the node,
-and check that an old passport still resolves and verifies. Aim for under an hour. An
-untested backup is not a backup.
+**Restore monthly** on a scratch VM: restore the dump, the key store and any
+plugins, start the node, and check that an old passport still resolves and verifies. Aim
+for under an hour. An untested backup is not a backup.
 
 ### Monitoring
 
@@ -345,10 +349,78 @@ handover that matters in the registry.
 ### Upgrades
 
 1. Back up. Migrations only go forward, so the backup is the rollback.
-2. Bump `ODAL_VERSION` on a staging VM and run go-live checks 1 to 3.
-3. Repeat on production.
-4. Compare `rulesetVersion` on `/vault/api/v1/node/state` before and after.
-5. Record the upgrade (version, digest, date, result) for the operator.
+2. If plugins are installed, replace every precompiled one first; see
+   [Upgrading with plugins installed](#upgrading-with-plugins-installed).
+3. Bump `ODAL_VERSION` on a staging VM and run go-live checks 1 to 3.
+4. Repeat on production.
+5. Compare `rulesetVersion` on `/vault/api/v1/node/state` before and after.
+6. Record the upgrade (version, digest, date, result) for the operator.
+
+#### Upgrading with plugins installed
+
+A product group plugin is stored on the `node-plugins` volume in one of two forms. A
+`.wasm` is portable: the node compiles it at every start, so a change of Wasmtime does
+not affect it. A `.cwasm` is precompiled for one major version of Wasmtime, the runtime
+inside the node. A node built on another major version refuses it and **does not
+start**, because without the plugin that product group would have no compliance rules.
+
+Do this before every upgrade, on staging and on production, while the old version is
+still running. Once the new version has refused the plugin, `odal plugin install` has
+no running node to call; before the upgrade, the old version refuses a `.cwasm` built
+for the new one.
+
+1. List what is installed. If no file ends in `.cwasm`, there is nothing to replace.
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml exec node ls -l /plugins
+   ```
+
+2. Copy the volume and keep the copy with the backup.
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml cp node:/plugins ./plugins-backup
+   ```
+
+3. For each `.cwasm`, install the `.wasm` of the same plugin, with its own signature
+   beside it as `<file>.sig`. The signature of the `.cwasm` does not cover it. If you
+   do not have the signed `.wasm`, get it from the plugin's publisher before upgrading.
+
+   ```bash
+   odal plugin install ./product-group-battery.wasm
+   ```
+
+   The node verifies it, puts it into service without a restart, and deletes the
+   `.cwasm`.
+4. List the volume again, confirm no `.cwasm` is left, and upgrade.
+5. After the upgrade, confirm the node's log has a `plugin loaded` line for each
+   product group.
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml logs node | grep "plugin loaded"
+   ```
+
+A `.cwasm` built for the new version can be installed afterwards. It replaces the
+`.wasm`, so the next upgrade starts from step 1 again.
+
+**If the node has already refused to start**, its log says `incompatible precompiled
+artifact` and names the file. Setting `ODAL_VERSION` back is not a way out: the node
+applies migrations before it loads plugins, so the database may already be ahead of the
+old version. Replace the file on the volume instead. Both copied files must be readable
+by every user (mode `0644`), since the node does not run as root.
+
+```bash
+chmod 0644 product-group-battery.wasm product-group-battery.wasm.sig
+docker compose --env-file .env -f docker/docker-compose.yml stop node
+docker compose --env-file .env -f docker/docker-compose.yml cp ./product-group-battery.wasm node:/plugins/
+docker compose --env-file .env -f docker/docker-compose.yml cp ./product-group-battery.wasm.sig node:/plugins/
+docker compose --env-file .env -f docker/docker-compose.yml run --rm --no-deps --entrypoint mv node \
+  /plugins/product-group-battery.cwasm /plugins/product-group-battery.cwasm.old
+docker compose --env-file .env -f docker/docker-compose.yml up -d node
+```
+
+The node ignores the renamed file, and checks the signature of the new one at start. Do
+not only move the `.cwasm` away: the node would start, and that product group would run
+with no compliance check.
 
 ### Signing key rotation
 

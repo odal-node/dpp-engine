@@ -53,6 +53,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   **Migration:** until the versioned waste-transition route is available, complete
   a `wasteHandover` before declaring a battery recycled.
 
+- **A node with a precompiled plugin (`.cwasm`) from an earlier release does not start
+  (#835, #836, #837).** Wasmtime moves from 50 to 51, and a `.cwasm` loads only on the major
+  version that compiled it. A portable `.wasm` plugin is not affected.
+  **Migration:** before upgrading, install the signed `.wasm` of each precompiled
+  plugin, as the production runbook describes under *Upgrading with plugins installed*.
+  It also covers a node that has already refused to start.
+
 ### Added
 
 - **Seal qualification reports trusted-list coverage during refresh (#344).** Per-seal
