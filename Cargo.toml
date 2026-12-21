@@ -202,7 +202,7 @@ proptest              = "1"
 # JSON Schema validation (dev-only): the resolver's GS1 conformance suite and the
 # vault test client, which validates every response against the API description.
 # The same version and features `dpp-domain` links, so it adds no crate to the build.
-jsonschema            = { version = "0.63", features = ["idna"], default-features = false }
+jsonschema            = { version = "0.66", features = ["idna"], default-features = false }
 
 # Wasm plugin runtime
 wasmtime       = { version = "51.0.1", default-features = false, features = ["cranelift", "async", "component-model"] }
