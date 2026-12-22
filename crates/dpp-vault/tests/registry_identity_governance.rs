@@ -77,7 +77,7 @@ async fn a_facility_or_identifier_before_the_operator_is_told_what_comes_first()
         assert!(
             problem["detail"]
                 .as_str()
-                .is_some_and(|detail| detail.contains("PATCH /api/v1/operator")),
+                .is_some_and(|detail| detail.contains("PATCH /vault/api/v1/operator")),
             "{path}: {problem}"
         );
     }
