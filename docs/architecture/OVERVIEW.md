@@ -117,7 +117,8 @@ share one PostgreSQL connection pool.
 2. The resolver redirects (307) to /dpp/{id}
 3. The resolver reads the public view from the node (GET /vault/public/dpp/{id}) and the
    operator's DID document, and verifies the JWS before answering
-4. The public view is served as HTML, JSON-LD or an AAS environment, by Accept header
+4. The public view is served as HTML, JSON, JSON-LD or an AAS environment, or the JWS
+   itself, by Accept header
 ```
 
 ### Bulk import path

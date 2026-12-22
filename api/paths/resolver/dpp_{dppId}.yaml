@@ -10,16 +10,22 @@ get:
     construction.
 
     Content negotiation via `Accept` header:
-    - `application/json` / `application/ld+json` (default): JSON-LD
-      passport data
+    - `application/json` (default): the signed public payload itself, byte
+      for byte
+    - `application/ld+json`: the same payload as JSON-LD, with its
+      `@context` and, in `publicJwsSignature`, its proof
+    - `application/jose`: the proof, a compact JWS whose payload is the
+      `application/json` representation
     - `text/html`: the consumer-facing HTML passport page with operator
       branding (logo, colours)
     - `application/aas+json`: an IDTA Asset Administration Shell
       Environment (see below)
 
-    An absent, empty, `*/*`, `application/*`, `application/json` or
-    `application/ld+json` header all reach the JSON-LD default. Only a
-    header naming something this route cannot produce gets `406`.
+    An absent, empty, `*/*` or `application/*` header reaches the
+    `application/json` default. Between the first three the highest `q`
+    wins. At equal `q` a type given by name goes before a wildcard, and
+    then the one written first. Only a header naming nothing this route
+    can produce gets `406`.
 
     Responses carry `Vary: Accept`.
 
@@ -51,6 +57,21 @@ get:
         application/json:
           schema:
             $ref: ../../components/schemas/passport/RedactedPassportResponse.yaml
+        application/ld+json:
+          schema:
+            allOf:
+              - $ref: ../../components/schemas/passport/RedactedPassportResponse.yaml
+            description: >-
+              The same payload with two members added: `@context`, and
+              `publicJwsSignature`, the proof that covers the payload without
+              them.
+        application/jose:
+          schema:
+            type: string
+            description: >-
+              The passport's public proof, a compact JWS. Its decoded payload is
+              the `application/json` representation, byte for byte. The key is
+              the one its `kid` names in the operator's DID document.
         text/html:
           schema:
             type: string
@@ -77,7 +98,7 @@ get:
 
               disclosure seam before any AAS mapper sees it, so this door
 
-              never carries a field the JSON-LD door would withhold.
+              never carries a field the resolver does not hold to be public.
 
               Restricted and conformity-tier data require a credentialed
 
@@ -205,9 +226,14 @@ get:
             type: string
     '502':
       description: |
-        The vault this resolver fronts could not be read. Deliberately not
-        `404`: the identifier may be perfectly good, so a consumer should
-        retry rather than conclude the product has no passport.
+        The vault this resolver fronts could not be read, or the view it
+        signed holds a field this resolver does not know to be public, as
+        when the resolver is older than its node. Such a view is not cut to
+        fit, since its proof covers all of it: `application/json`,
+        `application/ld+json` and `application/jose` are refused.
+        Deliberately not `404`: the identifier may be perfectly good, so a
+        consumer should retry rather than conclude the product has no
+        passport.
       content:
         application/problem+json:
           schema:

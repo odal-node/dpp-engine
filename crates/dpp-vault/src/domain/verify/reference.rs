@@ -82,7 +82,16 @@ where
     }
 }
 
-/// Production fetch for [`verify_ref`]: a guarded HTTPS GET returning JSON.
+/// The representation a component passport is asked for in: the one that carries
+/// its public proof in the body.
+///
+/// A resolver answers a request that names no type with the signed payload alone,
+/// which holds no proof to compare with the pin. Resolvers of every release
+/// answer this type with the proof in it.
+pub const COMPONENT_MEDIA_TYPE: &str = "application/ld+json";
+
+/// Production fetch for [`verify_ref`]: a guarded HTTPS GET returning JSON, asked
+/// for as [`COMPONENT_MEDIA_TYPE`].
 ///
 /// Goes through [`dpp_common::outbound`], which applies the **resolving**
 /// fetch-time guard rather than the IP-literal-only shape check. That
@@ -99,9 +108,10 @@ where
 /// not tell a caller *why* a reference was unreachable.
 #[allow(clippy::result_unit_err)]
 pub async fn fetch_public_json(url: String) -> Result<serde_json::Value, ()> {
-    match dpp_common::outbound::fetch_json(
+    match dpp_common::outbound::fetch_json_as(
         &dpp_common::outbound::guarded_client(),
         &url,
+        COMPONENT_MEDIA_TYPE,
         dpp_common::outbound::DEFAULT_MAX_BODY,
     )
     .await

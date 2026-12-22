@@ -1,4 +1,5 @@
-//! Handler for `GET /dpp/{dppId}` — serves a DPP as JSON-LD with access-tier filtering.
+//! Handler for `GET /dpp/{dppId}` — serves the signed public view as data: the
+//! payload that was signed, the same as JSON-LD, or the proof itself.
 
 use axum::{
     extract::{Path, State},
@@ -6,6 +7,7 @@ use axum::{
     response::IntoResponse,
 };
 use dpp_common::http_problem;
+use dpp_digital_link::DppMediaType;
 use serde_json::Value;
 
 use dpp_domain::Audience;
@@ -16,14 +18,80 @@ use dpp_domain::product_group::ProductGroup;
 
 use crate::{infra::did, state::AppState};
 
-/// Serve a DPP as JSON-LD.
+/// The representations in which the signed public view is served as data.
 ///
-/// Returns the passport augmented with `@context` when the client sends
-/// `Accept: application/json` or `Accept: application/ld+json`.
+/// All three come from one proof, `publicJwsSignature`, so what a reader gets in
+/// one of them can be checked against another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignedRepresentation {
+    /// `application/json`: the payload the proof covers, byte for byte.
+    Payload,
+    /// `application/ld+json`: the payload with its JSON-LD context and the proof.
+    JsonLd,
+    /// `application/jose`: the proof, a compact JWS that carries the payload.
+    Proof,
+}
+
+impl SignedRepresentation {
+    /// Every one of them, in the order a wildcard chooses.
+    pub const ALL: [Self; 3] = [Self::Payload, Self::JsonLd, Self::Proof];
+
+    /// The media type it is asked for by and answered as.
+    #[must_use]
+    pub fn media_type(self) -> &'static str {
+        match self {
+            Self::Payload => DppMediaType::Json.as_mime(),
+            Self::JsonLd => DppMediaType::JsonLd.as_mime(),
+            Self::Proof => "application/jose",
+        }
+    }
+
+    /// Where the response is cached. Named by the representation, because all
+    /// three answer the same URL.
+    fn cache_key(self, dpp_id: &str, tier: Audience) -> String {
+        format!("resolver:{}:{dpp_id}:{tier:?}", self.media_type())
+    }
+
+    /// Write a verified `view`, whose proof is `proof`.
+    ///
+    /// `None` when the proof is what was asked for and there is none, which takes
+    /// a resolver with verification switched off.
+    fn write(self, mut view: Value, proof: Option<&str>) -> Option<String> {
+        match self {
+            // The bytes that were signed, never a second serialisation of them.
+            Self::Payload => Some(
+                proof
+                    .and_then(did::signed_payload)
+                    .unwrap_or_else(|| view.to_string()),
+            ),
+            Self::Proof => proof.map(str::to_owned),
+            Self::JsonLd => {
+                if let Some(members) = view.as_object_mut() {
+                    // Re-attach the public proof so consumers can verify
+                    // independently.
+                    if let Some(proof) = proof {
+                        members.insert("publicJwsSignature".into(), proof.into());
+                    }
+                    // The JSON-LD context comes from `dpp-vc`, never a literal
+                    // built here. This handler used to construct its own,
+                    // referencing a URL that returned 404 — a remote context is
+                    // fetched by the consumer at expansion time, so a dead one
+                    // makes this door convey no linked data at all. One
+                    // definition, one place to check.
+                    members.insert("@context".into(), dpp_vc::context_value());
+                }
+                Some(view.to_string())
+            }
+        }
+    }
+}
+
+/// Serve a DPP as data, in the representation content negotiation chose.
 pub async fn resolve_json_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(dpp_id): Path<String>,
+    representation: SignedRepresentation,
 ) -> impl IntoResponse {
     // Validate the id at the resolver's own edge before it touches a cache
     // key or a server-to-server URL — do not rely on the vault for output safety.
@@ -33,13 +101,13 @@ pub async fn resolve_json_handler(
 
     let caller_tier = parse_access_tier(&headers);
 
-    let cache_key = format!("resolver:json:{dpp_id}:{caller_tier:?}");
+    let cache_key = representation.cache_key(&dpp_id, caller_tier);
 
     // Try cache first (tier-aware key so each view is cached separately).
     if let Some(cached) = state.cache.get(&cache_key).await {
         return (
             StatusCode::OK,
-            [(header::CONTENT_TYPE, "application/ld+json")],
+            [(header::CONTENT_TYPE, representation.media_type())],
             cached,
         )
             .into_response();
@@ -51,61 +119,59 @@ pub async fn resolve_json_handler(
     };
 
     // Verify the public signature against the operator DID. We serve the
-    // *verified* payload (the signed public view), then re-attach the proof so a
-    // third party can independently re-verify it. Fails closed.
-    let verified = match did::verify_passport_jws(&state.http, &state.operator_did_url, &passport)
-        .await
-    {
-        Ok(v) => v,
-        Err(status) => {
-            let detail = if status == StatusCode::SERVICE_UNAVAILABLE {
-                "The passport could not be verified right now; try again later."
-            } else {
-                "The passport's digital signature could not be verified."
-            };
-            let problem =
-                http_problem::Problem::new(status, status.canonical_reason().unwrap_or("Error"))
-                    .with_detail(detail);
-            // `application/problem+json`, not the `application/ld+json` this
-            // door serves on success: the body is a problem document, and
-            // labelling it as JSON-LD hands a JSON-LD client a document to
-            // parse as passport data instead of an error to report. Both
-            // sibling doors — `resolve_aas` and the GS1 routes — already label
-            // the identical shape correctly, as does `fetch_problem` a few
-            // lines above; this path was the one that did not.
-            return (
-                status,
-                [(header::CONTENT_TYPE, "application/problem+json")],
-                serde_json::to_string(&problem).unwrap_or_default(),
-            )
-                .into_response();
-        }
+    // *verified* payload (the signed public view). Fails closed.
+    let verified =
+        match did::verify_passport_jws(&state.http, &state.operator_did_url, &passport).await {
+            Ok(v) => v,
+            Err(status) => return unverified_problem(status),
+        };
+
+    // ── Access-tier check ───────────────────────────────────────────────
+    // A view the filter would cut is refused, and not cut: the signature covers
+    // all of it, and the proof would still carry what was taken out.
+    if apply_access_tier_filter(verified.clone(), caller_tier) != verified {
+        let schema_version = verified.get("schemaVersion").and_then(Value::as_str);
+        tracing::error!(
+            dpp_id,
+            schema_version,
+            "the signed public view holds fields this resolver does not know to be public; \
+             not served. If the node is a newer release, upgrade the resolver"
+        );
+        return fetch_problem(StatusCode::BAD_GATEWAY);
+    }
+
+    let proof = passport.get("publicJwsSignature").and_then(Value::as_str);
+    let Some(body) = representation.write(verified, proof) else {
+        return unverified_problem(StatusCode::CONFLICT);
     };
-
-    // ── Access-tier filtering ───────────────────────────────────────────
-    let mut doc = apply_access_tier_filter(verified, caller_tier);
-
-    // Re-attach the public proof so consumers can verify independently.
-    if let (Some(obj), Some(sig)) = (doc.as_object_mut(), passport.get("publicJwsSignature")) {
-        obj.insert("publicJwsSignature".into(), sig.clone());
-    }
-
-    // Inject the JSON-LD context from `dpp-vc`, never a literal built here.
-    // This handler used to construct its own, referencing a URL that returned
-    // 404 — a remote context is fetched by the consumer at expansion time, so a
-    // dead one makes this door convey no linked data at all. One definition,
-    // one place to check.
-    if let Some(obj) = doc.as_object_mut() {
-        obj.insert("@context".into(), dpp_vc::context_value());
-    }
-
-    let body = serde_json::to_string(&doc).unwrap_or_default();
     state.cache.set(&cache_key, &body).await;
 
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/ld+json")],
+        [(header::CONTENT_TYPE, representation.media_type())],
         body,
+    )
+        .into_response()
+}
+
+/// Render a verification failure: `503` when it could not be tried, and
+/// otherwise a proof that does not hold.
+///
+/// `application/problem+json`, not the type this door serves on success: the
+/// body is a problem document, and labelling it as JSON-LD hands a JSON-LD client
+/// a document to parse as passport data instead of an error to report.
+fn unverified_problem(status: StatusCode) -> axum::response::Response {
+    let detail = if status == StatusCode::SERVICE_UNAVAILABLE {
+        "The passport could not be verified right now; try again later."
+    } else {
+        "The passport's digital signature could not be verified."
+    };
+    let problem = http_problem::Problem::new(status, status.canonical_reason().unwrap_or("Error"))
+        .with_detail(detail);
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        serde_json::to_string(&problem).unwrap_or_default(),
     )
         .into_response()
 }
@@ -126,6 +192,8 @@ fn parse_access_tier(_headers: &HeaderMap) -> Audience {
 /// 1. Top-level passport fields (jws, batchId, retentionLocked).
 /// 2. ProductGroup-specific fields within `productGroupData` (e.g. battery supply chain data).
 ///
+/// The handler uses the result as a check: a view this would change is not served.
+///
 /// # A deliberate second opinion
 ///
 /// The vault builds the view it signs with `dpp_domain::access::redact_passport`.
@@ -142,13 +210,13 @@ fn parse_access_tier(_headers: &HeaderMap) -> Audience {
 /// unknown product group or a schema version core does not carry, the envelope
 /// falls back to `passport_default()`, which opens nothing and fails closed.
 ///
-/// It must never remove a field from a view the vault signed. The handler
-/// re-attaches `publicJwsSignature` to whatever this returns, so a removed field
-/// leaves a body its own proof does not cover. The parity test
+/// It must never remove a field from a view the vault signed: the handler refuses
+/// a view this would change, so the passport would not be served as data at all.
+/// The parity test
 /// `this_filter_removes_nothing_from_a_view_the_vault_already_signed` is the
 /// contract: a change that breaks it is a change to that contract, not a test to
 /// update.
-fn apply_access_tier_filter(passport: Value, tier: Audience) -> Value {
+pub(crate) fn apply_access_tier_filter(passport: Value, tier: Audience) -> Value {
     // Read before filtering: the version that governs this passport's disclosure
     // is the one it was validated against, and it must be taken from the document
     // rather than assumed current. Absent, it stays empty and resolves to no
@@ -336,6 +404,21 @@ mod security_regression {
     use super::*;
     use serde_json::json;
 
+    /// The three answer one URL, so a shared entry would serve one as another.
+    /// Neither may take the key the JSON-LD body had while it was the only one:
+    /// a resolver just upgraded still finds those entries.
+    #[test]
+    fn no_two_representations_share_a_cache_entry() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let mut keys: Vec<String> = SignedRepresentation::ALL
+            .iter()
+            .map(|r| r.cache_key(id, Audience::Public))
+            .collect();
+        keys.push(format!("resolver:json:{id}:Public"));
+        let distinct: std::collections::BTreeSet<&String> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len(), "{keys:?}");
+    }
+
     #[test]
     fn unknown_product_group_tag_fails_closed_at_public_tier() {
         let passport = json!({
@@ -460,16 +543,11 @@ mod security_regression {
     }
 
     /// This filter must never remove a field from a view the vault already
-    /// signed, because the handler re-attaches `publicJwsSignature` to whatever
-    /// this returns.
+    /// signed, because the handler refuses a view this would change.
     ///
     /// `verify_passport_jws` hands this function the **decoded JWS payload** —
-    /// the exact bytes the operator signed — and the caller then puts the
-    /// signature back on the filtered result. So anything removed here produces
-    /// a body its own proof does not cover, which to every consumer is
-    /// indistinguishable from tampering. That is the failure the vault's
-    /// `signed_public_view` exists to prevent, re-entering through the door
-    /// next to it.
+    /// what the operator signed. So anything removed here is a passport that a
+    /// node publishes and the resolver in front of it answers `502` for.
     ///
     /// **This test is the contract** of that second opinion. The vault's
     /// redaction is `dpp_domain::access::redact_passport`; this filter is an
@@ -477,7 +555,7 @@ mod security_regression {
     /// `productGroupData` pass, its own unknown-group backstop, and no
     /// undeclared-key drop), so nothing but this test holds the two together.
     /// Asserting identity — not merely "nothing sensitive leaked" — is what makes
-    /// a divergence visible before a consumer meets it as a broken signature.
+    /// a divergence visible before a consumer meets it as a refusal.
     ///
     /// **It runs at every battery schema version core embeds, not at one
     /// fixture.** A version is where a schema opens an envelope field to the
@@ -510,10 +588,71 @@ mod security_regression {
             assert_eq!(
                 served, signed,
                 "battery schema {version}: the resolver filtered a field out of the \
-                 payload the vault signed — the re-attached publicJwsSignature no \
-                 longer covers the served body"
+                 payload the vault signed, so it would refuse to serve the passport"
             );
         }
+    }
+
+    /// A document holding every property `schema` declares, at every depth.
+    fn every_property(schema: &Value, root: &Value) -> Value {
+        if let Some(local) = schema["$ref"].as_str() {
+            let target = root.pointer(local.trim_start_matches('#'));
+            return every_property(target.expect("a local $ref"), root);
+        }
+        if let Some(items) = schema.get("items") {
+            return json!([every_property(items, root)]);
+        }
+        let mut members = serde_json::Map::new();
+        for (name, property) in schema["properties"].as_object().into_iter().flatten() {
+            members.insert(name.clone(), every_property(property, root));
+        }
+        for keyword in ["allOf", "anyOf", "oneOf"] {
+            for branch in schema[keyword].as_array().into_iter().flatten() {
+                if let Value::Object(more) = every_property(branch, root) {
+                    members.extend(more);
+                }
+            }
+        }
+        if members.is_empty() {
+            json!("x")
+        } else {
+            Value::Object(members)
+        }
+    }
+
+    /// The same contract for every other product group, over every field its
+    /// schemas declare.
+    ///
+    /// The vault filters the passport in one pass and this resolver in two, with
+    /// the product data as a document of its own in the second. A field the two
+    /// passes class differently is a passport this resolver refuses to serve.
+    #[test]
+    fn no_schema_core_ships_has_a_field_the_two_passes_class_differently() {
+        let registry = dpp_domain::schemas::VersionedSchemaRegistry::new();
+        let mut withheld = 0;
+        for (group, version) in registry.list() {
+            let schema: Value =
+                serde_json::from_str(registry.get(group, version).unwrap()).unwrap();
+            let mut passport = serde_json::to_value(battery_passport("2.6.0")).unwrap();
+            passport["productGroup"] = json!(group);
+            passport["schemaVersion"] = json!(version.to_string());
+            passport["productGroupData"] = every_property(&schema, &schema);
+            passport["productGroupData"]["productGroup"] = json!(group);
+
+            let policy = ProductGroupAccessPolicy::for_passport(group, &version.to_string())
+                .expect("a policy for a schema core ships");
+            let vault = filter_by_audience(&passport, &policy, Audience::Public);
+            withheld += vault.redacted_fields.len();
+            assert_eq!(
+                apply_access_tier_filter(vault.filtered_data.clone(), Audience::Public),
+                vault.filtered_data,
+                "{group} {version}"
+            );
+        }
+        assert!(
+            withheld > 0,
+            "no schema withheld anything, so this compared nothing"
+        );
     }
 
     #[test]

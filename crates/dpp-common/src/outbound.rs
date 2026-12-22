@@ -82,6 +82,9 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 /// memory-growth lever.
 pub const DEFAULT_MAX_BODY: usize = 256 * 1024;
 
+/// What a request asks for when its caller names no media type: anything.
+const ANY_MEDIA_TYPE: &str = "*/*";
+
 /// Why a guarded fetch did not produce a document.
 ///
 /// Callers fail closed on all of these, but they are distinguished so a log line
@@ -154,13 +157,29 @@ pub fn guarded_client() -> Client {
 /// exceeded `max_bytes` or did not parse. Every variant is fail-closed: a caller
 /// must never treat any of them as a pass.
 pub async fn fetch_json(client: &Client, url: &str, max_bytes: usize) -> Result<Value, FetchError> {
+    fetch_json_as(client, url, ANY_MEDIA_TYPE, max_bytes).await
+}
+
+/// [`fetch_json`], asking for the representation `media_type` names.
+///
+/// For a URL that answers more than one kind of JSON, where the default may not
+/// be the one the caller reads.
+///
+/// # Errors
+/// As [`fetch_json`].
+pub async fn fetch_json_as(
+    client: &Client,
+    url: &str,
+    media_type: &str,
+    max_bytes: usize,
+) -> Result<Value, FetchError> {
     // The guard hands back the addresses it approved, and the request is pinned
     // to them (see `guarded_get` and `pinned_client`). Discarding them and
     // passing only the URL — which is what `assert_public_target` does — leaves
     // the client to resolve the name a second time, and a zero-TTL record
     // alternating a public and an internal answer passes the first resolution
     // and connects on the second.
-    let resp = guarded_get(client, url, DEFAULT_TIMEOUT).await?;
+    let resp = guarded_get(client, url, media_type, DEFAULT_TIMEOUT).await?;
     read_capped_json(resp, max_bytes).await
 }
 
@@ -286,7 +305,7 @@ pub async fn fetch_text(
     max_bytes: usize,
     deadline: Duration,
 ) -> Result<String, FetchError> {
-    let resp = guarded_get(client, url, deadline).await?;
+    let resp = guarded_get(client, url, ANY_MEDIA_TYPE, deadline).await?;
     let buf = read_capped(resp, max_bytes).await?;
     String::from_utf8(buf).map_err(|e| FetchError::Body(format!("body is not UTF-8: {e}")))
 }
@@ -300,6 +319,7 @@ pub async fn fetch_text(
 async fn guarded_get(
     _client: &Client,
     url: &str,
+    media_type: &str,
     deadline: Duration,
 ) -> Result<reqwest::Response, FetchError> {
     // Guard before the request, not after — and before any DNS the client would
@@ -319,7 +339,7 @@ async fn guarded_get(
         pinned = pinned_client(&target)?;
         &pinned
     };
-    get_within(client, url, remaining).await
+    get_within(client, url, media_type, remaining).await
 }
 
 /// Run the guard on the caller's time: what it approved, and what is left of
@@ -339,15 +359,17 @@ async fn guard_within<T>(
     Ok((approved, deadline.saturating_sub(started.elapsed())))
 }
 
-/// `GET` a target the guard has approved. `deadline` replaces the client's own
-/// timeout, and runs until the body has been read.
+/// `GET` a target the guard has approved, asking for `media_type`. `deadline` replaces the
+/// client's own timeout, and runs until the body has been read.
 async fn get_within(
     client: &Client,
     url: &str,
+    media_type: &str,
     deadline: Duration,
 ) -> Result<reqwest::Response, FetchError> {
     let resp = client
         .get(url)
+        .header(reqwest::header::ACCEPT, media_type)
         .timeout(deadline)
         .send()
         .await
@@ -424,16 +446,17 @@ mod tests {
             .build()
             .expect("client");
 
-        let resp = get_within(&client, &base, Duration::from_secs(10))
+        let resp = get_within(&client, &base, ANY_MEDIA_TYPE, Duration::from_secs(10))
             .await
             .expect("the deadline allows for it");
         let body = read_capped(resp, 1024).await.expect("the body as well");
         assert_eq!(body, b"slow");
 
-        let cut_off = match get_within(&client, &base, Duration::from_millis(100)).await {
-            Ok(resp) => read_capped(resp, 1024).await.map(|_| ()),
-            Err(e) => Err(e),
-        };
+        let cut_off =
+            match get_within(&client, &base, ANY_MEDIA_TYPE, Duration::from_millis(100)).await {
+                Ok(resp) => read_capped(resp, 1024).await.map(|_| ()),
+                Err(e) => Err(e),
+            };
         assert!(
             matches!(cut_off, Err(FetchError::Unreachable(_))),
             "a deadline that has passed must end the fetch: {cut_off:?}"
@@ -507,6 +530,31 @@ mod tests {
             302,
             "the client must surface the redirect, not follow it"
         );
+    }
+
+    /// The type a caller names is the one the server is asked for.
+    #[tokio::test]
+    async fn the_media_type_asked_for_reaches_the_server() {
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(async |headers: axum::http::HeaderMap| {
+                axum::Json(serde_json::json!({
+                    "accept": headers["accept"].to_str().expect("ascii")
+                }))
+            }),
+        );
+        let base = spawn(app).await;
+
+        // Past the guard, as above: the target is loopback.
+        for media_type in [ANY_MEDIA_TYPE, "application/ld+json"] {
+            let resp = get_within(&build_guarded_client(), &base, media_type, DEFAULT_TIMEOUT)
+                .await
+                .expect("response");
+            let doc = read_capped_json(resp, DEFAULT_MAX_BODY)
+                .await
+                .expect("json");
+            assert_eq!(doc["accept"], media_type);
+        }
     }
 
     #[tokio::test]

@@ -161,8 +161,9 @@ The GS1 route answers `307` with a redirect to `/dpp/<id>`. It needs the whole l
 this passport states no level, so it is item-level, and the bare
 `http://localhost:8003/01/09506000134352` answers `404`, because a GTIN alone names only
 a passport recorded for the model. The resolver serves
-the public view as JSON-LD, as HTML (open `http://localhost:8003/dpp/<id>` in a
-browser), or as an Asset Administration Shell environment, depending on `Accept`.
+the public view as JSON-LD, as the signed JSON payload, as HTML (open
+`http://localhost:8003/dpp/<id>` in a browser), or as an Asset Administration Shell
+environment, depending on `Accept`.
 The DID document holds the public key that verifies the signature.
 
 ### 7. Generate and verify the evidence dossier
@@ -206,7 +207,7 @@ sequenceDiagram
     Note over N,P: background drainer submits outbox rows with retry and backoff
     S->>R: GET /01/{gtin}/21/{serial}
     R-->>S: 307 to /dpp/{id}
-    S->>R: GET /dpp/{id} (Accept: HTML, JSON-LD or AAS)
+    S->>R: GET /dpp/{id} (Accept: HTML, JSON, JSON-LD or AAS)
     R->>N: public view and DID document
     R->>R: verify the JWS against the DID document
     R-->>S: verified public view

@@ -3,8 +3,8 @@ allOf:
   - $ref: ./RedactedPassportRequired.yaml
 description: >-
   A Digital Product Passport as a **redacted** read serves it: the public
-  reads, the audience-scoped credential read and the resolver's JSON
-  representation. It is the same record as `PassportResponse`, filtered by the
+  reads, the audience-scoped credential read and the resolver's JSON and
+  JSON-LD representations. It is the same record as `PassportResponse`, filtered by the
   disclosure policy for the audience asking, so fewer fields are always
   present.
 
@@ -16,4 +16,6 @@ description: >-
 
   Proofs are not part of a redacted payload: the redaction removes
   `jwsSignature`, `seal` and `disclosureSignatures` for every audience, and the
-  route attaches the one proof that covers the bytes it serves.
+  route attaches the one proof that covers the bytes it serves. The resolver's
+  `application/json` attaches none: it is the signed payload, and the proof has a
+  representation of its own.
