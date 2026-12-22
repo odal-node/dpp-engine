@@ -149,7 +149,7 @@ pub fn render_page(
 
     {product_group_html}
 
-    <div class="qr-wrap" aria-label="QR code linking to this passport">
+    <div class="qr-wrap" role="group" aria-label="QR code linking to this passport">
       {qr_svg}
       <p style="font-size:.7rem;color:#9ca3af;margin-top:.3rem">Scan to verify</p>
     </div>
@@ -251,6 +251,41 @@ mod tests {
             "live render must not show a snapshot banner"
         );
         assert!(html.starts_with("<!DOCTYPE html>"));
+    }
+
+    /// `aria-label` names an element only where it has a role that can be named. On a
+    /// bare `div` or `span` the HTML standard's checker refuses it, and a screen
+    /// reader may pass over it.
+    #[test]
+    fn a_label_sits_only_on_an_element_whose_role_can_be_named() {
+        let textile = serde_json::json!({
+            "productGroup": "textile",
+            "productGroupData": {
+                "productGroup": "textile",
+                "fibreComposition": [
+                    { "fibre": "Organic Cotton", "pct": 80.0 },
+                    { "fibre": "Elastane", "pct": 20.0 },
+                ],
+            }
+        });
+        for passport in [unredacted_passport(), textile] {
+            let html = render_page(
+                DPP_ID,
+                &passport,
+                "https://id.odal-node.io",
+                SnapshotNotice::Live,
+            );
+            let labelled: Vec<&str> = html
+                .split('<')
+                .filter(|tag| tag.starts_with("div") || tag.starts_with("span"))
+                .filter_map(|tag| tag.split('>').next())
+                .filter(|tag| tag.contains("aria-label="))
+                .collect();
+            assert!(!labelled.is_empty(), "the page labels nothing: {html}");
+            for tag in labelled {
+                assert!(tag.contains(" role="), "a label without a role: <{tag}>");
+            }
+        }
     }
 
     /// `batchId` is Professional-tier (see the README), so a genuine Public-tier

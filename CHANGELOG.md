@@ -213,6 +213,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **The public passport page has no HTML error (#856).** The box around the QR code had a
+  label and no role to go with it, on every page, and so did each fibre on a textile page.
+  A screen reader may pass over such a label. The box has a role now, and the bar of
+  fibres is read out as one picture with the whole composition in its label.
 - **Three refusals that were not problem documents are (#855).** A path the node does not
   serve answered `404` with an empty body, a method that `/health`,
   `/.well-known/did.json` or a public read does not serve answered `405` the same way, and
