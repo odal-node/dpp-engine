@@ -33,7 +33,7 @@ async fn operator_or_refusal(state: &AppState) -> Result<OperatorConfig, Respons
         Ok(Some(operator)) => Ok(operator),
         Ok(None) => Err(conflict_error(
             "The operator is not set up yet, and this record refers to it. Set it up with \
-             PATCH /api/v1/operator, then send this again.",
+             PATCH /vault/api/v1/operator, then send this again.",
         )),
         Err(e) => Err(internal_error(e)),
     }

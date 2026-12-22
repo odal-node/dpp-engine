@@ -13220,7 +13220,7 @@
               "type": "https://problems.odal-node.io/conflict",
               "title": "Conflict",
               "status": 409,
-              "detail": "The operator is not set up yet, and this record refers to it. Set it up with PATCH /api/v1/operator, then send this again."
+              "detail": "The operator is not set up yet, and this record refers to it. Set it up with PATCH /vault/api/v1/operator, then send this again."
             }
           }
         }
