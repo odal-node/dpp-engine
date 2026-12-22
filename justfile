@@ -654,14 +654,12 @@ db-bootstrap SUPER_URL='postgres://postgres:dev_only_password@localhost:5432/pos
       -v app_pass="${DATABASE_APP_PASS:-dev_only_password}" \
       -f ops/bootstrap/bootstrap.sql
 
-# Apply schema migrations. There is no standalone migrator: the node runs the
-# embedded sqlx migrations (ops/pg) at boot whenever DATABASE_MIGRATE_URL is set
-# (see crates/dpp-node/src/main.rs). So "migrating" = booting the node once with
-# that var present. This target makes that explicit for a privileged URL.
+# Apply the schema migrations (ops/pg) and exit. The same command the Compose file
+# runs before the node, and the way to migrate a database it does not manage.
 #   DATABASE_MIGRATE_URL=postgres://postgres:PASS@host:5432/odal just migrate
 migrate:
     DATABASE_MIGRATE_URL="${DATABASE_MIGRATE_URL:-postgres://postgres:dev_only_password@localhost:5432/odal}" \
-      cargo run -p dpp-node
+      cargo run -p dpp-node -- migrate
 
 # Run the MVP node (vault + identity + integrator on one port). Needs a .env.
 node:

@@ -12,6 +12,24 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **The node starts only on the schema it was built with, and Compose migrates before it
+  (#845).** `dpp-node migrate` applies the migrations with `DATABASE_MIGRATE_URL` and
+  exits. The Compose file runs it as a one-shot `migrate` service that the node waits
+  for, and no longer gives the node the PostgreSQL superuser login, under either name
+  `.env` holds it. If a migration fails, the node is not started. The node refuses a
+  database whose migrations are not exactly its own, behind, ahead or from other files,
+  and says what to do. It read nothing before, and failed later, at whichever query
+  first met the difference. `dpp-node` now refuses arguments it does not know.
+  **Migration:** none for a node that is given `DATABASE_MIGRATE_URL`: it still migrates
+  at start-up, so an installation with an earlier copy of the Compose file goes on
+  working, with the superuser login in the node. To take the login away, replace
+  `docker/docker-compose.yml` with this release's. That file needs images of this release
+  or later: an earlier `dpp-node` does not know `migrate`, and the stack does not start.
+  So keep the earlier file, for going back.
+  If your own tooling applies `ops/pg`, have it run `dpp-node migrate` instead: the node
+  reads the record that keeps. A database migrated without it has no such record, and
+  `migrate` fails on it until it is given one; `docs/architecture/DATABASE.md` says how.
+
 - **The node is built on dpp-core 0.25.0, and a node that creates an EC signing key
   cannot be rolled back past this release (#610, #768).** dpp-core's key store now
   holds P-256, P-384 and P-521 keys as well as Ed25519 ones, and a build from before

@@ -297,5 +297,5 @@ and signature check.
 
 - [`docs/guides/OPERATOR-SETUP.md`](../docs/guides/OPERATOR-SETUP.md): production
   setup, environment variables, key management, backups and troubleshooting.
-- The node applies database migrations on every start; there is no separate
-  migration command.
+- `odal up` migrates the database before it starts the node. `dpp-node migrate` does
+  only that; see [`crates/dpp-node/README.md`](../crates/dpp-node/README.md).
