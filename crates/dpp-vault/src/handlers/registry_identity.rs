@@ -4,21 +4,40 @@
 use axum::{
     extract::{Extension, Path, State},
     http::StatusCode,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use uuid::Uuid;
 
 use dpp_domain::error::DppError;
 use dpp_types::STANDALONE_OPERATOR_ID;
+use dpp_types::operator::OperatorConfig;
 use dpp_types::registry_identity::{CreateFacilityRequest, CreateOperatorIdentifierRequest};
 
 use crate::{middleware::auth::AuthContext, state::AppState};
 
 use super::error::{
-    api_error, field_validation_error, internal_error, not_found_error, require_admin,
+    api_error, conflict_error, field_validation_error, internal_error, not_found_error,
+    require_admin,
 };
 use crate::middleware::scope::RequireAdmin;
 use dpp_common::extract::Json;
+
+/// The operator a facility or an identifier belongs to, or the `409` that says to
+/// set it up first.
+///
+/// Both rows refer to the operator's, so before it exists the database refuses
+/// them, and a step not yet taken would read as a fault of the node.
+#[allow(clippy::result_large_err)]
+async fn operator_or_refusal(state: &AppState) -> Result<OperatorConfig, Response> {
+    match state.operator_service.find(STANDALONE_OPERATOR_ID).await {
+        Ok(Some(operator)) => Ok(operator),
+        Ok(None) => Err(conflict_error(
+            "The operator is not set up yet, and this record refers to it. Set it up with \
+             PATCH /api/v1/operator, then send this again.",
+        )),
+        Err(e) => Err(internal_error(e)),
+    }
+}
 
 // ── Facilities ───────────────────────────────────────────────────────────────
 
@@ -45,6 +64,9 @@ pub async fn facilities_create_handler(
     RequireAdmin(auth): RequireAdmin,
     Json(body): Json<CreateFacilityRequest>,
 ) -> impl IntoResponse {
+    if let Err(refusal) = operator_or_refusal(&state).await {
+        return refusal;
+    }
     match state
         .registry_identity_service
         .add_facility(body, &auth.user_id)
@@ -175,9 +197,9 @@ pub async fn operator_ids_create_handler(
     // The identifier itself carries no per-entry country (an Art. 13 economic-
     // operator identifier belongs to the operator, not a location) — reuse the
     // operator's own registered country for the `dpp-registry` validation.
-    let operator_country = match state.operator_service.get(STANDALONE_OPERATOR_ID).await {
-        Ok(cfg) => cfg.country,
-        Err(e) => return internal_error(e),
+    let operator_country = match operator_or_refusal(&state).await {
+        Ok(operator) => operator.country,
+        Err(refusal) => return refusal,
     };
     match state
         .registry_identity_service

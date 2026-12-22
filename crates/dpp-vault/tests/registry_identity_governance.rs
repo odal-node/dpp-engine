@@ -50,6 +50,48 @@ async fn add_default_facility(client: &TestClient) {
     assert_eq!(resp.status(), 201);
 }
 
+/// On a fresh node there is no operator yet, and a facility and an identifier both
+/// refer to it. They are refused with the step to take, and accepted once it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_facility_or_identifier_before_the_operator_is_told_what_comes_first() {
+    let pg = start_postgres().await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    let client = TestClient::new(&vault_url, make_jwt("00000000-0000-0000-0000-000000000001"));
+
+    for (path, body) in [
+        (
+            "/api/v1/facilities",
+            json!({
+                "name": "Default Plant", "identifierScheme": "gln",
+                "identifierValue": "4012345000009", "country": "DE"
+            }),
+        ),
+        (
+            "/api/v1/operator-identifiers",
+            json!({ "scheme": "lei", "value": "529900T8BM49AURSDO55" }),
+        ),
+    ] {
+        let resp = client.post_json(path, body).await;
+        assert_eq!(resp.status(), 409, "{path}");
+        let problem: serde_json::Value = resp.json().await.unwrap();
+        assert!(
+            problem["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("PATCH /api/v1/operator")),
+            "{path}: {problem}"
+        );
+    }
+
+    let resp = client
+        .patch_json(
+            "/api/v1/operator",
+            json!({ "legalName": "ACME Batteries GmbH", "country": "DE" }),
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    add_default_facility(&client).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn publish_is_blocked_without_annexiii_identity_then_backfills() {
     let pg = start_postgres().await;

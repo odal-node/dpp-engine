@@ -213,6 +213,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **A facility or an operator identifier sent before the operator is set up is a `409`
+  (#854).** Both refer to the operator, which a new node does not have until the first
+  `PATCH /vault/api/v1/operator`. The answer now names that step. It was a `500`, which
+  reads as a broken node.
+- **A `409` is no longer held against its `Idempotency-Key` (#854).** The node keeps the
+  first answer to a keyed request for 24 hours, and kept this one too: a caller who did
+  what the refusal asked and sent the request again was refused again. After a `409`, as
+  after a `429` or a `5xx`, the same key now runs the request again.
 - **PostgreSQL is not reported healthy before it is set up (#844).** Both Compose files
   probed the database over its local socket, where the image runs a temporary server
   while it creates the roles. Whatever waited for the health check could start before

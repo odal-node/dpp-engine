@@ -34,6 +34,10 @@ description: |
 
   While a first attempt is still running, a duplicate receives `409` with
   `Retry-After`.
+
+  A `409` from the operation itself, a `429` and a `5xx` are not kept, since the
+  same request can succeed later: sending the key again runs it again. Every
+  other outcome is, a refusal included.
 schema:
   type: string
   minLength: 1

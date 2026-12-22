@@ -485,9 +485,13 @@ async fn a_claim_still_in_flight_answers_409_with_retry_after() {
     assert_eq!(calls.0.load(Ordering::SeqCst), 0);
 }
 
-/// The keyed create, turning away its first caller the way a route with a
-/// capacity limit does, then accepting the next.
-fn busy_once_app(store: Arc<dyn IdempotencyStore>, calls: Calls) -> Router {
+/// The keyed create, turning away its first caller with `refusal`, then accepting
+/// the next.
+fn refusing_once_app(
+    store: Arc<dyn IdempotencyStore>,
+    calls: Calls,
+    refusal: StatusCode,
+) -> Router {
     let inner = Router::new()
         .route(
             "/dpp",
@@ -495,12 +499,7 @@ fn busy_once_app(store: Arc<dyn IdempotencyStore>, calls: Calls) -> Router {
                 let calls = calls.clone();
                 async move {
                     if calls.0.fetch_add(1, Ordering::SeqCst) == 0 {
-                        (
-                            StatusCode::TOO_MANY_REQUESTS,
-                            [("retry-after", "30")],
-                            "busy",
-                        )
-                            .into_response()
+                        refusal.into_response()
                     } else {
                         StatusCode::CREATED.into_response()
                     }
@@ -518,28 +517,31 @@ fn busy_once_app(store: Arc<dyn IdempotencyStore>, calls: Calls) -> Router {
     Router::new().nest("/vault", Router::new().nest("/api/v1", inner))
 }
 
-/// 🚨 A `429` says "come back later", not "this body is wrong", so it is not
-/// recorded: the retry the client makes after `Retry-After` has to reach the
+/// 🚨 A `429` says "come back later" and a `409` "not in this state", neither of
+/// them "this body is wrong", so neither is recorded: the retry the client makes
+/// after `Retry-After`, or after the step the refusal named, has to reach the
 /// handler. Recording it would replay the refusal for 24 hours to the one
 /// caller that did as it was told.
 #[tokio::test]
-async fn a_request_turned_away_with_429_can_be_retried_under_its_key() {
-    let store = Arc::new(MemStore::default());
-    let calls = Calls(Arc::new(AtomicUsize::new(0)));
+async fn a_request_refused_with_429_or_409_can_be_retried_under_its_key() {
+    for refusal in [StatusCode::TOO_MANY_REQUESTS, StatusCode::CONFLICT] {
+        let store = Arc::new(MemStore::default());
+        let calls = Calls(Arc::new(AtomicUsize::new(0)));
 
-    let first = busy_once_app(store.clone(), calls.clone())
-        .oneshot(create(Some("k-1"), r#"{"productName":"n"}"#))
-        .await
-        .unwrap();
-    assert_eq!(first.status(), StatusCode::TOO_MANY_REQUESTS);
+        let first = refusing_once_app(store.clone(), calls.clone(), refusal)
+            .oneshot(create(Some("k-1"), r#"{"productName":"n"}"#))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), refusal);
 
-    let retry = busy_once_app(store, calls.clone())
-        .oneshot(create(Some("k-1"), r#"{"productName":"n"}"#))
-        .await
-        .unwrap();
-    assert_eq!(retry.status(), StatusCode::CREATED);
-    assert!(retry.headers().get("idempotency-replayed").is_none());
-    assert_eq!(calls.0.load(Ordering::SeqCst), 2, "the retry must run");
+        let retry = refusing_once_app(store, calls.clone(), refusal)
+            .oneshot(create(Some("k-1"), r#"{"productName":"n"}"#))
+            .await
+            .unwrap();
+        assert_eq!(retry.status(), StatusCode::CREATED, "after a {refusal}");
+        assert!(retry.headers().get("idempotency-replayed").is_none());
+        assert_eq!(calls.0.load(Ordering::SeqCst), 2, "the retry must run");
+    }
 }
 
 /// The scan-telemetry case, which is the one route in the keyed set that
