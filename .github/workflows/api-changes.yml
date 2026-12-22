@@ -1,0 +1,61 @@
+name: API changes
+
+# Shows, on a pull request that touches `api/`, what a client could break on, so that
+# the changelog's **Breaking** section is checked against something. What it lists and
+# what it cannot see are in scripts/api-breaking-report.sh.
+#
+# Its own workflow, with a path filter, because it is a report: it must not become a
+# required check, and a required one could not be filtered (a run that never starts
+# reads as missing). It goes red only when the comparison itself could not be made.
+#
+# oasdiff is downloaded from its release and checked against the SHA-256 recorded
+# here, as the tools in workflow-lint.yml are. Dependabot cannot see the pin, so
+# moving it is a deliberate edit.
+
+on:
+  pull_request:
+    paths:
+      - "api/**"
+      - "scripts/api-breaking-report*.sh"
+      - ".github/workflows/api-changes.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  OASDIFF_VERSION: 1.46.0
+  OASDIFF_SHA256: f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9
+
+jobs:
+  report:
+    name: Breaking changes in the API description (report)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Full history: the report compares with the base by commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Report self-test
+        run: bash scripts/api-breaking-report.test.sh
+      - name: Install oasdiff
+        run: |
+          curl -fsSL -o oasdiff.tar.gz "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
+          echo "${OASDIFF_SHA256}  oasdiff.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf oasdiff.tar.gz -C "$RUNNER_TEMP/bin" oasdiff
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The checkout is this pull request merged into its base, so its first parent is
+      # the base without it. The base recorded in the event can be older than that, and
+      # would report other people's merged changes as this one's.
+      # `tee` would otherwise hide a comparison that failed: the step's default shell has
+      # no `pipefail`.
+      - name: Report
+        run: |
+          set -o pipefail
+          bash scripts/api-breaking-report.sh HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
