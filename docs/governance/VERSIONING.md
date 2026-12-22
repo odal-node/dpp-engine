@@ -62,6 +62,10 @@ version bump follows the rules above for what its users see.
 - **The OpenAPI contract test** fails when a route, a schema's properties or an enum's
   values change without the description changing with them.
 - **The integration suites** exercise the full HTTP API against PostgreSQL.
+- **The API changes report** lists, on a pull request that touches `api/`, what a client
+  could break on. It never blocks: the author decides which of them the server used to
+  accept, and files those under **Breaking**. `just api-breaking-report` prints it
+  locally.
 - **Review:** a change to a handler's request or response type is breaking unless shown
   otherwise.
 
