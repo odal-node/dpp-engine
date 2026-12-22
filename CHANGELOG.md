@@ -178,6 +178,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **PostgreSQL is not reported healthy before it is set up (#844).** Both Compose files
+  probed the database over its local socket, where the image runs a temporary server
+  while it creates the roles. Whatever waited for the health check could start before
+  `odal_app` existed: a restore into a new stack did, and failed. The probe now uses
+  TCP, which the temporary server does not listen on. An installation scaffolded by
+  `odal init` keeps its own copy of the file, so change the `pg_isready` line there by
+  hand.
 - **Transfer-chain refusals no longer depend on core's error wording (#719).**
   Stored chains are classified through `dpp-domain`'s typed `ChainReadError`: a
   refused chain remains `409` on routes that cannot continue with it. For a

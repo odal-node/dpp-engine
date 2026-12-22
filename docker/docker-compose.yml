@@ -42,7 +42,10 @@ services:
       - ../ops/bootstrap/pg-init.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
       - ../ops/bootstrap/bootstrap.sql:/opt/odal/bootstrap.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d odal"]
+      # Over TCP. While a new volume is set up, the image runs the init scripts
+      # against a temporary server that listens on its socket only, so a socket
+      # check passes before `odal_app` exists.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d odal"]
       interval: 10s
       timeout: 5s
       retries: 20
