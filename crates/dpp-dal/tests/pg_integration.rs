@@ -28,7 +28,7 @@ use dpp_dal::pg::{
     PgApiKeyRepo, PgAuditRepo, PgDal, PgEvidenceDossierRepo, PgPassportRepo, PgScanTelemetryRepo,
     PgSnapshotOutboxRepo, sqlx,
 };
-use dpp_dal::test_harness::{TestPg, start_pg, start_pg_raw};
+use dpp_dal::test_harness::{TestPg, empty_database, start_pg};
 use dpp_domain::{
     identifier::gtin::Gtin,
     passport::{FacilitySnapshot, ManufacturerInfo, Passport, PassportId},
@@ -203,10 +203,11 @@ fn facility_with_value(value: &str) -> FacilitySnapshot {
 /// them applies everything, and none of them fails.
 #[tokio::test]
 async fn migrations_asked_for_at_the_same_time_are_applied_once() {
-    let pg = start_pg_raw().await;
+    let pg = start_pg().await;
+    let empty = empty_database(&pg).await;
     let mut callers = tokio::task::JoinSet::new();
     for _ in 0..4 {
-        let url = pg.admin_url.clone();
+        let url = empty.admin_url.clone();
         callers.spawn(async move { PgDal::migrate(&url).await });
     }
     let applied: Vec<Vec<i64>> = callers

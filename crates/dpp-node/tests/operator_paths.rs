@@ -54,7 +54,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use dpp_dal::test_harness::{RawPg, start_pg_raw};
+use dpp_dal::test_harness::{RawPg, empty_database, start_pg, start_pg_raw};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -81,7 +81,7 @@ impl Node {
     /// The store is copied into the node's own temporary directory first, so
     /// nothing a node does can rewrite the committed file.
     async fn start_with(pg: &RawPg, identity: Option<&FixtureIdentity>) -> Node {
-        let migrated = migrate(pg);
+        let migrated = migrate(&pg.admin_url);
         assert!(migrated.status.success(), "{}", printed(&migrated));
         let mut node = Node::spawn(&pg.app_url, None, identity);
         node.wait_ready().await;
@@ -236,13 +236,13 @@ impl Drop for Node {
 }
 
 /// `dpp-node migrate`, given the one variable the Compose file gives it.
-fn migrate(pg: &RawPg) -> Output {
+fn migrate(admin_url: &str) -> Output {
     let dir = tempfile::tempdir().expect("an empty directory");
     Command::new(env!("CARGO_BIN_EXE_dpp-node"))
         .arg("migrate")
         .current_dir(dir.path())
         .env_clear()
-        .env("DATABASE_MIGRATE_URL", &pg.admin_url)
+        .env("DATABASE_MIGRATE_URL", admin_url)
         .stdin(Stdio::null())
         .output()
         .expect("run dpp-node migrate")
@@ -259,19 +259,20 @@ fn manifest_dir() -> &'static Path {
 /// command has run the same node starts, and a second run changes nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_refuses_an_unmigrated_database_and_starts_once_it_is_migrated() {
-    let pg = start_pg_raw().await;
+    let server = start_pg().await;
+    let pg = empty_database(&server).await;
 
     let mut node = Node::spawn(&pg.app_url, None, None);
     let status = node.child.wait().expect("dpp-node ends");
     assert!(!status.success(), "{}", node.log());
     assert!(node.log().contains("`dpp-node migrate`"), "{}", node.log());
 
-    let first = printed(&migrate(&pg));
+    let first = printed(&migrate(&pg.admin_url));
     assert!(first.contains("schema migrations applied"), "{first}");
     let mut node = Node::spawn(&pg.app_url, None, None);
     node.wait_ready().await;
 
-    let second = printed(&migrate(&pg));
+    let second = printed(&migrate(&pg.admin_url));
     assert!(second.contains("the schema is current"), "{second}");
 }
 
@@ -279,11 +280,12 @@ async fn a_node_refuses_an_unmigrated_database_and_starts_once_it_is_migrated() 
 /// the node the privileged login and has no `migrate` service.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_given_the_privileged_login_migrates_when_it_starts() {
-    let pg = start_pg_raw().await;
+    let server = start_pg().await;
+    let pg = empty_database(&server).await;
     let mut node = Node::spawn(&pg.app_url, Some(&pg.admin_url), None);
     node.wait_ready().await;
 
-    let after = printed(&migrate(&pg));
+    let after = printed(&migrate(&pg.admin_url));
     assert!(after.contains("the schema is current"), "{after}");
 }
 
@@ -321,7 +323,7 @@ async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
     use base64::Engine as _;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    let pg = dpp_dal::test_harness::start_pg().await;
+    let pg = start_pg().await;
     let mut node = Node::spawn(&pg.app_url, None, None);
     node.wait_ready().await;
     let address = node.base.trim_start_matches("http://").to_owned();
@@ -386,7 +388,7 @@ async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_waiting_for_its_database_at_start_can_still_be_stopped() {
-    use dpp_dal::test_harness::{sessions_waiting_for_a_lock, start_pg};
+    use dpp_dal::test_harness::sessions_waiting_for_a_lock;
 
     let pg = start_pg().await;
     let admin = sqlx::PgPool::connect(&pg.admin_url)

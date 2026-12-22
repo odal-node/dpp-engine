@@ -198,6 +198,33 @@ pub async fn start_pg() -> TestPg {
     }
 }
 
+/// A database on `pg`'s server that no migration has been applied to.
+pub struct EmptyDb {
+    /// Superuser connection URL, for the migrations.
+    pub admin_url: String,
+    /// Application-role URL.
+    pub app_url: String,
+}
+
+/// Create an empty database beside `pg`'s own.
+///
+/// For a test of the migration step itself. On the shared server it costs a fraction
+/// of a second, where [`start_pg_raw`] boots a container. It lives as long as `pg`.
+pub async fn empty_database(pg: &TestPg) -> EmptyDb {
+    let db = format!("odal_empty_{}", uuid::Uuid::now_v7().simple());
+    let admin = connect_admin(&pg.admin_url).await;
+    // As in `clone_from_template`: an identifier cannot be bound, and this one is ours.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(r#"CREATE DATABASE "{db}""#)))
+        .execute(&admin)
+        .await
+        .unwrap_or_else(|e| panic!("create {db}: {e}"));
+    admin.close().await;
+
+    let admin_url = with_database(&pg.admin_url, &db);
+    let app_url = app_url_for(&admin_url);
+    EmptyDb { admin_url, app_url }
+}
+
 /// Sessions on `pg`'s database waiting for a lock.
 ///
 /// For a race test that holds a row and has to know the request it started is
