@@ -64,8 +64,8 @@
 //! that one constant raised until `structured-world/xml-sec#158` shipped. The
 //! signature is checked against the certificate the anchor or the LOTL
 //! authorised, pinned, never against whichever key the document offers (see
-//! `verify`). Germany's list is still refused, on a separate 100 000-node
-//! document ceiling; `tests/fixtures/local/README.md` has the measurement.
+//! `verify`). Germany's list is still refused, on two limits `xml-sec` does not
+//! let a caller raise; `tests/fixtures/local/README.md` has the measurements.
 //!
 //! # Time, not the present
 //!

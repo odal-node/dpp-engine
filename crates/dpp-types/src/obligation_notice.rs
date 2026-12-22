@@ -207,6 +207,11 @@ mod tests {
     fn a_notice_id_is_pinned_so_a_release_cannot_re_announce_under_new_ids() {
         // Changing the name or the namespace gives every notice a new id, and a
         // receiver that de-duplicates on the id would take each one as new.
+        //
+        // Both were also derived without this library, by the definition of a UUIDv5:
+        // the SHA-1 of the namespace's sixteen bytes and the name
+        // `battery.due-diligence-report|2027-08-18|contentRequirement|effective`
+        // (or `|upcoming-30`), cut to sixteen bytes, with the version and variant set.
         assert_eq!(
             notice_id(&due_diligence(), None).to_string(),
             "a4379068-b7a0-58cf-a65f-e4b76ed40461"

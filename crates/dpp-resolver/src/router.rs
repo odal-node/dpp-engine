@@ -195,7 +195,11 @@ fn weighted_ranges(accept: &str) -> Vec<(String, f32)> {
                 return None;
             }
             let weight = parts
-                .find_map(|param| param.trim().strip_prefix("q=")?.trim().parse::<f32>().ok())
+                .find_map(|param| {
+                    let (name, value) = param.trim().split_once('=')?;
+                    name.eq_ignore_ascii_case("q")
+                        .then(|| value.trim().parse::<f32>().ok())?
+                })
                 .filter(|weight| !weight.is_nan())
                 .unwrap_or(1.0);
             Some((media.to_ascii_lowercase(), weight))

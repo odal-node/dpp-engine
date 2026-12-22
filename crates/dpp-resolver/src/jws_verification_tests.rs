@@ -599,6 +599,9 @@ async fn an_accept_header_gets_the_representation_it_prefers() {
         // `q=0` refuses a type, and a wildcard beside it does not bring it back.
         ("application/json;q=0, */*", JSON_LD),
         ("application/json;q=0, application/ld+json;q=0, */*", JOSE),
+        // The parameter's name is case-insensitive.
+        ("application/json;Q=0, */*", JSON_LD),
+        ("application/ld+json;Q=0.5, application/jose;Q=0.9", JOSE),
     ] {
         let (status, content_type, vary, _) = read_as(&app, SIGNED_ID, accept).await;
         assert_eq!(status, StatusCode::OK, "Accept '{accept}'");
@@ -606,7 +609,13 @@ async fn an_accept_header_gets_the_representation_it_prefers() {
         assert_eq!(vary, "Accept", "Accept '{accept}'");
     }
 
-    for accept in ["application/pdf", "application/json;q=0", "text/html;q=0"] {
+    for accept in [
+        "application/pdf",
+        "application/json;q=0",
+        "text/html;q=0",
+        "application/jose;q=0",
+        "application/jose;Q=0",
+    ] {
         let (status, _, _, _) = read_as(&app, SIGNED_ID, accept).await;
         assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "Accept '{accept}'");
     }
@@ -673,6 +682,28 @@ async fn a_signed_view_the_resolver_would_cut_is_refused_in_every_data_represent
         let (status, _, _, body) =
             read_as(&app, "00000000-0000-4000-8000-0000000000aa", accept).await;
         assert_eq!(status, StatusCode::OK, "Accept '{accept}': {body}");
+    }
+}
+
+/// With verification switched off nothing compares the proof with the object it came
+/// in, and what is served comes out of the proof. So its payload is what is checked.
+#[tokio::test]
+async fn with_verification_off_a_payload_the_resolver_would_cut_is_refused_too() {
+    let mut signed = battery_public_view();
+    signed["productGroupData"]["cathodeMaterial"] =
+        battery_passport_json()["productGroupData"]["cathodeMaterial"].clone();
+    let mut served = battery_public_view();
+    served["publicJwsSignature"] = json!(sign_jws_bytes(signed.to_string().as_bytes()).0);
+    let app = router::build(test_state(serve_vault(served).await));
+
+    for accept in [
+        "application/json",
+        "application/ld+json",
+        "application/jose",
+    ] {
+        let (status, _, _, body) =
+            read_as(&app, "00000000-0000-4000-8000-0000000000aa", accept).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "Accept '{accept}': {body}");
     }
 }
 
