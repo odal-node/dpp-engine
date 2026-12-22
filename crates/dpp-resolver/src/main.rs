@@ -303,7 +303,8 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(addr, "dpp-resolver listening");
     // Asked to stop, the resolver accepts no new connection, answers the requests it
     // has, and then sends the scans it still holds in memory.
-    let stop = shutdown::on_signal().context("Failed to listen for a stop signal")?;
+    let stop = CancellationToken::new();
+    shutdown::cancel_on_signal(&stop).context("Failed to listen for a stop signal")?;
     let serving = async {
         axum::serve(
             listener,

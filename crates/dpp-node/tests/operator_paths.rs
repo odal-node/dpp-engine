@@ -81,6 +81,13 @@ impl Node {
     /// The store is copied into the node's own temporary directory first, so
     /// nothing a node does can rewrite the committed file.
     async fn start_with(pg: &RawPg, identity: Option<&FixtureIdentity>) -> Node {
+        let mut node = Node::spawn(pg, identity);
+        node.wait_ready().await;
+        node
+    }
+
+    /// Start the binary against `pg` as it is, and do not wait for it.
+    fn spawn(pg: &RawPg, identity: Option<&FixtureIdentity>) -> Node {
         let dir = tempfile::tempdir().expect("node dir");
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
@@ -122,15 +129,13 @@ impl Node {
             .stderr(log)
             .spawn()
             .expect("spawn dpp-node");
-        let mut node = Node {
+        Node {
             child,
             base,
             admin_password,
             dir,
             http: reqwest::Client::new(),
-        };
-        node.wait_ready().await;
-        node
+        }
     }
 
     async fn wait_ready(&mut self) {
@@ -233,9 +238,32 @@ fn manifest_dir() -> &'static Path {
 
 // ── Stopping a node ─────────────────────────────────────────────────────────
 
+/// Send SIGTERM, as `docker stop` and a service manager do.
+#[cfg(unix)]
+fn terminate(node: &Node) {
+    let signalled = Command::new("kill")
+        .args(["-TERM", &node.child.id().to_string()])
+        .status()
+        .expect("run kill");
+    assert!(signalled.success());
+}
+
+/// The node's exit status, or a failure when it has not ended within `limit`.
+#[cfg(unix)]
+async fn ended_within(node: &mut Node, limit: Duration) -> std::process::ExitStatus {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = node.child.try_wait().expect("poll dpp-node") {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "still running:\n{}", node.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// A client in the middle of a request when the node is upgraded or its host
-/// reboots. The body is sent in two halves with the signal between them, so the
-/// request is in progress however fast the node is.
+/// reboots. The client waits to be asked for the body (`100 Continue`) before the
+/// signal is sent, so the handler is running and waiting for certain.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
@@ -247,7 +275,7 @@ async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
     let address = node.base.trim_start_matches("http://").to_owned();
     let credential = base64::engine::general_purpose::STANDARD
         .encode(format!("{ADMIN_USER}:{}", node.admin_password));
-    let (first, rest) = (r#"{"productName":"#, r#""Stopped halfway"}"#);
+    let body = r#"{"productName":"Stopped halfway"}"#;
 
     let mut client = tokio::net::TcpStream::connect(&address)
         .await
@@ -255,22 +283,21 @@ async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
     let head = format!(
         "POST /vault/api/v1/dpp/validate HTTP/1.1\r\nHost: {address}\r\n\
          Authorization: Basic {credential}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\n\r\n{first}",
-        first.len() + rest.len()
+         Content-Length: {}\r\nExpect: 100-continue\r\n\r\n",
+        body.len()
     );
     client
         .write_all(head.as_bytes())
         .await
-        .expect("send the first half");
-    // Another request is answered meanwhile, so the first half has arrived by now.
-    let (code, _) = node.admin(Method::GET, "/vault/health", None).await;
-    assert_eq!(code, StatusCode::OK);
+        .expect("send the head");
+    let mut asked_for_the_body = [0u8; 25];
+    client
+        .read_exact(&mut asked_for_the_body)
+        .await
+        .expect("the node asks for the body");
+    assert_eq!(&asked_for_the_body, b"HTTP/1.1 100 Continue\r\n\r\n");
 
-    let signalled = Command::new("kill")
-        .args(["-TERM", &node.child.id().to_string()])
-        .status()
-        .expect("run kill");
-    assert!(signalled.success());
+    terminate(&node);
     let deadline = Instant::now() + Duration::from_secs(5);
     while tokio::net::TcpStream::connect(&address).await.is_ok() {
         assert!(
@@ -282,9 +309,9 @@ async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
     }
 
     client
-        .write_all(rest.as_bytes())
+        .write_all(body.as_bytes())
         .await
-        .expect("send the second half");
+        .expect("send the body");
     let mut answer = String::new();
     tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut answer))
         .await
@@ -297,15 +324,49 @@ async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
         node.log()
     );
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        if let Some(status) = node.child.try_wait().expect("poll dpp-node") {
-            break status;
-        }
-        assert!(Instant::now() < deadline, "still running:\n{}", node.log());
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
+    let status = ended_within(&mut node, Duration::from_secs(10)).await;
     assert_eq!(status.code(), Some(0), "{}", node.log());
+}
+
+/// A database that has stopped answering must not also keep the node from being
+/// stopped. A lock on the first table the node reads once it is migrated stands in
+/// for it, so the node is held in its start-up for as long as the test wants.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_waiting_for_its_database_at_start_can_still_be_stopped() {
+    let pg = start_pg_raw().await;
+    drop(Node::start(&pg).await);
+
+    let admin = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&pg.admin_url)
+        .await
+        .expect("admin connect");
+    let mut held = admin.begin().await.expect("begin");
+    sqlx::query("LOCK TABLE odal.registry_sync IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .expect("lock the table");
+
+    let mut node = Node::spawn(&pg, None);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE usename = 'odal_app' AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&admin)
+        .await
+        .expect("read what the node waits for");
+        if waiting > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never waited:\n{}", node.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    terminate(&node);
+    ended_within(&mut node, Duration::from_secs(5)).await;
 }
 
 // ── Onboarding a fresh node ─────────────────────────────────────────────────

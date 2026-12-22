@@ -11,6 +11,7 @@ use anyhow::Context;
 use axum::{Router, routing::get};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 
 use dpp_common::event::{EventBus, NoOpEventBus};
 use dpp_domain::{
@@ -443,10 +444,8 @@ async fn main() -> anyhow::Result<()> {
         idempotency: Some(db.idempotency.clone()),
     };
 
-    // ── Stopping ──────────────────────────────────────────────────────────────
-    // Not earlier: until here nothing is being served, and a signal should end the
-    // process at once, as it does by default.
-    let stop = dpp_common::shutdown::on_signal().context("Failed to listen for a stop signal")?;
+    // Cancelled when the node is asked to stop; see the end of this function.
+    let stop = CancellationToken::new();
     let workers = boot::tasks::Workers::new(stop.clone());
 
     // ── Background tasks: expired-import-job cleanup + registry outbox drain ──
@@ -586,6 +585,9 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(addr = %addr, "dpp-node listening");
     // Asked to stop, the node accepts no new connection, answers the requests it has,
     // and lets each worker finish the row it is on.
+    // Not earlier: until here a signal ends the process at once, as it does by default,
+    // also while a query above waits for a database that does not answer.
+    dpp_common::shutdown::cancel_on_signal(&stop).context("Failed to listen for a stop signal")?;
     let serving = async {
         axum::serve(listener, app)
             .with_graceful_shutdown(stop.clone().cancelled_owned())

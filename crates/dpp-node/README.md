@@ -74,6 +74,8 @@ has, lets each outbox drainer finish the row it is on, and exits 0. After 8 seco
 logs that it did. That is below the 10 seconds Docker waits before it kills a
 container; give a service manager with a shorter timeout at least as long.
 
+A signal that arrives while the node is still starting ends it at once.
+
 A running import job is not waited for.
 
 ## Modules

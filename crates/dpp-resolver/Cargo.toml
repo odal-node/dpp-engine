@@ -51,6 +51,7 @@ metrics             = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
 
 [dev-dependencies]
+tempfile      = "3"
 tower         = { version = "0.5", features = ["util"] }
 ed25519-dalek = { workspace = true }
 rand          = { workspace = true }

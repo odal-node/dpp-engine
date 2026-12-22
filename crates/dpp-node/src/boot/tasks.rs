@@ -48,9 +48,12 @@ impl Workers {
 /// Wait out `interval`. `false` when the node was asked to stop meanwhile, and
 /// there is to be no further pass.
 async fn next_pass(stop: &CancellationToken, interval: std::time::Duration) -> bool {
-    stop.run_until_cancelled(tokio::time::sleep(interval))
-        .await
-        .is_some()
+    tokio::select! {
+        // The stop first: with both ready at once there is still to be no further pass.
+        biased;
+        () = stop.cancelled() => false,
+        () = tokio::time::sleep(interval) => true,
+    }
 }
 
 /// The scan-telemetry retention horizon: aggregate counters older than this are
@@ -1238,6 +1241,32 @@ pub fn spawn_obligation_notices(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+
+    /// The interval ends and the stop arrives while the worker is not being polled, so
+    /// it finds both at once when it next is.
+    #[tokio::test]
+    async fn a_stop_wins_over_an_interval_that_has_also_ended() {
+        let stop = CancellationToken::new();
+        let interval = std::time::Duration::from_millis(5);
+        let mut pass = std::pin::pin!(next_pass(&stop, interval));
+        assert!(futures::poll!(pass.as_mut()).is_pending());
+
+        tokio::time::sleep(interval * 4).await;
+        stop.cancel();
+
+        assert!(!pass.await, "a pass was started after the stop");
+    }
+
+    #[tokio::test]
+    async fn a_pass_follows_an_interval_that_ends_without_a_stop() {
+        let stop = CancellationToken::new();
+        assert!(next_pass(&stop, std::time::Duration::from_millis(1)).await);
+    }
 }
 
 #[cfg(test)]

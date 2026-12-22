@@ -613,7 +613,9 @@ pub async fn audit_seals_once(
                 // (or whose stored value changed under the renewal, which the next
                 // pass reads afresh) stops being a finding; one that could not be
                 // renewed stays exactly the finding it was.
-                // A stopping node buys no further stamp, so there it stays a finding too.
+                // A stopping node buys no further stamp, so there it stays a finding too,
+                // and the next walk renews it, like one over the ceiling of its batch. That
+                // is soon enough: a seal is due `RENEWAL_LEAD` before it lapses.
                 let finding = match (finding, renewer) {
                     (RenewalFinding::Due | RenewalFinding::Lapsed, Some(renewer))
                         if !stop.is_cancelled() =>

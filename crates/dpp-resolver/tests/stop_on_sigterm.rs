@@ -56,10 +56,11 @@ fn a_request_in_progress_is_answered_before_the_process_ends() {
         .expect("a free port")
         .port();
 
-    let dir = std::env::temp_dir();
+    // Empty, so that no `.env` above it is read.
+    let dir = tempfile::tempdir().expect("an empty directory");
     let mut resolver = Resolver(
         Command::new(env!("CARGO_BIN_EXE_dpp-resolver"))
-            .current_dir(&dir)
+            .current_dir(dir.path())
             .env_clear()
             .env("PORT", port.to_string())
             .env("REDIS_URL", "redis://127.0.0.1:1")

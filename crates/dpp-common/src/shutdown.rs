@@ -16,17 +16,17 @@ use tokio_util::sync::CancellationToken;
 /// that the process ends by itself and says what it left unfinished.
 pub const STOP_LIMIT: Duration = Duration::from_secs(8);
 
-/// A token that is cancelled when the process is asked to stop, by SIGTERM or by
-/// Ctrl-C.
+/// Cancel `stop` when the process is asked to stop, by SIGTERM or by Ctrl-C.
 ///
-/// From this call on neither signal ends the process by itself, so call it once
-/// there is something that acts on the token.
+/// From this call on neither signal ends the process by itself. So call it right
+/// before [`finish_within`], which acts on the token, and after everything a start-up
+/// may wait for: a database that does not answer would otherwise hold the process
+/// past every request to stop.
 ///
 /// # Errors
 ///
 /// If the signal handlers cannot be installed.
-pub fn on_signal() -> std::io::Result<CancellationToken> {
-    let stop = CancellationToken::new();
+pub fn cancel_on_signal(stop: &CancellationToken) -> std::io::Result<()> {
     let asked = stop.clone();
 
     #[cfg(unix)]
@@ -51,7 +51,7 @@ pub fn on_signal() -> std::io::Result<CancellationToken> {
         }
     });
 
-    Ok(stop)
+    Ok(())
 }
 
 /// Run `work` to its end, but for no longer than `limit` after `stop` is
