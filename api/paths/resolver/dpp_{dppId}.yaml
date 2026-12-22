@@ -23,8 +23,9 @@ get:
 
     An absent, empty, `*/*` or `application/*` header reaches the
     `application/json` default. Between the first three the highest `q`
-    wins, and at equal `q` the one named first. Only a header naming
-    nothing this route can produce gets `406`.
+    wins. At equal `q` a type given by name goes before a wildcard, and
+    then the one written first. Only a header naming nothing this route
+    can produce gets `406`.
 
     Responses carry `Vary: Accept`.
 

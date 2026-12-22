@@ -18,10 +18,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   JSON-LD, whose `@context` and `publicJwsSignature` no signature covers.
   `application/ld+json` answers that document as before, and `application/jose`, which is
   new, answers the compact JWS whose payload is the plain JSON answer. Between these three
-  the header's weights decide, and then its order. The resolver also no longer takes
-  fields out of a signed view: one that holds a field it does not know to be public is
-  refused in all three with `502`, where the document served before did not match its own
-  signature.
+  the header's weights decide. At equal weight a type given by name goes before a
+  wildcard, and then the one written first. The resolver also no longer takes fields out
+  of a signed view: one that holds a field it does not know to be public is refused in
+  all three with `502`, where the document served before did not match its own signature.
   **Migration:** a client that reads `publicJwsSignature` or `@context` out of a plain
   JSON answer has to ask for `application/ld+json`, which every release answers alike. An
   earlier node reads a component passport's signature that way, so it reports a component
