@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use dpp_common::event::{EventBus, NoOpEventBus};
+use dpp_dal::pg::PgDal;
 use dpp_domain::{
     ports::backup::BackupCopyPort, ports::compliance::ComplianceRegistry,
     ports::registry_sync::RegistrySyncPort,
@@ -44,6 +45,18 @@ const ISSUER_KEY_ID: &str = "root";
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
+
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match arguments.first().map(String::as_str) {
+        None => {}
+        Some("migrate") if arguments.len() == 1 => return migrate().await,
+        // Not ignored: a mistyped `migrate` would otherwise start a node.
+        Some(_) => anyhow::bail!(
+            "unknown arguments: {}\nRun `dpp-node` to start the node, or `dpp-node migrate` to \
+             apply the schema migrations and exit.",
+            arguments.join(" ")
+        ),
+    }
 
     let cfg = NodeConfig::from_env().context("Failed to load node configuration")?;
 
@@ -599,6 +612,30 @@ async fn main() -> anyhow::Result<()> {
     dpp_common::shutdown::finish_within(dpp_common::shutdown::STOP_LIMIT, &stop, serving).await?;
     tracing::info!("dpp-node stopped");
 
+    Ok(())
+}
+
+/// Apply the schema migrations and exit, so that the node itself need not hold the
+/// login that may change the schema.
+///
+/// Reads `DATABASE_MIGRATE_URL` and nothing else a node needs: no key store, no
+/// event bus, no application login.
+async fn migrate() -> anyhow::Result<()> {
+    let log_level = std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into());
+    dpp_common::telemetry::init(&log_level);
+
+    let url = std::env::var("DATABASE_MIGRATE_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+        .context("DATABASE_MIGRATE_URL must be set, to a role that may change the schema")?;
+    let applied = PgDal::migrate(&url)
+        .await
+        .context("Failed to apply PostgreSQL migrations")?;
+    if applied.is_empty() {
+        tracing::info!("the schema is current, no migration applied");
+    } else {
+        tracing::info!(?applied, "schema migrations applied");
+    }
     Ok(())
 }
 

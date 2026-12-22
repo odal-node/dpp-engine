@@ -28,7 +28,7 @@ use dpp_dal::pg::{
     PgApiKeyRepo, PgAuditRepo, PgDal, PgEvidenceDossierRepo, PgPassportRepo, PgScanTelemetryRepo,
     PgSnapshotOutboxRepo, sqlx,
 };
-use dpp_dal::test_harness::{TestPg, start_pg};
+use dpp_dal::test_harness::{TestPg, start_pg, start_pg_raw};
 use dpp_domain::{
     identifier::gtin::Gtin,
     passport::{FacilitySnapshot, ManufacturerInfo, Passport, PassportId},
@@ -199,6 +199,26 @@ fn facility_with_value(value: &str) -> FacilitySnapshot {
 }
 
 // T1 — create → find → update → list → count roundtrip, full serde parity.
+/// Two nodes that migrate when they start, or a node beside `dpp-node migrate`. One of
+/// them applies everything, and none of them fails.
+#[tokio::test]
+async fn migrations_asked_for_at_the_same_time_are_applied_once() {
+    let pg = start_pg_raw().await;
+    let mut callers = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        let url = pg.admin_url.clone();
+        callers.spawn(async move { PgDal::migrate(&url).await });
+    }
+    let applied: Vec<Vec<i64>> = callers
+        .join_all()
+        .await
+        .into_iter()
+        .map(|result| result.expect("migrate"))
+        .collect();
+    let busy = applied.iter().filter(|versions| !versions.is_empty());
+    assert_eq!(busy.count(), 1, "{applied:?}");
+}
+
 #[tokio::test]
 async fn t1_roundtrip_parity() {
     let pg = start_pg().await;

@@ -205,7 +205,7 @@ refused, since a limit that was never exceeded is untested.
 | `METRICS_ADDR` | No | The node's listener only; keep it on loopback. The Compose file fixes the resolver's own. See [METRICS-PLAN.md](METRICS-PLAN.md) |
 | `PLUGINS_DIR` | Set by Compose (`/plugins`) | Put the signed product group `.wasm` files and their `.sig` files on the `node-plugins` volume, and set `PLUGIN_SIGNING_KEY` |
 | `RULESET_BUNDLE_PATH`, `RULESET_PUBLISHER_PUBKEY` | No | Both or neither. The key is bare base64url for an Ed25519 publisher, or a JWK that carries its algorithm for one that signs under ES256; a bundle signed under another algorithm than the pinned key's is refused. A bad bundle keeps the last good one and increments `ruleset_load_failures_total`. A new bundle is taken within `RULESET_POLL_INTERVAL_SECS` (default 300), or at once with `odal ruleset reload` |
-| `DATABASE_MIGRATE_URL` | No | With it, migrations run at every start. For a stricter setup, start once with it set to apply migrations, then remove it so the long-running node holds only the application role |
+| `DATABASE_MIGRATE_URL` | Set by Compose | For the `migrate` service only, which applies the migrations and exits before the node starts. The node is given neither this nor `DATABASE_POSTGRES_PASS`, so it holds only the application role. For a database outside this Compose file, run `dpp-node migrate` with it set |
 | `CORS_ALLOWED_ORIGINS` | No | Only a browser front end's origin |
 | `SEAL_*` | No | Sealing is experimental. Leave it unset, or use `SEAL_PROVIDER=local` to exercise the seal paths with clearly unqualified seals |
 | `EU_REGISTRY_*`, `BACKUP_S3_*`, `SNAPSHOT_*` | No | Leave unset until the service exists; see `.env.example` |
@@ -218,9 +218,9 @@ docker compose --env-file .env -f docker/docker-compose.yml up -d
 
 With `ODAL_VERSION` pinned this runs the published images; add `--build` to compile the
 same Dockerfiles from the checked-out source. On first start PostgreSQL runs
-`ops/bootstrap/` (which creates the `odal_app` role), the node applies the migrations,
-and the health checks turn green. Then onboard as in the
-[operator setup](../guides/OPERATOR-SETUP.md#3-onboard).
+`ops/bootstrap/` (which creates the `odal_app` role), the `migrate` service applies the
+migrations and exits, and then the node starts. When its health checks are green,
+onboard as in the [operator setup](../guides/OPERATOR-SETUP.md#3-onboard).
 
 ### 6. Go-live checks
 
@@ -351,7 +351,12 @@ handover that matters in the registry.
 1. Back up. Migrations only go forward, so the backup is the rollback.
 2. If plugins are installed, replace every precompiled one first; see
    [Upgrading with plugins installed](#upgrading-with-plugins-installed).
-3. Bump `ODAL_VERSION` on a staging VM and run go-live checks 1 to 3.
+3. Bump `ODAL_VERSION` on a staging VM and run go-live checks 1 to 3. Compose stops the
+   old node before the `migrate` service starts, so nothing uses the schema while it
+   changes; an orchestrator of your own has to do the same. If `migrate` fails, the node
+   is not started, and the log of `migrate` says which migration it was. The way back is
+   the backup, with the version **and** the `docker-compose.yml` that ran before: an
+   image of 0.17 or earlier does not know `migrate`, and does not start from this file.
 4. Repeat on production.
 5. Compare `rulesetVersion` on `/vault/api/v1/node/state` before and after.
 6. Record the upgrade (version, digest, date, result) for the operator.
@@ -403,9 +408,9 @@ A `.cwasm` built for the new version can be installed afterwards. It replaces th
 `.wasm`, so the next upgrade starts from step 1 again.
 
 **If the node has already refused to start**, its log says `incompatible precompiled
-artifact` and names the file. Setting `ODAL_VERSION` back is not a way out: the node
-applies migrations before it loads plugins, so the database may already be ahead of the
-old version. Replace the file on the volume instead. Both copied files must be readable
+artifact` and names the file. Setting `ODAL_VERSION` back is not a way out: the
+migrations are applied before the node loads its plugins, so the database may already be
+ahead of the old version. Replace the file on the volume instead. Both copied files must be readable
 by every user (mode `0644`), since the node does not run as root.
 
 ```bash

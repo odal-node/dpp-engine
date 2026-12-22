@@ -108,8 +108,11 @@ characters are kept as a prefix for an indexed lookup.
   evidence, seal or registry data has a `DELETE` grant.
 - The node serves one operator, with no row-level security: isolation between operators is
   an infrastructure boundary (one node per operator), not an in-process one.
-- Migration credentials (`DATABASE_MIGRATE_URL`) are used only at startup and are not kept
-  in the pool.
+- The login that may change the schema (`DATABASE_MIGRATE_URL`) is given to `dpp-node
+  migrate`, a separate process that applies the migrations and exits. The Compose file
+  gives the running node neither that variable nor `DATABASE_POSTGRES_PASS`. A node that
+  is given it, as in development, migrates at start-up and holds it in its environment
+  from then on.
 
 ## Wasm plugin sandbox
 

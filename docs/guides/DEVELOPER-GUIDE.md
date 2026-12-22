@@ -87,7 +87,7 @@ binary, with its default and its reasoning. The ones you need to run the node:
 | Variable | Example | Notes |
 |---|---|---|
 | `DATABASE_URL` | `postgres://odal_app:…@localhost:5432/odal` | Application role: no DDL, no row-level security |
-| `DATABASE_MIGRATE_URL` | `postgres://postgres:…@localhost:5432/odal` | Optional. When set, migrations run at start-up |
+| `DATABASE_MIGRATE_URL` | `postgres://postgres:…@localhost:5432/odal` | Optional. When set, migrations run at start-up; `just migrate` applies them without starting a node |
 | `KEY_STORE_PATH` | `./dev-keystore.enc` | Encrypted Ed25519 key store |
 | `KEY_STORE_PASSPHRASE` | output of `openssl rand -base64 32` | Never reuse a template value |
 | `DID_WEB_BASE_URL` | `http://localhost:8001` | Origin of the `did:web` identifier |

@@ -47,9 +47,10 @@ Prometheus metrics are served on a separate private listener, `METRICS_ADDR`
 
 1. Read configuration from the environment. A missing required variable stops
    the process.
-2. Connect to PostgreSQL. If `DATABASE_MIGRATE_URL` is set, apply the migrations in
-   `ops/pg/` with that privileged role first; otherwise they must already be
-   applied.
+2. Connect to PostgreSQL, and refuse a schema that is not exactly this build's. If
+   `DATABASE_MIGRATE_URL` is set, apply the migrations in `ops/pg/` with that
+   privileged role first. That is for development: a deployment runs `dpp-node
+   migrate`, which applies them and exits, and gives the node no such login.
 3. Load and verify the Wasm plugins in `PLUGINS_DIR`.
 4. Open the encrypted key store at `KEY_STORE_PATH`.
 5. Resolve each trust adapter (compliance plugins, EU registry, seal, credential
