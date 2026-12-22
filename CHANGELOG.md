@@ -185,6 +185,18 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   TCP, which the temporary server does not listen on. An installation scaffolded by
   `odal init` keeps its own copy of the file, so change the `pg_isready` line there by
   hand.
+- **The node and the resolver stop cleanly when asked to (#843).** Neither handled
+  SIGTERM, and in a container a process that does not is not ended by it: every
+  `docker stop`, upgrade and reboot waited out the timeout and then killed them in the
+  middle of whatever they were doing. On SIGTERM or Ctrl-C both now accept no new
+  connection, answer the requests they have and exit 0. The node lets each outbox
+  drainer finish the row it is on, so a stop does not deliver a webhook twice or buy a
+  second seal, and the resolver sends the scan counts it still holds in memory. Both
+  stop after 8 seconds at the latest, below the 10 seconds Docker allows. An import job
+  that is still running is not waited for. The Compose file also sets `init: true` on
+  both, for a signal that arrives while they are still starting; an installation
+  scaffolded by `odal init` keeps its own copy of the file, so add that line there by
+  hand.
 - **Transfer-chain refusals no longer depend on core's error wording (#719).**
   Stored chains are classified through `dpp-domain`'s typed `ChainReadError`: a
   refused chain remains `409` on routes that cannot continue with it. For a

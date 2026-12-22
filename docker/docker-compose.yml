@@ -75,6 +75,10 @@ services:
 
   node:
     image: ghcr.io/odal-node/dpp-node:${ODAL_VERSION:-latest}
+    # Forwards the stop signal while the binary is still starting: it runs as PID 1
+    # otherwise, and Linux ignores a signal PID 1 has no handler for. Once it is
+    # serving, the binary handles the signal itself and finishes what it is doing.
+    init: true
     build:
       context: ../..
       dockerfile: dpp-engine/docker/node.Dockerfile
@@ -119,6 +123,8 @@ services:
 
   resolver:
     image: ghcr.io/odal-node/dpp-resolver:${ODAL_VERSION:-latest}
+    # As for the node.
+    init: true
     build:
       context: ../..
       dockerfile: dpp-engine/docker/resolver.Dockerfile

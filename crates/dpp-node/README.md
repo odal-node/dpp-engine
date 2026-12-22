@@ -66,6 +66,18 @@ Prometheus metrics are served on a separate private listener, `METRICS_ADDR`
    unconfigured backend are not started.
 8. Serve the router and the metrics listener.
 
+## Stopping
+
+On SIGTERM, or Ctrl-C, the node accepts no new connection, answers the requests it
+has, lets each outbox drainer finish the row it is on, and exits 0. After 8 seconds
+(`dpp_common::shutdown::STOP_LIMIT`) it exits with whatever is left unfinished and
+logs that it did. That is below the 10 seconds Docker waits before it kills a
+container; give a service manager with a shorter timeout at least as long.
+
+A signal that arrives while the node is still starting ends it at once.
+
+A running import job is not waited for.
+
 ## Modules
 
 ```text

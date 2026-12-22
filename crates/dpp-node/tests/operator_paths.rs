@@ -1,19 +1,20 @@
-//! The two paths an operator takes that no other suite walks: installing a fresh
-//! node and onboarding it with `odal`, and upgrading a node that already holds
-//! passports to this build.
+//! The paths an operator takes that no other suite walks: installing a fresh node
+//! and onboarding it with `odal`, upgrading a node that already holds passports to
+//! this build, and stopping a node.
 //!
 //! # Why the real binaries
 //!
-//! Every other suite here builds the router with injected state, and neither
-//! path survives that. An upgrade is the boot sequence running migrations over a
+//! Every other suite here builds the router with injected state, and none of
+//! these paths survives that. An upgrade is the boot sequence running migrations over a
 //! database an older build wrote, then this build reading and writing what it
 //! finds. Onboarding is the `odal` binary talking to a running node with the
-//! credentials a deployment gives it. So both start the `dpp-node` binary this
-//! package builds, with nothing but the variables a deployment sets, from an
-//! empty directory so no `.env` leaks in.
+//! credentials a deployment gives it. Stopping is a signal, which only a process
+//! can be sent. So each starts the `dpp-node` binary this package builds, with
+//! nothing but the variables a deployment sets, from an empty directory so no
+//! `.env` leaks in.
 //!
-//! Both used to be release checklist items done by hand, and the last time they
-//! were done the upgrade found a defect: 0.15.0 refused every status change on a
+//! The first two used to be release checklist items done by hand, and the last
+//! time they were done the upgrade found a defect: 0.15.0 refused every status change on a
 //! passport published under 0.14.0, a 500 at the route. It had been on `main`
 //! since the dpp-core repin two and a half weeks earlier. A check somebody has to
 //! remember is skipped in exactly the release where it matters.
@@ -80,6 +81,14 @@ impl Node {
     /// The store is copied into the node's own temporary directory first, so
     /// nothing a node does can rewrite the committed file.
     async fn start_with(pg: &RawPg, identity: Option<&FixtureIdentity>) -> Node {
+        let mut node = Node::spawn(&pg.app_url, Some(&pg.admin_url), identity);
+        node.wait_ready().await;
+        node
+    }
+
+    /// Start the binary and do not wait for it. Given a `migrate_url`, the node migrates
+    /// the database itself.
+    fn spawn(app_url: &str, migrate_url: Option<&str>, identity: Option<&FixtureIdentity>) -> Node {
         let dir = tempfile::tempdir().expect("node dir");
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
@@ -104,8 +113,8 @@ impl Node {
             .current_dir(dir.path())
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("DATABASE_URL", &pg.app_url)
-            .env("DATABASE_MIGRATE_URL", &pg.admin_url)
+            .env("DATABASE_URL", app_url)
+            .envs(migrate_url.map(|url| ("DATABASE_MIGRATE_URL", url)))
             .env("KEY_STORE_PATH", &key_store)
             .env("KEY_STORE_PASSPHRASE", passphrase)
             .env("DID_WEB_BASE_URL", did_web_base_url)
@@ -121,15 +130,13 @@ impl Node {
             .stderr(log)
             .spawn()
             .expect("spawn dpp-node");
-        let mut node = Node {
+        Node {
             child,
             base,
             admin_password,
             dir,
             http: reqwest::Client::new(),
-        };
-        node.wait_ready().await;
-        node
+        }
     }
 
     async fn wait_ready(&mut self) {
@@ -228,6 +235,128 @@ impl Drop for Node {
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+// ── Stopping a node ─────────────────────────────────────────────────────────
+
+/// Send SIGTERM, as `docker stop` and a service manager do.
+#[cfg(unix)]
+fn terminate(node: &Node) {
+    let signalled = Command::new("kill")
+        .args(["-TERM", &node.child.id().to_string()])
+        .status()
+        .expect("run kill");
+    assert!(signalled.success());
+}
+
+/// The node's exit status, or a failure when it has not ended within `limit`.
+#[cfg(unix)]
+async fn ended_within(node: &mut Node, limit: Duration) -> std::process::ExitStatus {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = node.child.try_wait().expect("poll dpp-node") {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "still running:\n{}", node.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A client in the middle of a request when the node is upgraded or its host
+/// reboots. The client waits to be asked for the body (`100 Continue`) before the
+/// signal is sent, so the handler is running and waiting for certain.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
+    use base64::Engine as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let pg = dpp_dal::test_harness::start_pg().await;
+    let mut node = Node::spawn(&pg.app_url, None, None);
+    node.wait_ready().await;
+    let address = node.base.trim_start_matches("http://").to_owned();
+    let credential = base64::engine::general_purpose::STANDARD
+        .encode(format!("{ADMIN_USER}:{}", node.admin_password));
+    let body = r#"{"productName":"Stopped halfway"}"#;
+
+    let mut client = tokio::net::TcpStream::connect(&address)
+        .await
+        .expect("connect");
+    let head = format!(
+        "POST /vault/api/v1/dpp/validate HTTP/1.1\r\nHost: {address}\r\n\
+         Authorization: Basic {credential}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nExpect: 100-continue\r\n\r\n",
+        body.len()
+    );
+    client
+        .write_all(head.as_bytes())
+        .await
+        .expect("send the head");
+    let mut asked_for_the_body = [0u8; 25];
+    client
+        .read_exact(&mut asked_for_the_body)
+        .await
+        .expect("the node asks for the body");
+    assert_eq!(&asked_for_the_body, b"HTTP/1.1 100 Continue\r\n\r\n");
+
+    terminate(&node);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while tokio::net::TcpStream::connect(&address).await.is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the node still takes connections:\n{}",
+            node.log()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    client
+        .write_all(body.as_bytes())
+        .await
+        .expect("send the body");
+    let mut answer = String::new();
+    tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut answer))
+        .await
+        .expect("answered in time")
+        .expect("the answer arrives whole");
+    // An incomplete passport is refused, by the handler and with a full body.
+    assert!(
+        answer.starts_with("HTTP/1.1 422 ") && answer.contains("application/problem+json"),
+        "{answer}\n--- node log ---\n{}",
+        node.log()
+    );
+
+    let status = ended_within(&mut node, Duration::from_secs(10)).await;
+    assert_eq!(status.code(), Some(0), "{}", node.log());
+}
+
+/// A database that has stopped answering must not also keep the node from being
+/// stopped. A lock on the first table the node reads stands in for it, so the node is
+/// held in its start-up for as long as the test wants.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_waiting_for_its_database_at_start_can_still_be_stopped() {
+    use dpp_dal::test_harness::{sessions_waiting_for_a_lock, start_pg};
+
+    let pg = start_pg().await;
+    let admin = sqlx::PgPool::connect(&pg.admin_url)
+        .await
+        .expect("admin connect");
+    let mut held = admin.begin().await.expect("begin");
+    sqlx::query("LOCK TABLE odal.registry_sync IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .expect("lock the table");
+
+    let mut node = Node::spawn(&pg.app_url, None, None);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while sessions_waiting_for_a_lock(&pg).await == 0 {
+        assert!(Instant::now() < deadline, "never waited:\n{}", node.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    terminate(&node);
+    ended_within(&mut node, Duration::from_secs(5)).await;
 }
 
 // ── Onboarding a fresh node ─────────────────────────────────────────────────
