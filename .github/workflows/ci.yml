@@ -248,6 +248,22 @@ jobs:
       - name: Start S3 test server
         working-directory: dpp-engine
         run: bash scripts/start-s3-test-server.sh
+      # One compile for the three suites below. Each used to be its own
+      # `cargo nextest run -p <crate> --features …`, and a different package and
+      # feature list makes cargo build the shared crates again. The suites run
+      # the binaries this step lists and build nothing themselves, so the
+      # packages and features are named here and nowhere else.
+      #
+      # The unit-test job keeps its own build: dpp-node's `integration-tests`
+      # turns on `s3`, so these are not the binaries that job tests.
+      - name: Build the integration tests
+        working-directory: dpp-engine
+        run: >-
+          cargo nextest list --locked
+          -p dpp-vault -p dpp-plugin-host -p dpp-node
+          --features dpp-vault/integration-tests,dpp-plugin-host/integration-tests,dpp-plugin-host/wasm-fixture-tests,dpp-node/integration-tests
+          --list-type binaries-only --message-format json
+          > results/integration-binaries.json
       # Docker is pre-installed on ubuntu-latest; testcontainers uses it.
       # The plugin-host suite includes the fuel-exhaustion sandbox test, which
       # aborts on Windows (SEH unwind) but must pass on the Linux deploy target.
@@ -258,7 +274,7 @@ jobs:
         working-directory: dpp-engine
         run: |
           set +e
-          cargo nextest run --locked -p dpp-vault --features integration-tests --no-tests=fail
+          cargo nextest run --binaries-metadata results/integration-binaries.json -E 'package(dpp-vault)' --no-tests=fail
           test_exit=$?
           set -e
           cp target/nextest/default/junit.xml results/vault.xml
@@ -288,7 +304,7 @@ jobs:
         working-directory: dpp-engine
         run: |
           set +e
-          cargo nextest run --locked -p dpp-plugin-host --features integration-tests,wasm-fixture-tests --no-tests=fail
+          cargo nextest run --binaries-metadata results/integration-binaries.json -E 'package(dpp-plugin-host)' --no-tests=fail
           test_exit=$?
           set -e
           cp target/nextest/default/junit.xml results/plugin-host.xml
@@ -300,7 +316,7 @@ jobs:
         run: |
           cargo build --locked -p dpp-cli --bin odal
           set +e
-          cargo nextest run --locked -p dpp-node --features integration-tests --no-tests=fail
+          cargo nextest run --binaries-metadata results/integration-binaries.json -E 'package(dpp-node)' --no-tests=fail
           test_exit=$?
           set -e
           cp target/nextest/default/junit.xml results/node.xml

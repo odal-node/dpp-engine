@@ -6,9 +6,12 @@
 # When the longest test job has a median above 10 minutes on a warm cache,
 # partition that job across runners:
 #
-#   - One job builds the test binaries once:
-#       cargo nextest archive --features integration-tests --archive-file nextest.tar.zst
-#     and uploads the archive as an artifact.
+#   - One job builds the test binaries once, with the packages and features of
+#     ci.yml's "Build the integration tests" step:
+#       cargo nextest archive --locked -p <package>... --features <features> \
+#         --archive-file nextest.tar.zst
+#     and uploads the archive as an artifact. It is for separate runners only:
+#     packing and unpacking it took 81 seconds when tried inside one job (#733).
 #
 #   - N jobs each run:
 #       cargo nextest run --archive-file nextest.tar.zst \
