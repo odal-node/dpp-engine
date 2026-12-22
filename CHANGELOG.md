@@ -217,6 +217,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   label and no role to go with it, on every page, and so did each fibre on a textile page.
   A screen reader may pass over such a label. The box has a role now, and the bar of
   fibres is read out as one picture with the whole composition in its label.
+- **The public passport page no longer has a link that opens itself (#856).** The footer's
+  "JSON-LD" led to the passport's own address, where a browser is given HTML again. A
+  client that wants the JSON asks for it in its `Accept` header, as before.
 - **Three refusals that were not problem documents are (#855).** A path the node does not
   serve answered `404` with an empty body, a method that `/health`,
   `/.well-known/did.json` or a public read does not serve answered `405` the same way, and

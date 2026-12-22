@@ -157,8 +157,6 @@ pub fn render_page(
     <footer>
       Powered by <a href="https://odal-node.io" rel="noopener">Odal Node</a>
       &nbsp;·&nbsp;
-      <a href="/dpp/{dpp_id}">JSON-LD</a>
-      &nbsp;·&nbsp;
       <a href="/dpp/{dpp_id}/qr">QR PNG</a>
     </footer>
   </div>
@@ -251,6 +249,30 @@ mod tests {
             "live render must not show a snapshot banner"
         );
         assert!(html.starts_with("<!DOCTYPE html>"));
+    }
+
+    /// A browser asks for HTML, so a link to the passport's own address opens this
+    /// page again, whatever the link says it leads to.
+    #[test]
+    fn no_link_on_the_page_leads_back_to_it() {
+        let html = render_page(
+            DPP_ID,
+            &unredacted_passport(),
+            "https://id.odal-node.io",
+            SnapshotNotice::Live,
+        );
+        let links: Vec<&str> = html
+            .split("<a ")
+            .skip(1)
+            .filter_map(|rest| rest.split('>').next())
+            .collect();
+        assert!(!links.is_empty(), "the page links nowhere: {html}");
+        for link in links {
+            assert!(
+                !link.contains(&format!("/dpp/{DPP_ID}\"")),
+                "a link back to this page: <a {link}>"
+            );
+        }
     }
 
     /// `aria-label` names an element only where it has a role that can be named. On a
