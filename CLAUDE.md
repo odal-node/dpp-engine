@@ -367,7 +367,7 @@ Router nesting:
 
 **PostgreSQL** accessed via `sqlx` through `PgDal` (connection pool). The app role (`odal_app`) cannot run DDL, and can DELETE only from the tables listed under "The DELETE set" in `ops/pg/README.md` — read the set there rather than a count restated here, which is how this line came to claim "one sanctioned exception" while three tables carried the grant. The README is the one home because `just grants-check` gates it against the actual grants; a migration cannot be, since the set spans several (`0010`, `0025` and `0036` today) and an applied migration cannot be edited when a grant changes. Single-tenant: no Row-Level Security — one operator per node, so there is no in-process isolation boundary to enforce.
 
-**Schema:** `ops/pg/*.sql` — a clean, FK-ordered, append-only migration set (see the directory for the current range; new migrations are only ever added, never renumbered), applied via `PgDal::migrate(url)` at boot using a privileged role, or pre-applied by ops tooling. No RLS (single-tenant).
+**Schema:** `ops/pg/*.sql` — a clean, FK-ordered, append-only migration set (see the directory for the current range; new migrations are only ever added, never renumbered), applied via `PgDal::migrate(url)` with a privileged role, by `dpp-node migrate` or at boot. No RLS (single-tenant).
 
 **Repos:** `pg::PgPassportRepo`, `pg::PgAuditRepo`, `pg::PgApiKeyRepo`, `pg::PgOperatorConfigRepo` in `crates/dpp-dal/src/pg/`.
 
@@ -377,7 +377,7 @@ DATABASE_URL=postgres://odal_app:<pass>@host:5432/odal      # app role (no DDL/D
 DATABASE_MIGRATE_URL=postgres://postgres:<pass>@host:5432/odal  # migration role (optional)
 ```
 
-If `DATABASE_MIGRATE_URL` is unset, migrations are assumed pre-applied.
+`dpp-node migrate` (`just migrate`) applies the migrations and exits; the Compose file runs it before the node, which is given no privileged login. Set on the node itself, `DATABASE_MIGRATE_URL` makes it migrate at boot, which is for development. Either way a node refuses to start on a schema that is not exactly its own (`PgDal::check_schema`).
 
 **Serde-driven repos**: All DAL repos serialise structs to JSONB for the `doc` column. Field mapping is handled by `#[serde(rename_all = "camelCase")]` on the structs. The `api_key` repo uses an internal `ApiKeyRow` struct for deserialisation because the DB row contains `keyHash` which is not part of the public `ApiKey` type.
 

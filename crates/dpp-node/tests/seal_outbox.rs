@@ -46,6 +46,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use dpp_dal::pg::{PgAuditRepo, PgPassportRepo, PgSealOutboxRepo};
 use dpp_dal::test_harness::{start_pg, temp_keystore_passphrase};
@@ -389,6 +390,7 @@ async fn publish_then_drain_seals_the_passport_end_to_end() {
         SealMode::ProviderSeal,
         TEST_LEVEL,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(stats.sealed, 1, "the drain must seal the queued row");
@@ -467,6 +469,7 @@ async fn publish_then_drain_seals_the_passport_end_to_end() {
         SealMode::ProviderSeal,
         TEST_LEVEL,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(stats2.sealed, 0, "a closed row must not be re-sealed");
@@ -531,6 +534,7 @@ async fn a_republish_needs_and_gets_its_own_seal() {
         SealMode::ProviderSeal,
         TEST_LEVEL,
         10,
+        &CancellationToken::new(),
     )
     .await;
 
@@ -565,6 +569,7 @@ async fn a_republish_needs_and_gets_its_own_seal() {
         SealMode::ProviderSeal,
         TEST_LEVEL,
         10,
+        &CancellationToken::new(),
     )
     .await;
     let counts = seal_outbox.status_counts().await.expect("counts");
@@ -626,6 +631,7 @@ async fn a_wrong_key_is_rejected_and_the_row_stays_pending() {
         SealMode::ProviderSeal,
         TEST_LEVEL,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(stats.sealed, 0);
@@ -727,6 +733,7 @@ async fn a_locally_sealed_passport_reports_that_no_provider_issued_it() {
         SealMode::OperatorSeal,
         SealConformanceLevel::BaselineLta,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(stats.sealed, 1, "the drain must seal the queued row");
@@ -1080,6 +1087,7 @@ async fn a_seal_corrupted_at_rest_is_found_and_repaired() {
         SealMode::OperatorSeal,
         SealConformanceLevel::BaselineLta,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(drained.sealed, 1);
@@ -1147,6 +1155,7 @@ async fn a_seal_corrupted_at_rest_is_found_and_repaired() {
         None,
         None,
         None,
+        &CancellationToken::new(),
     )
     .await
     .expect("the batch is readable");
@@ -1182,6 +1191,7 @@ async fn a_seal_corrupted_at_rest_is_found_and_repaired() {
         SealMode::OperatorSeal,
         SealConformanceLevel::BaselineLta,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(repaired.sealed, 1, "the replacement was bought");
@@ -1210,6 +1220,7 @@ async fn a_seal_corrupted_at_rest_is_found_and_repaired() {
         None,
         None,
         None,
+        &CancellationToken::new(),
     )
     .await
     .expect("the batch is readable");
@@ -1601,6 +1612,7 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
             SealMode::OperatorSeal,
             SealConformanceLevel::BaselineLta,
             10,
+            &CancellationToken::new()
         )
         .await
         .sealed,
@@ -1673,6 +1685,7 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
             None,
             None,
             None,
+            &CancellationToken::new(),
         )
         .await
         .expect("the batch is readable");
@@ -1754,6 +1767,7 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
         None,
         None,
         None,
+        &CancellationToken::new(),
     )
     .await
     .expect("the batch is readable");
@@ -1884,6 +1898,7 @@ async fn the_audit_renews_a_due_archive_timestamp_in_the_database() {
             SealMode::OperatorSeal,
             SealConformanceLevel::BaselineLta,
             10,
+            &CancellationToken::new()
         )
         .await
         .sealed,
@@ -1925,6 +1940,7 @@ async fn the_audit_renews_a_due_archive_timestamp_in_the_database() {
         None,
         None,
         Some(&renewer),
+        &CancellationToken::new(),
     )
     .await
     .expect("the batch is readable");

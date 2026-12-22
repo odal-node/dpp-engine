@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use axum::{Router, extract::State, http::HeaderMap, http::StatusCode, routing::post};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
+use tokio_util::sync::CancellationToken;
 
 use dpp_dal::pg::{PgWebhookRepo, sqlx};
 use dpp_dal::test_harness::start_pg;
@@ -50,6 +51,8 @@ struct ReceiverState {
     received: Arc<std::sync::Mutex<Vec<Received>>>,
     fail: Arc<AtomicBool>,
     hits: Arc<AtomicUsize>,
+    /// Cancelled by the first delivery, as if the node were asked to stop during it.
+    asked: CancellationToken,
 }
 
 async fn receive_hook(
@@ -58,6 +61,7 @@ async fn receive_hook(
     body: String,
 ) -> StatusCode {
     st.hits.fetch_add(1, Ordering::SeqCst);
+    st.asked.cancel();
     let h = |k: &str| {
         headers
             .get(k)
@@ -84,6 +88,7 @@ async fn start_receiver() -> (String, ReceiverState) {
         received: Arc::new(std::sync::Mutex::new(Vec::new())),
         fail: Arc::new(AtomicBool::new(false)),
         hits: Arc::new(AtomicUsize::new(0)),
+        asked: CancellationToken::new(),
     };
     let app = Router::new()
         .route("/hook", post(receive_hook))
@@ -169,7 +174,7 @@ async fn delivers_signed_and_honours_subject_filter() {
     let delivery_id = row.delivery_id.to_string();
 
     // Drain against the live receiver (allow_private → 127.0.0.1 is fine).
-    let stats = drain_once(&outbox, &client, 50, true).await;
+    let stats = drain_once(&outbox, &client, 50, true, &CancellationToken::new()).await;
     assert_eq!(stats.delivered, 1);
     assert!(
         outbox.due(50).await.unwrap().is_empty(),
@@ -204,6 +209,31 @@ async fn delivers_signed_and_honours_subject_filter() {
     let _ = wildcard_id;
 }
 
+/// Asked to stop during a delivery, the node records that one and starts no other.
+/// The rest stay due, so a receiver gets each event once and not twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_during_a_delivery_records_it_and_starts_no_other() {
+    let _c = start_pg().await;
+    let store = PgWebhookRepo::new(_c.dal.clone());
+    let outbox: Arc<dyn WebhookOutbox> = Arc::new(PgWebhookRepo::new(_c.dal.clone()));
+    let (url, receiver) = start_receiver().await;
+    subscribe(&store, &url, &["*"]).await;
+    for passport in ["p-1", "p-2"] {
+        let body = format!(r#"{{"data":{{"passportId":"{passport}"}}}}"#);
+        outbox
+            .enqueue("dpp.passport.published", &body)
+            .await
+            .expect("enqueue");
+    }
+
+    let client = reqwest::Client::new();
+    let stats = drain_once(&outbox, &client, 50, true, &receiver.asked).await;
+
+    assert_eq!(stats.delivered, 1);
+    assert_eq!(receiver.hits.load(Ordering::SeqCst), 1);
+    one_due(&outbox).await;
+}
+
 // ─── (c) transient backoff → exhaust, (d) survives restart ────────────────────
 
 #[tokio::test(flavor = "multi_thread")]
@@ -222,7 +252,7 @@ async fn retries_then_exhausts_then_reconstructed_outbox_redelivers() {
         .enqueue("dpp.passport.published", r#"{"n":1}"#)
         .await
         .unwrap();
-    let stats = drain_once(&outbox, &client, 50, true).await;
+    let stats = drain_once(&outbox, &client, 50, true, &CancellationToken::new()).await;
     assert_eq!(stats.retried, 1);
     assert!(
         outbox.due(50).await.unwrap().is_empty(),
@@ -246,7 +276,7 @@ async fn retries_then_exhausts_then_reconstructed_outbox_redelivers() {
     .execute(dal.pool())
     .await
     .unwrap();
-    let stats = drain_once(&outbox, &client, 50, true).await;
+    let stats = drain_once(&outbox, &client, 50, true, &CancellationToken::new()).await;
     assert_eq!(stats.exhausted, 1);
     let counts = outbox.status_counts().await.unwrap();
     assert_eq!(counts.exhausted, 1);
@@ -265,7 +295,7 @@ async fn retries_then_exhausts_then_reconstructed_outbox_redelivers() {
     drop(outbox);
 
     let reborn: Arc<dyn WebhookOutbox> = Arc::new(PgWebhookRepo::new(dal.clone()));
-    let stats = drain_once(&reborn, &client, 50, true).await;
+    let stats = drain_once(&reborn, &client, 50, true, &CancellationToken::new()).await;
     assert_eq!(
         stats.delivered, 1,
         "reconstructed outbox redelivers the pending row"

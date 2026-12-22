@@ -58,8 +58,15 @@ odal --profile prod up
 odal --profile prod status     # wait for vault, identity and resolver to report OK
 ```
 
-The node applies database migrations on every start; there is no separate migration
-step.
+`odal up` migrates the database first, in a container of its own, and starts the node
+once that has succeeded. If a migration fails the node stays down, and this says why:
+
+```bash
+docker compose --env-file .env -f docker/docker-compose.yml logs migrate
+```
+
+An installation that still has an earlier `docker-compose.yml` needs no change: there
+the node migrates when it starts.
 
 ## 3. Onboard
 

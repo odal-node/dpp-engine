@@ -7,8 +7,9 @@
 //! POSTs the aggregate to the node's internal, mTLS-gated ingest endpoint.
 //!
 //! Loss model: a crash loses at most the un-flushed window, which only ever
-//! *under*-counts — the safe direction for a number an operator may cite. A
-//! transient flush failure is not a loss either: the batch is held and re-sent.
+//! *under*-counts — the safe direction for a number an operator may cite. An
+//! ordinary stop sends that window before the process ends. A transient flush
+//! failure is not a loss either: the batch is held and re-sent.
 //!
 //! # Why a failed window is held rather than folded back in
 //!
@@ -34,6 +35,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use chrono::{NaiveDate, Utc};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use dpp_common::scan::{QrRenderBatchEntry, ScanBatch, ScanBatchEntry, ScanVariant};
@@ -192,10 +195,17 @@ impl ScanCounter {
         *self.pending.lock().unwrap() = None;
     }
 
-    /// Whether a batch is awaiting confirmation. Diagnostics and tests only.
+    /// Whether a batch is awaiting confirmation.
     #[must_use]
     pub fn has_pending(&self) -> bool {
         self.pending.lock().unwrap().is_some()
+    }
+
+    /// Whether anything counted has not been delivered: a held batch, or newer counts.
+    fn has_counts(&self) -> bool {
+        self.has_pending()
+            || !self.scans.lock().unwrap().is_empty()
+            || !self.qr_renders.lock().unwrap().is_empty()
     }
 }
 
@@ -290,18 +300,35 @@ async fn flush_once(counter: &ScanCounter, client: &reqwest::Client, ingest_url:
 /// it to the node's internal ingest endpoint over the given (mTLS) client. A
 /// transiently rejected or failed flush is retained and retried on the next
 /// tick; a permanently rejected (4xx) one is dropped — see [`flush_once`].
+///
+/// Cancelling `closed` says that no further scan will be recorded. What has been
+/// counted by then is sent, and the task ends. There is no next tick to retry on, so
+/// a flush that fails here loses what it could not deliver.
 pub fn spawn_scan_flush(
     counter: std::sync::Arc<ScanCounter>,
     client: reqwest::Client,
     ingest_url: String,
     interval: Duration,
-) {
+    closed: CancellationToken,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(interval).await;
+        while closed
+            .run_until_cancelled(tokio::time::sleep(interval))
+            .await
+            .is_some()
+        {
             flush_once(&counter, &client, &ingest_url).await;
         }
-    });
+        // More than one flush when a batch was being held: it goes first and alone, and
+        // the scans counted since are a batch of their own. None when nothing is left: a
+        // heartbeat would tell the node to expect another.
+        while counter.has_counts() {
+            flush_once(&counter, &client, &ingest_url).await;
+            if counter.has_pending() {
+                break;
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -453,6 +480,66 @@ mod tests {
         assert_eq!(batch.qr_renders[0].count, 1);
         // A successful flush drained the counter.
         assert!(counter.drain().is_empty());
+    }
+
+    /// Stop the flush task the way the resolver does once its server has closed, long
+    /// before the next flush was due.
+    async fn stop_flushing(counter: &std::sync::Arc<ScanCounter>, url: String) {
+        let closed = CancellationToken::new();
+        let flush = spawn_scan_flush(
+            counter.clone(),
+            reqwest::Client::new(),
+            url,
+            Duration::from_secs(3600),
+            closed.clone(),
+        );
+        closed.cancel();
+        flush.await.expect("the flush task ends");
+    }
+
+    /// The passports named in each batch that arrived, in order.
+    fn scanned(captured: &Mutex<Vec<ScanBatch>>) -> Vec<Vec<String>> {
+        let batches = captured.lock().unwrap();
+        batches
+            .iter()
+            .map(|b| b.scans.iter().map(|s| s.dpp_id.clone()).collect())
+            .collect()
+    }
+
+    /// A stop is not a crash: what was counted since the last flush is sent, and so is
+    /// what a failed flush had left behind, each as the batch it was.
+    #[tokio::test]
+    async fn everything_counted_is_sent_when_the_server_closes() {
+        let (down, _) = mock_ingest(StatusCode::INTERNAL_SERVER_ERROR).await;
+        let (up, captured) = mock_ingest(StatusCode::NO_CONTENT).await;
+        let counter = std::sync::Arc::new(ScanCounter::default());
+        counter.record_scan("held", ScanVariant::Html);
+        flush_once(&counter, &reqwest::Client::new(), &down).await;
+        counter.record_scan("newer", ScanVariant::Html);
+
+        stop_flushing(&counter, up).await;
+
+        assert_eq!(scanned(&captured), [["held"], ["newer"]]);
+        assert!(!counter.has_counts());
+    }
+
+    /// A last heartbeat would have the node report telemetry as arriving from a
+    /// resolver that has gone.
+    #[tokio::test]
+    async fn a_stop_with_nothing_counted_sends_nothing() {
+        let (url, captured) = mock_ingest(StatusCode::NO_CONTENT).await;
+        stop_flushing(&std::sync::Arc::new(ScanCounter::default()), url).await;
+        assert!(captured.lock().unwrap().is_empty());
+    }
+
+    /// The process has seconds left, so an ingest that is down is asked once.
+    #[tokio::test]
+    async fn a_stop_does_not_go_on_retrying_an_ingest_that_fails() {
+        let (url, captured) = mock_ingest(StatusCode::INTERNAL_SERVER_ERROR).await;
+        let counter = std::sync::Arc::new(ScanCounter::default());
+        counter.record_scan("abc", ScanVariant::Html);
+        stop_flushing(&counter, url).await;
+        assert_eq!(captured.lock().unwrap().len(), 1);
     }
 
     /// An idle window reaches the node, so `ingesting` can mean something.

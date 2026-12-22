@@ -1,7 +1,7 @@
 # Trusted-list documents kept locally
 
 The `.xml` files in this directory are **not committed**. They are real published
-Member State trusted lists, around 5 MB together, and they exist to demonstrate
+Member State trusted lists, around 12 MB together, and they exist to demonstrate
 one claim that cannot be demonstrated any other way: that the `xml-sec` in this
 build verifies a real document over the node-set ceiling older releases had.
 
@@ -17,6 +17,7 @@ directory), under `OtherTSLPointer` for each territory. As of 2026-09-15:
 ```bash
 curl -sSL -o it-trusted-list.xml https://eidas.agid.gov.it/TL/TSL-IT.xml
 curl -sSL -o fr-trusted-list.xml https://messervices.cyber.gouv.fr/visas/tl-fr_v6.xml
+curl -sSL -o de-trusted-list.xml https://tl.bundesnetzagentur.de/TL-DE.XML
 ```
 
 Take the URL from the LOTL rather than from here if the fetch fails: a Member
@@ -49,17 +50,30 @@ not a rule, and it grows.
 
 ## The one that still does not verify
 
-**Germany did not verify** when measured on 2026-09-15. At 5 355 449 bytes it
-tripped a *different* ceiling, on XML nodes per document, which neither the old
-fork nor #158 touched:
+**Germany does not verify.** `xml-sec` stops at its limit of 100 000 XML nodes per
+document, which neither the old fork nor #158 touched:
 
 ```
 XML nodes exceeds policy maximum 100000: got 100001
 ```
 
-One node over. That ceiling is still the hard-coded 100 000 in 0.1.20
-(`XML_DOCUMENT_NODE_CEILING`), so expect the same until upstream raises it; the
-German list has not been re-measured since.
+That is where counting stops, not the size of the document. Measured on 2026-12-22,
+on the list issued on 2026-11-24 (sequence number 163, 6 493 564 bytes), with a copy
+of `xml-sec` 0.7.0 whose limits were raised one at a time:
+
+| limit | needed | released limit | can a caller raise it? |
+|---|---|---|---|
+| XML nodes per document | 139 910 | 100 000 | no |
+| node-set entries | 434 108 | 262 144 by default | yes, to 524 288 |
+| attribute and namespace names in a node-set | 12 522 954 bytes | 8 388 608 | no |
+
+With all three raised, the signature is valid. This build already raises the second
+one (`verification_policy` in `trustlist/verify.rs`). The other two are constants in
+`xml-sec`, unchanged in 0.10.1, so Germany stays refused until upstream raises them.
+
+`germanys_list_is_refused_only_by_the_limits_xml_sec_fixes` fails on the first
+release that does. The list grew by a fifth between September and November, so
+measure again then.
 
 ## The guard that does not need these files
 
