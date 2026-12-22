@@ -2563,7 +2563,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          $ref: '#/components/responses/IdempotentRequestInFlight'
+          $ref: '#/components/responses/OperatorNotSetUp'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -2723,7 +2723,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          $ref: '#/components/responses/IdempotentRequestInFlight'
+          $ref: '#/components/responses/OperatorNotSetUp'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -11724,6 +11724,10 @@ components:
 
         While a first attempt is still running, a duplicate receives `409` with
         `Retry-After`.
+
+        A `409` from the operation itself, a `429` and a `5xx` are not kept, since the
+        same request can succeed later: sending the key again runs it again. Every
+        other outcome is, a refusal included.
       schema:
         type: string
         minLength: 1
@@ -11831,6 +11835,36 @@ components:
             title: Internal Server Error
             status: 500
             detail: An internal error occurred.
+    OperatorNotSetUp:
+      description: |
+        One of two conflicts, told apart by the problem document.
+
+        **The operator is not set up yet.** The record refers to it, so nothing was
+        stored. Set it up with `PATCH /vault/api/v1/operator`, then send this again,
+        under the same `Idempotency-Key` if it carried one.
+
+        **An earlier attempt carrying this `Idempotency-Key` is still running.**
+        Returned instead of letting a duplicate execute alongside it. Retry shortly
+        with the same key and the same body; `Retry-After` carries the suggested
+        delay. A claim left behind by a process that died mid-request is reclaimed
+        automatically after 60 seconds, so this can never wedge a key permanently.
+      headers:
+        Retry-After:
+          description: |
+            Present for an identical keyed request that is still in flight; its value
+            suggests when to retry.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://problems.odal-node.io/conflict
+            title: Conflict
+            status: 409
+            detail: The operator is not set up yet, and this record refers to it. Set it up with PATCH /vault/api/v1/operator, then send this again.
     IdempotentRequestInFlight:
       description: |
         An earlier attempt carrying this `Idempotency-Key` is still running.
