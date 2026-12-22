@@ -61,5 +61,5 @@ END $$;
 ALTER ROLE odal_app WITH LOGIN PASSWORD :'app_pass';
 
 -- Schemas, tables, and grants are created by the numbered migrations (0001+),
--- applied next by the node via DATABASE_MIGRATE_URL (or `just migrate`).
+-- applied next by `dpp-node migrate` with DATABASE_MIGRATE_URL (or `just migrate`).
 -- Nothing else belongs here.

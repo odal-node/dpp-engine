@@ -15,6 +15,7 @@ pub mod plugin_admin;
 pub mod request_id;
 pub mod ruleset_admin;
 pub mod scan;
+pub mod shutdown;
 pub mod signing_key_admin;
 pub mod telemetry;
 pub mod url_guard;

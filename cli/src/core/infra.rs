@@ -929,6 +929,51 @@ mod tests {
         assert_eq!(COMPOSE_FILE, "docker-compose.yml");
     }
 
+    /// The process that answers requests is not given the login that may change the
+    /// schema. `env_file` hands the node everything in `.env`, which holds that login
+    /// under both names, so each has to be blanked for it to be true.
+    #[test]
+    fn only_the_migration_is_given_the_superuser_login() {
+        let (_, from_node) = COMPOSE_TEMPLATE
+            .split_once("\n  node:\n")
+            .expect("a node service");
+        let (node, _) = from_node
+            .split_once("\n  resolver:\n")
+            .expect("the resolver follows the node");
+        for blanked in ["DATABASE_MIGRATE_URL: \"\"", "DATABASE_POSTGRES_PASS: \"\""] {
+            assert!(node.contains(blanked), "the node is not given {blanked}");
+        }
+        assert!(
+            !node.contains("${DATABASE_POSTGRES_PASS"),
+            "the node is given the superuser password"
+        );
+        assert!(COMPOSE_TEMPLATE.contains("command: [\"migrate\"]"));
+    }
+
+    /// The Postgres image runs its init scripts against a temporary server that
+    /// listens on the socket only. A probe without a host uses that socket, and
+    /// reports the database healthy before `odal_app` exists.
+    #[test]
+    fn the_database_is_probed_over_tcp() {
+        let dev = include_str!("../../../docker/docker-compose.dev.yml");
+        for (file, compose) in [
+            (COMPOSE_FILE, COMPOSE_TEMPLATE),
+            ("docker-compose.dev.yml", dev),
+        ] {
+            let probes: Vec<&str> = compose
+                .lines()
+                .filter(|line| line.contains("pg_isready"))
+                .collect();
+            assert!(!probes.is_empty(), "{file} has no pg_isready probe");
+            for probe in probes {
+                assert!(
+                    probe.contains("pg_isready -h 127.0.0.1 "),
+                    "{file} probes the database over its socket: {probe}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn parse_env_handles_comments_quotes_and_blanks() {
         let content = "\

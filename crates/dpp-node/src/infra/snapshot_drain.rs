@@ -32,6 +32,7 @@ use chrono::SubsecRound as _;
 use dpp_domain::{ports::identity::IdentityPort, ports::passport_repo::PassportRepository};
 use dpp_types::SnapshotOutbox;
 use dpp_types::snapshot::{SnapshotMeta, SnapshotStore};
+use tokio_util::sync::CancellationToken;
 
 use super::drain::{SNAPSHOT_REFRESH_INTERVAL, SNAPSHOT_VALIDITY};
 
@@ -81,6 +82,7 @@ pub async fn drain_once(
     identity: &Arc<dyn IdentityPort>,
     resolver_base_url: &str,
     batch: i64,
+    stop: &CancellationToken,
 ) -> DrainStats {
     let mut stats = DrainStats::default();
     let due = match outbox.due(batch).await {
@@ -92,6 +94,10 @@ pub async fn drain_once(
     };
 
     for row in due {
+        // Between two rows, so that a stop does not leave one done and unrecorded.
+        if stop.is_cancelled() {
+            break;
+        }
         let dpp_id = row.passport_id.to_string();
 
         // Read the passport's *current* state — this is where put-or-remove is

@@ -86,7 +86,8 @@ details.
 ## Migrations
 
 - Migrations are applied by `sqlx::migrate!` with a privileged role
-  (`DATABASE_MIGRATE_URL`), at node start-up or ahead of time by your tooling.
+  (`DATABASE_MIGRATE_URL`), by `dpp-node migrate` before the node starts, or in
+  development at start-up. [DATABASE.md](DATABASE.md) says how the two differ.
 - Files are append-only and never renumbered or edited: sqlx records a checksum of
   each applied file, and a node whose recorded checksum disagrees refuses to start.
   `just migrations-check` fails on any edit to an existing migration. To change what

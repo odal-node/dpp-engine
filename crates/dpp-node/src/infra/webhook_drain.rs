@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
+use tokio_util::sync::CancellationToken;
 
 use dpp_types::WebhookOutbox;
 
@@ -140,6 +141,7 @@ pub async fn drain_once(
     client: &reqwest::Client,
     batch: i64,
     allow_private: bool,
+    stop: &CancellationToken,
 ) -> DrainStats {
     let mut stats = DrainStats::default();
     let due = match outbox.due(batch).await {
@@ -150,6 +152,10 @@ pub async fn drain_once(
         }
     };
     for row in due {
+        // Between two rows, so that a stop does not leave one done and unrecorded.
+        if stop.is_cancelled() {
+            break;
+        }
         let id = row.delivery_id;
 
         // The delivery uses the client this returns, never the shared one: it is
