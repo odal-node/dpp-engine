@@ -215,6 +215,8 @@ get:
           schema:
             type: string
             description: Consumer-facing withdrawal page.
+    '429':
+      $ref: ../../components/responses/RateLimited.yaml
     '500':
       description: |
         The HTML view could not be rendered. Only the HTML door produces this;

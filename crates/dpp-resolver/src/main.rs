@@ -22,7 +22,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, fmt};
 
-use dpp_common::shutdown;
+use dpp_common::{http_problem::Problem, shutdown};
 use dpp_resolver::{config::Config, infra::cache::Cache, router, state::AppState};
 
 /// Minimal per-IP fixed-window rate limiter for the public resolver. Lives in
@@ -163,9 +163,11 @@ async fn rate_limit_mw(
     if !limiter.check(client_ip(&req, limiter.trust_forwarded_for)) {
         metrics::counter!("rate_limit_rejections_total").increment(1);
         return (
-            StatusCode::TOO_MANY_REQUESTS,
             [(header::RETRY_AFTER, "60")],
-            "rate limit exceeded",
+            Problem::new(StatusCode::TOO_MANY_REQUESTS, "Too Many Requests").with_detail(
+                "This address has sent more requests than it may in one minute. Try again \
+                 when `Retry-After` has passed.",
+            ),
         )
             .into_response();
     }
@@ -545,6 +547,28 @@ mod security_regression {
             StatusCode::TOO_MANY_REQUESTS,
             "three different forwarded addresses share the proxy's budget of two"
         );
+    }
+
+    #[tokio::test]
+    async fn a_client_over_its_budget_gets_a_problem_document_that_says_when_to_return() {
+        use tower::ServiceExt;
+        let app = limited_app(true);
+        for _ in 0..2 {
+            assert_eq!(status_for(&app, "192.0.2.1").await, StatusCode::OK);
+        }
+        let proxy: SocketAddr = "198.51.100.1:443".parse().unwrap();
+        let refused = app.oneshot(req_with_xff("192.0.2.1", proxy)).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(refused.headers()[header::RETRY_AFTER], "60");
+        assert_eq!(
+            refused.headers()[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+        let body = axum::body::to_bytes(refused.into_body(), 4096)
+            .await
+            .unwrap();
+        let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(problem["status"], 429);
     }
 
     #[test]

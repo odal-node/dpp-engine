@@ -213,6 +213,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **Three refusals that were not problem documents are (#855).** A path the node does not
+  serve answered `404` with an empty body, a method that `/health`,
+  `/.well-known/did.json` or a public read does not serve answered `405` the same way, and
+  the resolver's rate limit answered `429` in plain text. All three are
+  `application/problem+json` now. The `429` keeps its `Retry-After`, and the API
+  description lists it on the resolver's routes.
 - **A facility or an operator identifier sent before the operator is set up is a `409`
   (#854).** Both refer to the operator, which a new node does not have until the first
   `PATCH /vault/api/v1/operator`. The answer now names that step. It was a `500`, which

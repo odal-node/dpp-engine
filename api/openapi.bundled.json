@@ -5525,6 +5525,9 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "description": "The HTML view could not be rendered. Only the HTML door produces this;\nthe data doors have no rendering step to fail.\n",
             "content": {
@@ -5645,6 +5648,9 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "description": "QR encoding failed. Empty body.",
             "content": {
@@ -5744,6 +5750,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -5825,6 +5834,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -5905,6 +5917,9 @@
           },
           "410": {
             "$ref": "#/components/responses/Gone"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
@@ -5996,6 +6011,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6076,6 +6094,9 @@
           },
           "410": {
             "$ref": "#/components/responses/Gone"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
@@ -6167,6 +6188,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6256,6 +6280,9 @@
           },
           "410": {
             "$ref": "#/components/responses/Gone"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
@@ -6356,6 +6383,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6437,6 +6467,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6465,6 +6498,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -13267,6 +13303,31 @@
               "title": "Not Acceptable",
               "status": 406,
               "detail": "No representation matches 'application/pdf'. This resource is available as text/html, application/json, application/ld+json, application/jose, or application/aas+json."
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "This address has sent more requests than the resolver allows it in a minute.\n\nThe limit is `RATE_LIMIT_RPM` (default 120), counted for each client address.\nIt is checked before the path is read, so nothing is said about the passport.\nRetry after the delay in `Retry-After`.\n",
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds to wait before retrying.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "example": {
+              "type": "https://problems.odal-node.io/too-many-requests",
+              "title": "Too Many Requests",
+              "status": 429,
+              "detail": "This address has sent more requests than it may in one minute. Try again when `Retry-After` has passed."
             }
           }
         }
