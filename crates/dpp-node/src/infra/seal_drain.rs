@@ -36,6 +36,7 @@ use dpp_domain::{
     },
 };
 use dpp_types::SealOutbox;
+use tokio_util::sync::CancellationToken;
 
 use super::seal_renewal::{ArchivalRenewer, MAX_RENEWALS_PER_BATCH, RenewalOutcome};
 
@@ -96,6 +97,7 @@ pub async fn drain_once(
     mode: SealMode,
     conformance_level: SealConformanceLevel,
     batch: i64,
+    stop: &CancellationToken,
 ) -> DrainStats {
     let mut stats = DrainStats::default();
     let due = match outbox.due(batch).await {
@@ -107,6 +109,10 @@ pub async fn drain_once(
     };
 
     for row in due {
+        // Between two rows, so that a stop does not leave one done and unrecorded.
+        if stop.is_cancelled() {
+            break;
+        }
         let req = SealRequest {
             payload_hash: row.payload_hash.clone(),
             mode: mode.clone(),
@@ -531,6 +537,7 @@ pub async fn audit_seals_once(
     after: Option<dpp_domain::passport::PassportId>,
     sealed_before: Option<chrono::DateTime<chrono::Utc>>,
     renewer: Option<&ArchivalRenewer>,
+    stop: &CancellationToken,
 ) -> Option<(SealAudit, Option<dpp_domain::passport::PassportId>)> {
     let batch = match outbox.sealed_passports(limit, after, sealed_before).await {
         Ok(b) => b,
@@ -606,8 +613,13 @@ pub async fn audit_seals_once(
                 // (or whose stored value changed under the renewal, which the next
                 // pass reads afresh) stops being a finding; one that could not be
                 // renewed stays exactly the finding it was.
+                // A stopping node buys no further stamp, so there it stays a finding too,
+                // and the next walk renews it, like one over the ceiling of its batch. That
+                // is soon enough: a seal is due `RENEWAL_LEAD` before it lapses.
                 let finding = match (finding, renewer) {
-                    (RenewalFinding::Due | RenewalFinding::Lapsed, Some(renewer)) => {
+                    (RenewalFinding::Due | RenewalFinding::Lapsed, Some(renewer))
+                        if !stop.is_cancelled() =>
+                    {
                         match renewer.renew(outbox, row, now, &mut renewals_left).await {
                             RenewalOutcome::Renewed { .. } | RenewalOutcome::Raced => {
                                 RenewalFinding::Nothing
@@ -900,12 +912,15 @@ mod tests {
         fail: bool,
         /// Digests the port was actually asked to seal.
         seen: Mutex<Vec<String>>,
+        /// Cancelled by the first request, as if the node were asked to stop during it.
+        asked: CancellationToken,
     }
 
     #[async_trait]
     impl SealPort for FakeSeal {
         async fn seal(&self, req: SealRequest) -> Result<SealedEnvelope, DppError> {
             self.seen.lock().unwrap().push(req.payload_hash.clone());
+            self.asked.cancel();
             if self.fail {
                 return Err(DppError::Internal("qtsp unreachable".into()));
             }
@@ -960,6 +975,7 @@ mod tests {
         let seal = Arc::new(FakeSeal {
             fail,
             seen: Mutex::new(Vec::new()),
+            asked: CancellationToken::new(),
         });
         (outbox, seal)
     }
@@ -974,11 +990,43 @@ mod tests {
             SealMode::ProviderSeal,
             SealConformanceLevel::BaselineLt,
             10,
+            &CancellationToken::new(),
         )
         .await;
 
         assert_eq!(stats.sealed, 1);
         assert_eq!(outbox.sealed.lock().unwrap().len(), 1);
+    }
+
+    /// A seal is paid for, so the node must not leave between buying one and
+    /// recording it, and must not start another while it is stopping.
+    #[tokio::test]
+    async fn a_stop_during_a_seal_records_it_and_buys_no_other() {
+        let (outbox, seal) = fakes(false, false, 0);
+        outbox.rows.lock().unwrap().push(row(0));
+
+        let stats = drain_once(
+            &(outbox.clone() as Arc<dyn SealOutbox>),
+            &(seal.clone() as Arc<dyn SealPort>),
+            &test_key_ref(),
+            SealMode::ProviderSeal,
+            SealConformanceLevel::BaselineLt,
+            10,
+            &seal.asked,
+        )
+        .await;
+
+        assert_eq!(stats.sealed, 1);
+        assert_eq!(
+            outbox.sealed.lock().unwrap().len(),
+            1,
+            "the one is recorded"
+        );
+        assert_eq!(
+            seal.seen.lock().unwrap().len(),
+            1,
+            "the other is not bought"
+        );
     }
 
     /// A backend that seals below the requested level still closes the row.
@@ -1051,6 +1099,7 @@ mod tests {
             SealMode::ProviderSeal,
             SealConformanceLevel::BaselineB,
             10,
+            &CancellationToken::new(),
         )
         .await;
 
@@ -1083,6 +1132,7 @@ mod tests {
             SealMode::ProviderSeal,
             SealConformanceLevel::BaselineLt,
             10,
+            &CancellationToken::new(),
         )
         .await;
 
@@ -1239,6 +1289,7 @@ mod tests {
             None,
             None,
             None,
+            &CancellationToken::new(),
         )
         .await
         .expect("the batch is readable");
@@ -1328,6 +1379,7 @@ mod tests {
             SealMode::ProviderSeal,
             SealConformanceLevel::BaselineLt,
             10,
+            &CancellationToken::new(),
         )
         .await;
 
@@ -1354,6 +1406,7 @@ mod tests {
             SealMode::ProviderSeal,
             SealConformanceLevel::BaselineLt,
             10,
+            &CancellationToken::new(),
         )
         .await;
 
@@ -1370,6 +1423,7 @@ mod tests {
             SealMode::ProviderSeal,
             SealConformanceLevel::BaselineLt,
             10,
+            &CancellationToken::new(),
         )
         .await;
 
@@ -1388,6 +1442,7 @@ mod tests {
             SealMode::ProviderSeal,
             SealConformanceLevel::BaselineLt,
             10,
+            &CancellationToken::new(),
         )
         .await;
 
@@ -1408,6 +1463,7 @@ mod tests {
             SealMode::ProviderSeal,
             SealConformanceLevel::BaselineLt,
             10,
+            &CancellationToken::new(),
         )
         .await;
 

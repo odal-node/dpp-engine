@@ -564,8 +564,8 @@ fn bytes_that_are_not_a_seal_yield_no_verdict() {
 /// one.
 ///
 /// The middle case is the one that matters in practice. Germany's trusted list
-/// does not verify against the mandated profile today and Germany has one of the
-/// larger provider populations — so a node consulting the Union is missing it,
+/// cannot be verified today, being larger than the signature library reads, and
+/// Germany has one of the larger provider populations — so a node consulting the Union is missing it,
 /// and a qualified German provider is indistinguishable from an unlisted one
 /// unless the verdict says a territory was skipped. This cannot be prevented
 /// from here; it can only be made visible.

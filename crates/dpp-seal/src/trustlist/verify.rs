@@ -2,6 +2,7 @@
 
 use base64::Engine as _;
 use roxmltree::{Document, Node};
+use xml_sec::policy::VerificationPolicy;
 use xml_sec::xmldsig::{DefaultKeyResolver, DsigStatus, KeyResolverConfig, VerifyContext};
 
 use super::anchor::{EU_LOTL_ANCHOR, LotlAnchor};
@@ -439,8 +440,8 @@ impl VerifiedTrustedList {
     ///
     /// The counterpart to [`Self::from_store`]. Deliberately the **parsed** form
     /// rather than the document: the Union's lists are roughly 40 MB of XML and
-    /// Germany alone is 5.11 MiB, which reduces to providers, services,
-    /// histories and certificates. `MAX_TRUSTED_LIST_BYTES` is 8 MiB per
+    /// Germany alone is over 6 MiB, which reduces to providers, services,
+    /// histories and certificates. `MAX_TRUSTED_LIST_BYTES` is a cap per
     /// document and exists to bound a hostile *fetch*, not to size retention.
     #[must_use]
     pub fn content(&self) -> &super::model::UnverifiedTrustedList {
@@ -675,6 +676,7 @@ pub(super) fn verify_signature_with(xml: &str, certificate_der: Vec<u8>) -> Resu
         ..KeyResolverConfig::default()
     });
     let outcome = VerifyContext::new()
+        .policy(verification_policy())
         .key_resolver(&resolver)
         .verify(xml)
         .map_err(|e| e.to_string())?;
@@ -682,6 +684,21 @@ pub(super) fn verify_signature_with(xml: &str, certificate_der: Vec<u8>) -> Resu
         return Err(format!("{:?}", outcome.status));
     }
     Ok(())
+}
+
+/// `xml-sec`'s default policy, with room for the largest published lists.
+///
+/// A node-set entry is a node, an attribute, or a namespace in scope on an
+/// element, so a list that declares eight namespaces at its root has several times
+/// more entries than nodes. The default allows 262 144. Italy's list uses 190 438
+/// of them, and Germany's needs 434 108 (measured 2026-12-22).
+///
+/// 524 288 is the most `xml-sec` accepts. The document's size is already bounded by
+/// `MAX_TRUSTED_LIST_BYTES`, and verifying Germany's list took 55 MB at its peak.
+fn verification_policy() -> VerificationPolicy {
+    let mut policy = VerificationPolicy::default();
+    policy.resources.max_node_set_entries = 524_288;
+    policy
 }
 
 /// The enveloped-signature transform, the first of the two the profile mandates.

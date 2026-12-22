@@ -729,3 +729,25 @@ fn the_signature_is_checked_only_against_the_pinned_certificate() {
         .expect_err("a certificate that did not sign the document is not its key");
     assert!(refused.contains("authorized key"), "{refused}");
 }
+
+/// **A document over `xml-sec`'s default node-set limit is read to the end.**
+///
+/// The published lists grow towards that default, and a list past it is refused as
+/// though its signature were bad. This is the real LOTL with elements added until it
+/// is over, so the right answer is that its digest no longer matches: a verdict on
+/// the content, which only a verifier that got through all of it can give.
+#[test]
+fn a_list_over_the_default_node_set_limit_is_judged_on_its_signature() {
+    let filler = r#"<x a="" b="" c="" d="" e="" f="" g="" h="" i="" j=""/>"#.repeat(18_000);
+    let end = EU_LOTL
+        .rfind("</")
+        .expect("the document has a closing root tag");
+    let larger = format!("{}{filler}{}", &EU_LOTL[..end], &EU_LOTL[end..]);
+
+    let refused = verify_signature_with(&larger, key_info_certificate(EU_LOTL))
+        .expect_err("the document was changed after it was signed");
+    assert!(
+        refused.contains("ReferenceDigestMismatch"),
+        "refused before the signature was checked: {refused}"
+    );
+}

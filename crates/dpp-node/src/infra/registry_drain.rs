@@ -27,6 +27,7 @@ use dpp_domain::ports::registry_sync::{
     SubmissionReport,
 };
 use dpp_types::{RegistrySyncOutbox, RegistrySyncStatus};
+use tokio_util::sync::CancellationToken;
 
 /// What a row's message says to do once a person has found the submission's
 /// correlation identifier by other means. The registry's own interface lists each
@@ -65,6 +66,7 @@ pub async fn drain_once(
     registry_sync: &Arc<dyn RegistrySyncPort>,
     operator: Option<&Arc<dyn dpp_types::operator::OperatorConfigRepository>>,
     batch: i64,
+    stop: &CancellationToken,
 ) -> DrainStats {
     let mut stats = DrainStats::default();
 
@@ -94,6 +96,10 @@ pub async fn drain_once(
         }
     };
     for row in due {
+        // Between two rows, so that a stop does not leave one done and unrecorded.
+        if stop.is_cancelled() {
+            break;
+        }
         let pid = row.passport_id;
 
         // Already submitted: the registry has it and is validating. Poll for the

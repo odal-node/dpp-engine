@@ -12,6 +12,24 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **The node starts only on the schema it was built with, and Compose migrates before it
+  (#845).** `dpp-node migrate` applies the migrations with `DATABASE_MIGRATE_URL` and
+  exits. The Compose file runs it as a one-shot `migrate` service that the node waits
+  for, and no longer gives the node the PostgreSQL superuser login, under either name
+  `.env` holds it. If a migration fails, the node is not started. The node refuses a
+  database whose migrations are not exactly its own, behind, ahead or from other files,
+  and says what to do. It read nothing before, and failed later, at whichever query
+  first met the difference. `dpp-node` now refuses arguments it does not know.
+  **Migration:** none for a node that is given `DATABASE_MIGRATE_URL`: it still migrates
+  at start-up, so an installation with an earlier copy of the Compose file goes on
+  working, with the superuser login in the node. To take the login away, replace
+  `docker/docker-compose.yml` with this release's. That file needs images of this release
+  or later: an earlier `dpp-node` does not know `migrate`, and the stack does not start.
+  So keep the earlier file, for going back.
+  If your own tooling applies `ops/pg`, have it run `dpp-node migrate` instead: the node
+  reads the record that keeps. A database migrated without it has no such record, and
+  `migrate` fails on it until it is given one; `docs/architecture/DATABASE.md` says how.
+
 - **The node is built on dpp-core 0.25.0, and a node that creates an EC signing key
   cannot be rolled back past this release (#610, #768).** dpp-core's key store now
   holds P-256, P-384 and P-521 keys as well as Ed25519 ones, and a build from before
@@ -181,6 +199,35 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **The node has room for the largest trusted lists it downloads (#320, #840).** A list
+  now has 60 seconds to arrive instead of 5, and may be 16 MiB instead of 8. Germany's is
+  6.5 MB, grew by a fifth in ten weeks, and could be cut off partway. The signature check
+  also accepts twice as many node-set entries, which Italy's and France's lists were using
+  about 70% of. Germany's list still cannot be verified: two limits inside `xml-sec` are
+  too low for it, and the node reports the territory as unchecked, as before.
+- **PostgreSQL is not reported healthy before it is set up (#844).** Both Compose files
+  probed the database over its local socket, where the image runs a temporary server
+  while it creates the roles. Whatever waited for the health check could start before
+  `odal_app` existed: a restore into a new stack did, and failed. The probe now uses
+  TCP, which the temporary server does not listen on. An installation scaffolded by
+  `odal init` keeps its own copy of the file, so change the `pg_isready` line there by
+  hand.
+- **The production runbook's tamper check says what a correct installation does (#846).**
+  It asked for a field to be changed in the database and expected `409` from the
+  resolver. The database refuses that change, so the check failed on an installation
+  with nothing wrong. It now gives the statements to run and the answer to each.
+- **The node and the resolver stop cleanly when asked to (#843).** Neither handled
+  SIGTERM, and in a container a process that does not is not ended by it: every
+  `docker stop`, upgrade and reboot waited out the timeout and then killed them in the
+  middle of whatever they were doing. On SIGTERM or Ctrl-C both now accept no new
+  connection, answer the requests they have and exit 0. The node lets each outbox
+  drainer finish the row it is on, so a stop does not deliver a webhook twice or buy a
+  second seal, and the resolver sends the scan counts it still holds in memory. Both
+  stop after 8 seconds at the latest, below the 10 seconds Docker allows. An import job
+  that is still running is not waited for. The Compose file also sets `init: true` on
+  both, for a signal that arrives while they are still starting; an installation
+  scaffolded by `odal init` keeps its own copy of the file, so add that line there by
+  hand.
 - **Transfer-chain refusals no longer depend on core's error wording (#719).**
   Stored chains are classified through `dpp-domain`'s typed `ChainReadError`: a
   refused chain remains `409` on routes that cannot continue with it. For a

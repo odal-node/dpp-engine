@@ -26,7 +26,8 @@ pub const EU_LOTL_URL: &str = super::anchor::EU_LOTL_ANCHOR.location();
 
 /// Body cap for a trusted list fetch.
 ///
-/// Sized against every list the LOTL points at, measured 2026-09-15 — which is
+/// Sized against every list the LOTL points at, measured 2026-09-15 (Germany again
+/// on 2026-12-22) — which is
 /// the part that went wrong the first time. The earlier figure, one mebibyte,
 /// came from a survey running "roughly 140 KiB to over 600 KiB": a sample that
 /// excluded the largest lists in the set, including the two that an `xml-sec`
@@ -35,7 +36,7 @@ pub const EU_LOTL_URL: &str = super::anchor::EU_LOTL_ANCHOR.location();
 /// nothing noticed, because no test reached here.
 ///
 /// ```text
-/// Germany   5 355 449 bytes   (5.11 MiB)   <- the cap has to clear this
+/// Germany   6 493 564 bytes   (6.19 MiB)   <- the cap has to clear this
 /// Spain     3 027 766
 /// Italy     2 855 744
 /// Czechia   2 630 805
@@ -44,7 +45,9 @@ pub const EU_LOTL_URL: &str = super::anchor::EU_LOTL_ANCHOR.location();
 /// Finland     138 050
 /// ```
 ///
-/// Eight mebibytes is about 1.6× today's largest. The cap exists to bound what a
+/// Sixteen mebibytes is about 2.6× today's largest, and the most `xml-sec` reads.
+/// It was eight until Germany's list grew by a fifth in ten weeks, from 5 355 449
+/// bytes in September to an issue of 24 November. The cap exists to bound what a
 /// hostile response can make this process allocate, not to be tight: one that
 /// has to be revisited every time a Member State adds providers is one that gets
 /// revisited during an outage.
@@ -57,16 +60,24 @@ pub const EU_LOTL_URL: &str = super::anchor::EU_LOTL_ANCHOR.location();
 /// [`dpp_common::outbound::DEFAULT_MAX_BODY`] is 256 KiB and would refuse every
 /// one of these documents, which is why the cap is stated here rather than
 /// defaulted.
-pub const MAX_TRUSTED_LIST_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_TRUSTED_LIST_BYTES: usize = 16 * 1024 * 1024;
 
-/// The largest list the LOTL points at, measured 2026-09-15 — Germany.
+/// How long one trusted list may take to arrive.
+///
+/// The outbound client's default is five seconds, for documents of a few kilobytes.
+/// Germany's list took between 2.7 and 7.0 seconds on one connection (2026-12-22), so
+/// it did not always arrive. A minute is enough for a list at the cap over
+/// 2.5 Mbit/s, and only the daily background refresh waits for it.
+const TRUSTED_LIST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The largest list the LOTL points at, measured 2026-12-22 — Germany.
 ///
 /// Recorded so the cap above is checkable against something, and recorded as a
 /// **measurement with a date** because nothing here can re-derive it: doing so
 /// would mean fetching thirty documents from thirty Member States. It needs
 /// re-measuring when a cap decision is next revisited, and saying so is the only
 /// mechanism there is.
-const LARGEST_PUBLISHED_LIST_BYTES: usize = 5_355_449;
+const LARGEST_PUBLISHED_LIST_BYTES: usize = 6_493_564;
 
 /// The cap must clear the largest published list.
 ///
@@ -99,9 +110,14 @@ fn fetch_failed(url: &str, e: &FetchError) -> SealError {
 /// document is unreachable or over the cap, or it does not verify.
 pub async fn fetch_lotl() -> Result<VerifiedLotl, SealError> {
     let client = guarded_client();
-    let xml = fetch_text(&client, EU_LOTL_URL, MAX_TRUSTED_LIST_BYTES)
-        .await
-        .map_err(|e| fetch_failed(EU_LOTL_URL, &e))?;
+    let xml = fetch_text(
+        &client,
+        EU_LOTL_URL,
+        MAX_TRUSTED_LIST_BYTES,
+        TRUSTED_LIST_DEADLINE,
+    )
+    .await
+    .map_err(|e| fetch_failed(EU_LOTL_URL, &e))?;
     // The pointers name the national lists and the certificates allowed to sign
     // them, so they are taken only from a LOTL whose signature verifies against
     // the pinned anchor. Read from an unverified document, they would let whoever
@@ -184,7 +200,7 @@ pub async fn fetch_trusted_list(url: &str) -> Result<UnverifiedTrustedList, Seal
 /// the document is unreachable or over the cap.
 pub async fn fetch_trusted_list_xml(url: &str) -> Result<String, SealError> {
     let client = guarded_client();
-    fetch_text(&client, url, MAX_TRUSTED_LIST_BYTES)
+    fetch_text(&client, url, MAX_TRUSTED_LIST_BYTES, TRUSTED_LIST_DEADLINE)
         .await
         .map_err(|e| fetch_failed(url, &e))
 }

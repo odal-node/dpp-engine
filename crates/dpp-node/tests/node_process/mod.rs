@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use reqwest::{Method, StatusCode};
@@ -42,7 +42,7 @@ pub struct Settings<'a> {
 
 /// A `dpp-node` process started the way a deployment starts one.
 pub struct Node {
-    child: Child,
+    pub child: Child,
     pub base: String,
     pub admin_password: String,
     dir: tempfile::TempDir,
@@ -50,17 +50,27 @@ pub struct Node {
 }
 
 impl Node {
-    /// Start the binary against a database and wait until it reports ready. With
-    /// `DATABASE_MIGRATE_URL` set it applies its migrations at boot, as a
-    /// deployment does.
+    /// Migrate the database, then start the binary against it and wait until it reports
+    /// ready. The two are separate, as in the Compose file: the node is never given
+    /// the login that may change the schema.
     pub async fn start(app_url: &str, admin_url: &str) -> Node {
         Node::start_with(app_url, admin_url, Settings::default()).await
     }
 
-    /// As `start`, with `settings`. A key store given there is copied into the node's
-    /// own temporary directory first, so nothing a node does can rewrite the
-    /// committed file.
+    /// As `start`, with `settings`.
     pub async fn start_with(app_url: &str, admin_url: &str, settings: Settings<'_>) -> Node {
+        let migrated = migrate(admin_url);
+        assert!(migrated.status.success(), "{}", printed(&migrated));
+        let mut node = Node::spawn(app_url, settings);
+        node.wait_ready().await;
+        node
+    }
+
+    /// Start the binary and do not wait for it. Given `DATABASE_MIGRATE_URL` in
+    /// `settings`, the node migrates the database itself. A key store given there is
+    /// copied into the node's own temporary directory first, so nothing a node does can
+    /// rewrite the committed file.
+    pub fn spawn(app_url: &str, settings: Settings<'_>) -> Node {
         let dir = tempfile::tempdir().expect("node dir");
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
@@ -86,7 +96,6 @@ impl Node {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("DATABASE_URL", app_url)
-            .env("DATABASE_MIGRATE_URL", admin_url)
             .env("KEY_STORE_PATH", &key_store)
             .env("KEY_STORE_PASSPHRASE", passphrase)
             .env("DID_WEB_BASE_URL", did_web_base_url)
@@ -103,18 +112,16 @@ impl Node {
             .stderr(log)
             .spawn()
             .expect("spawn dpp-node");
-        let mut node = Node {
+        Node {
             child,
             base,
             admin_password,
             dir,
             http: reqwest::Client::new(),
-        };
-        node.wait_ready().await;
-        node
+        }
     }
 
-    async fn wait_ready(&mut self) {
+    pub async fn wait_ready(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(status) = self.child.try_wait().expect("poll dpp-node") {
@@ -211,4 +218,25 @@ impl Drop for Node {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// `dpp-node migrate`, given the one variable the Compose file gives it.
+pub fn migrate(admin_url: &str) -> Output {
+    let dir = tempfile::tempdir().expect("an empty directory");
+    Command::new(env!("CARGO_BIN_EXE_dpp-node"))
+        .arg("migrate")
+        .current_dir(dir.path())
+        .env_clear()
+        .env("DATABASE_MIGRATE_URL", admin_url)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run dpp-node migrate")
+}
+
+pub fn printed(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
 }
