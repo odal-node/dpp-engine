@@ -203,6 +203,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   TCP, which the temporary server does not listen on. An installation scaffolded by
   `odal init` keeps its own copy of the file, so change the `pg_isready` line there by
   hand.
+- **The production runbook's tamper check says what a correct installation does (#846).**
+  It asked for a field to be changed in the database and expected `409` from the
+  resolver. The database refuses that change, so the check failed on an installation
+  with nothing wrong. It now gives the statements to run and the answer to each.
 - **The node and the resolver stop cleanly when asked to (#843).** Neither handled
   SIGTERM, and in a container a process that does not is not ended by it: every
   `docker stop`, upgrade and reboot waited out the timeout and then killed them in the

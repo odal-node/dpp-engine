@@ -232,8 +232,35 @@ Do all seven and record the results. They are also the baseline for later incide
 2. Create and publish a test passport with an API key.
 3. Resolve it on the resolver host as JSON-LD and as HTML; the signature must verify.
 4. Scan its QR code with a phone on mobile data, not the VM's network.
-5. Tamper test: change a field of the published passport directly in PostgreSQL. The
-   resolver must answer `409`.
+5. Tamper test, on the passport from step 2. Set `ID` to its id, and read what the
+   resolver answers with:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' -H 'accept: application/ld+json' "https://dpp.operator.example/dpp/$ID"
+   ```
+
+   1. Change its content. The **database** must refuse, with `ODAL_RETENTION`: a
+      published passport is locked, for the superuser too.
+
+      ```bash
+      docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres psql -U postgres -d odal -c \
+        "UPDATE odal.passport SET doc = jsonb_set(doc, '{productName}', '\"changed\"') WHERE id = '$ID'"
+      ```
+
+   2. Break its signature, which the lock does not cover, by reversing the last 20
+      characters. The **resolver** must answer `409` once its cached copy has expired
+      (`CACHE_TTL_SECS`, 30 seconds by default).
+
+      ```bash
+      docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres psql -U postgres -d odal -c \
+        "UPDATE odal.passport SET doc = jsonb_set(doc, '{publicJwsSignature}', to_jsonb(left(doc->>'publicJwsSignature', -20) || reverse(right(doc->>'publicJwsSignature', 20)))) WHERE id = '$ID'"
+      ```
+
+   3. Run the second statement again. It undoes itself, and the resolver answers `200`.
+
+   A changed field would not give a `409` even if the lock were bypassed. The resolver
+   serves what was signed and not what is stored, so a reader would go on getting the
+   original.
 6. Verify the audit trail is intact (generate a dossier and `odal verify` it).
 7. Stop the node during a publish and restart it. The registry outbox row must still be
    there.
