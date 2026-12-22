@@ -100,8 +100,9 @@ roxmltree    = "0.21"
 # and this workspace carried a fork with that one constant raised. 0.1.18 stopped
 # trusting a key just because the document carries it, so `trustlist::verify`
 # pins the certificate the anchor or the LOTL already authorised. Germany is
-# still refused, on a different and older ceiling (100 000 XML nodes per
-# document) that neither the fork nor #158 touched.
+# still refused, on two fixed ceilings that neither the fork nor #158 touched:
+# 100 000 XML nodes per document, and 8 MiB of attribute and namespace names in
+# one node-set.
 #
 # ── Accepting a pre-release dependency, deliberately ─────────────────────────
 #

@@ -182,6 +182,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Changed
 
+- **A node that announces dated obligations looks for due notices 5 seconds after it
+  starts, not 60 (#634).** The hourly pass after that is unchanged, and
+  `OBLIGATION_NOTICES` is still off unless set.
 - **`GET /api/v1/dpp/{dppId}/personal-data` reads summaries without loading personal data (#723).**
   The PostgreSQL listing selects only record metadata and tombstone state, and
   the handler uses `PersonalDataPort::summaries_for`; present and erased records
@@ -213,6 +216,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **The node has room for the largest trusted lists it downloads (#320, #840).** A list
+  now has 60 seconds to arrive instead of 5, and may be 16 MiB instead of 8. Germany's is
+  6.5 MB, grew by a fifth in ten weeks, and could be cut off partway. The signature check
+  also accepts twice as many node-set entries, which Italy's and France's lists were using
+  about 70% of. Germany's list still cannot be verified: two limits inside `xml-sec` are
+  too low for it, and the node reports the territory as unchecked, as before.
 - **PostgreSQL is not reported healthy before it is set up (#844).** Both Compose files
   probed the database over its local socket, where the image runs a temporary server
   while it creates the roles. Whatever waited for the health check could start before
