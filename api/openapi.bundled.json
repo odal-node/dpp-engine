@@ -5420,7 +5420,7 @@
       "get": {
         "operationId": "resolveDpp",
         "summary": "Resolve a public DPP",
-        "description": "Resolve a published Digital Product Passport by ID. This endpoint\nis the target of QR code scans. No authentication required.\n\nEvery representation is built from the **signed** public payload, not\nthe live database row, so the body and the proof it carries agree by\nconstruction.\n\nContent negotiation via `Accept` header:\n- `application/json` / `application/ld+json` (default): JSON-LD\n  passport data\n- `text/html`: the consumer-facing HTML passport page with operator\n  branding (logo, colours)\n- `application/aas+json`: an IDTA Asset Administration Shell\n  Environment (see below)\n\nAn absent, empty, `*/*`, `application/*`, `application/json` or\n`application/ld+json` header all reach the JSON-LD default. Only a\nheader naming something this route cannot produce gets `406`.\n\nResponses carry `Vary: Accept`.\n\n**Errors follow the door.** A request that reached the HTML view gets an\nHTML error page carrying the same status; every other view answers\n`application/problem+json`. So each error below has two representations,\nand which one arrives depends on the same `Accept` header that chose the\nsuccess representation.\n\n**Serving is conditional on verification, so verification failures are\nstatuses of this route.** The resolver holds no passport data: it fetches\nfrom the vault's public tier and verifies the public signature against the\noperator's DID before building any representation. A passport it cannot\nverify is never served unmarked: `409` when the signature does not check\nout, `503` when the DID document could not be reached to try.\n",
+        "description": "Resolve a published Digital Product Passport by ID. This endpoint\nis the target of QR code scans. No authentication required.\n\nEvery representation is built from the **signed** public payload, not\nthe live database row, so the body and the proof it carries agree by\nconstruction.\n\nContent negotiation via `Accept` header:\n- `application/json` (default): the signed public payload itself, byte\n  for byte\n- `application/ld+json`: the same payload as JSON-LD, with its\n  `@context` and, in `publicJwsSignature`, its proof\n- `application/jose`: the proof, a compact JWS whose payload is the\n  `application/json` representation\n- `text/html`: the consumer-facing HTML passport page with operator\n  branding (logo, colours)\n- `application/aas+json`: an IDTA Asset Administration Shell\n  Environment (see below)\n\nAn absent, empty, `*/*` or `application/*` header reaches the\n`application/json` default. Between the first three the highest `q`\nwins, and at equal `q` the one named first. Only a header naming\nnothing this route can produce gets `406`.\n\nResponses carry `Vary: Accept`.\n\n**Errors follow the door.** A request that reached the HTML view gets an\nHTML error page carrying the same status; every other view answers\n`application/problem+json`. So each error below has two representations,\nand which one arrives depends on the same `Accept` header that chose the\nsuccess representation.\n\n**Serving is conditional on verification, so verification failures are\nstatuses of this route.** The resolver holds no passport data: it fetches\nfrom the vault's public tier and verifies the public signature against the\noperator's DID before building any representation. A passport it cannot\nverify is never served unmarked: `409` when the signature does not check\nout, `503` when the DID document could not be reached to try.\n",
         "tags": [
           "Public Resolver"
         ],
@@ -5444,6 +5444,22 @@
                   "$ref": "#/components/schemas/RedactedPassportResponse"
                 }
               },
+              "application/ld+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/RedactedPassportResponse"
+                    }
+                  ],
+                  "description": "The same payload with two members added: `@context`, and `publicJwsSignature`, the proof that covers the payload without them."
+                }
+              },
+              "application/jose": {
+                "schema": {
+                  "type": "string",
+                  "description": "The passport's public proof, a compact JWS. Its decoded payload is the `application/json` representation, byte for byte. The key is the one its `kid` names in the operator's DID document."
+                }
+              },
               "text/html": {
                 "schema": {
                   "type": "string",
@@ -5453,7 +5469,7 @@
               "application/aas+json": {
                 "schema": {
                   "type": "object",
-                  "description": "An IDTA Asset Administration Shell `Environment`: shells\nand submodels in one self-contained document.\n\n`conceptDescriptions` is **absent**, not empty. This node\ncoins no concept descriptions, and the metamodel constrains\nthat member to `minItems: 1`, so an empty array would make\nthe whole document invalid.\n\n**Public tier only.** The passport is filtered through the\ndisclosure seam before any AAS mapper sees it, so this door\nnever carries a field the JSON-LD door would withhold.\nRestricted and conformity-tier data require a credentialed\nchannel and a different projection.\n\n**Schema-valid, not conformance-certified.** Every\nEnvironment is validated in `dpp-core`'s CI against IDTA's\npublished AAS JSON Schemas for metamodel **3.0, 3.1 and\n3.2**, and must satisfy all three: no single revision is\nthe strictest, so the intersection is the only target that\nmeans \"loadable whichever revision your toolchain\nimplements\".\n\nThat establishes metamodel validity only: it is not a claim\nof IDTA conformance, and it asserts nothing about whether a\nsubmodel matches a published submodel template. Note also\nthat no AAS JSON Schema sets `additionalProperties`, so\nschema validity alone cannot rule out a member the metamodel\ndoes not define; `dpp-core` gates that separately.\n\n**Unsigned, and it says so in a header.** This is a derived\nrepresentation of the signed canonical public view, which is\nwhat `application/ld+json` returns for this same URL. The\npublic proof covers that payload, not this serialisation of\nit, so attaching the signature here would hand a verifier a\nproof that fails against the bytes it arrived with.\n\nEvery `200` therefore carries:\n\n```\nLink: <{resolverBase}/dpp/{dppId}>; rel=\"alternate\"; type=\"application/ld+json\"\n```\n\n`alternate` rather than `canonical`: the two representations\nshare one URL and are separated only by `Accept`, so a\n`canonical` relation would point this resource at itself.\nFollow the link with that `Accept` to obtain the signed\npayload and its proof.\n\n`resolverBase` is per-deployment (`RESOLVER_BASE_URL`,\nrequired, no default). Error responses carry no\n`Link`: an error is not a representation of the passport.\n"
+                  "description": "An IDTA Asset Administration Shell `Environment`: shells\nand submodels in one self-contained document.\n\n`conceptDescriptions` is **absent**, not empty. This node\ncoins no concept descriptions, and the metamodel constrains\nthat member to `minItems: 1`, so an empty array would make\nthe whole document invalid.\n\n**Public tier only.** The passport is filtered through the\ndisclosure seam before any AAS mapper sees it, so this door\nnever carries a field the resolver does not hold to be public.\nRestricted and conformity-tier data require a credentialed\nchannel and a different projection.\n\n**Schema-valid, not conformance-certified.** Every\nEnvironment is validated in `dpp-core`'s CI against IDTA's\npublished AAS JSON Schemas for metamodel **3.0, 3.1 and\n3.2**, and must satisfy all three: no single revision is\nthe strictest, so the intersection is the only target that\nmeans \"loadable whichever revision your toolchain\nimplements\".\n\nThat establishes metamodel validity only: it is not a claim\nof IDTA conformance, and it asserts nothing about whether a\nsubmodel matches a published submodel template. Note also\nthat no AAS JSON Schema sets `additionalProperties`, so\nschema validity alone cannot rule out a member the metamodel\ndoes not define; `dpp-core` gates that separately.\n\n**Unsigned, and it says so in a header.** This is a derived\nrepresentation of the signed canonical public view, which is\nwhat `application/ld+json` returns for this same URL. The\npublic proof covers that payload, not this serialisation of\nit, so attaching the signature here would hand a verifier a\nproof that fails against the bytes it arrived with.\n\nEvery `200` therefore carries:\n\n```\nLink: <{resolverBase}/dpp/{dppId}>; rel=\"alternate\"; type=\"application/ld+json\"\n```\n\n`alternate` rather than `canonical`: the two representations\nshare one URL and are separated only by `Accept`, so a\n`canonical` relation would point this resource at itself.\nFollow the link with that `Accept` to obtain the signed\npayload and its proof.\n\n`resolverBase` is per-deployment (`RESOLVER_BASE_URL`,\nrequired, no default). Error responses carry no\n`Link`: an error is not a representation of the passport.\n"
                 }
               }
             }
@@ -5520,7 +5536,7 @@
             }
           },
           "502": {
-            "description": "The vault this resolver fronts could not be read. Deliberately not\n`404`: the identifier may be perfectly good, so a consumer should\nretry rather than conclude the product has no passport.\n",
+            "description": "The vault this resolver fronts could not be read, or the view it\nsigned holds a field this resolver does not know to be public, as\nwhen the resolver is older than its node. Such a view is not cut to\nfit, since its proof covers all of it: `application/json`,\n`application/ld+json` and `application/jose` are refused.\nDeliberately not `404`: the identifier may be perfectly good, so a\nconsumer should retry rather than conclude the product has no\npassport.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6964,7 +6980,7 @@
             "$ref": "#/components/schemas/RedactedPassportRequired"
           }
         ],
-        "description": "A Digital Product Passport as a **redacted** read serves it: the public reads, the audience-scoped credential read and the resolver's JSON representation. It is the same record as `PassportResponse`, filtered by the disclosure policy for the audience asking, so fewer fields are always present.\nWhich fields a redacted view always carries is not written by hand. The list is derived from the disclosure policy, for every product group, every schema version and every audience these routes serve, and kept in `RedactedPassportRequired.yaml`. A field the policy withholds from any of them, such as `retentionLocked`, is not in it.\nProofs are not part of a redacted payload: the redaction removes `jwsSignature`, `seal` and `disclosureSignatures` for every audience, and the route attaches the one proof that covers the bytes it serves."
+        "description": "A Digital Product Passport as a **redacted** read serves it: the public reads, the audience-scoped credential read and the resolver's JSON and JSON-LD representations. It is the same record as `PassportResponse`, filtered by the disclosure policy for the audience asking, so fewer fields are always present.\nWhich fields a redacted view always carries is not written by hand. The list is derived from the disclosure policy, for every product group, every schema version and every audience these routes serve, and kept in `RedactedPassportRequired.yaml`. A field the policy withholds from any of them, such as `retentionLocked`, is not in it.\nProofs are not part of a redacted payload: the redaction removes `jwsSignature`, `seal` and `disclosureSignatures` for every audience, and the route attaches the one proof that covers the bytes it serves. The resolver's `application/json` attaches none: it is the signed payload, and the proof has a representation of its own."
       },
       "RedactedPassportRequired": {
         "required": [
@@ -13225,7 +13241,7 @@
               "type": "https://problems.odal-node.io/not-acceptable",
               "title": "Not Acceptable",
               "status": 406,
-              "detail": "No representation matches 'application/pdf'. This resource is available as text/html, application/ld+json, or application/aas+json."
+              "detail": "No representation matches 'application/pdf'. This resource is available as text/html, application/json, application/ld+json, application/jose, or application/aas+json."
             }
           }
         }

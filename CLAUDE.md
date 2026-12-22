@@ -557,7 +557,7 @@ The internal endpoints are mTLS-gated (`CN=odal-vault`).
 |--------|------|------|---------|
 | GET | `/health` | None | Health |
 | GET | `/ready` | None | Ready |
-| GET | `/dpp/{dppId}` | None | Content-negotiated (HTML, JSON-LD, or AAS Environment); `406` for anything else |
+| GET | `/dpp/{dppId}` | None | Content-negotiated (HTML, the signed JSON payload, JSON-LD, the JWS, or AAS Environment); `406` for anything else |
 | GET | `/dpp/{dppId}/qr` | None | QR code PNG |
 | GET | `/01/{gtin}` | None | GS1 Digital Link resolver (redirect / linkset) |
 | GET | `/01/{gtin}/21/{serial}` | None | Same, with AI 21 — what `publish` mints for an item-level passport or one stating no level |

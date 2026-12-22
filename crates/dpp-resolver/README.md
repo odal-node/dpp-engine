@@ -3,8 +3,9 @@
 The public reader for Digital Product Passports: it answers scans of a passport's
 digital link (a GS1 Digital Link, or the passport's own `/dpp/{id}` address),
 verifies each passport's signature against the operator's `did:web` document, and
-serves the public view as HTML, JSON-LD or an Asset Administration Shell. It needs
-no authentication and runs as its own process, separate from the node. Part of
+serves the public view as HTML, JSON, JSON-LD or an Asset Administration Shell, and
+the signature itself. It needs no authentication and runs as its own process,
+separate from the node. Part of
 [dpp-engine](https://github.com/odal-node/dpp-engine), under the Business Source
 License 1.1.
 
@@ -21,6 +22,7 @@ and a published passport:
 ```bash
 curl -si http://localhost:8003/01/09506000134352 | head -n 3      # 307 to /dpp/<id>
 curl -s -H 'Accept: application/ld+json' http://localhost:8003/dpp/<id>
+curl -s -H 'Accept: application/jose' http://localhost:8003/dpp/<id>       # the signature
 curl -s -H 'Accept: application/aas+json' http://localhost:8003/dpp/<id>
 curl -s -o label.png http://localhost:8003/dpp/<id>/qr
 ```
@@ -44,7 +46,9 @@ Open `http://localhost:8003/dpp/<id>` in a browser for the HTML page.
 |---|---|
 | `text/html` | The rendered public page ([`dpp-render`](../dpp-render/README.md)) |
 | `application/aas+json` | An AAS environment ([`dpp-aas`](https://crates.io/crates/dpp-aas)) |
-| `application/ld+json`, `application/json`, `*/*` or none | JSON-LD, with the public JWS attached so a consumer can verify it independently |
+| `application/json`, `*/*` or none | The signed public payload, byte for byte |
+| `application/ld+json` | The same as JSON-LD, with its context, and with the public JWS attached so a consumer can verify it independently |
+| `application/jose` | The public JWS, whose payload is the `application/json` answer |
 | anything else | `406 Not Acceptable` |
 
 The full description, including the AI 22 and AI 235 forms, is in
@@ -74,7 +78,7 @@ sequenceDiagram
         R->>C: store for CACHE_TTL_SECS
     end
     R->>R: verify the JWS against the operator's did:web key (fails closed)
-    R-->>S: HTML, JSON-LD or AAS
+    R-->>S: HTML, JSON, JSON-LD, JWS or AAS
 ```
 
 `CACHE_TTL_SECS` (default 30) is also the longest a suspension or correction takes
@@ -109,7 +113,7 @@ The scan-telemetry variables are in the RESOLVER section of
 src/
 ├── main.rs      configuration, rate limiter, cache, metrics, server
 ├── router.rs    routes and content negotiation
-├── handlers/    JSON-LD, HTML, AAS, QR, Digital Link and health handlers
+├── handlers/    JSON, HTML, AAS, QR, Digital Link and health handlers
 ├── infra/       Redis cache, did:web fetch and JWS verification, scan counter
 └── domain/      passport id parsing
 ```

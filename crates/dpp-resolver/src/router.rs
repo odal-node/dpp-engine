@@ -27,7 +27,7 @@ use crate::{
         resolve_aas::{AAS_MEDIA_TYPE, resolve_aas_handler},
         resolve_by_gtin::{resolve_by_gtin_handler, unserved_path_handler},
         resolve_html::resolve_html_handler,
-        resolve_json::resolve_json_handler,
+        resolve_json::{SignedRepresentation, resolve_json_handler},
         resolve_qr::resolve_qr_handler,
         resolver_description::resolver_description_handler,
     },
@@ -110,8 +110,9 @@ fn cors() -> CorsLayer {
         .max_age(Duration::from_secs(86_400))
 }
 
-/// Route to HTML, JSON-LD, or an AAS Environment based on the `Accept`
-/// header (RFC 9110 §12.4). Anything this route cannot produce gets `406`.
+/// Route to HTML, the signed view as data, or an AAS Environment based on the
+/// `Accept` header (RFC 9110 §12.4). Anything this route cannot produce gets
+/// `406`.
 async fn content_negotiation_handler(
     state: State<AppState>,
     path: Path<String>,
@@ -126,23 +127,14 @@ async fn content_negotiation_handler(
     let headers = request.headers().clone();
 
     let res_req = dpp_digital_link::ResolutionRequest::from_accept_header(accept);
-    let allows_json = accept_allows_json(accept);
-    // `text/*` selects html only when nothing JSON-shaped is also acceptable,
-    // so a client offering both keeps receiving what it received before.
+    let representation = accepted_representation(accept);
+    // `text/*` selects html only when none of the data representations is also
+    // acceptable, so a client offering both keeps receiving data.
     let wants_html = matches!(
         res_req.media_type,
         Some(dpp_digital_link::DppMediaType::Html)
-    ) || (accept_names_text_wildcard(accept) && !allows_json);
+    ) || (accept_names_text_wildcard(accept) && representation.is_none());
     let wants_aas = accept_names_aas(accept);
-
-    // Anything we cannot produce gets 406 rather than a body the caller did not
-    // ask for. Deliberately narrow: an absent, empty, `*/*`, or unparseable
-    // `Accept` still reaches the JSON-LD default, because RFC 9110 §12.5.1 says
-    // a missing header means the client accepts anything — and because every
-    // existing consumer relies on that path.
-    if !wants_html && !wants_aas && !allows_json {
-        return not_acceptable(accept);
-    }
 
     // Keep a handle for telemetry before `state`/`path` are moved into the handler.
     let scan_counter = state.scan_counter.clone();
@@ -152,10 +144,15 @@ async fn content_negotiation_handler(
         resolve_aas_handler(state, path).await.into_response()
     } else if wants_html {
         resolve_html_handler(state, path).await.into_response()
-    } else {
-        resolve_json_handler(state, headers, path)
+    } else if let Some(representation) = representation {
+        resolve_json_handler(state, headers, path, representation)
             .await
             .into_response()
+    } else {
+        // Anything we cannot produce gets 406 rather than a body the caller did
+        // not ask for. Deliberately narrow: see `accepted_representation` for
+        // what still reaches the default.
+        return not_acceptable(accept);
     };
 
     // Count a scan only on a genuine terminal-view success (200) — the html/json
@@ -165,11 +162,11 @@ async fn content_negotiation_handler(
     if let Some(counter) = scan_counter
         && response.status().is_success()
     {
-        // An AAS read counts as `Json`: it is a machine read of the passport,
-        // which is what that variant records. Splitting it out would need a
-        // migration — the `variant` column is CHECK-constrained to
-        // ('html','json') — and is only worth doing if AAS volume ever needs
-        // to be told apart from JSON-LD volume.
+        // Every read that is not HTML counts as `Json`: it is a machine read of
+        // the passport, which is what that variant records. Splitting it would
+        // need a migration — the `variant` column is CHECK-constrained to
+        // ('html','json') — and is only worth doing if the volume of one ever
+        // needs to be told apart from the others.
         let variant = if wants_html {
             dpp_common::scan::ScanVariant::Html
         } else {
@@ -185,6 +182,27 @@ async fn content_negotiation_handler(
     response
 }
 
+/// The media ranges in an `Accept` header, lowercased, each with its weight: `1`
+/// where the header states none that can be read, and `0` where it refuses the
+/// type.
+fn weighted_ranges(accept: &str) -> Vec<(String, f32)> {
+    accept
+        .split(',')
+        .filter_map(|entry| {
+            let mut parts = entry.trim().split(';');
+            let media = parts.next()?.trim();
+            if media.is_empty() {
+                return None;
+            }
+            let weight = parts
+                .find_map(|param| param.trim().strip_prefix("q=")?.trim().parse::<f32>().ok())
+                .filter(|weight| !weight.is_nan())
+                .unwrap_or(1.0);
+            Some((media.to_ascii_lowercase(), weight))
+        })
+        .collect()
+}
+
 /// The media ranges in an `Accept` header the client is actually willing to
 /// take, lowercased, with `q=0` entries dropped.
 ///
@@ -194,26 +212,14 @@ async fn content_negotiation_handler(
 /// application/aas+json;q=0, application/ld+json` was served AAS, which is the
 /// one representation it asked not to receive.
 ///
-/// Weights are used only to exclude. Ranking the survivors is `DppMediaType`'s
-/// job for the html/json split, and this route's third type is chosen by name.
+/// The order is the header's. Between html and data `DppMediaType` ranks them,
+/// between the data representations [`accepted_representation`] does, and AAS is
+/// chosen by name.
 pub(crate) fn acceptable_ranges(accept: &str) -> Vec<String> {
-    accept
-        .split(',')
-        .filter_map(|entry| {
-            let mut parts = entry.trim().split(';');
-            let media = parts.next()?.trim();
-            if media.is_empty() {
-                return None;
-            }
-            let refused = parts.any(|param| {
-                param
-                    .trim()
-                    .strip_prefix("q=")
-                    .and_then(|q| q.trim().parse::<f32>().ok())
-                    .is_some_and(|q| q <= 0.0)
-            });
-            (!refused).then(|| media.to_ascii_lowercase())
-        })
+    weighted_ranges(accept)
+        .into_iter()
+        .filter(|(_, weight)| *weight > 0.0)
+        .map(|(media, _)| media)
         .collect()
 }
 
@@ -227,22 +233,39 @@ fn accept_names_aas(accept: &str) -> bool {
         .any(|media| media == AAS_MEDIA_TYPE)
 }
 
-/// Whether the JSON-LD default is a legitimate answer to this `Accept`.
+/// The representation of the signed view this `Accept` prefers, or `None` when it
+/// takes none of them.
 ///
-/// True for an absent or empty header, for any wildcard, and for the JSON
-/// family. The permissive cases are load-bearing: `*/*` is what curl and most
-/// HTTP clients send by default, and treating it as unacceptable would 406
-/// every existing consumer of this route.
-fn accept_allows_json(accept: &str) -> bool {
-    if accept.trim().is_empty() {
-        return true;
+/// Each type has the weight of the most specific range that covers it (RFC 9110
+/// §12.5.1), so one refused or marked down by name stays so beside a wildcard. The
+/// highest weight wins. At equal weight a name goes before a wildcard, and then the
+/// range written first: JSON-LD clients send `application/ld+json,
+/// application/json` and mean the first.
+///
+/// An absent or empty header and a bare wildcard stand for the plain payload. Those
+/// cases are load-bearing: `*/*` is what curl and most HTTP clients send by default,
+/// and a missing header means the client accepts anything.
+fn accepted_representation(accept: &str) -> Option<SignedRepresentation> {
+    let ranges = weighted_ranges(accept);
+    if ranges.is_empty() {
+        return Some(SignedRepresentation::Payload);
     }
-    acceptable_ranges(accept).iter().any(|media| {
-        media == "*/*"
-            || media == "application/*"
-            || media == "application/json"
-            || media == "application/ld+json"
-    })
+    SignedRepresentation::ALL
+        .into_iter()
+        .filter_map(|representation| {
+            let (specificity, position) = [representation.media_type(), "application/*", "*/*"]
+                .iter()
+                .enumerate()
+                .find_map(|(specificity, range)| {
+                    let position = ranges.iter().position(|(media, _)| media == range)?;
+                    Some((specificity, position))
+                })?;
+            let weight = ranges[position].1;
+            (weight > 0.0).then_some((representation, weight, (specificity, position)))
+        })
+        // The first of equals, which under one wildcard is the order of `ALL`.
+        .min_by(|(_, a, a_range), (_, b, b_range)| b.total_cmp(a).then(a_range.cmp(b_range)))
+        .map(|(representation, ..)| representation)
 }
 
 /// Whether the `Accept` header carries the `text/*` subtype wildcard.
@@ -268,7 +291,8 @@ fn not_acceptable(accept: &str) -> axum::response::Response {
     )
     .with_detail(format!(
         "No representation matches '{accept}'. This resource is available as \
-         text/html, application/ld+json, or {AAS_MEDIA_TYPE}."
+         text/html, application/json, application/ld+json, application/jose, \
+         or {AAS_MEDIA_TYPE}."
     ));
     let mut response = (
         axum::http::StatusCode::NOT_ACCEPTABLE,

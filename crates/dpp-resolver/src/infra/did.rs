@@ -75,7 +75,12 @@ pub async fn verify_passport_jws(
     // Verification explicitly disabled (dev/test only): trust the served view.
     if operator_did_url.is_empty() {
         metrics::counter!("jws_verify_total", "outcome" => "disabled").increment(1);
-        return Ok(passport.clone());
+        // Without the proof beside it, which is the shape a signed payload has.
+        let mut view = passport.clone();
+        if let Some(members) = view.as_object_mut() {
+            members.remove("publicJwsSignature");
+        }
+        return Ok(view);
     }
 
     // The public passport carries a JWS over its *public (redacted) view*
@@ -225,11 +230,16 @@ async fn cached_did_doc(url: &str) -> Option<Value> {
 
 /// Decode the (already-verified) payload segment of a compact JWS into JSON.
 fn decode_jws_payload(jws: &str) -> Option<Value> {
+    serde_json::from_str(&signed_payload(jws)?).ok()
+}
+
+/// The payload of a compact JWS, as the text that was signed.
+pub fn signed_payload(jws: &str) -> Option<String> {
     let payload_b64 = jws.split('.').nth(1)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload_b64)
         .ok()?;
-    serde_json::from_slice(&bytes).ok()
+    String::from_utf8(bytes).ok()
 }
 
 #[cfg(test)]

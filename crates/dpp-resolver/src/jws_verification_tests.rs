@@ -38,13 +38,19 @@ fn test_state_did(vault_base_url: String, operator_did_url: String) -> AppState 
 /// Sign `payload` with a fresh Ed25519 key (compact JWS, dpp-identity format)
 /// and return `(jws, did_document_json)` serving the matching public key.
 fn sign_jws(payload: &serde_json::Value) -> (String, serde_json::Value) {
+    sign_jws_bytes(&serde_json::to_vec(payload).unwrap())
+}
+
+/// [`sign_jws`] over a payload written by hand, for a test that is about its
+/// bytes and not only its meaning.
+fn sign_jws_bytes(payload: &[u8]) -> (String, serde_json::Value) {
     use base64::Engine;
     use ed25519_dalek::{Signer, SigningKey};
     let signing_key = SigningKey::generate(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let pub_key_b64 = b64.encode(signing_key.verifying_key().as_bytes());
     let header_b64 = b64.encode(r#"{"alg":"EdDSA","kid":"did:web:test.resolver.example#key-1"}"#);
-    let payload_b64 = b64.encode(serde_json::to_vec(payload).unwrap());
+    let payload_b64 = b64.encode(payload);
     let signing_input = format!("{header_b64}.{payload_b64}");
     let sig_b64 = b64.encode(signing_key.sign(signing_input.as_bytes()).to_bytes());
     let jws = format!("{signing_input}.{sig_b64}");
@@ -213,7 +219,7 @@ async fn returns_html_for_text_html_accept() {
 }
 
 #[tokio::test]
-async fn returns_json_ld_for_application_json_accept() {
+async fn returns_json_for_application_json_accept() {
     let vault = Router::new().route(
         "/public/dpp/{id}",
         get(|| async {
@@ -241,10 +247,7 @@ async fn returns_json_ld_for_application_json_accept() {
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(
-        ct.contains("application/ld+json"),
-        "expected application/ld+json, got: {ct}"
-    );
+    assert_eq!(ct, "application/json");
 }
 
 async fn resolve_json_status(vault_url: String, did_url: String, id: &str) -> StatusCode {
@@ -413,6 +416,9 @@ async fn unreachable_did_returns_service_unavailable() {
 /// Regression (red-team ATK-3): the public resolver serves the Public tier
 /// only. A consumer-supplied `X-Access-Tier` header must NOT unlock
 /// professional/confidential fields.
+///
+/// The vault here serves fields outside the public view, which a vault never
+/// signs. The resolver refuses such a view whatever the header says.
 #[tokio::test]
 async fn access_tier_header_cannot_unlock_restricted_fields() {
     let passport = json!({
@@ -440,10 +446,11 @@ async fn access_tier_header_cannot_unlock_restricted_fields() {
             .body(Body::empty())
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY, "tier '{tier}'");
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
-        let s = without_context(&body);
+        let s = String::from_utf8(body.to_vec()).unwrap();
         assert!(
             !s.contains("svhcSubstances") && !s.contains("disassemblyInstructions"),
             "tier header '{tier}' must not unlock restricted fields, got: {s}"
@@ -451,17 +458,238 @@ async fn access_tier_header_cannot_unlock_restricted_fields() {
     }
 }
 
-/// A JSON-LD body as text, without its top-level `@context`.
-///
-/// The inline context defines a term for every field the product group can
-/// carry, served or withheld, so a field's name in it says nothing about what was
-/// served. A scan for a withheld field reads the document without it.
-fn without_context(body: &[u8]) -> String {
-    let mut doc: serde_json::Value = serde_json::from_slice(body).expect("a JSON-LD body");
-    if let Some(object) = doc.as_object_mut() {
-        object.remove("@context");
+// ─── one signed payload, three data representations ───────────────────────────
+
+/// The passport the tests below read, and an app that serves it signed.
+const SIGNED_ID: &str = "00000000-0000-4000-8000-0000000000b1";
+
+/// A resolver in front of a vault whose passport was signed over exactly
+/// `payload`. The bytes are written by hand where a test is about them.
+async fn app_serving_signed(payload: &str) -> Router {
+    let (jws, did_doc) = sign_jws_bytes(payload.as_bytes());
+    let mut served: serde_json::Value = serde_json::from_str(payload).unwrap();
+    served["publicJwsSignature"] = json!(jws);
+    let did_url = serve_did(did_doc).await;
+    router::build(test_state_did(serve_vault(served).await, did_url))
+}
+
+/// The status, content type, `Vary` and body one `Accept` header gets.
+async fn read_as(app: &Router, id: &str, accept: &str) -> (StatusCode, String, String, String) {
+    let mut req = Request::builder().uri(format!("/dpp/{id}"));
+    if !accept.is_empty() {
+        req = req.header("accept", accept);
     }
-    doc.to_string()
+    let resp = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let header = |name: &str| {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (status, content_type, vary) = (resp.status(), header("content-type"), header("vary"));
+    let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        content_type,
+        vary,
+        String::from_utf8(body.to_vec()).expect("utf-8"),
+    )
+}
+
+/// The plain JSON answer is what was signed, byte for byte.
+///
+/// The payload is written the way no serialiser here writes one, with its
+/// members out of order and spaces between them, so an answer that was parsed and
+/// written again cannot pass.
+#[tokio::test]
+async fn the_plain_json_answer_is_the_signed_payload_byte_for_byte() {
+    use base64::Engine;
+    let payload =
+        format!(r#"{{ "status" : "active", "productName": "Widget",  "id":"{SIGNED_ID}" }}"#);
+    let app = app_serving_signed(&payload).await;
+
+    let (status, content_type, _, json) = read_as(&app, SIGNED_ID, "application/json").await;
+    assert_eq!(
+        (status, content_type.as_str()),
+        (StatusCode::OK, "application/json")
+    );
+    assert_eq!(json, payload);
+
+    let (status, content_type, _, proof) = read_as(&app, SIGNED_ID, "application/jose").await;
+    assert_eq!(
+        (status, content_type.as_str()),
+        (StatusCode::OK, "application/jose")
+    );
+    let signed = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(proof.split('.').nth(1).expect("a compact JWS"))
+        .expect("base64url");
+    assert_eq!(signed, json.as_bytes());
+}
+
+/// JSON-LD is the same payload with the context and the proof added, so a client
+/// that reads both from one document still can.
+#[tokio::test]
+async fn the_json_ld_answer_adds_the_context_and_the_proof_and_nothing_else() {
+    let payload = json!({"id": SIGNED_ID, "productName": "Widget", "status": "active"});
+    let app = app_serving_signed(&payload.to_string()).await;
+
+    let (_, _, _, proof) = read_as(&app, SIGNED_ID, "application/jose").await;
+    let (status, content_type, _, body) = read_as(&app, SIGNED_ID, "application/ld+json").await;
+    assert_eq!(
+        (status, content_type.as_str()),
+        (StatusCode::OK, "application/ld+json")
+    );
+
+    let mut doc: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let doc = doc.as_object_mut().unwrap();
+    assert_eq!(doc.remove("publicJwsSignature"), Some(json!(proof)));
+    assert_eq!(doc.remove("@context"), Some(dpp_vc::context_value()));
+    assert_eq!(serde_json::Value::Object(doc.clone()), payload);
+}
+
+/// Each header gets the representation it asks for, labelled as itself.
+#[tokio::test]
+async fn an_accept_header_gets_the_representation_it_prefers() {
+    const JSON: &str = "application/json";
+    const JSON_LD: &str = "application/ld+json";
+    const JOSE: &str = "application/jose";
+    let app = app_serving_signed(
+        &json!({"id": SIGNED_ID, "productName": "Widget", "status": "active"}).to_string(),
+    )
+    .await;
+
+    for (accept, expected) in [
+        ("", JSON),
+        ("*/*", JSON),
+        ("application/*", JSON),
+        (JSON, JSON),
+        (JSON_LD, JSON_LD),
+        (JOSE, JOSE),
+        // A parameter does not change which type is named.
+        (
+            r#"application/ld+json;profile="http://www.w3.org/ns/json-ld#context""#,
+            JSON_LD,
+        ),
+        // The higher weight wins, wherever it stands.
+        ("application/json;q=0.5, application/ld+json", JSON_LD),
+        ("application/ld+json;q=0.5, application/jose;q=0.9", JOSE),
+        // At equal weight, the one named first: this is what JSON-LD clients send.
+        ("application/ld+json, application/json", JSON_LD),
+        ("application/json, application/ld+json", JSON),
+        // A name is a preference over a wildcard of the same weight.
+        ("*/*, application/ld+json", JSON_LD),
+        // A type this route does not have takes no part.
+        (
+            "application/vc+jwt, application/jwt;q=0.9, application/jose;q=0.8",
+            JOSE,
+        ),
+        // A weight that is not a number counts as none.
+        ("application/ld+json;q=nan, application/json", JSON_LD),
+        ("application/json, application/ld+json;q=nan", JSON),
+        // The weight a type is given by name counts, and not the wildcard's.
+        ("application/json;q=0.1, */*", JSON_LD),
+        ("*/*;q=0.1, application/jose;q=0.2", JOSE),
+        // `q=0` refuses a type, and a wildcard beside it does not bring it back.
+        ("application/json;q=0, */*", JSON_LD),
+        ("application/json;q=0, application/ld+json;q=0, */*", JOSE),
+    ] {
+        let (status, content_type, vary, _) = read_as(&app, SIGNED_ID, accept).await;
+        assert_eq!(status, StatusCode::OK, "Accept '{accept}'");
+        assert_eq!(content_type, expected, "Accept '{accept}'");
+        assert_eq!(vary, "Accept", "Accept '{accept}'");
+    }
+
+    for accept in ["application/pdf", "application/json;q=0", "text/html;q=0"] {
+        let (status, _, _, _) = read_as(&app, SIGNED_ID, accept).await;
+        assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "Accept '{accept}'");
+    }
+}
+
+/// The `406` names every type the route has, so a client can correct itself.
+#[tokio::test]
+async fn the_406_names_every_representation() {
+    let app = aas_app_serving(battery_passport_json()).await;
+    let (status, _, _, body) = read_as(
+        &app,
+        "00000000-0000-4000-8000-0000000000aa",
+        "application/pdf",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+    for media_type in [
+        "text/html",
+        "application/json",
+        "application/ld+json",
+        "application/jose",
+        "application/aas+json",
+    ] {
+        assert!(body.contains(media_type), "{media_type} is missing: {body}");
+    }
+}
+
+/// A view the resolver would cut is refused, and not cut.
+///
+/// The vault signs the public view, so this does not happen between a node and a
+/// resolver of one release. If it does, either the vault served too much or the
+/// resolver is older than the schema. Taking the field out would leave a document
+/// its own signature does not cover, and in the proof it cannot be taken out at
+/// all.
+#[tokio::test]
+async fn a_signed_view_the_resolver_would_cut_is_refused_in_every_data_representation() {
+    let mut view = battery_public_view();
+    view["productGroupData"]["cathodeMaterial"] =
+        battery_passport_json()["productGroupData"]["cathodeMaterial"].clone();
+    let app = app_serving_signed(&view.to_string()).await;
+
+    for accept in [
+        "application/json",
+        "application/ld+json",
+        "application/jose",
+    ] {
+        let (status, content_type, _, body) =
+            read_as(&app, "00000000-0000-4000-8000-0000000000aa", accept).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "Accept '{accept}': {body}");
+        assert_eq!(
+            content_type, "application/problem+json",
+            "Accept '{accept}'"
+        );
+        assert!(!body.contains("cathodeMaterial"), "{body}");
+    }
+
+    // The control: the view as the vault signs it is served in all three.
+    let app = app_serving_signed(&battery_public_view().to_string()).await;
+    for accept in [
+        "application/json",
+        "application/ld+json",
+        "application/jose",
+    ] {
+        let (status, _, _, body) =
+            read_as(&app, "00000000-0000-4000-8000-0000000000aa", accept).await;
+        assert_eq!(status, StatusCode::OK, "Accept '{accept}': {body}");
+    }
+}
+
+/// With verification switched off a passport can arrive without a proof, and then
+/// there is none to serve. The answer is the one an unsigned passport gets with
+/// verification on.
+#[tokio::test]
+async fn an_unsigned_passport_has_no_proof_to_serve() {
+    let vault = serve_vault(json!({"id": SIGNED_ID, "productName": "Widget"})).await;
+    let app = router::build(test_state(vault));
+
+    let (status, content_type, _, _) = read_as(&app, SIGNED_ID, "application/jose").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(content_type, "application/problem+json");
+
+    let (status, _, _, _) = read_as(&app, SIGNED_ID, "application/json").await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 // ─── AAS door ─────────────────────────────────────────────────────────────────
@@ -513,6 +741,14 @@ fn battery_passport_json() -> serde_json::Value {
         "publishedAt": "2026-01-01T00:00:00Z",
         "schemaVersion": "2.7.0"
     })
+}
+
+/// [`battery_passport_json`] as a vault serves it: the public view, which is what
+/// it signs.
+fn battery_public_view() -> serde_json::Value {
+    let passport: dpp_domain::Passport =
+        serde_json::from_value(battery_passport_json()).expect("a valid passport");
+    dpp_domain::access::redact_passport(&passport, dpp_domain::Audience::Public).into_value()
 }
 
 async fn aas_app_serving(body: serde_json::Value) -> Router {
@@ -730,7 +966,7 @@ async fn unacceptable_accept_returns_406_not_a_default_body() {
 /// with `dpp-digital-link`'s own `Accept` parser, which has always honoured `q`.
 #[tokio::test]
 async fn a_zero_weighted_aas_type_is_refused_not_served() {
-    let app = aas_app_serving(battery_passport_json()).await;
+    let app = aas_app_serving(battery_public_view()).await;
     let req = Request::builder()
         .uri("/dpp/00000000-0000-4000-8000-0000000000aa")
         .header("accept", "application/aas+json;q=0, application/ld+json")
@@ -774,11 +1010,11 @@ async fn a_text_subtype_wildcard_resolves_to_html() {
 }
 
 /// …but it must not take the decision away from a client that also accepts
-/// JSON. `Accept: text/*, application/json` resolved to JSON-LD before this
-/// route understood `text/*`, and still must.
+/// JSON. `Accept: text/*, application/json` resolved to JSON before this route
+/// understood `text/*`, and still must.
 #[tokio::test]
 async fn a_text_wildcard_alongside_json_still_resolves_to_json() {
-    let app = aas_app_serving(battery_passport_json()).await;
+    let app = aas_app_serving(battery_public_view()).await;
     let req = Request::builder()
         .uri("/dpp/00000000-0000-4000-8000-0000000000aa")
         .header("accept", "text/*, application/json")
@@ -792,10 +1028,7 @@ async fn a_text_wildcard_alongside_json_still_resolves_to_json() {
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(
-        ct.contains("application/ld+json"),
-        "expected application/ld+json, got: {ct}"
-    );
+    assert_eq!(ct, "application/json");
 }
 
 /// The permissive cases that must keep working, or every existing consumer of
@@ -803,7 +1036,7 @@ async fn a_text_wildcard_alongside_json_still_resolves_to_json() {
 #[tokio::test]
 async fn wildcard_and_absent_accept_still_reach_the_json_default() {
     for accept in ["*/*", "application/json", ""] {
-        let app = aas_app_serving(battery_passport_json()).await;
+        let app = aas_app_serving(battery_public_view()).await;
         let mut builder = Request::builder().uri("/dpp/00000000-0000-4000-8000-0000000000aa");
         if !accept.is_empty() {
             builder = builder.header("accept", accept);
@@ -863,15 +1096,11 @@ async fn the_aas_door_projects_the_signed_payload_not_the_live_row() {
 
 // ─── cross-door agreement ─────────────────────────────────────────────────────
 
-/// Every object key in `value`, at any depth, outside a JSON-LD `@context`.
-///
-/// A context's term definitions are keyed by field name and name every field the
-/// product group can carry, served or withheld, so they are not the document's
-/// fields.
+/// Every object key in `value`, at any depth.
 fn keys_at_any_depth(value: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
     match value {
         serde_json::Value::Object(map) => {
-            for (key, child) in map.iter().filter(|(key, _)| key.as_str() != "@context") {
+            for (key, child) in map {
                 out.insert(key.clone());
                 keys_at_any_depth(child, out);
             }
@@ -920,35 +1149,38 @@ async fn body_of(app: Router, id: &str, accept: &str) -> serde_json::Value {
     serde_json::from_slice(&bytes).expect("a JSON body")
 }
 
-/// **The anti-drift gate.** Nothing the JSON-LD door withholds may appear in the
+/// **The anti-drift gate.** Nothing the data doors hold back may appear in the
 /// AAS door's output.
 ///
-/// The two doors reach the same passport at the same URL through entirely
-/// separate code: `resolve_json` applies `filter_by_audience` here in the
+/// The two reach the same passport at the same URL through entirely separate
+/// code: `resolve_json` checks the view against `filter_by_audience` here in the
 /// resolver, while `resolve_aas` delegates field selection to `dpp-aas` in the
 /// core library. Each has its own masking test. Until now nothing compared them
 /// — which is exactly the shape that drifts, because both tests keep passing
 /// while the two definitions of "public" separate.
 ///
 /// The comparison is driven from the *source* passport rather than from a
-/// hand-written list of expected names: any key the served passport carries that
-/// the JSON-LD door dropped must also be absent from the AAS projection. That
+/// hand-written list of expected names: any key the passport carries that the
+/// resolver's filter drops must also be absent from the AAS projection. That
 /// needs no allowance for the structural names the AAS invents
 /// (`ProductIdentification`, `passportId`, …) — they are not in the source, so
 /// they never enter the comparison, and they cannot be used to smuggle one in.
 #[tokio::test]
-async fn the_aas_door_withholds_everything_the_json_door_withholds() {
+async fn the_aas_door_withholds_everything_the_data_doors_hold_back() {
     let passport = battery_passport_json();
     let id = "00000000-0000-4000-8000-0000000000aa";
     let app = aas_app_serving(passport.clone()).await;
 
-    let json_ld = body_of(app.clone(), id, "application/ld+json").await;
+    let view = crate::handlers::resolve_json::apply_access_tier_filter(
+        passport.clone(),
+        dpp_domain::Audience::Public,
+    );
     let aas = body_of(app, id, "application/aas+json").await;
 
     let mut source = std::collections::BTreeSet::new();
     keys_at_any_depth(&passport, &mut source);
     let mut public = std::collections::BTreeSet::new();
-    keys_at_any_depth(&json_ld, &mut public);
+    keys_at_any_depth(&view, &mut public);
     let mut projected = std::collections::BTreeSet::new();
     id_shorts_at_any_depth(&aas, &mut projected);
 
@@ -975,9 +1207,9 @@ async fn the_aas_door_withholds_everything_the_json_door_withholds() {
     ] {
         assert!(
             withheld.iter().any(|w| *w == field),
-            "'{field}' is non-public in battery's catalog entry but the JSON-LD \
-             door did not withhold it — either the fixture stopped carrying it, \
-             or the public view has regressed"
+            "'{field}' is non-public in battery's catalog entry but the \
+             resolver's filter did not drop it — either the fixture stopped \
+             carrying it, or the public view has regressed"
         );
     }
 
@@ -987,7 +1219,7 @@ async fn the_aas_door_withholds_everything_the_json_door_withholds() {
         .collect();
     assert!(
         leaked.is_empty(),
-        "the AAS door emits {leaked:?}, which the JSON-LD door withholds from the \
+        "the AAS door emits {leaked:?}, which the data doors hold back from the \
          same passport at the same URL. Two definitions of 'public' have drifted, \
          and this is the direction that leaks."
     );
