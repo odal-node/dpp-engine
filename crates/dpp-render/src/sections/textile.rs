@@ -72,12 +72,19 @@ fn build_fibre_bar(fibres: &[(&str, f64)]) -> String {
                 String::new()
             };
             format!(
-                r#"<div class="fibre-seg" style="width:{pct:.1}%;background:{colour}" title="{name}: {pct:.1}%" aria-label="{name} {pct:.1} percent">{label}</div>"#
+                r#"<div class="fibre-seg" style="width:{pct:.1}%;background:{colour}" title="{name}: {pct:.1}%">{label}</div>"#
             )
         })
         .collect();
+    // `role="img"` makes the bar one picture, so its label is all a screen reader
+    // gets of it.
+    let composition: Vec<String> = fibres
+        .iter()
+        .map(|(name, pct)| format!("{} {pct:.1}%", esc(name)))
+        .collect();
+    let composition = composition.join(", ");
     format!(
-        r#"<div class="fibre-bar" role="img" aria-label="Fibre composition bar chart">{segs}</div>"#
+        r#"<div class="fibre-bar" role="img" aria-label="Fibre composition: {composition}">{segs}</div>"#
     )
 }
 
@@ -124,6 +131,18 @@ mod tests {
         assert!(html.contains("32.5%"));
         assert!(html.contains("Organic Cotton"));
         assert!(html.contains("Elastane"));
+    }
+
+    #[test]
+    fn the_bar_s_label_names_each_fibre_and_its_share() {
+        let bar = build_fibre_bar(&[("Organic Cotton", 80.0), ("Elastane \"X\"", 20.0)]);
+        assert!(
+            bar.contains(
+                r#"aria-label="Fibre composition: Organic Cotton 80.0%, Elastane &quot;X&quot; 20.0%""#
+            ),
+            "{bar}"
+        );
+        assert_eq!(bar.matches("aria-label").count(), 1, "{bar}");
     }
 
     #[test]
