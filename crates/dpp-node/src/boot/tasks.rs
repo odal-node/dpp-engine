@@ -1052,6 +1052,9 @@ pub fn spawn_trusted_list_refresh(
     inspector: Arc<dpp_seal::CadesInspector>,
 ) {
     tokio::spawn(async move {
+        // Before the first pass as well, so the series exists from boot and reads
+        // `unknown` rather than being absent.
+        gauge_anchor_freshness(&inspector);
         tokio::time::sleep(TRUSTED_LIST_FIRST_PASS_DELAY).await;
         loop {
             // Reset each pass: the wait below is about what *this* pass found,
@@ -1091,6 +1094,11 @@ pub fn spawn_trusted_list_refresh(
                 unwritten = stats.wrote_short();
             }
 
+            // After an abandoned pass too: a list of trusted lists that stops
+            // verifying is how a lapsed anchor shows itself, and the last answer
+            // has to age out of the gauge rather than stay in it.
+            gauge_anchor_freshness(&inspector);
+
             // 🚨 A pass that could not write comes back sooner than a day.
             //
             // The causes that stop a list being *read* differ in how retryable
@@ -1109,6 +1117,12 @@ pub fn spawn_trusted_list_refresh(
             tokio::time::sleep(wait).await;
         }
     });
+}
+
+/// Set the gauge for whether the pinned trusted-list anchor is still up to date.
+fn gauge_anchor_freshness(inspector: &dpp_seal::CadesInspector) {
+    let anchor = dpp_types::seal::SealInspector::trusted_list_anchor(inspector);
+    metrics::gauge!("trusted_list_anchor_freshness").set(anchor.freshness.gauge_value());
 }
 
 /// How long a node waits before its first obligation-notice pass.

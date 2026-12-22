@@ -512,6 +512,14 @@ install-hooks:
 changelog-check-self-test:
     bash scripts/changelog-check.test.sh
 
+# Print the trust-anchor digests from a saved Official Journal notice.
+lotl-anchor NOTICE:
+    bash scripts/lotl-anchor.sh "{{NOTICE}}"
+
+# Prove lotl-anchor still refuses a notice whose certificates and digests disagree.
+lotl-anchor-self-test:
+    bash scripts/lotl-anchor.test.sh
+
 # The gate itself needs a pushed tag, so only `.github/workflows/release.yml`
 # runs it, before any image is built.
 # Prove release-tag-check still refuses a tag that is not a release of main.
@@ -578,7 +586,7 @@ doc:
 # Fast gate (no Docker): fmt, clippy over every target (the Docker-gated suites
 # included — see `lint`), the repository's guard scripts, unit tests and the audit
 # `check-tree` runs last so it only records the tree when every other gate passed.
-check: fmt-check lint debug-check no-rsa-private-key no-hardcoded-keystore-passphrases no-hardcoded-keystore-passphrases-self-test no-xml-entity-resolution no-xml-entity-resolution-self-test subjects-check vocabulary-check vocabulary-check-self-test mod-rs-check harness-check contract-fixture-check contract-fixture-check-self-test spec-version-check outbound-check grants-check migrations-check migrations-check-self-test ci-guard-check ci-guard-check-self-test toolchain-pin-check toolchain-pin-check-self-test changelog-check-self-test release-tag-check-self-test fuzz-targets-check fuzz-targets-check-self-test core-shadows core-shadows-self-test check-plugins test audit check-tree-self-test check-tree
+check: fmt-check lint debug-check no-rsa-private-key no-hardcoded-keystore-passphrases no-hardcoded-keystore-passphrases-self-test no-xml-entity-resolution no-xml-entity-resolution-self-test subjects-check vocabulary-check vocabulary-check-self-test mod-rs-check harness-check contract-fixture-check contract-fixture-check-self-test spec-version-check outbound-check grants-check migrations-check migrations-check-self-test ci-guard-check ci-guard-check-self-test toolchain-pin-check toolchain-pin-check-self-test changelog-check-self-test release-tag-check-self-test lotl-anchor-self-test fuzz-targets-check fuzz-targets-check-self-test core-shadows core-shadows-self-test check-plugins test audit check-tree-self-test check-tree
 
 # Full local CI mirror — adds the Docker tiers (needs Docker running)
 ci: check test-integration test-pg

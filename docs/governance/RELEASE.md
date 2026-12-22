@@ -203,6 +203,32 @@ published before the repin could no longer change their status.
 3. Merge to `main` through a pull request.
 4. Tag the next patch version; its `release.yml` run publishes the images.
 
+## Refreshing the trust anchor
+
+The node verifies the EU list of trusted lists against certificates named in an Official
+Journal notice, whose digests are compiled in. When the Commission changes those
+certificates, the fix is a release, and it is urgent: they normally change in a *pivot*
+list of trusted lists, with no new notice, and the former ones are kept usable for 15
+days after it. A new notice is the exceptional route.
+
+`supersededBy` on `GET /vault/api/v1/seal` names the pivot or the notice on any node that
+refreshes trusted lists. A test in `dpp-seal` also starts failing 90 days before the
+certificate now signing the list expires (17 November 2027), so that the change is
+expected.
+
+1. Get the new digests.
+   - **From a notice:** save it from the browser, as PDF, HTML or text, and run
+     `just lotl-anchor <file>`. It prints the digests only if the certificates in the
+     notice match the digests the notice prints.
+   - **From a pivot:** it prints no digests, so its signature is what vouches for it.
+     Check that `verify_lotl` accepts the pivot against the anchor now pinned, and only
+     then take the certificates it lists in its pointer to itself (territory `EU`).
+2. In `crates/dpp-seal/src/trustlist/anchor.rs`, replace the digests, the CELEX number,
+   the URI and the date together.
+3. Refresh `eu-lotl.xml` and `eu-lotl-signing-cert.der` in
+   `crates/dpp-seal/tests/fixtures/`, and the digest `scripts/lotl-anchor.test.sh` expects.
+4. Say in the changelog what is pinned now and by when operators have to upgrade.
+
 ## Wasm plugins
 
 Plugins are not distributed yet: no release carries plugin artefacts, and the images

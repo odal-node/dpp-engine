@@ -67,18 +67,27 @@ pub struct LotlAnchor {
 ///
 /// # Refreshing this
 ///
-/// The Commission republishes the notice when the certificates or the location
-/// change. There is no push, and a stale pin **fails closed** — nothing verifies,
-/// which will present as an outage rather than as a warning.
+/// The Commission changes the certificates or the location in a *pivot* LOTL, and
+/// keeps the former ones usable for 15 days after it; a new notice is its
+/// exceptional route (sections 2.2 and 2.3 of the notice). There is no push, and a
+/// stale pin **fails closed** — nothing verifies, which will present as an outage
+/// rather than as a warning.
 ///
 /// The early signal is in the LOTL itself: the first entry of its
-/// `SchemeInformationURI` is the notice currently in force, so a node can notice
+/// `SchemeInformationURI` is the latest pivot or notice, so a node can notice
 /// that [`LotlAnchor::notice_uri`] no longer matches and say so *before* the
-/// certificates change under it.
+/// former certificates stop being used.
 ///
-/// To refresh: open the notice, take the SHA-256 **base64** digests from the
-/// Annex — never the SHA-1 ones, which are published for legacy tooling — and
-/// replace the list below along with the CELEX, the URI and the date.
+/// To refresh from a notice: save it from a browser and run `just lotl-anchor <file>`.
+/// It computes each SHA-256 digest from the certificates in the Annex, checks them
+/// against the digests the notice prints, and prints the list below. Replace that
+/// list together with the CELEX, the URI and the date, and refresh the two LOTL
+/// fixtures the tests read. `docs/governance/RELEASE.md` has the steps, and those
+/// for a pivot, which prints no digests to check against.
+///
+/// Two tests say when: `the_pinned_anchor_is_still_the_notice_in_force`, once the
+/// committed LOTL names something newer, and
+/// `the_pinned_signing_certificate_has_ninety_days_left`, by the calendar.
 pub const EU_LOTL_ANCHOR: LotlAnchor = LotlAnchor {
     digests: &[
         "wGQcT31WxDGxySR0Lbf86cHu99f9ISETonaEhrOrzcU=",
@@ -147,9 +156,9 @@ impl LotlAnchor {
     /// ELI of that notice.
     ///
     /// Compare against the **first** entry of a fetched LOTL's
-    /// `SchemeInformationURI`: that entry is the notice currently in force, so a
+    /// `SchemeInformationURI`: that entry is the latest pivot or notice, so a
     /// mismatch means this pin has been superseded and should be refreshed
-    /// before the certificates rotate underneath it.
+    /// before the former certificates stop being used.
     #[must_use]
     pub const fn notice_uri(&self) -> &'static str {
         self.notice_uri
@@ -165,6 +174,15 @@ impl LotlAnchor {
     #[must_use]
     pub const fn authorised_count(&self) -> usize {
         self.digests.len()
+    }
+
+    /// This anchor as though it were taken from another notice, for this crate's
+    /// own tests: the same digests, so the real LOTL verifies against it and
+    /// reports it superseded.
+    #[cfg(test)]
+    pub(crate) const fn with_notice_uri_for_test(mut self, notice_uri: &'static str) -> Self {
+        self.notice_uri = notice_uri;
+        self
     }
 
     /// The raw pinned digests, for this crate's own tests.

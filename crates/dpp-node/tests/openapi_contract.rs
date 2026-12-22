@@ -637,6 +637,7 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("SealBinding", fixtures::seal_binding());
     case!("SealQualification", fixtures::seal_qualification());
     case!("TrustedListCoverage", fixtures::trusted_list_coverage());
+    case!("TrustedListAnchor", fixtures::trusted_list_anchor());
     case!(
         "UncheckedTerritory",
         dpp_types::qualification::UncheckedTerritory {
@@ -839,6 +840,14 @@ fn enum_cases() -> Vec<EnumCase> {
                 dpp_types::TrustedListCoverageState::Unknown,
                 dpp_types::TrustedListCoverageState::Filling,
                 dpp_types::TrustedListCoverageState::Settled,
+            ]),
+        },
+        EnumCase {
+            name: "TrustedListAnchorFreshness",
+            variants: wire(&[
+                dpp_types::TrustedListAnchorFreshness::Unknown,
+                dpp_types::TrustedListAnchorFreshness::Current,
+                dpp_types::TrustedListAnchorFreshness::Superseded,
             ]),
         },
         // `DateBasis` and `RetentionBasis` match variant for variant today and
@@ -4445,6 +4454,16 @@ mod fixtures {
         }
     }
 
+    /// Superseded, the one state in which every field is set.
+    pub fn trusted_list_anchor() -> dpp_types::TrustedListAnchor {
+        dpp_types::TrustedListAnchor {
+            freshness: dpp_types::TrustedListAnchorFreshness::Superseded,
+            pinned_notice: Some("52026XC01944".into()),
+            superseded_by: Some("https://eur-lex.europa.eu/eli/C/2027/1/oj".into()),
+            checked_at: Some(ts()),
+        }
+    }
+
     pub fn trusted_list_coverage() -> dpp_types::TrustedListCoverage {
         dpp_types::TrustedListCoverage {
             state: dpp_types::TrustedListCoverageState::Settled,
@@ -4648,6 +4667,7 @@ mod fixtures {
             sealing_configured: true,
             trust_mode: Some("live"),
             trusted_list_coverage: trusted_list_coverage(),
+            trusted_list_anchor: trusted_list_anchor(),
             audit: Some(seal_audit_report()),
         }
     }

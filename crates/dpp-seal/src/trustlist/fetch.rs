@@ -4,7 +4,7 @@ use dpp_common::outbound::{FetchError, fetch_text, guarded_client};
 
 use super::model::{TrustedListPointer, UnverifiedTrustedList};
 use super::parse::parse_trusted_list;
-use super::verify::verify_lotl;
+use super::verify::{VerifiedLotl, verify_lotl};
 use crate::error::SealError;
 
 /// Where the Commission publishes the list of trusted lists.
@@ -82,17 +82,18 @@ fn fetch_failed(url: &str, e: &FetchError) -> SealError {
     SealError::Backend(format!("cannot fetch the trusted list at {url}: {e}"))
 }
 
-/// Fetch and parse the EU list of trusted lists.
+/// Fetch the EU list of trusted lists and verify it against the pinned anchor.
 ///
-/// Returns every pointer it carries, including the non-national ones — filtering
-/// is the caller's, because which pointers matter depends on the question. See
-/// [`national_pointers`] for the usual filter.
+/// The verified document carries every pointer, including the non-national ones —
+/// filtering is the caller's, because which pointers matter depends on the
+/// question. See [`national_pointers`] for the usual filter. It also says whether
+/// the anchor is still up to date, which only a verified document can.
 ///
 /// # Errors
 ///
 /// [`SealError::Backend`] when the fetch is refused by the outbound guard, the
-/// document is unreachable or over the cap, or it does not parse.
-pub async fn fetch_lotl_pointers() -> Result<Vec<TrustedListPointer>, SealError> {
+/// document is unreachable or over the cap, or it does not verify.
+pub async fn fetch_lotl() -> Result<VerifiedLotl, SealError> {
     let client = guarded_client();
     let xml = fetch_text(&client, EU_LOTL_URL, MAX_TRUSTED_LIST_BYTES)
         .await
@@ -101,12 +102,11 @@ pub async fn fetch_lotl_pointers() -> Result<Vec<TrustedListPointer>, SealError>
     // them, so they are taken only from a LOTL whose signature verifies against
     // the pinned anchor. Read from an unverified document, they would let whoever
     // replaced the document choose which lists, and which signers, are trusted.
-    let verified = verify_lotl(&xml).map_err(|e| {
+    verify_lotl(&xml).map_err(|e| {
         SealError::Backend(format!(
             "the list of trusted lists at {EU_LOTL_URL} does not verify: {e}"
         ))
-    })?;
-    Ok(verified.pointers().to_vec())
+    })
 }
 
 /// `TSLType` of a Member State's trusted list.

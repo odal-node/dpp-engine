@@ -61,8 +61,8 @@ use std::sync::Arc;
 use dpp_seal::{
     CadesInspector,
     trustlist::{
-        TrustedListPointer, fetch_lotl_pointers, fetch_trusted_list_xml, from_cache,
-        national_pointers, verify_trusted_list,
+        TrustedListPointer, fetch_lotl, fetch_trusted_list_xml, from_cache, national_pointers,
+        verify_trusted_list,
     },
 };
 use dpp_types::trust::{CachedTrustedList, TrustedListCache, TrustedListStore};
@@ -274,8 +274,8 @@ pub async fn refresh_once(
     store: &Arc<dyn TrustedListStore>,
     inspector: &CadesInspector,
 ) -> Option<RefreshStats> {
-    let pointers = match fetch_lotl_pointers().await {
-        Ok(p) => p,
+    let lotl = match fetch_lotl().await {
+        Ok(lotl) => lotl,
         Err(e) => {
             // Deliberately not a per-territory failure. Nothing is written,
             // because a pass that cannot say which territories exist cannot say
@@ -290,9 +290,13 @@ pub async fn refresh_once(
         }
     };
 
-    let national = national_pointers(&pointers);
+    // Before anything is stored: whether the pin is out of date does not depend
+    // on this node's own database being up.
+    inspector.publish_anchor(&lotl, chrono::Utc::now());
+
+    let national = national_pointers(lotl.pointers());
     tracing::info!(
-        pointers = pointers.len(),
+        pointers = lotl.pointers().len(),
         national = national.len(),
         "the EU list of trusted lists verified against the pinned Official Journal anchor"
     );

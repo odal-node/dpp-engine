@@ -562,12 +562,23 @@ async fn the_summary_reports_unknown_coverage_without_trusted_lists() {
         }),
         "{body}"
     );
+    assert_eq!(
+        body["trustedListAnchor"],
+        serde_json::json!({
+            "freshness": "unknown",
+            "pinnedNotice": null,
+            "supersededBy": null,
+            "checkedAt": null,
+        }),
+        "an anchor nothing has checked is never reported current: {body}"
+    );
 }
 
-/// An inspector that reads no seal and holds the given trusted-list coverage.
-struct CoverageOnly(dpp_types::TrustedListCoverage);
+/// An inspector that reads no seal and holds the given trusted-list coverage and
+/// anchor.
+struct ListsOnly(dpp_types::TrustedListCoverage, dpp_types::TrustedListAnchor);
 
-impl dpp_types::SealInspector for CoverageOnly {
+impl dpp_types::SealInspector for ListsOnly {
     fn origin(&self, _: &SealedEnvelope) -> Option<dpp_types::SealOrigin> {
         None
     }
@@ -606,11 +617,16 @@ impl dpp_types::SealInspector for CoverageOnly {
     fn trusted_list_coverage(&self) -> dpp_types::TrustedListCoverage {
         self.0.clone()
     }
+
+    fn trusted_list_anchor(&self) -> dpp_types::TrustedListAnchor {
+        self.1.clone()
+    }
 }
 
-/// The summary forwards the coverage the inspector holds, field for field.
+/// The summary forwards the coverage and the anchor the inspector holds, field for
+/// field.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_summary_reports_the_coverage_the_inspector_holds() {
+async fn the_summary_reports_the_trusted_lists_the_inspector_holds() {
     let pg = start_postgres().await;
     let held = dpp_types::TrustedListCoverage {
         state: dpp_types::TrustedListCoverageState::Filling,
@@ -621,10 +637,16 @@ async fn the_summary_reports_the_coverage_the_inspector_holds() {
         }],
         not_yet_read: vec!["AT".to_owned()],
     };
+    let anchor = dpp_types::TrustedListAnchor {
+        freshness: dpp_types::TrustedListAnchorFreshness::Superseded,
+        pinned_notice: Some("52026XC01944".to_owned()),
+        superseded_by: Some("https://eur-lex.europa.eu/eli/C/2027/1/oj".to_owned()),
+        checked_at: chrono::DateTime::from_timestamp(1_790_000_000, 0),
+    };
     let base = helpers::start_vault_with_seal(
         pg.dal.clone(),
         helpers::SealWiring {
-            inspector: Some(std::sync::Arc::new(CoverageOnly(held))),
+            inspector: Some(std::sync::Arc::new(ListsOnly(held, anchor))),
             outbox: true,
         },
     )
@@ -642,6 +664,16 @@ async fn the_summary_reports_the_coverage_the_inspector_holds() {
             "verified": ["FI"],
             "unavailable": [{ "territory": "DE", "reason": "did not verify" }],
             "notYetRead": ["AT"],
+        }),
+        "{body}"
+    );
+    assert_eq!(
+        body["trustedListAnchor"],
+        serde_json::json!({
+            "freshness": "superseded",
+            "pinnedNotice": "52026XC01944",
+            "supersededBy": "https://eur-lex.europa.eu/eli/C/2027/1/oj",
+            "checkedAt": "2026-09-21T14:13:20Z",
         }),
         "{body}"
     );

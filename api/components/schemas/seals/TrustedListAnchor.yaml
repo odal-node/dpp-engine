@@ -1,0 +1,40 @@
+type: object
+description: >-
+  The trust anchor this node verifies the EU list of trusted lists against, and
+  whether it is still up to date. The anchor is compiled into the release, so an
+  operator refreshes it by upgrading and cannot change it by configuration. This
+  is a report and never a refusal: a superseded anchor keeps verifying until the
+  former certificates stop being used. The Commission normally changes them in a
+  pivot list and keeps the former ones usable for 15 days after it.
+required:
+  - freshness
+  - pinnedNotice
+  - supersededBy
+  - checkedAt
+properties:
+  freshness:
+    $ref: ./TrustedListAnchorFreshness.yaml
+  pinnedNotice:
+    type:
+      - string
+      - 'null'
+    description: >-
+      CELEX number of the Official Journal notice this build is pinned to. Null
+      on a deployment that has no trusted-list reader.
+    example: 52026XC01944
+  supersededBy:
+    type:
+      - string
+      - 'null'
+    description: >-
+      Where to read what replaced it: the pivot list or the Official Journal
+      notice that the list of trusted lists names first. Null unless `freshness`
+      is `superseded`.
+  checkedAt:
+    type:
+      - string
+      - 'null'
+    format: date-time
+    description: >-
+      When this node last verified a list of trusted lists against the anchor.
+      Null when it has not since it started.

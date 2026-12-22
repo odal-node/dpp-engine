@@ -1346,6 +1346,14 @@ pub trait SealInspector: Send + Sync {
     fn trusted_list_coverage(&self) -> crate::qualification::TrustedListCoverage {
         crate::qualification::TrustedListCoverage::default()
     }
+
+    /// Whether the anchor this adapter verifies the list of trusted lists against
+    /// is still up to date.
+    ///
+    /// Defaulted to `unknown`, which is true of an adapter that verifies none.
+    fn trusted_list_anchor(&self) -> crate::qualification::TrustedListAnchor {
+        crate::qualification::TrustedListAnchor::default()
+    }
 }
 
 #[cfg(test)]

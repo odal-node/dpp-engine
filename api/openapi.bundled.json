@@ -943,7 +943,7 @@
       "get": {
         "operationId": "getSealSummary",
         "summary": "Operator-wide sealing state",
-        "description": "How many published passports carry no seal, plus the outbox totals\nbehind that number.\n\n`unsealedPublished` counts the live ones and `unsealedTerminal` the ones\nthat have since been retired, superseded or deactivated. Terminal\npassports still serve publicly and still owe a seal, so the repair sweep\nseals them; they are counted apart so that the number to act on is not\npadded with records whose product ended long ago.\n\n`unsealedPublished` is the headline; the three row counts are context.\nThey answer different questions and can legitimately disagree: the\ncounts describe outbox **rows**, while the obligation is about\n**passports**. Enqueueing happens after the publish commits, so a crash\nin that window publishes a passport that no row will ever cover:\n`pending: 0, exhausted: 0` is therefore consistent with any number of\nunsealed passports, and a summary built on rows alone would report all\nclear. A repair sweep queues those passports on its next pass.\n\nA passport whose seal covers a *superseded* signature is not counted\nhere: it carries a seal, and that seal remains a valid attestation of\nthe signature it was bought for. `GET /vault/api/v1/dpp/{dppId}/seal`\nreports that case per passport as `coverage`.\n\nWhen `sealingConfigured` is `false` no seal provider is selected, so\nevery count is `0` because this node has no outbox, not because it has\nnothing outstanding.\n\n`trustedListCoverage` reports the trusted-list scope used by per-passport\nissuer qualification. It is returned even when sealing is not configured:\nexternally issued seals may still be held and inspected. Its `state` is\ndefined on `TrustedListCoverageState`. Per-passport qualification returns\nthe same coverage object.\n",
+        "description": "How many published passports carry no seal, plus the outbox totals\nbehind that number.\n\n`unsealedPublished` counts the live ones and `unsealedTerminal` the ones\nthat have since been retired, superseded or deactivated. Terminal\npassports still serve publicly and still owe a seal, so the repair sweep\nseals them; they are counted apart so that the number to act on is not\npadded with records whose product ended long ago.\n\n`unsealedPublished` is the headline; the three row counts are context.\nThey answer different questions and can legitimately disagree: the\ncounts describe outbox **rows**, while the obligation is about\n**passports**. Enqueueing happens after the publish commits, so a crash\nin that window publishes a passport that no row will ever cover:\n`pending: 0, exhausted: 0` is therefore consistent with any number of\nunsealed passports, and a summary built on rows alone would report all\nclear. A repair sweep queues those passports on its next pass.\n\nA passport whose seal covers a *superseded* signature is not counted\nhere: it carries a seal, and that seal remains a valid attestation of\nthe signature it was bought for. `GET /vault/api/v1/dpp/{dppId}/seal`\nreports that case per passport as `coverage`.\n\nWhen `sealingConfigured` is `false` no seal provider is selected, so\nevery count is `0` because this node has no outbox, not because it has\nnothing outstanding.\n\n`trustedListCoverage` reports the trusted-list scope used by per-passport\nissuer qualification. It is returned even when sealing is not configured:\nexternally issued seals may still be held and inspected. Its `state` is\ndefined on `TrustedListCoverageState`. Per-passport qualification returns\nthe same coverage object.\n\n`trustedListAnchor` says whether the trust anchor those lists are verified\nthrough is still up to date. Watch it: the anchor is part of the software,\nso when `freshness` is `superseded` the remedy is a newer release, installed\nbefore the old certificates stop being used. That can be 15 days after the\nchange.\n",
         "tags": [
           "DPP Management"
         ],
@@ -8826,7 +8826,7 @@
       },
       "SealSummaryResponse": {
         "type": "object",
-        "description": "Operator-wide sealing state. Read `sealingConfigured` first: when it is false every count is `0` because this node has no outbox, **not** because nothing is outstanding. `trustedListCoverage` is reported independently, including when sealing is not configured, because the node may still hold externally issued seals whose qualification depends on these lists.",
+        "description": "Operator-wide sealing state. Read `sealingConfigured` first: when it is false every count is `0` because this node has no outbox, **not** because nothing is outstanding. `trustedListCoverage` and `trustedListAnchor` are reported independently, including when sealing is not configured, because the node may still hold externally issued seals whose qualification depends on these lists.",
         "required": [
           "unsealedPublished",
           "unsealedTerminal",
@@ -8834,7 +8834,8 @@
           "sealed",
           "exhausted",
           "sealingConfigured",
-          "trustedListCoverage"
+          "trustedListCoverage",
+          "trustedListAnchor"
         ],
         "properties": {
           "unsealedPublished": {
@@ -8884,6 +8885,9 @@
           },
           "trustedListCoverage": {
             "$ref": "#/components/schemas/TrustedListCoverage"
+          },
+          "trustedListAnchor": {
+            "$ref": "#/components/schemas/TrustedListAnchor"
           }
         }
       },
@@ -12599,6 +12603,53 @@
           "renewalTruncated": {
             "type": "boolean",
             "description": "True when `renewalPassports` was cut short.\n\nA separate flag from `truncated`, not a shared one. Two capped lists fill independently: a pass can name every renewal candidate while cutting the broken list short, or the reverse. One flag covering both would report a complete list as truncated, or (worse) a truncated one as complete."
+          }
+        }
+      },
+      "TrustedListAnchorFreshness": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "current",
+          "superseded"
+        ],
+        "description": "`current`: the EU list of trusted lists names nothing newer than the Official Journal notice this build is pinned to. `superseded`: it names a newer pivot list or notice, and a release with the new anchor is needed before the former certificates stop being used. `unknown`: nothing recent enough answers the question, because no list of trusted lists has been verified since the node started, the last one was verified more than 14 days ago, or it named no notice. Never read `unknown` as `current`."
+      },
+      "TrustedListAnchor": {
+        "type": "object",
+        "description": "The trust anchor this node verifies the EU list of trusted lists against, and whether it is still up to date. The anchor is compiled into the release, so an operator refreshes it by upgrading and cannot change it by configuration. This is a report and never a refusal: a superseded anchor keeps verifying until the former certificates stop being used. The Commission normally changes them in a pivot list and keeps the former ones usable for 15 days after it.",
+        "required": [
+          "freshness",
+          "pinnedNotice",
+          "supersededBy",
+          "checkedAt"
+        ],
+        "properties": {
+          "freshness": {
+            "$ref": "#/components/schemas/TrustedListAnchorFreshness"
+          },
+          "pinnedNotice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "CELEX number of the Official Journal notice this build is pinned to. Null on a deployment that has no trusted-list reader.",
+            "example": "52026XC01944"
+          },
+          "supersededBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to read what replaced it: the pivot list or the Official Journal notice that the list of trusted lists names first. Null unless `freshness` is `superseded`."
+          },
+          "checkedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When this node last verified a list of trusted lists against the anchor. Null when it has not since it started."
           }
         }
       },
