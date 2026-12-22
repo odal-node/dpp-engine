@@ -69,7 +69,8 @@ use serde_json::Value;
 
 use crate::url_guard;
 
-/// How long a guarded fetch may take, body included, unless its caller says otherwise.
+/// How long a guarded fetch may take, from resolving the name to the last byte of the
+/// body, unless its caller says otherwise.
 ///
 /// Short on purpose: every caller treats a failure as "unverifiable" and fails
 /// closed, so waiting longer buys nothing and costs a held task. That holds for the
@@ -271,9 +272,9 @@ async fn read_capped(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8
 ///
 /// # `deadline` is the caller's too
 ///
-/// It covers the whole fetch, so it has to follow from the cap: [`DEFAULT_TIMEOUT`]
-/// is not long enough for a document of several megabytes on an ordinary connection,
-/// and one cut off partway is reported as unreachable.
+/// It covers the whole fetch, resolving the name included, so it has to follow from
+/// the cap: [`DEFAULT_TIMEOUT`] is not long enough for a document of several megabytes
+/// on an ordinary connection, and one cut off partway is reported as unreachable.
 ///
 /// # Errors
 /// [`FetchError`] — refused by the guard, unreachable/non-2xx, over the cap or the
@@ -303,9 +304,7 @@ async fn guarded_get(
 ) -> Result<reqwest::Response, FetchError> {
     // Guard before the request, not after — and before any DNS the client would
     // do, so a refusal costs nothing.
-    let target = url_guard::resolve_public_target(url)
-        .await
-        .map_err(FetchError::Refused)?;
+    let (target, remaining) = guard_within(deadline, url_guard::resolve_public_target(url)).await?;
 
     // Neither branch uses the caller's client. A named host gets one pinned to the
     // approved addresses, and an address literal gets the shared client. Both refuse
@@ -320,7 +319,24 @@ async fn guarded_get(
         pinned = pinned_client(&target)?;
         &pinned
     };
-    get_within(client, url, deadline).await
+    get_within(client, url, remaining).await
+}
+
+/// Run the guard on the caller's time: what it approved, and what is left of
+/// `deadline` for the request.
+///
+/// The guard resolves the name. A resolver that does not answer would otherwise hold
+/// the fetch open before the request's own timeout had started.
+async fn guard_within<T>(
+    deadline: Duration,
+    guard: impl Future<Output = Result<T, String>>,
+) -> Result<(T, Duration), FetchError> {
+    let started = tokio::time::Instant::now();
+    let approved = tokio::time::timeout(deadline, guard)
+        .await
+        .map_err(|_| FetchError::Unreachable("the name did not resolve in time".to_owned()))?
+        .map_err(FetchError::Refused)?;
+    Ok((approved, deadline.saturating_sub(started.elapsed())))
 }
 
 /// `GET` a target the guard has approved. `deadline` replaces the client's own
@@ -421,6 +437,37 @@ mod tests {
         assert!(
             matches!(cut_off, Err(FetchError::Unreachable(_))),
             "a deadline that has passed must end the fetch: {cut_off:?}"
+        );
+    }
+
+    /// **Resolving the name is part of the deadline.** A resolver that never answers
+    /// ends the fetch, one that is slow leaves the request that much less, and a
+    /// refusal is still reported as one.
+    #[tokio::test]
+    async fn resolving_the_name_is_on_the_callers_time() {
+        let limit = Duration::from_millis(400);
+
+        let never = guard_within(limit, std::future::pending::<Result<(), String>>()).await;
+        assert!(
+            matches!(never, Err(FetchError::Unreachable(_))),
+            "{never:?}"
+        );
+
+        let (_, remaining) = guard_within(limit, async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Ok(())
+        })
+        .await
+        .expect("it answers in time");
+        assert!(
+            remaining <= Duration::from_millis(300),
+            "the lookup's time was not counted: {remaining:?} left"
+        );
+
+        let refused = guard_within(limit, async { Err::<(), _>("not public".to_owned()) }).await;
+        assert!(
+            matches!(refused, Err(FetchError::Refused(_))),
+            "{refused:?}"
         );
     }
 
