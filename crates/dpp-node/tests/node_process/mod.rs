@@ -1,0 +1,214 @@
+//! A real `dpp-node` process, for the suites that start the binary rather than build
+//! its router: what they test is `main` putting the parts together.
+//!
+//! It is started with nothing but the variables a deployment sets, from an empty
+//! directory so no `.env` leaks in.
+
+// Each suite uses its own part of this.
+#![allow(dead_code)]
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use reqwest::{Method, StatusCode};
+use serde_json::Value;
+
+/// The local admin every node here is started with. Its password is new each time.
+pub const ADMIN_USER: &str = "node-process-admin";
+
+/// The key store a release left beside its dump, and the DID its signatures name.
+///
+/// Releases captured before the script kept the store have none. The DID is
+/// read from the stored signatures rather than recorded a second time: a
+/// signature's `kid` is `<did>#<key id>`, and a DID document is only found for
+/// it when the upgraded node is configured with the same `did:web` host, as an
+/// operator upgrading in place is.
+pub struct FixtureIdentity {
+    pub store: PathBuf,
+    pub passphrase: String,
+    pub did_web_base_url: String,
+}
+
+/// What a node is started with beyond the database and the defaults.
+#[derive(Default)]
+pub struct Settings<'a> {
+    /// The key store and DID of an earlier release.
+    pub identity: Option<&'a FixtureIdentity>,
+    /// Further variables. One named here replaces the default.
+    pub env: Vec<(&'static str, String)>,
+}
+
+/// A `dpp-node` process started the way a deployment starts one.
+pub struct Node {
+    child: Child,
+    pub base: String,
+    pub admin_password: String,
+    dir: tempfile::TempDir,
+    pub http: reqwest::Client,
+}
+
+impl Node {
+    /// Start the binary against a database and wait until it reports ready. With
+    /// `DATABASE_MIGRATE_URL` set it applies its migrations at boot, as a
+    /// deployment does.
+    pub async fn start(app_url: &str, admin_url: &str) -> Node {
+        Node::start_with(app_url, admin_url, Settings::default()).await
+    }
+
+    /// As `start`, with `settings`. A key store given there is copied into the node's
+    /// own temporary directory first, so nothing a node does can rewrite the
+    /// committed file.
+    pub async fn start_with(app_url: &str, admin_url: &str, settings: Settings<'_>) -> Node {
+        let dir = tempfile::tempdir().expect("node dir");
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("a free port")
+            .port();
+        let base = format!("http://127.0.0.1:{port}");
+        let admin_password = uuid::Uuid::new_v4().to_string();
+        fs::create_dir(dir.path().join("plugins")).expect("plugins dir");
+        let log = fs::File::create(dir.path().join("node.log")).expect("node log");
+        let key_store = dir.path().join("keystore.enc");
+        let (passphrase, did_web_base_url) = match settings.identity {
+            Some(identity) => {
+                fs::copy(&identity.store, &key_store).expect("copy the fixture's key store");
+                (
+                    identity.passphrase.clone(),
+                    identity.did_web_base_url.clone(),
+                )
+            }
+            None => (uuid::Uuid::new_v4().to_string(), base.clone()),
+        };
+        let child = Command::new(env!("CARGO_BIN_EXE_dpp-node"))
+            .current_dir(dir.path())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("DATABASE_URL", app_url)
+            .env("DATABASE_MIGRATE_URL", admin_url)
+            .env("KEY_STORE_PATH", &key_store)
+            .env("KEY_STORE_PASSPHRASE", passphrase)
+            .env("DID_WEB_BASE_URL", did_web_base_url)
+            .env("RESOLVER_BASE_URL", "http://127.0.0.1:1")
+            .env("PORT", port.to_string())
+            .env("NODE_PORT", port.to_string())
+            .env("METRICS_ADDR", "")
+            .env("PLUGINS_DIR", dir.path().join("plugins"))
+            .env("ADMIN_USERNAME", ADMIN_USER)
+            .env("ADMIN_PASSWORD", &admin_password)
+            .envs(settings.env)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().expect("node log"))
+            .stderr(log)
+            .spawn()
+            .expect("spawn dpp-node");
+        let mut node = Node {
+            child,
+            base,
+            admin_password,
+            dir,
+            http: reqwest::Client::new(),
+        };
+        node.wait_ready().await;
+        node
+    }
+
+    async fn wait_ready(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = self.child.try_wait().expect("poll dpp-node") {
+                panic!("dpp-node exited during boot ({status}):\n{}", self.log());
+            }
+            // Each probe is bounded, so a connection that hangs cannot carry the
+            // loop past its deadline.
+            if let Ok(resp) = self
+                .http
+                .get(self.url("/vault/ready"))
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+                && resp.status().is_success()
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "dpp-node was not ready within 60s:\n{}",
+                self.log()
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    /// The tail of the node's own output, for a failure message.
+    pub fn log(&self) -> String {
+        let log = fs::read_to_string(self.dir.path().join("node.log")).unwrap_or_default();
+        let lines: Vec<&str> = log.lines().collect();
+        lines[lines.len().saturating_sub(40)..].join("\n")
+    }
+
+    /// A request as the local admin.
+    pub async fn admin(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let request = self
+            .http
+            .request(method.clone(), self.url(path))
+            .basic_auth(ADMIN_USER, Some(&self.admin_password));
+        self.send(request, &method, path, body).await
+    }
+
+    /// A request with an API key.
+    pub async fn with_key(
+        &self,
+        key: &str,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let request = self
+            .http
+            .request(method.clone(), self.url(path))
+            .bearer_auth(key);
+        self.send(request, &method, path, body).await
+    }
+
+    /// Whatever else an upgrade may legitimately change, a server error is
+    /// never one of them, so every request here fails on a 5xx.
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        method: &Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let request = match body {
+            Some(body) => request.json(&body),
+            None => request,
+        };
+        let response = request.send().await.expect("request reaches the node");
+        let status = response.status();
+        let text = response.text().await.expect("response body");
+        assert!(
+            !status.is_server_error(),
+            "{method} {path} returned {status}: {text}\n--- node log ---\n{}",
+            self.log()
+        );
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

@@ -1129,7 +1129,10 @@ pub fn spawn_trusted_list_refresh(
 }
 
 /// How long a node waits before its first obligation-notice pass.
-const OBLIGATION_NOTICE_FIRST_PASS_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+///
+/// Only long enough to keep out of the way of the boot. Unlike the trusted-list
+/// refresh, a pass fetches nothing: it is one read and a few inserts.
+const OBLIGATION_NOTICE_FIRST_PASS_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How often the obligation-notice pass runs.
 ///

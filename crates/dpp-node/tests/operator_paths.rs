@@ -47,184 +47,17 @@
 
 #![cfg(feature = "integration-tests")]
 
+mod node_process;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Output, Stdio};
 
-use dpp_dal::test_harness::{RawPg, start_pg_raw};
+use dpp_dal::test_harness::start_pg_raw;
+use node_process::{ADMIN_USER, FixtureIdentity, Node, Settings};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-
-const ADMIN_USER: &str = "operator-paths-admin";
-
-/// A `dpp-node` process started the way a deployment starts one.
-struct Node {
-    child: Child,
-    base: String,
-    admin_password: String,
-    dir: tempfile::TempDir,
-    http: reqwest::Client,
-}
-
-impl Node {
-    /// Start the binary against `pg` and wait until it reports ready. With
-    /// `DATABASE_MIGRATE_URL` set it applies its migrations at boot, as a
-    /// deployment does.
-    async fn start(pg: &RawPg) -> Node {
-        Node::start_with(pg, None).await
-    }
-
-    /// As `start`, with the key store and DID of an earlier release when given.
-    /// The store is copied into the node's own temporary directory first, so
-    /// nothing a node does can rewrite the committed file.
-    async fn start_with(pg: &RawPg, identity: Option<&FixtureIdentity>) -> Node {
-        let dir = tempfile::tempdir().expect("node dir");
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("a free port")
-            .port();
-        let base = format!("http://127.0.0.1:{port}");
-        let admin_password = uuid::Uuid::new_v4().to_string();
-        fs::create_dir(dir.path().join("plugins")).expect("plugins dir");
-        let log = fs::File::create(dir.path().join("node.log")).expect("node log");
-        let key_store = dir.path().join("keystore.enc");
-        let (passphrase, did_web_base_url) = match identity {
-            Some(identity) => {
-                fs::copy(&identity.store, &key_store).expect("copy the fixture's key store");
-                (
-                    identity.passphrase.clone(),
-                    identity.did_web_base_url.clone(),
-                )
-            }
-            None => (uuid::Uuid::new_v4().to_string(), base.clone()),
-        };
-        let child = Command::new(env!("CARGO_BIN_EXE_dpp-node"))
-            .current_dir(dir.path())
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("DATABASE_URL", &pg.app_url)
-            .env("DATABASE_MIGRATE_URL", &pg.admin_url)
-            .env("KEY_STORE_PATH", &key_store)
-            .env("KEY_STORE_PASSPHRASE", passphrase)
-            .env("DID_WEB_BASE_URL", did_web_base_url)
-            .env("RESOLVER_BASE_URL", "http://127.0.0.1:1")
-            .env("PORT", port.to_string())
-            .env("NODE_PORT", port.to_string())
-            .env("METRICS_ADDR", "")
-            .env("PLUGINS_DIR", dir.path().join("plugins"))
-            .env("ADMIN_USERNAME", ADMIN_USER)
-            .env("ADMIN_PASSWORD", &admin_password)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().expect("node log"))
-            .stderr(log)
-            .spawn()
-            .expect("spawn dpp-node");
-        let mut node = Node {
-            child,
-            base,
-            admin_password,
-            dir,
-            http: reqwest::Client::new(),
-        };
-        node.wait_ready().await;
-        node
-    }
-
-    async fn wait_ready(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            if let Some(status) = self.child.try_wait().expect("poll dpp-node") {
-                panic!("dpp-node exited during boot ({status}):\n{}", self.log());
-            }
-            // Each probe is bounded, so a connection that hangs cannot carry the
-            // loop past its deadline.
-            if let Ok(resp) = self
-                .http
-                .get(self.url("/vault/ready"))
-                .timeout(Duration::from_secs(5))
-                .send()
-                .await
-                && resp.status().is_success()
-            {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "dpp-node was not ready within 60s:\n{}",
-                self.log()
-            );
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    }
-
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base)
-    }
-
-    /// The tail of the node's own output, for a failure message.
-    fn log(&self) -> String {
-        let log = fs::read_to_string(self.dir.path().join("node.log")).unwrap_or_default();
-        let lines: Vec<&str> = log.lines().collect();
-        lines[lines.len().saturating_sub(40)..].join("\n")
-    }
-
-    /// A request as the local admin.
-    async fn admin(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let request = self
-            .http
-            .request(method.clone(), self.url(path))
-            .basic_auth(ADMIN_USER, Some(&self.admin_password));
-        self.send(request, &method, path, body).await
-    }
-
-    /// A request with an API key.
-    async fn with_key(
-        &self,
-        key: &str,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> (StatusCode, Value) {
-        let request = self
-            .http
-            .request(method.clone(), self.url(path))
-            .bearer_auth(key);
-        self.send(request, &method, path, body).await
-    }
-
-    /// Whatever else an upgrade may legitimately change, a server error is
-    /// never one of them, so every request here fails on a 5xx.
-    async fn send(
-        &self,
-        request: reqwest::RequestBuilder,
-        method: &Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> (StatusCode, Value) {
-        let request = match body {
-            Some(body) => request.json(&body),
-            None => request,
-        };
-        let response = request.send().await.expect("request reaches the node");
-        let status = response.status();
-        let text = response.text().await.expect("response body");
-        assert!(
-            !status.is_server_error(),
-            "{method} {path} returned {status}: {text}\n--- node log ---\n{}",
-            self.log()
-        );
-        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
-    }
-}
-
-impl Drop for Node {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -329,7 +162,7 @@ async fn a_fresh_node_is_onboarded_with_odal() {
     let bin = odal_binary();
     // A node that has never run: the schema comes from its own first boot.
     let pg = start_pg_raw().await;
-    let node = Node::start(&pg).await;
+    let node = Node::start(&pg.app_url, &pg.admin_url).await;
     let odal = Odal {
         bin,
         home: tempfile::tempdir().expect("odal home"),
@@ -459,7 +292,7 @@ async fn a_fresh_node_is_onboarded_with_odal() {
 async fn a_refused_admin_credential_is_named_as_the_thing_to_check() {
     let bin = odal_binary();
     let pg = start_pg_raw().await;
-    let node = Node::start(&pg).await;
+    let node = Node::start(&pg.app_url, &pg.admin_url).await;
     let odal = Odal {
         bin,
         home: tempfile::tempdir().expect("odal home"),
@@ -536,19 +369,6 @@ fn latest_migration() -> i64 {
         })
         .max()
         .expect("ops/pg holds migrations")
-}
-
-/// The key store a release left beside its dump, and the DID its signatures name.
-///
-/// Releases captured before the script kept the store have none. The DID is
-/// read from the stored signatures rather than recorded a second time: a
-/// signature's `kid` is `<did>#<key id>`, and a DID document is only found for
-/// it when the upgraded node is configured with the same `did:web` host, as an
-/// operator upgrading in place is.
-struct FixtureIdentity {
-    store: PathBuf,
-    passphrase: String,
-    did_web_base_url: String,
 }
 
 impl FixtureIdentity {
@@ -733,7 +553,15 @@ async fn upgrade_from(fixture: &Path) {
     // A release that kept its key store has it opened by the upgraded node, as an
     // operator's own would be. One that did not is upgraded with a fresh store.
     let identity = FixtureIdentity::of(fixture, &stored_signatures);
-    let node = Node::start_with(&pg, identity.as_ref()).await;
+    let node = Node::start_with(
+        &pg.app_url,
+        &pg.admin_url,
+        Settings {
+            identity: identity.as_ref(),
+            ..Settings::default()
+        },
+    )
+    .await;
     let signer = match &identity {
         Some(_) => Some(StoredSigner::of(&node, release, &stored_signatures).await),
         None => None,

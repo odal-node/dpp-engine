@@ -64,6 +64,7 @@ allowlist=(
     "dpp-node::operator_paths::v0_15_0_upgrades_to_this_build|as above — the same upgrade path from the v0.15.0 fixture; it was 10.068s on the run that put it 68ms over the budget, on a shared runner"
     "dpp-node::operator_paths::v0_16_0_upgrades_to_this_build|as above — the same upgrade path from the v0.16.0 fixture; it was 10.037s on the run that put it 37ms over the budget, on a shared runner"
     "dpp-node::operator_paths::v0_17_0_upgrades_to_this_build|as above — the same upgrade path from the v0.17.0 fixture; it was 10.707s on the run that put it 707ms over the budget, and 8.508s on the main run it was checked against, on a shared runner"
+    "dpp-node::obligations_through_the_node::a_node_with_the_switch_off_announces_nothing|starts two real nodes and waits for the first notice pass, 5s after boot; that wait is the test, since it is how long a node that must stay silent is given"
 )
 
 violations=""

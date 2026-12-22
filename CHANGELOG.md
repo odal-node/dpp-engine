@@ -147,6 +147,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Changed
 
+- **A node that announces dated obligations looks for due notices 5 seconds after it
+  starts, not 60 (#634).** The hourly pass after that is unchanged, and
+  `OBLIGATION_NOTICES` is still off unless set.
 - **`GET /api/v1/dpp/{dppId}/personal-data` reads summaries without loading personal data (#723).**
   The PostgreSQL listing selects only record metadata and tombstone state, and
   the handler uses `PersonalDataPort::summaries_for`; present and erased records
