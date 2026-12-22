@@ -69,10 +69,11 @@ use serde_json::Value;
 
 use crate::url_guard;
 
-/// Per-request timeout for a guarded fetch.
+/// How long a guarded fetch may take, body included, unless its caller says otherwise.
 ///
 /// Short on purpose: every caller treats a failure as "unverifiable" and fails
-/// closed, so waiting longer buys nothing and costs a held task.
+/// closed, so waiting longer buys nothing and costs a held task. That holds for the
+/// small documents [`fetch_json`] reads. [`fetch_text`] takes its own deadline.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Default response cap. Generous for a DID document or a published passport's
@@ -158,7 +159,7 @@ pub async fn fetch_json(client: &Client, url: &str, max_bytes: usize) -> Result<
     // the client to resolve the name a second time, and a zero-TTL record
     // alternating a public and an internal answer passes the first resolution
     // and connects on the second.
-    let resp = guarded_get(client, url).await?;
+    let resp = guarded_get(client, url, DEFAULT_TIMEOUT).await?;
     read_capped_json(resp, max_bytes).await
 }
 
@@ -268,16 +269,23 @@ async fn read_capped(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8
 /// documents allow — it is the only bound on how much memory a hostile response
 /// can make this process allocate.
 ///
+/// # `deadline` is the caller's too
+///
+/// It covers the whole fetch, so it has to follow from the cap: [`DEFAULT_TIMEOUT`]
+/// is not long enough for a document of several megabytes on an ordinary connection,
+/// and one cut off partway is reported as unreachable.
+///
 /// # Errors
-/// [`FetchError`] — refused by the guard, unreachable/non-2xx, over the cap, or
-/// not valid UTF-8. Every variant is fail-closed: a caller must never treat any
-/// of them as a pass.
+/// [`FetchError`] — refused by the guard, unreachable/non-2xx, over the cap or the
+/// deadline, or not valid UTF-8. Every variant is fail-closed: a caller must never
+/// treat any of them as a pass.
 pub async fn fetch_text(
     client: &Client,
     url: &str,
     max_bytes: usize,
+    deadline: Duration,
 ) -> Result<String, FetchError> {
-    let resp = guarded_get(client, url).await?;
+    let resp = guarded_get(client, url, deadline).await?;
     let buf = read_capped(resp, max_bytes).await?;
     String::from_utf8(buf).map_err(|e| FetchError::Body(format!("body is not UTF-8: {e}")))
 }
@@ -288,7 +296,11 @@ pub async fn fetch_text(
 /// guard-then-pin sequence has one implementation: the whole point of pinning is
 /// that the address checked is the address connected to, and a second copy of
 /// that sequence is a second chance to get it subtly wrong.
-async fn guarded_get(_client: &Client, url: &str) -> Result<reqwest::Response, FetchError> {
+async fn guarded_get(
+    _client: &Client,
+    url: &str,
+    deadline: Duration,
+) -> Result<reqwest::Response, FetchError> {
     // Guard before the request, not after — and before any DNS the client would
     // do, so a refusal costs nothing.
     let target = url_guard::resolve_public_target(url)
@@ -308,9 +320,19 @@ async fn guarded_get(_client: &Client, url: &str) -> Result<reqwest::Response, F
         pinned = pinned_client(&target)?;
         &pinned
     };
+    get_within(client, url, deadline).await
+}
 
+/// `GET` a target the guard has approved. `deadline` replaces the client's own
+/// timeout, and runs until the body has been read.
+async fn get_within(
+    client: &Client,
+    url: &str,
+    deadline: Duration,
+) -> Result<reqwest::Response, FetchError> {
     let resp = client
         .get(url)
+        .timeout(deadline)
         .send()
         .await
         .map_err(|e| FetchError::Unreachable(e.to_string()))?;
@@ -363,6 +385,43 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         format!("http://{addr}")
+    }
+
+    /// **The caller's deadline is the one that counts, up to the last byte.**
+    ///
+    /// Both directions, on a body that arrives after 300 ms: a client whose own
+    /// timeout is shorter must not cut it off, and a shorter deadline must.
+    #[tokio::test]
+    async fn the_callers_deadline_replaces_the_clients_and_covers_the_body() {
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                axum::body::Body::from_stream(futures::stream::once(async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    Ok::<_, std::convert::Infallible>("slow")
+                }))
+            }),
+        );
+        let base = spawn(app).await;
+        let client = Client::builder()
+            .timeout(Duration::from_millis(50))
+            .build()
+            .expect("client");
+
+        let resp = get_within(&client, &base, Duration::from_secs(10))
+            .await
+            .expect("the deadline allows for it");
+        let body = read_capped(resp, 1024).await.expect("the body as well");
+        assert_eq!(body, b"slow");
+
+        let cut_off = match get_within(&client, &base, Duration::from_millis(100)).await {
+            Ok(resp) => read_capped(resp, 1024).await.map(|_| ()),
+            Err(e) => Err(e),
+        };
+        assert!(
+            matches!(cut_off, Err(FetchError::Unreachable(_))),
+            "a deadline that has passed must end the fetch: {cut_off:?}"
+        );
     }
 
     /// The control a redirect defeats. Without it the guard is a first-hop
