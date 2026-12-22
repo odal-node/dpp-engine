@@ -18,10 +18,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   JSON-LD, whose `@context` and `publicJwsSignature` no signature covers.
   `application/ld+json` answers that document as before, and `application/jose`, which is
   new, answers the compact JWS whose payload is the plain JSON answer. Between these three
-  the header's weights decide, and then its order. The resolver also no longer takes
-  fields out of a signed view: one that holds a field it does not know to be public is
-  refused in all three with `502`, where the document served before did not match its own
-  signature.
+  the header's weights decide. At equal weight a type given by name goes before a
+  wildcard, and then the one written first. The resolver also no longer takes fields out
+  of a signed view: one that holds a field it does not know to be public is refused in
+  all three with `502`, where the document served before did not match its own signature.
   **Migration:** a client that reads `publicJwsSignature` or `@context` out of a plain
   JSON answer has to ask for `application/ld+json`, which every release answers alike. An
   earlier node reads a component passport's signature that way, so it reports a component
@@ -182,6 +182,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Changed
 
+- **A node that announces dated obligations looks for due notices 5 seconds after it
+  starts, not 60 (#634).** The hourly pass after that is unchanged, and
+  `OBLIGATION_NOTICES` is still off unless set.
 - **`GET /api/v1/dpp/{dppId}/personal-data` reads summaries without loading personal data (#723).**
   The PostgreSQL listing selects only record metadata and tombstone state, and
   the handler uses `PersonalDataPort::summaries_for`; present and erased records
@@ -234,6 +237,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   first answer to a keyed request for 24 hours, and kept this one too: a caller who did
   what the refusal asked and sent the request again was refused again. After a `409`, as
   after a `429` or a `5xx`, the same key now runs the request again.
+- **The node has room for the largest trusted lists it downloads (#320, #840).** A list
+  now has 60 seconds to arrive instead of 5, and may be 16 MiB instead of 8. Germany's is
+  6.5 MB, grew by a fifth in ten weeks, and could be cut off partway. The signature check
+  also accepts twice as many node-set entries, which Italy's and France's lists were using
+  about 70% of. Germany's list still cannot be verified: two limits inside `xml-sec` are
+  too low for it, and the node reports the territory as unchecked, as before.
 - **PostgreSQL is not reported healthy before it is set up (#844).** Both Compose files
   probed the database over its local socket, where the image runs a temporary server
   while it creates the roles. Whatever waited for the health check could start before

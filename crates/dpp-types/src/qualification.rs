@@ -229,9 +229,9 @@ pub struct SealQualification {
     /// issuer" reads as a statement about the Union; it is one only when this is
     /// empty and something was consulted.
     ///
-    /// This is not hypothetical. Germany's trusted list does not verify against
-    /// the mandated profile today, and Germany has one of the larger provider
-    /// populations — so a node consulting the Union would be missing it, and a
+    /// This is not hypothetical. Germany's trusted list cannot be verified
+    /// today, being larger than the signature library reads, and Germany has one
+    /// of the larger provider populations — so a node consulting the Union would be missing it, and a
     /// qualified German provider would be reported exactly like an unlisted one.
     /// That is the failure this field exists to make visible rather than
     /// prevent: it cannot be prevented from here.
