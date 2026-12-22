@@ -217,6 +217,14 @@ impl VerifiedLotl {
         &self.anchor_freshness
     }
 
+    /// The same document reporting another freshness, for this crate's own tests:
+    /// no published LOTL names no notice.
+    #[cfg(test)]
+    pub(crate) fn with_freshness_for_test(mut self, freshness: AnchorFreshness) -> Self {
+        self.anchor_freshness = freshness;
+        self
+    }
+
     /// Base64 SHA-256 of the anchored certificate that signed it.
     ///
     /// For a trust report: it says *which* of the authorised certificates the
@@ -303,7 +311,7 @@ pub fn verify_lotl_with(xml: &str, anchor: &LotlAnchor) -> Result<VerifiedLotl, 
     // Computed after the verdict, never as part of it — see `AnchorFreshness`.
     // Logged as well as returned because the caller that most needs to act on it
     // is an operator reading logs, not the code holding the `VerifiedLotl`.
-    let freshness = anchor_freshness(xml, anchor.notice_uri());
+    let freshness = anchor_freshness(xml, anchor.publication_uri());
     match &freshness {
         AnchorFreshness::Current => {}
         other => tracing::warn!(

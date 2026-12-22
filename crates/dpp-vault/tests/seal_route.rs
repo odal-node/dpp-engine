@@ -566,7 +566,7 @@ async fn the_summary_reports_unknown_coverage_without_trusted_lists() {
         body["trustedListAnchor"],
         serde_json::json!({
             "freshness": "unknown",
-            "pinnedNotice": null,
+            "pinnedTo": null,
             "supersededBy": null,
             "checkedAt": null,
         }),
@@ -639,7 +639,7 @@ async fn the_summary_reports_the_trusted_lists_the_inspector_holds() {
     };
     let anchor = dpp_types::TrustedListAnchor {
         freshness: dpp_types::TrustedListAnchorFreshness::Superseded,
-        pinned_notice: Some("52026XC01944".to_owned()),
+        pinned_to: Some("https://eur-lex.europa.eu/eli/C/2026/1944/oj".to_owned()),
         superseded_by: Some("https://eur-lex.europa.eu/eli/C/2027/1/oj".to_owned()),
         checked_at: chrono::DateTime::from_timestamp(1_790_000_000, 0),
     };
@@ -671,7 +671,7 @@ async fn the_summary_reports_the_trusted_lists_the_inspector_holds() {
         body["trustedListAnchor"],
         serde_json::json!({
             "freshness": "superseded",
-            "pinnedNotice": "52026XC01944",
+            "pinnedTo": "https://eur-lex.europa.eu/eli/C/2026/1944/oj",
             "supersededBy": "https://eur-lex.europa.eu/eli/C/2027/1/oj",
             "checkedAt": "2026-09-21T14:13:20Z",
         }),

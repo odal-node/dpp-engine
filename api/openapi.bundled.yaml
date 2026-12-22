@@ -11324,24 +11324,24 @@ components:
         - unknown
         - current
         - superseded
-      description: '`current`: the EU list of trusted lists names nothing newer than the Official Journal notice this build is pinned to. `superseded`: it names a newer pivot list or notice, and a release with the new anchor is needed before the former certificates stop being used. `unknown`: nothing recent enough answers the question, because no list of trusted lists has been verified since the node started, the last one was verified more than 14 days ago, or it named no notice. Never read `unknown` as `current`.'
+      description: '`current`: the EU list of trusted lists names nothing newer than the notice or pivot list this build is pinned to. `superseded`: it names a newer one, and a release with the new anchor is needed before the former certificates stop being used; this does not age out. `unknown`: nothing recent enough answers the question, because no list of trusted lists has been verified since the node started, a `current` answer is more than 14 days old, or the list named no notice. Never read `unknown` as `current`.'
     TrustedListAnchor:
       type: object
       description: 'The trust anchor this node verifies the EU list of trusted lists against, and whether it is still up to date. The anchor is compiled into the release, so an operator refreshes it by upgrading and cannot change it by configuration. This is a report and never a refusal: a superseded anchor keeps verifying until the former certificates stop being used. The Commission normally changes them in a pivot list and keeps the former ones usable for 15 days after it.'
       required:
         - freshness
-        - pinnedNotice
+        - pinnedTo
         - supersededBy
         - checkedAt
       properties:
         freshness:
           $ref: '#/components/schemas/TrustedListAnchorFreshness'
-        pinnedNotice:
+        pinnedTo:
           type:
             - string
             - 'null'
-          description: CELEX number of the Official Journal notice this build is pinned to. Null on a deployment that has no trusted-list reader.
-          example: 52026XC01944
+          description: The Official Journal notice or pivot list this build's certificates were taken from. Null on a deployment that has no trusted-list reader.
+          example: https://eur-lex.europa.eu/eli/C/2026/1944/oj
         supersededBy:
           type:
             - string

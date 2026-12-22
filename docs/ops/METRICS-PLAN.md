@@ -244,9 +244,13 @@ groups:
         expr: seal_broken > 0 or seal_unreadable > 0 or seal_certificate_failed > 0
         labels: { severity: warning }
 
-      # The trust anchor for the EU Trusted Lists is out of date, or has not been
-      # checked for two weeks. It is part of the release, so the fix is an upgrade,
-      # and the old certificates may stop being used 15 days after a change.
+      # The trust anchor for the EU Trusted Lists is not known to be up to date.
+      # `trustedListAnchor` on GET /vault/api/v1/seal says which case it is:
+      #   1, superseded: install a release with the new anchor. The old certificates
+      #      may stop being used 15 days after the change.
+      #   0, unknown: an upgrade does not help. No list of trusted lists has verified
+      #      since the node started, or for two weeks: see `checkedAt`, and the
+      #      refresh warnings in the node's log.
       - alert: DppTrustAnchorNotCurrent
         expr: trusted_list_anchor_freshness < 2
         for: 1h

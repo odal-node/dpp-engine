@@ -59,7 +59,7 @@ fn a_certificate_the_notice_does_not_name_is_refused() {
 fn the_anchor_states_where_it_came_from() {
     assert_eq!(EU_LOTL_ANCHOR.notice_celex(), "52026XC01944");
     assert!(
-        EU_LOTL_ANCHOR.notice_uri().contains("eli/C/2026/1944"),
+        EU_LOTL_ANCHOR.publication_uri().contains("eli/C/2026/1944"),
         "the ELI and the CELEX must name the same notice"
     );
     assert_eq!(
@@ -135,15 +135,16 @@ fn refresh_is_due(now: chrono::DateTime<chrono::Utc>) -> bool {
 /// for an ordinary release.
 ///
 /// To fix it, refresh the pin: `docs/governance/RELEASE.md`, *Refreshing the trust
-/// anchor*. If the Commission has not published a new notice yet, that is the
-/// finding, and lengthening the period here only hides it.
+/// anchor*. Expect a pivot list rather than a new notice, which is the
+/// exceptional route. If neither has been published yet, that is the finding, and
+/// lengthening the period here only hides it.
 #[test]
 fn the_pinned_signing_certificate_has_ninety_days_left() {
     assert!(
         !refresh_is_due(chrono::Utc::now()),
         "the certificate signing the EU list of trusted lists expires {}. Refresh the anchor \
-         from the notice now in force: docs/governance/RELEASE.md, \"Refreshing the trust \
-         anchor\"",
+         from the pivot list or notice that replaces it: docs/governance/RELEASE.md, \
+         \"Refreshing the trust anchor\"",
         signing_certificate_expires()
     );
 }

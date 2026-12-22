@@ -42,13 +42,19 @@ pub struct LotlAnchor {
     /// and a correct certificate presented from an unexpected location is not
     /// something to accept quietly.
     location: &'static str,
-    /// CELEX of the notice these came from.
+    /// CELEX of the notice behind this pin: the latest one, also when the digests
+    /// were taken from a pivot issued after it.
     ///
     /// Carried so provenance lives in the source rather than in someone's
     /// memory of where the numbers were copied from.
     notice_celex: &'static str,
-    /// The notice's ELI, for a reader who wants to check the Annex.
-    notice_uri: &'static str,
+    /// Where the digests were published: the notice's ELI, or the URL of the pivot
+    /// LOTL they were taken from, spelled as the LOTL lists it.
+    ///
+    /// What a LOTL is compared with to tell whether the pin is up to date, so a pin
+    /// taken from a pivot has to name the pivot. Naming the notice would leave it
+    /// reading as superseded by the document it came from.
+    publication_uri: &'static str,
     /// When this pin was taken from that notice.
     pinned_on: &'static str,
 }
@@ -75,13 +81,13 @@ pub struct LotlAnchor {
 ///
 /// The early signal is in the LOTL itself: the first entry of its
 /// `SchemeInformationURI` is the latest pivot or notice, so a node can notice
-/// that [`LotlAnchor::notice_uri`] no longer matches and say so *before* the
+/// that [`LotlAnchor::publication_uri`] no longer matches and say so *before* the
 /// former certificates stop being used.
 ///
 /// To refresh from a notice: save it from a browser and run `just lotl-anchor <file>`.
 /// It computes each SHA-256 digest from the certificates in the Annex, checks them
 /// against the digests the notice prints, and prints the list below. Replace that
-/// list together with the CELEX, the URI and the date, and refresh the two LOTL
+/// list together with the CELEX, the publication URI and the date, and refresh the two LOTL
 /// fixtures the tests read. `docs/governance/RELEASE.md` has the steps, and those
 /// for a pivot, which prints no digests to check against.
 ///
@@ -99,7 +105,7 @@ pub const EU_LOTL_ANCHOR: LotlAnchor = LotlAnchor {
     ],
     location: "https://ec.europa.eu/tools/lotl/eu-lotl.xml",
     notice_celex: "52026XC01944",
-    notice_uri: "https://eur-lex.europa.eu/eli/C/2026/1944/oj",
+    publication_uri: "https://eur-lex.europa.eu/eli/C/2026/1944/oj",
     pinned_on: "2026-09-11",
 };
 
@@ -153,15 +159,15 @@ impl LotlAnchor {
         self.notice_celex
     }
 
-    /// ELI of that notice.
+    /// Where the digests were published: that notice, or a pivot issued after it.
     ///
     /// Compare against the **first** entry of a fetched LOTL's
     /// `SchemeInformationURI`: that entry is the latest pivot or notice, so a
     /// mismatch means this pin has been superseded and should be refreshed
     /// before the former certificates stop being used.
     #[must_use]
-    pub const fn notice_uri(&self) -> &'static str {
-        self.notice_uri
+    pub const fn publication_uri(&self) -> &'static str {
+        self.publication_uri
     }
 
     /// The date this pin was taken from the notice.
@@ -180,8 +186,11 @@ impl LotlAnchor {
     /// own tests: the same digests, so the real LOTL verifies against it and
     /// reports it superseded.
     #[cfg(test)]
-    pub(crate) const fn with_notice_uri_for_test(mut self, notice_uri: &'static str) -> Self {
-        self.notice_uri = notice_uri;
+    pub(crate) const fn with_publication_uri_for_test(
+        mut self,
+        publication_uri: &'static str,
+    ) -> Self {
+        self.publication_uri = publication_uri;
         self
     }
 

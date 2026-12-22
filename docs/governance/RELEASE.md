@@ -223,8 +223,13 @@ expected.
    - **From a pivot:** it prints no digests, so its signature is what vouches for it.
      Check that `verify_lotl` accepts the pivot against the anchor now pinned, and only
      then take the certificates it lists in its pointer to itself (territory `EU`).
-2. In `crates/dpp-seal/src/trustlist/anchor.rs`, replace the digests, the CELEX number,
-   the URI and the date together.
+2. In `crates/dpp-seal/src/trustlist/anchor.rs`, replace these together:
+   - the digests and the date;
+   - `publication_uri`, with what the digests came from: the notice's ELI, or the pivot's
+     URL exactly as the list of trusted lists gives it. The node compares the list with
+     this, so a pin taken from a pivot that still names the notice reads as superseded;
+   - `notice_celex`, only if there is a new notice. After a pivot it stays;
+   - `location`, if the publication moves the list. The node fetches from it.
 3. Refresh `eu-lotl.xml` and `eu-lotl-signing-cert.der` in
    `crates/dpp-seal/tests/fixtures/`, and the digest `scripts/lotl-anchor.test.sh` expects.
 4. Say in the changelog what is pinned now and by when operators have to upgrade.

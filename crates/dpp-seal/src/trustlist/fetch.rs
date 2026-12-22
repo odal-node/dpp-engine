@@ -18,7 +18,11 @@ use crate::error::SealError;
 /// address is fixed by the Commission, and making it settable would turn the
 /// root of the whole trust hierarchy into something an environment variable can
 /// redirect — which, with the signature unverified, is the entire trust model.
-pub const EU_LOTL_URL: &str = "https://ec.europa.eu/tools/lotl/eu-lotl.xml";
+///
+/// The anchor's own location, not a second copy: the Commission can move the list
+/// in the same publication that changes the certificates, and a refreshed anchor
+/// must not leave the node fetching from the old address.
+pub const EU_LOTL_URL: &str = super::anchor::EU_LOTL_ANCHOR.location();
 
 /// Body cap for a trusted list fetch.
 ///

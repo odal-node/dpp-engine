@@ -138,17 +138,32 @@ impl CadesInspector {
     ///
     /// Takes the verified document rather than a freshness, so nothing can report
     /// the anchor current without a list of trusted lists having verified.
+    ///
+    /// Once superseded, the anchor stays superseded. The pin is compiled in, so it
+    /// cannot come back into force, while an older list of trusted lists still
+    /// verifies: a stale copy served later must not withdraw the warning.
     pub fn publish_anchor(
         &self,
         lotl: &crate::trustlist::VerifiedLotl,
         checked_at: chrono::DateTime<chrono::Utc>,
     ) {
+        use crate::trustlist::AnchorFreshness;
+
         let mut anchor = self
             .anchor
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let observed = lotl.anchor_freshness();
+        let freshness = match anchor.take().map(|known| known.freshness) {
+            Some(known @ AnchorFreshness::Superseded { .. })
+                if !matches!(observed, AnchorFreshness::Superseded { .. }) =>
+            {
+                known
+            }
+            _ => observed.clone(),
+        };
         *anchor = Some(AnchorCheck {
-            freshness: lotl.anchor_freshness().clone(),
+            freshness,
             checked_at,
         });
     }
@@ -186,7 +201,11 @@ impl CadesInspector {
         };
         dpp_types::TrustedListAnchor {
             freshness,
-            pinned_notice: Some(crate::trustlist::EU_LOTL_ANCHOR.notice_celex().to_owned()),
+            pinned_to: Some(
+                crate::trustlist::EU_LOTL_ANCHOR
+                    .publication_uri()
+                    .to_owned(),
+            ),
             superseded_by,
             checked_at: check.map(|c| c.checked_at),
         }

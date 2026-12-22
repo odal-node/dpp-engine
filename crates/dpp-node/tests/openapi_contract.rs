@@ -4458,7 +4458,7 @@ mod fixtures {
     pub fn trusted_list_anchor() -> dpp_types::TrustedListAnchor {
         dpp_types::TrustedListAnchor {
             freshness: dpp_types::TrustedListAnchorFreshness::Superseded,
-            pinned_notice: Some("52026XC01944".into()),
+            pinned_to: Some("https://eur-lex.europa.eu/eli/C/2026/1944/oj".into()),
             superseded_by: Some("https://eur-lex.europa.eu/eli/C/2027/1/oj".into()),
             checked_at: Some(ts()),
         }

@@ -63,11 +63,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 ### Added
 
 - **A node says whether its trusted-list anchor is still up to date (#346).**
-  `GET /vault/api/v1/seal` gains `trustedListAnchor`: the Official Journal notice this
-  build is pinned to, whether the EU list of trusted lists names anything newer
+  `GET /vault/api/v1/seal` gains `trustedListAnchor`: the publication this build's
+  certificates were taken from, whether the EU list of trusted lists names anything newer
   (`current`, `superseded` or `unknown`), what replaced it, and when that was last
-  checked. The gauge `trusted_list_anchor_freshness` carries the same answer. An anchor
-  that has not been checked for 14 days reads `unknown`, never `current`. Nothing is
+  checked. The gauge `trusted_list_anchor_freshness` carries the same answer. A `current`
+  answer older than 14 days reads `unknown`; `superseded` does not age out. Nothing is
   refused because of it, and a newer release is the remedy: the Commission normally
   changes the certificates in a pivot list and keeps the former ones usable for 15 days.
   A test now fails 90 days before the certificate signing the list expires, and

@@ -4,10 +4,10 @@ enum:
   - current
   - superseded
 description: >-
-  `current`: the EU list of trusted lists names nothing newer than the Official
-  Journal notice this build is pinned to. `superseded`: it names a newer pivot
-  list or notice, and a release with the new anchor is needed before the former
-  certificates stop being used. `unknown`: nothing recent enough answers the
+  `current`: the EU list of trusted lists names nothing newer than the notice or
+  pivot list this build is pinned to. `superseded`: it names a newer one, and a
+  release with the new anchor is needed before the former certificates stop being
+  used; this does not age out. `unknown`: nothing recent enough answers the
   question, because no list of trusted lists has been verified since the node
-  started, the last one was verified more than 14 days ago, or it named no
+  started, a `current` answer is more than 14 days old, or the list named no
   notice. Never read `unknown` as `current`.

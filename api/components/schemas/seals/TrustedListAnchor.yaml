@@ -8,20 +8,20 @@ description: >-
   pivot list and keeps the former ones usable for 15 days after it.
 required:
   - freshness
-  - pinnedNotice
+  - pinnedTo
   - supersededBy
   - checkedAt
 properties:
   freshness:
     $ref: ./TrustedListAnchorFreshness.yaml
-  pinnedNotice:
+  pinnedTo:
     type:
       - string
       - 'null'
     description: >-
-      CELEX number of the Official Journal notice this build is pinned to. Null
-      on a deployment that has no trusted-list reader.
-    example: 52026XC01944
+      The Official Journal notice or pivot list this build's certificates were
+      taken from. Null on a deployment that has no trusted-list reader.
+    example: https://eur-lex.europa.eu/eli/C/2026/1944/oj
   supersededBy:
     type:
       - string

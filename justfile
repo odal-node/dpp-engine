@@ -514,7 +514,7 @@ changelog-check-self-test:
 
 # Print the trust-anchor digests from a saved Official Journal notice.
 lotl-anchor NOTICE:
-    bash scripts/lotl-anchor.sh "{{NOTICE}}"
+    bash scripts/lotl-anchor.sh {{quote(NOTICE)}}
 
 # Prove lotl-anchor still refuses a notice whose certificates and digests disagree.
 lotl-anchor-self-test:

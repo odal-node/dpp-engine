@@ -299,8 +299,8 @@ impl TrustedListCoverage {
     }
 }
 
-/// Whether the Official Journal notice this build takes its trust anchor from is
-/// still the latest word on which certificates sign the EU list of trusted lists.
+/// Whether the publication this build takes its trust anchor from is still the
+/// latest word on which certificates sign the EU list of trusted lists.
 ///
 /// The one definition of the three states, which the API description restates for
 /// clients. It never refuses anything: a superseded anchor keeps verifying until
@@ -310,15 +310,16 @@ impl TrustedListCoverage {
 #[serde(rename_all = "camelCase")]
 pub enum TrustedListAnchorFreshness {
     /// Nothing recent enough answers the question: no list of trusted lists has
-    /// been verified, the last one verified is too old to rely on, or it named
+    /// been verified, a `Current` answer is too old to rely on, or the list named
     /// no notice. Never to be read as `Current`.
     #[default]
     Unknown,
-    /// The list of trusted lists names nothing newer than the pinned notice.
+    /// The list of trusted lists names nothing newer than the pinned publication.
     Current,
     /// The list of trusted lists names a pivot list or a notice newer than the
     /// pinned one. A release with the new anchor is needed before the former
-    /// certificates stop being used, which is 15 days after a pivot list.
+    /// certificates stop being used, which is 15 days after a pivot list. Does not
+    /// age out.
     Superseded,
 }
 
@@ -345,9 +346,9 @@ impl TrustedListAnchorFreshness {
 pub struct TrustedListAnchor {
     /// See [`TrustedListAnchorFreshness`].
     pub freshness: TrustedListAnchorFreshness,
-    /// CELEX number of the notice this build is pinned to. `None` on a
-    /// deployment that has no trusted-list reader.
-    pub pinned_notice: Option<String>,
+    /// The notice or pivot list this build's certificates were taken from. `None`
+    /// on a deployment that has no trusted-list reader.
+    pub pinned_to: Option<String>,
     /// The pivot list or notice that replaced it, when `Superseded`.
     pub superseded_by: Option<String>,
     /// When this node last verified a list of trusted lists against the anchor.
