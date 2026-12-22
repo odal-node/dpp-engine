@@ -4965,6 +4965,8 @@ paths:
               schema:
                 type: string
                 description: Consumer-facing withdrawal page.
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             The HTML view could not be rendered. Only the HTML door produces this;
@@ -5069,6 +5071,8 @@ paths:
               schema:
                 type: string
                 format: binary
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: QR encoding failed. Empty body.
           content:
@@ -5161,6 +5165,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5222,6 +5228,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5282,6 +5290,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5349,6 +5359,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5407,6 +5419,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5472,6 +5486,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5537,6 +5553,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5608,6 +5626,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5668,6 +5688,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5696,6 +5718,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResolverDescription'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /vault/health:
     get:
       operationId: vaultHealth
@@ -11947,6 +11971,28 @@ components:
             title: Not Acceptable
             status: 406
             detail: No representation matches 'application/pdf'. This resource is available as text/html, application/json, application/ld+json, application/jose, or application/aas+json.
+    RateLimited:
+      description: |
+        This address has sent more requests than the resolver allows it in a minute.
+
+        The limit is `RATE_LIMIT_RPM` (default 120), counted for each client address.
+        It is checked before the path is read, so nothing is said about the passport.
+        Retry after the delay in `Retry-After`.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://problems.odal-node.io/too-many-requests
+            title: Too Many Requests
+            status: 429
+            detail: This address has sent more requests than it may in one minute. Try again when `Retry-After` has passed.
     PassportSignatureUnverified:
       description: |
         The passport was fetched but its public signature did not verify against the
