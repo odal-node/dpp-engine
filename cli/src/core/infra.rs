@@ -929,6 +929,30 @@ mod tests {
         assert_eq!(COMPOSE_FILE, "docker-compose.yml");
     }
 
+    /// The Postgres image runs its init scripts against a temporary server that
+    /// listens on the socket only. A probe without a host uses that socket, and
+    /// reports the database healthy before `odal_app` exists.
+    #[test]
+    fn the_database_is_probed_over_tcp() {
+        let dev = include_str!("../../../docker/docker-compose.dev.yml");
+        for (file, compose) in [
+            (COMPOSE_FILE, COMPOSE_TEMPLATE),
+            ("docker-compose.dev.yml", dev),
+        ] {
+            let probes: Vec<&str> = compose
+                .lines()
+                .filter(|line| line.contains("pg_isready"))
+                .collect();
+            assert!(!probes.is_empty(), "{file} has no pg_isready probe");
+            for probe in probes {
+                assert!(
+                    probe.contains("pg_isready -h 127.0.0.1 "),
+                    "{file} probes the database over its socket: {probe}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn parse_env_handles_comments_quotes_and_blanks() {
         let content = "\
