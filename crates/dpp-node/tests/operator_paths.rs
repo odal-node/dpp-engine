@@ -81,13 +81,14 @@ impl Node {
     /// The store is copied into the node's own temporary directory first, so
     /// nothing a node does can rewrite the committed file.
     async fn start_with(pg: &RawPg, identity: Option<&FixtureIdentity>) -> Node {
-        let mut node = Node::spawn(pg, identity);
+        let mut node = Node::spawn(&pg.app_url, Some(&pg.admin_url), identity);
         node.wait_ready().await;
         node
     }
 
-    /// Start the binary against `pg` as it is, and do not wait for it.
-    fn spawn(pg: &RawPg, identity: Option<&FixtureIdentity>) -> Node {
+    /// Start the binary and do not wait for it. Given a `migrate_url`, the node migrates
+    /// the database itself.
+    fn spawn(app_url: &str, migrate_url: Option<&str>, identity: Option<&FixtureIdentity>) -> Node {
         let dir = tempfile::tempdir().expect("node dir");
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
@@ -112,8 +113,8 @@ impl Node {
             .current_dir(dir.path())
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("DATABASE_URL", &pg.app_url)
-            .env("DATABASE_MIGRATE_URL", &pg.admin_url)
+            .env("DATABASE_URL", app_url)
+            .envs(migrate_url.map(|url| ("DATABASE_MIGRATE_URL", url)))
             .env("KEY_STORE_PATH", &key_store)
             .env("KEY_STORE_PASSPHRASE", passphrase)
             .env("DID_WEB_BASE_URL", did_web_base_url)
@@ -270,8 +271,9 @@ async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
     use base64::Engine as _;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    let pg = start_pg_raw().await;
-    let mut node = Node::start(&pg).await;
+    let pg = dpp_dal::test_harness::start_pg().await;
+    let mut node = Node::spawn(&pg.app_url, None, None);
+    node.wait_ready().await;
     let address = node.base.trim_start_matches("http://").to_owned();
     let credential = base64::engine::general_purpose::STANDARD
         .encode(format!("{ADMIN_USER}:{}", node.admin_password));
@@ -329,17 +331,15 @@ async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
 }
 
 /// A database that has stopped answering must not also keep the node from being
-/// stopped. A lock on the first table the node reads once it is migrated stands in
-/// for it, so the node is held in its start-up for as long as the test wants.
+/// stopped. A lock on the first table the node reads stands in for it, so the node is
+/// held in its start-up for as long as the test wants.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_waiting_for_its_database_at_start_can_still_be_stopped() {
-    let pg = start_pg_raw().await;
-    drop(Node::start(&pg).await);
+    use dpp_dal::test_harness::{sessions_waiting_for_a_lock, start_pg};
 
-    let admin = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&pg.admin_url)
+    let pg = start_pg().await;
+    let admin = sqlx::PgPool::connect(&pg.admin_url)
         .await
         .expect("admin connect");
     let mut held = admin.begin().await.expect("begin");
@@ -348,19 +348,9 @@ async fn a_node_waiting_for_its_database_at_start_can_still_be_stopped() {
         .await
         .expect("lock the table");
 
-    let mut node = Node::spawn(&pg, None);
+    let mut node = Node::spawn(&pg.app_url, None, None);
     let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity \
-             WHERE usename = 'odal_app' AND wait_event_type = 'Lock'",
-        )
-        .fetch_one(&admin)
-        .await
-        .expect("read what the node waits for");
-        if waiting > 0 {
-            break;
-        }
+    while sessions_waiting_for_a_lock(&pg).await == 0 {
         assert!(Instant::now() < deadline, "never waited:\n{}", node.log());
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
