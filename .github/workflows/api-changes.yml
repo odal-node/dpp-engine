@@ -53,6 +53,9 @@ jobs:
       # The checkout is this pull request merged into its base, so its first parent is
       # the base without it. The base recorded in the event can be older than that, and
       # would report other people's merged changes as this one's.
+      # `tee` would otherwise hide a comparison that failed: the step's default shell has
+      # no `pipefail`.
       - name: Report
         run: |
+          set -o pipefail
           bash scripts/api-breaking-report.sh HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"

@@ -2,8 +2,9 @@
 # List what a pull request changes in the API description that a client could break on.
 #
 # `changelog-check.sh` proves an entry exists, not that it is under **Breaking**. This
-# compares the committed bundle with the one at the base commit, with oasdiff, and
-# prints Markdown for the author and the reviewer to hold against the entry.
+# has oasdiff compare the bundle at the base commit with the one in the checkout, edits
+# not committed yet included, and prints Markdown for the author and the reviewer to
+# hold against the entry.
 #
 # It reports and never refuses. A tighter pattern is a break when the server used to
 # accept what it now refuses, and a correction when the server always refused it. The

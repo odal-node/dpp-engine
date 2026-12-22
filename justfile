@@ -521,7 +521,8 @@ lotl-anchor-self-test:
     bash scripts/lotl-anchor.test.sh
 
 # Not a gate: it lists, and a person decides. CI runs it on a pull request that
-# touches `api/`. Needs oasdiff (https://github.com/oasdiff/oasdiff) on the PATH.
+# touches `api/`. It reads the working tree, so edits not committed yet count. Needs
+# oasdiff (https://github.com/oasdiff/oasdiff) on the PATH.
 # List what this branch changes in the API description that a client could break on.
 api-breaking-report BASE="origin/main":
     bash scripts/api-breaking-report.sh "$(git merge-base {{quote(BASE)}} HEAD)"
