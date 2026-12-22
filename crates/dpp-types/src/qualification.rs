@@ -299,6 +299,63 @@ impl TrustedListCoverage {
     }
 }
 
+/// Whether the publication this build takes its trust anchor from is still the
+/// latest word on which certificates sign the EU list of trusted lists.
+///
+/// The one definition of the three states, which the API description restates for
+/// clients. It never refuses anything: a superseded anchor keeps verifying until
+/// the former certificates stop being used, and that interval is the time there
+/// is to update.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrustedListAnchorFreshness {
+    /// Nothing recent enough answers the question: no list of trusted lists has
+    /// been verified, a `Current` answer is too old to rely on, or the list named
+    /// no notice. Never to be read as `Current`.
+    #[default]
+    Unknown,
+    /// The list of trusted lists names nothing newer than the pinned publication.
+    Current,
+    /// The list of trusted lists names a pivot list or a notice newer than the
+    /// pinned one. A release with the new anchor is needed before the former
+    /// certificates stop being used, which is 15 days after a pivot list. Does not
+    /// age out.
+    Superseded,
+}
+
+impl TrustedListAnchorFreshness {
+    /// Prometheus gauge encoding (Unknown=0, Superseded=1, Current=2), so that
+    /// everything below 2 needs somebody to look.
+    #[must_use]
+    pub fn gauge_value(self) -> f64 {
+        match self {
+            Self::Unknown => 0.0,
+            Self::Superseded => 1.0,
+            Self::Current => 2.0,
+        }
+    }
+}
+
+/// The trust anchor this node verifies the EU list of trusted lists against, and
+/// whether it is still up to date.
+///
+/// The anchor is compiled in, so refreshing it takes a release: the operator is
+/// told here, and cannot fix it by configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedListAnchor {
+    /// See [`TrustedListAnchorFreshness`].
+    pub freshness: TrustedListAnchorFreshness,
+    /// The notice or pivot list this build's certificates were taken from. `None`
+    /// on a deployment that has no trusted-list reader.
+    pub pinned_to: Option<String>,
+    /// The pivot list or notice that replaced it, when `Superseded`.
+    pub superseded_by: Option<String>,
+    /// When this node last verified a list of trusted lists against the anchor.
+    /// `None` when it has not since it started.
+    pub checked_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 impl SealQualification {
     /// Whether a provider issued this seal's certificate at all.
     ///

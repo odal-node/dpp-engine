@@ -327,3 +327,123 @@ fn a_published_set_reaches_a_verdict_through_a_clone_of_the_inspector() {
         dpp_types::TrustedListCoverageState::Settled
     );
 }
+
+/// The published LOTL, which names the notice this build pins.
+const EU_LOTL: &str = include_str!("../tests/fixtures/eu-lotl.xml");
+
+fn anchor_checked_at() -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(1_790_000_000, 0).expect("a representable instant")
+}
+
+/// **An anchor nobody has checked is `unknown`, never `current`.**
+///
+/// The state of a node that has just started, or that does not refresh trusted
+/// lists at all.
+#[test]
+fn an_anchor_no_list_has_verified_against_is_unknown() {
+    let anchor = CadesInspector::new().trusted_list_anchor();
+
+    assert_eq!(
+        anchor.freshness,
+        dpp_types::TrustedListAnchorFreshness::Unknown
+    );
+    assert_eq!(anchor.checked_at, None);
+    assert_eq!(anchor.superseded_by, None);
+    assert_eq!(
+        anchor.pinned_to.as_deref(),
+        Some("https://eur-lex.europa.eu/eli/C/2026/1944/oj"),
+        "what this build pins is known without asking anybody"
+    );
+}
+
+/// A verified LOTL that names the pinned notice makes the anchor current, through
+/// the clone the read path holds, and only for as long as a verified list is
+/// relied on.
+#[test]
+fn a_current_anchor_reaches_the_read_path_and_ages_back_to_unknown() {
+    let read_path = CadesInspector::new();
+    let refresher = read_path.clone();
+    let lotl = crate::trustlist::verify_lotl(EU_LOTL).expect("the LOTL verifies");
+    let at = anchor_checked_at();
+
+    refresher.publish_anchor(&lotl, at);
+
+    let limit = at + crate::trustlist::MAX_CACHED_LIST_AGE;
+    let within = read_path.trusted_list_anchor_at(limit);
+    assert_eq!(
+        within.freshness,
+        dpp_types::TrustedListAnchorFreshness::Current
+    );
+    assert_eq!(within.checked_at, Some(at));
+
+    let past = read_path.trusted_list_anchor_at(limit + chrono::Duration::seconds(1));
+    assert_eq!(
+        past.freshness,
+        dpp_types::TrustedListAnchorFreshness::Unknown,
+        "a refresh that keeps failing must not leave the anchor reading as current"
+    );
+    assert_eq!(past.checked_at, Some(at), "and says how old the answer is");
+}
+
+/// A superseded anchor names the notice that replaced it, and stays superseded:
+/// the pin is compiled in, so time cannot bring it back into force.
+#[test]
+fn a_superseded_anchor_names_its_replacement_and_does_not_age_out() {
+    let older = crate::trustlist::EU_LOTL_ANCHOR
+        .with_publication_uri_for_test("https://eur-lex.europa.eu/eli/C/2019/276/oj");
+    let lotl = crate::trustlist::verify_lotl_with(EU_LOTL, &older).expect("the LOTL verifies");
+    let inspector = CadesInspector::new();
+    let at = anchor_checked_at();
+    inspector.publish_anchor(&lotl, at);
+
+    for now in [at, at + chrono::Duration::days(365)] {
+        let anchor = inspector.trusted_list_anchor_at(now);
+        assert_eq!(
+            anchor.freshness,
+            dpp_types::TrustedListAnchorFreshness::Superseded,
+            "at {now}"
+        );
+        assert_eq!(
+            anchor.superseded_by.as_deref(),
+            Some("https://eur-lex.europa.eu/eli/C/2026/1944/oj")
+        );
+    }
+}
+
+/// **A known supersession is not withdrawn by an older list of trusted lists.**
+///
+/// Verification has no sequence to compare: a copy published before the change
+/// still carries a good signature. Whatever it says, the pin is as out of date as
+/// it was, and only the time of the check moves on.
+#[test]
+fn a_known_supersession_survives_a_later_check_that_does_not_report_it() {
+    let older = crate::trustlist::EU_LOTL_ANCHOR
+        .with_publication_uri_for_test("https://eur-lex.europa.eu/eli/C/2019/276/oj");
+    let superseded =
+        crate::trustlist::verify_lotl_with(EU_LOTL, &older).expect("the LOTL verifies");
+    let current = crate::trustlist::verify_lotl(EU_LOTL).expect("the LOTL verifies");
+    let names_nothing = current
+        .clone()
+        .with_freshness_for_test(crate::trustlist::AnchorFreshness::Unknown);
+
+    for later in [current, names_nothing] {
+        let inspector = CadesInspector::new();
+        let first = anchor_checked_at();
+        let second = first + chrono::Duration::days(1);
+        inspector.publish_anchor(&superseded, first);
+        inspector.publish_anchor(&later, second);
+
+        let anchor = inspector.trusted_list_anchor_at(second);
+        assert_eq!(
+            anchor.freshness,
+            dpp_types::TrustedListAnchorFreshness::Superseded,
+            "after {:?}",
+            later.anchor_freshness()
+        );
+        assert!(
+            anchor.superseded_by.is_some(),
+            "and still names what did it"
+        );
+        assert_eq!(anchor.checked_at, Some(second));
+    }
+}

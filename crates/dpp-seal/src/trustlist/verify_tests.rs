@@ -477,11 +477,11 @@ mod anchor_freshness_signal {
     /// The assumption the whole check rests on, asserted against the real
     /// document rather than trusted.
     ///
-    /// The LOTL lists its notice **first** in `SchemeInformationURI`, ahead of
-    /// the pivot chain and twenty-three per-language legal notices. If that
-    /// ordering ever changed, this check would compare against a pivot URL and
-    /// report `Superseded` forever — noisy rather than silent, which is the
-    /// right way round, but still wrong.
+    /// The LOTL lists its publications newest first in `SchemeInformationURI`,
+    /// ahead of twenty-three per-language legal notices, and no pivot has been
+    /// issued since the notice. If that ordering ever changed, this check would
+    /// report `Superseded` forever — noisy rather than silent, which is the right
+    /// way round, but still wrong.
     #[test]
     fn the_notice_is_the_first_entry_the_document_lists() {
         let freshness = anchor_freshness(EU_LOTL, "https://eur-lex.europa.eu/eli/C/2026/1944/oj");
@@ -504,6 +504,32 @@ mod anchor_freshness_signal {
             verified.anchor_freshness(),
             &AnchorFreshness::Current,
             "the pinned notice is no longer the one the LOTL names"
+        );
+    }
+
+    /// **A pivot LOTL supersedes the pin, with no new notice.**
+    ///
+    /// The Commission's standard way to change the signing certificates (notice
+    /// C/2026/1944, section 2.2). The pivot is listed ahead of the notice, which
+    /// stays in the document, so looking for the pinned notice anywhere in the list
+    /// would report the pin current for the 15 days there are to act.
+    #[test]
+    fn a_pivot_issued_since_the_notice_supersedes_the_pin() {
+        const NOTICE: &str = "https://eur-lex.europa.eu/eli/C/2026/1944/oj";
+        const PIVOT: &str = "https://ec.europa.eu/tools/lotl/eu-lotl-pivot-400.xml";
+        let first = format!("<URI xml:lang=\"en\">{NOTICE}</URI>");
+        let after_a_pivot = EU_LOTL.replacen(
+            &first,
+            &format!("<URI xml:lang=\"en\">{PIVOT}</URI>{first}"),
+            1,
+        );
+        assert_ne!(after_a_pivot, EU_LOTL, "the edit must change the document");
+
+        assert_eq!(
+            anchor_freshness(&after_a_pivot, NOTICE),
+            AnchorFreshness::Superseded {
+                lotl_names: PIVOT.to_owned()
+            }
         );
     }
 

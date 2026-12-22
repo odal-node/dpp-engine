@@ -61,7 +61,7 @@ use std::sync::Arc;
 use dpp_seal::{
     CadesInspector,
     trustlist::{
-        TrustedListPointer, fetch_lotl_pointers, fetch_trusted_list_xml, from_cache,
+        TrustedListPointer, VerifiedLotl, fetch_lotl, fetch_trusted_list_xml, from_cache,
         national_pointers, verify_trusted_list,
     },
 };
@@ -274,8 +274,8 @@ pub async fn refresh_once(
     store: &Arc<dyn TrustedListStore>,
     inspector: &CadesInspector,
 ) -> Option<RefreshStats> {
-    let pointers = match fetch_lotl_pointers().await {
-        Ok(p) => p,
+    let lotl = match fetch_lotl().await {
+        Ok(lotl) => lotl,
         Err(e) => {
             // Deliberately not a per-territory failure. Nothing is written,
             // because a pass that cannot say which territories exist cannot say
@@ -290,9 +290,25 @@ pub async fn refresh_once(
         }
     };
 
-    let national = national_pointers(&pointers);
+    Some(refresh_from(&lotl, store, inspector).await)
+}
+
+/// The rest of a pass, once the list of trusted lists has verified.
+///
+/// Apart from the fetch so that what a pass does with a verified document can be
+/// tested without the network.
+async fn refresh_from(
+    lotl: &VerifiedLotl,
+    store: &Arc<dyn TrustedListStore>,
+    inspector: &CadesInspector,
+) -> RefreshStats {
+    // Before anything is stored: whether the pin is out of date does not depend
+    // on this node's own database being up.
+    inspector.publish_anchor(lotl, chrono::Utc::now());
+
+    let national = national_pointers(lotl.pointers());
     tracing::info!(
-        pointers = pointers.len(),
+        pointers = lotl.pointers().len(),
         national = national.len(),
         "the EU list of trusted lists verified against the pinned Official Journal anchor"
     );
@@ -318,10 +334,10 @@ pub async fn refresh_once(
                 "could not store the set of territories the EU list of trusted lists names — \
                  this pass reads nothing, and the next one comes sooner"
             );
-            return Some(RefreshStats {
+            return RefreshStats {
                 scope_unwritten: true,
                 ..RefreshStats::default()
-            });
+            };
         }
     };
     if seeded > 0 {
@@ -388,7 +404,7 @@ pub async fn refresh_once(
         unwritten = stats.unwritten,
         "trusted list refresh completed a pass over the Union"
     );
-    Some(stats)
+    stats
 }
 
 /// Publish `held` into the running node's seal verdicts.
@@ -594,6 +610,28 @@ mod tests {
                 "the database is down".into(),
             ))
         }
+    }
+
+    /// **A pass reports the anchor before it depends on this node's database.**
+    ///
+    /// The set of territories is the first thing a pass stores. An anchor published
+    /// after that write would go unreported for as long as the database refused it.
+    #[tokio::test]
+    async fn the_anchor_is_reported_even_when_nothing_can_be_stored() {
+        let lotl = verify_lotl(EU_LOTL).expect("the LOTL verifies");
+        let store: Arc<dyn TrustedListStore> = Arc::new(RefusesToWrite);
+        let inspector = CadesInspector::new();
+
+        let stats = refresh_from(&lotl, &store, &inspector).await;
+
+        assert!(stats.scope_unwritten, "the pass stopped at its first write");
+        let anchor = dpp_types::SealInspector::trusted_list_anchor(&inspector);
+        assert_ne!(
+            anchor.freshness,
+            dpp_types::TrustedListAnchorFreshness::Unknown,
+            "a pass that verified the list of trusted lists has checked the anchor"
+        );
+        assert!(anchor.checked_at.is_some());
     }
 
     /// 🚨 A write that fails is **not** counted as a refresh.

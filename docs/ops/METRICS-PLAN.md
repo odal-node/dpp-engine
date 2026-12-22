@@ -119,6 +119,7 @@ path template (for example `/vault/api/v1/dpp/{dppId}`), never the requested URL
 | `seal_archival_due`, `seal_archival_lapsed`, `seal_archival_unverifiable` | gauge | | Archive timestamps due for renewal, already lapsed, or not checkable |
 | `seal_archival_renewal_total` | counter | `outcome` = `renewed`, `raced`, `store_failed`, `authority_refused`, `no_gain`, `not_renewable`, `source_failed`, `unusable` | |
 | `trusted_list_verified`, `trusted_list_unavailable` | gauge | | EU Trusted Lists verified, and territories that could not be read |
+| `trusted_list_anchor_freshness` | gauge | | Whether the pinned trust anchor is still up to date: `0` unknown, `1` superseded, `2` current. Present only on a node that refreshes trusted lists. The same answer, naming what replaced it, is `trustedListAnchor` on `GET /vault/api/v1/seal` |
 
 ### Continuity snapshots
 
@@ -241,6 +242,18 @@ groups:
       # Stored seals that no longer verify.
       - alert: DppBrokenSeals
         expr: seal_broken > 0 or seal_unreadable > 0 or seal_certificate_failed > 0
+        labels: { severity: warning }
+
+      # The trust anchor for the EU Trusted Lists is not known to be up to date.
+      # `trustedListAnchor` on GET /vault/api/v1/seal says which case it is:
+      #   1, superseded: install a release with the new anchor. The old certificates
+      #      may stop being used 15 days after the change.
+      #   0, unknown: an upgrade does not help. No list of trusted lists has verified
+      #      since the node started, or for two weeks: see `checkedAt`, and the
+      #      refresh warnings in the node's log.
+      - alert: DppTrustAnchorNotCurrent
+        expr: trusted_list_anchor_freshness < 2
+        for: 1h
         labels: { severity: warning }
 ```
 

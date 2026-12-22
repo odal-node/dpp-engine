@@ -59,7 +59,7 @@ fn a_certificate_the_notice_does_not_name_is_refused() {
 fn the_anchor_states_where_it_came_from() {
     assert_eq!(EU_LOTL_ANCHOR.notice_celex(), "52026XC01944");
     assert!(
-        EU_LOTL_ANCHOR.notice_uri().contains("eli/C/2026/1944"),
+        EU_LOTL_ANCHOR.publication_uri().contains("eli/C/2026/1944"),
         "the ELI and the CELEX must name the same notice"
     );
     assert_eq!(
@@ -99,4 +99,66 @@ fn every_pinned_digest_is_a_base64_sha256() {
             .unwrap_or_else(|e| panic!("{digest} is not base64: {e}"));
         assert_eq!(raw.len(), 32, "{digest} is not a 32-byte SHA-256 digest");
     }
+}
+
+/// How long before the signing certificate expires the test below starts failing.
+const NOTICE_BEFORE_EXPIRY: chrono::Duration = chrono::Duration::days(90);
+
+/// When the certificate that signs the list of trusted lists expires, read from
+/// the certificate.
+fn signing_certificate_expires() -> chrono::DateTime<chrono::Utc> {
+    use der::Decode as _;
+
+    let certificate =
+        x509_cert::Certificate::from_der(LOTL_SIGNING_CERT).expect("the fixture is a certificate");
+    let not_after = certificate
+        .tbs_certificate
+        .validity
+        .not_after
+        .to_unix_duration()
+        .as_secs();
+    chrono::DateTime::from_timestamp(i64::try_from(not_after).expect("fits"), 0)
+        .expect("a certificate's expiry is a representable instant")
+}
+
+/// Whether the pin has to be refreshed by `now`.
+fn refresh_is_due(now: chrono::DateTime<chrono::Utc>) -> bool {
+    now + NOTICE_BEFORE_EXPIRY >= signing_certificate_expires()
+}
+
+/// **This fails on a date, on purpose.**
+///
+/// The anchor is compiled in, so refreshing it takes a release. When the
+/// certificate that signs the list of trusted lists expires, the Commission signs
+/// with another, and a build that does not pin that one stops verifying every
+/// trusted list at once. Ninety days before then this turns red, which leaves time
+/// for an ordinary release.
+///
+/// To fix it, refresh the pin: `docs/governance/RELEASE.md`, *Refreshing the trust
+/// anchor*. Expect a pivot list rather than a new notice, which is the
+/// exceptional route. If neither has been published yet, that is the finding, and
+/// lengthening the period here only hides it.
+#[test]
+fn the_pinned_signing_certificate_has_ninety_days_left() {
+    assert!(
+        !refresh_is_due(chrono::Utc::now()),
+        "the certificate signing the EU list of trusted lists expires {}. Refresh the anchor \
+         from the pivot list or notice that replaces it: docs/governance/RELEASE.md, \
+         \"Refreshing the trust anchor\"",
+        signing_certificate_expires()
+    );
+}
+
+/// The reminder bites, and at the date it says.
+#[test]
+fn a_refresh_falls_due_ninety_days_before_the_certificate_expires() {
+    let expires = signing_certificate_expires();
+    assert_eq!(
+        expires.date_naive(),
+        chrono::NaiveDate::from_ymd_opt(2027, 11, 17).expect("a date"),
+        "read from the certificate, not restated"
+    );
+    assert!(!refresh_is_due(expires - chrono::Duration::days(91)));
+    assert!(refresh_is_due(expires - chrono::Duration::days(90)));
+    assert!(refresh_is_due(expires));
 }

@@ -14,7 +14,7 @@ dpp-domain   = { workspace = true }
 
 # For `outbound` — the one guarded HTTP path. A trusted list fetch must use it
 # rather than its own client: the list of lists names 43 URLs to fetch. Its
-# signature is verified now, but `fetch_lotl_pointers` reads the document it is
+# signature is verified now, but `fetch_lotl` reads the document it is
 # about to check, and a pointer is a URL this node then requests — so the guard
 # is what stands between a document that has not yet been trusted and the
 # network. That is precisely what the resolving SSRF guard is for.

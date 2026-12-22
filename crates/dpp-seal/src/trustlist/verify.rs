@@ -99,12 +99,15 @@ impl std::error::Error for LotlRejected {}
 
 /// Whether the pinned anchor is still the notice the LOTL itself names.
 ///
-/// **Not part of the verdict.** A superseded pin keeps verifying until the
-/// Commission actually rotates the signing certificates, which is exactly why
-/// this is worth reporting: the window between "a newer notice exists" and "the
-/// old certificates stop being used" is the only chance to refresh without an
-/// outage. Folding it into [`LotlRejected`] would refuse documents that verify
-/// perfectly today.
+/// **Not part of the verdict.** A superseded pin keeps verifying until the old
+/// certificates stop being used, which is exactly why this is worth reporting:
+/// that window is the only chance to refresh without an outage. Folding it into
+/// [`LotlRejected`] would refuse documents that verify perfectly today.
+///
+/// The window is short. The Commission normally changes the certificates in a
+/// *pivot* LOTL, with no new notice, and undertakes to keep the former ones usable
+/// for 15 days after it (notice C/2026/1944, section 2.2). A new notice is its
+/// exceptional route (section 2.3).
 ///
 /// The failure it exists to pre-empt is unpleasant: a pin nobody refreshes
 /// eventually meets a LOTL signed by a certificate the notice no longer names,
@@ -114,12 +117,13 @@ impl std::error::Error for LotlRejected {}
 pub enum AnchorFreshness {
     /// The LOTL names the notice this build is pinned to.
     Current,
-    /// The LOTL names a different notice, so the Commission has republished.
+    /// The LOTL names something newer than the pinned notice: a pivot LOTL issued
+    /// since, or another notice.
     ///
     /// Carries what the document named so an operator can go and read it,
     /// rather than being told only that their pin is wrong.
     Superseded {
-        /// The notice the LOTL names as currently in force.
+        /// The pivot LOTL or notice the LOTL lists first.
         lotl_names: String,
     },
     /// The document names no notice at all, so the question cannot be answered.
@@ -137,9 +141,9 @@ impl std::fmt::Display for AnchorFreshness {
             Self::Current => f.write_str("the pinned notice is the one in force"),
             Self::Superseded { lotl_names } => write!(
                 f,
-                "the list of lists names {lotl_names} as the notice in force, which is not the \
-                 one this build pins — refresh the anchor from it before the signing \
-                 certificates rotate"
+                "the list of lists names {lotl_names} ahead of the notice this build pins, so \
+                 what it pins has changed — refresh the anchor from it; after a pivot list the \
+                 old signing certificates are kept usable for 15 days"
             ),
             Self::Unknown => {
                 f.write_str("the list of lists names no notice, so the pin cannot be checked")
@@ -148,13 +152,14 @@ impl std::fmt::Display for AnchorFreshness {
     }
 }
 
-/// The notice a LOTL names as currently in force, compared against `pinned`.
+/// What a LOTL names as its latest publication, compared against `pinned`.
 ///
-/// The document lists its notice **first** in `SchemeInformationURI`, ahead of
-/// the pivot chain and the per-language legal notices. That ordering is what
-/// makes this cheap; it is also the only thing this reads, so a document that
-/// reorders those entries would report `Superseded` rather than silently
-/// comparing the wrong one.
+/// `SchemeInformationURI` opens with the publications about the LOTL itself,
+/// **newest first**: any pivot LOTLs issued since the latest notice, then that
+/// notice, then the older ones (notice C/2026/1944, section 2.1). So the pinned
+/// notice comes first exactly when nothing has changed since it was published. It
+/// is the only entry this reads, so a document that reorders them would report
+/// `Superseded` rather than silently comparing the wrong one.
 pub(super) fn anchor_freshness(xml: &str, pinned: &str) -> AnchorFreshness {
     let Ok(doc) = Document::parse(xml) else {
         return AnchorFreshness::Unknown;
@@ -210,6 +215,14 @@ impl VerifiedLotl {
     #[must_use]
     pub fn anchor_freshness(&self) -> &AnchorFreshness {
         &self.anchor_freshness
+    }
+
+    /// The same document reporting another freshness, for this crate's own tests:
+    /// no published LOTL names no notice.
+    #[cfg(test)]
+    pub(crate) fn with_freshness_for_test(mut self, freshness: AnchorFreshness) -> Self {
+        self.anchor_freshness = freshness;
+        self
     }
 
     /// Base64 SHA-256 of the anchored certificate that signed it.
@@ -298,7 +311,7 @@ pub fn verify_lotl_with(xml: &str, anchor: &LotlAnchor) -> Result<VerifiedLotl, 
     // Computed after the verdict, never as part of it — see `AnchorFreshness`.
     // Logged as well as returned because the caller that most needs to act on it
     // is an operator reading logs, not the code holding the `VerifiedLotl`.
-    let freshness = anchor_freshness(xml, anchor.notice_uri());
+    let freshness = anchor_freshness(xml, anchor.publication_uri());
     match &freshness {
         AnchorFreshness::Current => {}
         other => tracing::warn!(

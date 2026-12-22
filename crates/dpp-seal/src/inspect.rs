@@ -57,6 +57,19 @@ pub struct CadesInspector {
     /// against a stable snapshot and never holds a lock across the work. The
     /// outer `Arc` is what lets a clone of this inspector see a publish.
     held: std::sync::Arc<std::sync::RwLock<std::sync::Arc<TrustedListSet>>>,
+    /// What the last verified list of trusted lists said about the pinned anchor.
+    ///
+    /// Apart from `held` because it is settled once per pass, before any
+    /// territory is read, while the set is replaced after each one. `None` until
+    /// a list of trusted lists has verified since start.
+    anchor: std::sync::Arc<std::sync::RwLock<Option<AnchorCheck>>>,
+}
+
+/// The anchor's freshness as one verified list of trusted lists stated it.
+#[derive(Debug, Clone)]
+struct AnchorCheck {
+    freshness: crate::trustlist::AnchorFreshness,
+    checked_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// The two halves of a trusted-list snapshot, which travel together.
@@ -119,6 +132,83 @@ impl CadesInspector {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *held = next;
+    }
+
+    /// Record what `lotl`, verified at `checked_at`, says about the pinned anchor.
+    ///
+    /// Takes the verified document rather than a freshness, so nothing can report
+    /// the anchor current without a list of trusted lists having verified.
+    ///
+    /// Once superseded, the anchor stays superseded. The pin is compiled in, so it
+    /// cannot come back into force, while an older list of trusted lists still
+    /// verifies: a stale copy served later must not withdraw the warning.
+    pub fn publish_anchor(
+        &self,
+        lotl: &crate::trustlist::VerifiedLotl,
+        checked_at: chrono::DateTime<chrono::Utc>,
+    ) {
+        use crate::trustlist::AnchorFreshness;
+
+        let mut anchor = self
+            .anchor
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let observed = lotl.anchor_freshness();
+        let freshness = match anchor.take().map(|known| known.freshness) {
+            Some(known @ AnchorFreshness::Superseded { .. })
+                if !matches!(observed, AnchorFreshness::Superseded { .. }) =>
+            {
+                known
+            }
+            _ => observed.clone(),
+        };
+        *anchor = Some(AnchorCheck {
+            freshness,
+            checked_at,
+        });
+    }
+
+    /// The anchor's status judged at `now`, so the age limit can be tested.
+    fn trusted_list_anchor_at(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> dpp_types::TrustedListAnchor {
+        use crate::trustlist::AnchorFreshness;
+        use dpp_types::TrustedListAnchorFreshness as Reported;
+
+        let check = self
+            .anchor
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let (freshness, superseded_by) = match check.as_ref().map(|c| &c.freshness) {
+            None | Some(AnchorFreshness::Unknown) => (Reported::Unknown, None),
+            // "Current" is a statement about the moment it was checked, and is
+            // relied on no longer than a verified national list is.
+            Some(AnchorFreshness::Current)
+                if check
+                    .as_ref()
+                    .is_some_and(|c| !crate::trustlist::is_fresh(c.checked_at, now)) =>
+            {
+                (Reported::Unknown, None)
+            }
+            Some(AnchorFreshness::Current) => (Reported::Current, None),
+            // Never ages out: the pin is compiled in, so a notice that replaced
+            // it stays its replacement for as long as this build runs.
+            Some(AnchorFreshness::Superseded { lotl_names }) => {
+                (Reported::Superseded, Some(lotl_names.clone()))
+            }
+        };
+        dpp_types::TrustedListAnchor {
+            freshness,
+            pinned_to: Some(
+                crate::trustlist::EU_LOTL_ANCHOR
+                    .publication_uri()
+                    .to_owned(),
+            ),
+            superseded_by,
+            checked_at: check.map(|c| c.checked_at),
+        }
     }
 
     /// How many lists and unchecked territories the held set carries.
@@ -405,6 +495,10 @@ impl SealInspector for CadesInspector {
     fn trusted_list_coverage(&self) -> dpp_types::qualification::TrustedListCoverage {
         let held = self.snapshot();
         crate::trustlist::coverage_at(&held.coverage, &held.lists, chrono::Utc::now())
+    }
+
+    fn trusted_list_anchor(&self) -> dpp_types::TrustedListAnchor {
+        self.trusted_list_anchor_at(chrono::Utc::now())
     }
 }
 

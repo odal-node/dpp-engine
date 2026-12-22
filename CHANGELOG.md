@@ -62,6 +62,16 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Added
 
+- **A node says whether its trusted-list anchor is still up to date (#346).**
+  `GET /vault/api/v1/seal` gains `trustedListAnchor`: the publication this build's
+  certificates were taken from, whether the EU list of trusted lists names anything newer
+  (`current`, `superseded` or `unknown`), what replaced it, and when that was last
+  checked. The gauge `trusted_list_anchor_freshness` carries the same answer. A `current`
+  answer older than 14 days reads `unknown`; `superseded` does not age out. Nothing is
+  refused because of it, and a newer release is the remedy: the Commission normally
+  changes the certificates in a pivot list and keeps the former ones usable for 15 days.
+  A test now fails 90 days before the certificate signing the list expires, and
+  `just lotl-anchor` prints the digests to pin from a saved notice.
 - **Seal qualification reports trusted-list coverage during refresh (#344).** Per-seal
   qualification and `GET /api/v1/seal` now include `trustedListCoverage`, separating
   verified, unavailable and not-yet-read territories and identifying coverage as

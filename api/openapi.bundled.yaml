@@ -891,6 +891,12 @@ paths:
         externally issued seals may still be held and inspected. Its `state` is
         defined on `TrustedListCoverageState`. Per-passport qualification returns
         the same coverage object.
+
+        `trustedListAnchor` says whether the trust anchor those lists are verified
+        through is still up to date. Watch it: the anchor is part of the software,
+        so when `freshness` is `superseded` the remedy is a newer release, installed
+        before the old certificates stop being used. That can be 15 days after the
+        change.
       tags:
         - DPP Management
       security:
@@ -7789,7 +7795,7 @@ components:
           description: 'Stated, not implied: this node did not cryptographically validate the CAdES. A detached CAdES must be checked by an independent AdES validator against the EU Trusted List.'
     SealSummaryResponse:
       type: object
-      description: 'Operator-wide sealing state. Read `sealingConfigured` first: when it is false every count is `0` because this node has no outbox, **not** because nothing is outstanding. `trustedListCoverage` is reported independently, including when sealing is not configured, because the node may still hold externally issued seals whose qualification depends on these lists.'
+      description: 'Operator-wide sealing state. Read `sealingConfigured` first: when it is false every count is `0` because this node has no outbox, **not** because nothing is outstanding. `trustedListCoverage` and `trustedListAnchor` are reported independently, including when sealing is not configured, because the node may still hold externally issued seals whose qualification depends on these lists.'
       required:
         - unsealedPublished
         - unsealedTerminal
@@ -7798,6 +7804,7 @@ components:
         - exhausted
         - sealingConfigured
         - trustedListCoverage
+        - trustedListAnchor
       properties:
         unsealedPublished:
           type: integer
@@ -7847,6 +7854,8 @@ components:
             Null on a deployment that resolved no seal port at all. That is **not** `ghost`: a port nobody wired and a port that landed on a placeholder are different states, and only the second blocks a production boot.
         trustedListCoverage:
           $ref: '#/components/schemas/TrustedListCoverage'
+        trustedListAnchor:
+          $ref: '#/components/schemas/TrustedListAnchor'
     SealDeclarer:
       type: object
       description: |
@@ -11309,6 +11318,41 @@ components:
             True when `renewalPassports` was cut short.
 
             A separate flag from `truncated`, not a shared one. Two capped lists fill independently: a pass can name every renewal candidate while cutting the broken list short, or the reverse. One flag covering both would report a complete list as truncated, or (worse) a truncated one as complete.
+    TrustedListAnchorFreshness:
+      type: string
+      enum:
+        - unknown
+        - current
+        - superseded
+      description: '`current`: the EU list of trusted lists names nothing newer than the notice or pivot list this build is pinned to. `superseded`: it names a newer one, and a release with the new anchor is needed before the former certificates stop being used; this does not age out. `unknown`: nothing recent enough answers the question, because no list of trusted lists has been verified since the node started, a `current` answer is more than 14 days old, or the list named no notice. Never read `unknown` as `current`.'
+    TrustedListAnchor:
+      type: object
+      description: 'The trust anchor this node verifies the EU list of trusted lists against, and whether it is still up to date. The anchor is compiled into the release, so an operator refreshes it by upgrading and cannot change it by configuration. This is a report and never a refusal: a superseded anchor keeps verifying until the former certificates stop being used. The Commission normally changes them in a pivot list and keeps the former ones usable for 15 days after it.'
+      required:
+        - freshness
+        - pinnedTo
+        - supersededBy
+        - checkedAt
+      properties:
+        freshness:
+          $ref: '#/components/schemas/TrustedListAnchorFreshness'
+        pinnedTo:
+          type:
+            - string
+            - 'null'
+          description: The Official Journal notice or pivot list this build's certificates were taken from. Null on a deployment that has no trusted-list reader.
+          example: https://eur-lex.europa.eu/eli/C/2026/1944/oj
+        supersededBy:
+          type:
+            - string
+            - 'null'
+          description: 'Where to read what replaced it: the pivot list or the Official Journal notice that the list of trusted lists names first. Null unless `freshness` is `superseded`.'
+        checkedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: When this node last verified a list of trusted lists against the anchor. Null when it has not since it started.
     AmendRequest:
       type: object
       description: |

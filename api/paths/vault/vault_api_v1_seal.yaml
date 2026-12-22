@@ -34,6 +34,12 @@ get:
     externally issued seals may still be held and inspected. Its `state` is
     defined on `TrustedListCoverageState`. Per-passport qualification returns
     the same coverage object.
+
+    `trustedListAnchor` says whether the trust anchor those lists are verified
+    through is still up to date. Watch it: the anchor is part of the software,
+    so when `freshness` is `superseded` the remedy is a newer release, installed
+    before the old certificates stop being used. That can be 15 days after the
+    change.
   tags:
     - DPP Management
   security:

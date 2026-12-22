@@ -2,8 +2,8 @@ type: object
 description: >-
   Operator-wide sealing state. Read `sealingConfigured` first: when it is false
   every count is `0` because this node has no outbox, **not** because nothing is
-  outstanding. `trustedListCoverage` is reported independently, including when
-  sealing is not configured, because the node may still hold externally issued
+  outstanding. `trustedListCoverage` and `trustedListAnchor` are reported
+  independently, including when sealing is not configured, because the node may still hold externally issued
   seals whose qualification depends on these lists.
 required:
   - unsealedPublished
@@ -13,6 +13,7 @@ required:
   - exhausted
   - sealingConfigured
   - trustedListCoverage
+  - trustedListAnchor
 properties:
   unsealedPublished:
     type: integer
@@ -97,3 +98,5 @@ properties:
       different states, and only the second blocks a production boot.
   trustedListCoverage:
     $ref: ./TrustedListCoverage.yaml
+  trustedListAnchor:
+    $ref: ./TrustedListAnchor.yaml
