@@ -23,6 +23,7 @@ use dpp_seal::{
     local::{LocalIdentity, LocalTimestampSource},
 };
 use dpp_types::{SealOutbox, SealOutboxCounts, SealRow, SealedPassport, UnsealedCounts};
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::infra::seal_drain::audit_seals_once;
@@ -275,6 +276,15 @@ async fn audit(
     outbox: &Arc<Seals>,
     renewer: Option<&ArchivalRenewer>,
 ) -> crate::infra::seal_drain::SealAudit {
+    audit_until(&CancellationToken::new(), outbox, renewer).await
+}
+
+/// As `audit`, by a node that stops when `stop` is cancelled.
+async fn audit_until(
+    stop: &CancellationToken,
+    outbox: &Arc<Seals>,
+    renewer: Option<&ArchivalRenewer>,
+) -> crate::infra::seal_drain::SealAudit {
     let dyn_outbox: Arc<dyn SealOutbox> = outbox.clone();
     audit_seals_once(
         &dyn_outbox,
@@ -283,6 +293,7 @@ async fn audit(
         None,
         None,
         renewer,
+        stop,
     )
     .await
     .expect("the batch is readable")
@@ -306,6 +317,21 @@ async fn without_a_renewer_a_due_seal_is_reported_and_left_alone() {
     assert_eq!(report.archival_due, 1);
     assert_eq!(report.renewal_passports.len(), 1);
     assert_eq!(seals.writes.load(Ordering::SeqCst), 0);
+}
+
+/// A stamp is paid for, so a stopping node buys none and goes on reporting the seal.
+#[tokio::test]
+async fn a_stopping_node_buys_no_stamp_and_still_reports_the_seal() {
+    let f = fixture(false);
+    let seals = Arc::new(Seals::holding(vec![due_passport(&f.identity, 0x11)]));
+    let renewer = renewer(&f, false);
+    let stopping = CancellationToken::new();
+    stopping.cancel();
+
+    let report = audit_until(&stopping, &seals, Some(&renewer)).await;
+
+    assert_eq!(f.source.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(report.archival_due, 1);
 }
 
 /// **The audit renews a due seal, stops reporting it, and the stored seal now

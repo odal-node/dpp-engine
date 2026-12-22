@@ -443,6 +443,12 @@ async fn main() -> anyhow::Result<()> {
         idempotency: Some(db.idempotency.clone()),
     };
 
+    // ── Stopping ──────────────────────────────────────────────────────────────
+    // Not earlier: until here nothing is being served, and a signal should end the
+    // process at once, as it does by default.
+    let stop = dpp_common::shutdown::on_signal().context("Failed to listen for a stop signal")?;
+    let workers = boot::tasks::Workers::new(stop.clone());
+
     // ── Background tasks: expired-import-job cleanup + registry outbox drain ──
     boot::tasks::spawn_job_cleanup(db.job_store.clone());
     boot::tasks::spawn_idempotency_purge(db.idempotency.clone());
@@ -453,24 +459,31 @@ async fn main() -> anyhow::Result<()> {
         db.signals.clone(),
     );
     boot::tasks::spawn_registry_drain(
+        &workers,
         db.registry_outbox.clone(),
         registry_sync_for_drain.clone(),
         Some(db.operator_repo.clone()),
     )
     .await;
     boot::tasks::spawn_transfer_drain(
+        &workers,
         db.transfer_outbox.clone(),
         db.registry_outbox.clone(),
         registry_sync_for_drain,
     )
     .await;
-    boot::tasks::spawn_webhook_drain(db.webhook_outbox.clone(), cfg.webhook_allow_private_targets)
-        .await;
+    boot::tasks::spawn_webhook_drain(
+        &workers,
+        db.webhook_outbox.clone(),
+        cfg.webhook_allow_private_targets,
+    )
+    .await;
     // Qualified sealing: only spawn against a real QTSP. A ghost-backed drain
     // would stamp synthetic placeholder seals onto published passports and
     // report them sealed.
     if sealing_live {
         boot::tasks::spawn_seal_drain(
+            &workers,
             db.seal_outbox.clone(),
             seal_wiring.port.clone(),
             seal_wiring.credential,
@@ -493,6 +506,7 @@ async fn main() -> anyhow::Result<()> {
     let archival_renewer =
         dpp_node::infra::seal_renewal::from_env(profile, seal_inspector.clone())?.map(Arc::new);
     boot::tasks::spawn_seal_audit(
+        &workers,
         db.seal_outbox.clone(),
         seal_inspector.clone(),
         archival_renewer,
@@ -524,6 +538,7 @@ async fn main() -> anyhow::Result<()> {
              webhooks and event bus, on the UTC day and at these lead times before it"
         );
         boot::tasks::spawn_obligation_notices(
+            &workers,
             db.obligation_notices.clone(),
             event_bus.clone(),
             obligation_schedule.clone(),
@@ -538,6 +553,7 @@ async fn main() -> anyhow::Result<()> {
     // store there is nothing to reconcile against (and the vault never enqueues).
     if let Some(store) = snapshot_store {
         boot::tasks::spawn_snapshot_drain(
+            &workers,
             db.snapshot_outbox.clone(),
             db.passport_repo.clone(),
             store,
@@ -568,7 +584,18 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("Failed to bind to {addr}"))?;
 
     tracing::info!(addr = %addr, "dpp-node listening");
-    axum::serve(listener, app).await.context("Server error")?;
+    // Asked to stop, the node accepts no new connection, answers the requests it has,
+    // and lets each worker finish the row it is on.
+    let serving = async {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(stop.clone().cancelled_owned())
+            .await
+            .context("Server error")?;
+        workers.finished().await;
+        anyhow::Ok(())
+    };
+    dpp_common::shutdown::finish_within(dpp_common::shutdown::STOP_LIMIT, &stop, serving).await?;
+    tracing::info!("dpp-node stopped");
 
     Ok(())
 }

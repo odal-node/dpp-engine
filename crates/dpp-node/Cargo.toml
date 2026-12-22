@@ -43,6 +43,7 @@ reqwest      = { workspace = true }
 # Runtime
 async-trait  = { workspace = true }
 tokio        = { workspace = true }
+tokio-util   = { workspace = true }
 axum         = { workspace = true }
 tower-http   = { workspace = true }
 anyhow       = { workspace = true }

@@ -19,8 +19,10 @@ use axum::{
 };
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, fmt};
 
+use dpp_common::shutdown;
 use dpp_resolver::{config::Config, infra::cache::Cache, router, state::AppState};
 
 /// Minimal per-IP fixed-window rate limiter for the public resolver. Lives in
@@ -230,7 +232,8 @@ async fn main() -> anyhow::Result<()> {
     // memory and a background task flushes them to the node's internal,
     // mTLS-gated ingest endpoint. Unset (dev/test) means the resolver counts
     // nothing and behaves exactly as before.
-    let scan_counter = match std::env::var("SCAN_INGEST_URL") {
+    let scans_closed = CancellationToken::new();
+    let (scan_counter, scan_flush) = match std::env::var("SCAN_INGEST_URL") {
         Ok(url) if !url.trim().is_empty() => {
             let flush_client =
                 build_scan_flush_client().context("Failed to build scan-telemetry flush client")?;
@@ -245,18 +248,19 @@ async fn main() -> anyhow::Result<()> {
             let counter = Arc::new(
                 dpp_resolver::infra::scan_counter::ScanCounter::with_flush_interval(interval),
             );
-            dpp_resolver::infra::scan_counter::spawn_scan_flush(
+            let flush = dpp_resolver::infra::scan_counter::spawn_scan_flush(
                 counter.clone(),
                 flush_client,
                 url,
                 interval,
+                scans_closed.clone(),
             );
             tracing::info!(interval_secs, "scan telemetry enabled");
-            Some(counter)
+            (Some(counter), Some(flush))
         }
         _ => {
             tracing::info!("scan telemetry disabled (SCAN_INGEST_URL unset)");
-            None
+            (None, None)
         }
     };
 
@@ -297,12 +301,25 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("Failed to bind to {addr}"))?;
 
     tracing::info!(addr, "dpp-resolver listening");
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
-    .context("Server error")?;
+    // Asked to stop, the resolver accepts no new connection, answers the requests it
+    // has, and then sends the scans it still holds in memory.
+    let stop = shutdown::on_signal().context("Failed to listen for a stop signal")?;
+    let serving = async {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(stop.clone().cancelled_owned())
+        .await
+        .context("Server error")?;
+        scans_closed.cancel();
+        if let Some(flush) = scan_flush {
+            flush.await.context("The scan flush task failed")?;
+        }
+        anyhow::Ok(())
+    };
+    shutdown::finish_within(shutdown::STOP_LIMIT, &stop, serving).await?;
+    tracing::info!("dpp-resolver stopped");
 
     Ok(())
 }

@@ -1,19 +1,20 @@
-//! The two paths an operator takes that no other suite walks: installing a fresh
-//! node and onboarding it with `odal`, and upgrading a node that already holds
-//! passports to this build.
+//! The paths an operator takes that no other suite walks: installing a fresh node
+//! and onboarding it with `odal`, upgrading a node that already holds passports to
+//! this build, and stopping a node.
 //!
 //! # Why the real binaries
 //!
-//! Every other suite here builds the router with injected state, and neither
-//! path survives that. An upgrade is the boot sequence running migrations over a
+//! Every other suite here builds the router with injected state, and none of
+//! these paths survives that. An upgrade is the boot sequence running migrations over a
 //! database an older build wrote, then this build reading and writing what it
 //! finds. Onboarding is the `odal` binary talking to a running node with the
-//! credentials a deployment gives it. So both start the `dpp-node` binary this
-//! package builds, with nothing but the variables a deployment sets, from an
-//! empty directory so no `.env` leaks in.
+//! credentials a deployment gives it. Stopping is a signal, which only a process
+//! can be sent. So each starts the `dpp-node` binary this package builds, with
+//! nothing but the variables a deployment sets, from an empty directory so no
+//! `.env` leaks in.
 //!
-//! Both used to be release checklist items done by hand, and the last time they
-//! were done the upgrade found a defect: 0.15.0 refused every status change on a
+//! The first two used to be release checklist items done by hand, and the last
+//! time they were done the upgrade found a defect: 0.15.0 refused every status change on a
 //! passport published under 0.14.0, a 500 at the route. It had been on `main`
 //! since the dpp-core repin two and a half weeks earlier. A check somebody has to
 //! remember is skipped in exactly the release where it matters.
@@ -228,6 +229,83 @@ impl Drop for Node {
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+// ── Stopping a node ─────────────────────────────────────────────────────────
+
+/// A client in the middle of a request when the node is upgraded or its host
+/// reboots. The body is sent in two halves with the signal between them, so the
+/// request is in progress however fast the node is.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
+    use base64::Engine as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let pg = start_pg_raw().await;
+    let mut node = Node::start(&pg).await;
+    let address = node.base.trim_start_matches("http://").to_owned();
+    let credential = base64::engine::general_purpose::STANDARD
+        .encode(format!("{ADMIN_USER}:{}", node.admin_password));
+    let (first, rest) = (r#"{"productName":"#, r#""Stopped halfway"}"#);
+
+    let mut client = tokio::net::TcpStream::connect(&address)
+        .await
+        .expect("connect");
+    let head = format!(
+        "POST /vault/api/v1/dpp/validate HTTP/1.1\r\nHost: {address}\r\n\
+         Authorization: Basic {credential}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{first}",
+        first.len() + rest.len()
+    );
+    client
+        .write_all(head.as_bytes())
+        .await
+        .expect("send the first half");
+    // Another request is answered meanwhile, so the first half has arrived by now.
+    let (code, _) = node.admin(Method::GET, "/vault/health", None).await;
+    assert_eq!(code, StatusCode::OK);
+
+    let signalled = Command::new("kill")
+        .args(["-TERM", &node.child.id().to_string()])
+        .status()
+        .expect("run kill");
+    assert!(signalled.success());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while tokio::net::TcpStream::connect(&address).await.is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the node still takes connections:\n{}",
+            node.log()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    client
+        .write_all(rest.as_bytes())
+        .await
+        .expect("send the second half");
+    let mut answer = String::new();
+    tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut answer))
+        .await
+        .expect("answered in time")
+        .expect("the answer arrives whole");
+    // An incomplete passport is refused, by the handler and with a full body.
+    assert!(
+        answer.starts_with("HTTP/1.1 422 ") && answer.contains("application/problem+json"),
+        "{answer}\n--- node log ---\n{}",
+        node.log()
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = node.child.try_wait().expect("poll dpp-node") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "still running:\n{}", node.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(status.code(), Some(0), "{}", node.log());
 }
 
 // ── Onboarding a fresh node ─────────────────────────────────────────────────

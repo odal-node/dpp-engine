@@ -14,6 +14,7 @@ use std::sync::Arc;
 use dpp_domain::ports::registry_sync::{RegistrySyncPort, TransferReport};
 use dpp_domain::transfer::TransferRecord;
 use dpp_types::{RegistrySyncOutbox, RegistrySyncStatus, RegistryTransferOutbox};
+use tokio_util::sync::CancellationToken;
 
 /// Outcome tallies for one drain pass — surfaced to metrics and asserted in tests.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +50,7 @@ pub async fn drain_once(
     registrations: &Arc<dyn RegistrySyncOutbox>,
     registry_sync: &Arc<dyn RegistrySyncPort>,
     batch: i64,
+    stop: &CancellationToken,
 ) -> TransferDrainStats {
     let mut stats = TransferDrainStats::default();
     let due = match outbox.due(batch).await {
@@ -59,6 +61,10 @@ pub async fn drain_once(
         }
     };
     for row in due {
+        // Between two rows, so that a stop does not leave one done and unrecorded.
+        if stop.is_cancelled() {
+            break;
+        }
         let tid = row.transfer_id;
         let record: TransferRecord = match serde_json::from_value(row.payload) {
             Ok(r) => r,
@@ -543,6 +549,7 @@ mod tests {
             &registrations,
             &(port.clone() as Arc<dyn RegistrySyncPort>),
             10,
+            &CancellationToken::new(),
         )
         .await
     }
@@ -572,6 +579,30 @@ mod tests {
             registry_id, "EU-REG-1",
             "the notification must name the registry record it amends"
         );
+    }
+
+    /// Nothing is lost by it: the row stays due and is sent after the restart.
+    #[tokio::test]
+    async fn a_stopping_node_sends_no_further_notification() {
+        let (outbox, port) = fakes(Outcome::Notified, vec![row_from(&record())]);
+        let registrations: Arc<dyn RegistrySyncOutbox> = Arc::new(FakeRegistrations {
+            registry_id: Some("EU-REG-1".to_owned()),
+            status: RegistrySyncStatus::Registered,
+        });
+        let stopping = CancellationToken::new();
+        stopping.cancel();
+
+        drain_once(
+            &(outbox.clone() as Arc<dyn RegistryTransferOutbox>),
+            &registrations,
+            &(port.clone() as Arc<dyn RegistrySyncPort>),
+            10,
+            &stopping,
+        )
+        .await;
+
+        assert!(port.seen.lock().unwrap().is_empty());
+        assert!(outbox.failed.lock().unwrap().is_empty(), "no attempt spent");
     }
 
     /// A transfer can be accepted before its passport's registration has been

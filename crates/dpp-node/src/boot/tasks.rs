@@ -14,6 +14,44 @@ use dpp_types::scan::ScanTelemetryRepository;
 use dpp_types::seal::{SealOutbox, SealOutboxCounts};
 use dpp_types::snapshot::{SnapshotOutbox, SnapshotOutboxCounts, SnapshotStore};
 use dpp_types::webhook::{WebhookCounts, WebhookOutbox};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+/// The background loops that act on something outside this database: they register
+/// with the EU registry, deliver a webhook, buy a seal, write a snapshot. Cut off
+/// between doing that and recording it, a loop does it again after the restart, so
+/// a stopping node lets each finish the row it is on.
+///
+/// The other loops here run one statement or only read. Nothing is left half done
+/// when one of them is dropped at exit, so they are not tracked.
+pub struct Workers {
+    tasks: TaskTracker,
+    stop: CancellationToken,
+}
+
+impl Workers {
+    /// Workers that stop when `stop` is cancelled.
+    pub fn new(stop: CancellationToken) -> Self {
+        Self {
+            tasks: TaskTracker::new(),
+            stop,
+        }
+    }
+
+    /// Wait until every loop has ended, which each does once the token is cancelled.
+    pub async fn finished(&self) {
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+}
+
+/// Wait out `interval`. `false` when the node was asked to stop meanwhile, and
+/// there is to be no further pass.
+async fn next_pass(stop: &CancellationToken, interval: std::time::Duration) -> bool {
+    stop.run_until_cancelled(tokio::time::sleep(interval))
+        .await
+        .is_some()
+}
 
 /// The scan-telemetry retention horizon: aggregate counters older than this are
 /// pruned daily. Rolling 24 months — long enough for year-over-year comparison,
@@ -111,6 +149,7 @@ fn set_registry_gauges(c: &RegistrySyncCounts) {
 /// port with backoff. A killed node loses nothing — rows persist and are
 /// retried here on restart.
 pub async fn spawn_registry_drain(
+    workers: &Workers,
     outbox: Arc<dyn RegistrySyncOutbox>,
     registry_sync: Arc<dyn RegistrySyncPort>,
     operator: Option<Arc<dyn dpp_types::operator::OperatorConfigRepository>>,
@@ -135,14 +174,15 @@ pub async fn spawn_registry_drain(
         Err(e) => tracing::warn!(error = %e, "registry outbox boot reconciliation failed"),
     }
 
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(DRAIN_INTERVAL).await;
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        while next_pass(&stop, DRAIN_INTERVAL).await {
             dpp_node::infra::registry_drain::drain_once(
                 &outbox,
                 &registry_sync,
                 operator.as_ref(),
                 DRAIN_BATCH,
+                &stop,
             )
             .await;
             if let Ok(c) = outbox.status_counts(STALL_THRESHOLD).await {
@@ -172,6 +212,7 @@ fn set_transfer_gauges(c: &RegistryTransferCounts) {
 /// with the chain write; this task drains due rows against the registry port
 /// with backoff, so a killed node never loses a handover the registry is owed.
 pub async fn spawn_transfer_drain(
+    workers: &Workers,
     outbox: Arc<dyn RegistryTransferOutbox>,
     registrations: Arc<dyn RegistrySyncOutbox>,
     registry_sync: Arc<dyn RegistrySyncPort>,
@@ -192,14 +233,15 @@ pub async fn spawn_transfer_drain(
         }
     }
 
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(DRAIN_INTERVAL).await;
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        while next_pass(&stop, DRAIN_INTERVAL).await {
             dpp_node::infra::transfer_drain::drain_once(
                 &outbox,
                 &registrations,
                 &registry_sync,
                 DRAIN_BATCH,
+                &stop,
             )
             .await;
             if let Ok(c) = outbox.status_counts(STALL_THRESHOLD).await {
@@ -227,7 +269,11 @@ fn set_webhook_gauges(c: &WebhookCounts) {
 /// periodic drain loop. Each emitted event fans out to matching subscriptions
 /// (after-commit, in the vault service); this task performs the signed HTTP POST
 /// with backoff. A killed node loses nothing — `pending` rows redeliver on boot.
-pub async fn spawn_webhook_drain(outbox: Arc<dyn WebhookOutbox>, allow_private_targets: bool) {
+pub async fn spawn_webhook_drain(
+    workers: &Workers,
+    outbox: Arc<dyn WebhookOutbox>,
+    allow_private_targets: bool,
+) {
     match outbox.status_counts().await {
         Ok(c) => {
             tracing::info!(
@@ -244,14 +290,15 @@ pub async fn spawn_webhook_drain(outbox: Arc<dyn WebhookOutbox>, allow_private_t
     // Built where a test can reach it: it must not follow redirects.
     let client = dpp_node::infra::webhook_drain::delivery_client();
 
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(DRAIN_INTERVAL).await;
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        while next_pass(&stop, DRAIN_INTERVAL).await {
             dpp_node::infra::webhook_drain::drain_once(
                 &outbox,
                 &client,
                 DRAIN_BATCH,
                 allow_private_targets,
+                &stop,
             )
             .await;
             if let Ok(c) = outbox.status_counts().await {
@@ -284,6 +331,7 @@ fn set_snapshot_gauges(c: &SnapshotOutboxCounts) {
 ///
 /// [`DRAIN_INTERVAL`] bounds the suspend lag — see its docs before changing it.
 pub async fn spawn_snapshot_drain(
+    workers: &Workers,
     outbox: Arc<dyn SnapshotOutbox>,
     repo: Arc<dyn PassportRepository>,
     store: Arc<dyn SnapshotStore>,
@@ -303,9 +351,9 @@ pub async fn spawn_snapshot_drain(
         Err(e) => tracing::warn!(error = %e, "snapshot outbox boot reconciliation failed"),
     }
 
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(DRAIN_INTERVAL).await;
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        while next_pass(&stop, DRAIN_INTERVAL).await {
             dpp_node::infra::snapshot_drain::drain_once(
                 &outbox,
                 &repo,
@@ -313,6 +361,7 @@ pub async fn spawn_snapshot_drain(
                 &identity,
                 &resolver_base_url,
                 DRAIN_BATCH,
+                &stop,
             )
             .await;
             if let Ok(c) = outbox.status_counts().await {
@@ -344,6 +393,7 @@ fn set_seal_gauges(c: &SealOutboxCounts) {
 /// `main`, which is also what stops the vault enqueueing rows nothing would
 /// drain.
 pub async fn spawn_seal_drain(
+    workers: &Workers,
     outbox: Arc<dyn SealOutbox>,
     seal: Arc<dyn SealPort>,
     key_ref: dpp_domain::seal::SealCredentialRef,
@@ -363,9 +413,9 @@ pub async fn spawn_seal_drain(
         Err(e) => tracing::warn!(error = %e, "seal outbox boot reconciliation failed"),
     }
 
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(DRAIN_INTERVAL).await;
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        while next_pass(&stop, DRAIN_INTERVAL).await {
             dpp_node::infra::seal_drain::drain_once(
                 &outbox,
                 &seal,
@@ -373,6 +423,7 @@ pub async fn spawn_seal_drain(
                 mode.clone(),
                 conformance_level,
                 DRAIN_BATCH,
+                &stop,
             )
             .await;
             if let Ok(c) = outbox.status_counts().await {
@@ -633,6 +684,7 @@ fn projected_wrap(sealed: i64, batch: i64, interval: std::time::Duration) -> std
 /// An unusable `SEAL_AUDIT_BATCH` / `SEAL_AUDIT_INTERVAL_SECS` — see
 /// [`seal_audit_cadence`].
 pub fn spawn_seal_audit(
+    workers: &Workers,
     outbox: Arc<dyn SealOutbox>,
     inspector: Arc<dpp_seal::CadesInspector>,
     renewer: Option<Arc<dpp_node::infra::seal_renewal::ArchivalRenewer>>,
@@ -640,7 +692,8 @@ pub fn spawn_seal_audit(
     store: Option<Arc<dyn dpp_types::SealAuditStore>>,
 ) -> anyhow::Result<()> {
     let (batch_size, interval) = seal_audit_cadence()?;
-    tokio::spawn(async move {
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
         let mut cursor = None;
         // Accumulated across the whole walk, not per batch. The gauge has to
         // answer "how many broken seals does this node hold", and a value set
@@ -721,8 +774,7 @@ pub fn spawn_seal_audit(
             }
         }
 
-        loop {
-            tokio::time::sleep(interval).await;
+        while next_pass(&stop, interval).await {
             let Some((audit, next)) = dpp_node::infra::seal_drain::audit_seals_once(
                 &outbox,
                 inspector.as_ref(),
@@ -730,6 +782,7 @@ pub fn spawn_seal_audit(
                 cursor,
                 Some(started_at),
                 renewer.as_deref(),
+                &stop,
             )
             .await
             else {
@@ -1151,13 +1204,16 @@ const OBLIGATION_NOTICE_INTERVAL: std::time::Duration = std::time::Duration::fro
 /// The one wall clock in this feature is here: the pass asks what takes effect on
 /// today's UTC date, and nothing else.
 pub fn spawn_obligation_notices(
+    workers: &Workers,
     store: Arc<dyn dpp_types::ObligationNoticeStore>,
     events: Arc<dyn dpp_common::event::EventBus>,
     schedule: Arc<dyn dpp_vault::state::ObligationSchedule>,
 ) {
-    tokio::spawn(async move {
-        tokio::time::sleep(OBLIGATION_NOTICE_FIRST_PASS_DELAY).await;
-        loop {
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        let mut wait = OBLIGATION_NOTICE_FIRST_PASS_DELAY;
+        while next_pass(&stop, wait).await {
+            wait = OBLIGATION_NOTICE_INTERVAL;
             let today = chrono::Utc::now().date_naive();
             let calendar = schedule.calendar();
             match dpp_node::infra::obligation_notices::run_pass(
@@ -1180,7 +1236,6 @@ pub fn spawn_obligation_notices(
                     "an obligation-notice pass failed; the next one covers the same days"
                 ),
             }
-            tokio::time::sleep(OBLIGATION_NOTICE_INTERVAL).await;
         }
     });
 }
