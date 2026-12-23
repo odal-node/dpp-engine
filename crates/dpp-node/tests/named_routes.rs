@@ -51,12 +51,12 @@ fn named(text: &str) -> Vec<(String, String)> {
         .windows(2)
         .filter_map(|pair| {
             let method = pair[0].trim_matches(|c: char| !c.is_ascii_alphabetic());
-            let path = pair[1].trim_start_matches('`');
+            let path = pair[1].trim_start_matches(['`', '\'', '"', '\\']);
             if !METHODS.contains(&method) || !path.starts_with('/') || path == "/" {
                 return None;
             }
             let end = path
-                .find(['`', '"', '\'', '(', ')', ',', ';', '?'])
+                .find(['`', '"', '\'', '\\', '(', ')', ',', ';', '?'])
                 .unwrap_or(path.len());
             let path = path[..end]
                 .trim_end_matches(['.', ':'])
@@ -220,6 +220,9 @@ fn a_route_is_found_in_every_shape_it_is_written() {
         "Use `odal operator set` (or PATCH /vault/api/v1/operator).",
         "stated once (`PATCH /vault/api/v1/operator`, `responsibility`)",
         "`PATCH` `/vault/api/v1/operator`: update it",
+        "PATCH '/vault/api/v1/operator': update it",
+        "PATCH \"/vault/api/v1/operator\": update it",
+        r#"PATCH \"/vault/api/v1/operator\": as a Rust string holds it"#,
         "see PATCH\n/vault/api/v1/operator",
         "\"PATCH /vault/api/v1/operator\"",
     ] {
