@@ -14,7 +14,7 @@ post:
     `{"held": "nothing"}` for the field, or leaving it out while the field is
     empty), stores the record here, then patches the statement in with
     `{"held": "outside", "lawfulBasis": …, "record": "<id>"}`
-    (`PUT /api/v1/dpp/{dppId}`).
+    (`PUT /vault/api/v1/dpp/{dppId}`).
 
     **Only a draft.** A passport that is no longer a draft has a statement that
     can no longer be changed to name a new record, so it is refused with `409`.
@@ -34,7 +34,7 @@ post:
     request body, which here is the personal data, and nothing could erase that
     hash once the record is erased. A caller that lost the answer lists the
     passport's records (`GET`, below), finds the first and erases it with
-    `DELETE /api/v1/personal-data/{record}`.
+    `DELETE /vault/api/v1/personal-data/{record}`.
 
     **The content is never returned.** The answer carries the record's
     identifier, the field and when it was stored, and no route of this node
@@ -121,7 +121,7 @@ get:
 
     This is how an operator learns the identifier of a record whose statement was
     never written (an orphan), or of one whose answer was lost, and erases it
-    with `DELETE /api/v1/personal-data/{record}`.
+    with `DELETE /vault/api/v1/personal-data/{record}`.
 
     **A passport that has no records is a `200` with none.** A passport this node
     does not hold is `404`, so an operator can tell a mistyped identifier from a

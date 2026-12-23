@@ -29,8 +29,8 @@ get:
         type: string
         pattern: '^[^\u0000]*$'
       description: >-
-        Exact match on the facility identifier stamped on the passport (see GET
-        /facilities).
+        Exact match on the facility identifier stamped on the passport (see
+        `GET /vault/api/v1/facilities`).
     - name: limit
       in: query
       description: Maximum results to return (default 20, capped at 100).

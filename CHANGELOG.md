@@ -348,6 +348,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   verifier's updated X.509 types before checking public-key signatures.
   `serde_json` 1.0.157 also clears RUSTSEC-2026-0649, and `crypto-bigint` 0.5
   leaves the dependency tree, which clears RUSTSEC-2026-0387. (#761)
+- **Messages and the API description name a route as the node serves it (#866).** A publish
+  refused for an incomplete operator said to use `PATCH /api/v1/operator`, which
+  answers `404`: on a node it is `PATCH /vault/api/v1/operator`. The refusal and the lint
+  finding for a missing responsible operator, the answers of `registry/abandon` and the
+  `404` for an unknown product group had the same mistake, and so did descriptions
+  throughout the API description. A test now fails for a route that nothing serves.
 
 ## [0.17.0] - 2026-11-26
 

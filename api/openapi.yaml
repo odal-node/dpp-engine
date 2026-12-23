@@ -635,7 +635,7 @@ tags:
       DID document (admin-only).
   - name: Node
     description: >-
-      Node setup state, and what credential the caller presented. `/whoami`
+      Node setup state, and what credential the caller presented. `/vault/api/v1/whoami`
       reports only what the request already carried; it is not a lookup.
   - name: Public (Vault)
     description: Unauthenticated vault endpoints for inter-service communication.
@@ -643,9 +643,9 @@ tags:
     description: >-
       Audience-scoped passport reads authenticated by a verifiable credential
       rather than an API key: repairers, market surveillance authorities.
-      Deliberately outside both `/public` (a public URL whose body varies by
+      Deliberately outside both `/vault/public` (a public URL whose body varies by
       caller breaks caching and the meaning of `publicJwsSignature`) and
-      `/api/v1` (API keys are the operator's own machine access; a repairer or
+      `/vault/api/v1` (API keys are the operator's own machine access; a repairer or
       authority holds a credential and no key).
   - name: Vault (internal)
     description: mTLS service-to-service telemetry ingestion (resolver → vault only).

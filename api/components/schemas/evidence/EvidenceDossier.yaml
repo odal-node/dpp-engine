@@ -2,7 +2,7 @@ type: object
 description: |
   A self-contained, signed snapshot of a passport's full proof chain,
   persisted by the node at generation time. Verification
-  (`POST /evidence/{id}/verify`) is an integrity check of the stored
+  (`POST /vault/api/v1/evidence/{id}/verify`) is an integrity check of the stored
   dossier against its own signatures and hash chains. See
   `docs/architecture/EVIDENCE-DOSSIER.md` for the full specification,
   including why `calcReceipts`/`checkpoint` are always empty/`null` in
