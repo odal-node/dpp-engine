@@ -59,8 +59,20 @@ pub struct Odal {
     bin: PathBuf,
     pub home: tempfile::TempDir,
     admin_password: String,
-    /// The first words of every command run, up to the first that is not one.
+    /// Every command run, up to its first argument that cannot be the name of one.
     ran: RefCell<BTreeSet<String>>,
+}
+
+/// The command of `every` that `line` runs: the longest that it begins with, so
+/// `registry handle` is that and not also `registry`, which does something of its own.
+pub fn command_of<'a>(every: &'a [String], line: &str) -> Option<&'a String> {
+    every
+        .iter()
+        .filter(|command| {
+            line.strip_prefix(command.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+        .max_by_key(|command| command.len())
 }
 
 impl Odal {
@@ -94,9 +106,7 @@ impl Odal {
             .take_while(|a| a.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))
             .take_while(|a| !a.starts_with('-'))
             .collect();
-        for n in 1..=words.len() {
-            self.ran.borrow_mut().insert(words[..n].join(" "));
-        }
+        self.ran.borrow_mut().insert(words.join(" "));
         self.command(args)
             .stdin(Stdio::null())
             .output()
@@ -122,9 +132,12 @@ impl Odal {
         printed
     }
 
-    /// Whether `command` (`passport transfer accept`) was run.
-    pub fn has_run(&self, command: &str) -> bool {
-        self.ran.borrow().contains(command)
+    /// Those of `every` command (`passport transfer accept`) that were run.
+    pub fn has_run<'a>(&self, every: &'a [String]) -> BTreeSet<&'a String> {
+        let ran = self.ran.borrow();
+        ran.iter()
+            .filter_map(|line| command_of(every, line))
+            .collect()
     }
 
     /// Every command `odal --help` offers, without its arguments: `passport list`.
