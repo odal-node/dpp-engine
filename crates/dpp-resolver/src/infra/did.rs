@@ -25,9 +25,26 @@ use dpp_crypto::jws::verifier as jws;
 /// single biggest avoidable request amplification on the public hot path.
 const DID_DOC_CACHE_TTL: Duration = Duration::from_secs(300);
 
+/// How often a proof naming a key the cached document does not list may cause a
+/// fetch before the TTL runs out.
+///
+/// A key rotated in since the document was cached looks exactly like a key that
+/// never existed, and only a new document tells them apart. The limit keeps
+/// proofs with keys that no document lists from costing a fetch each.
+const UNLISTED_KEY_REFETCH_INTERVAL: Duration = Duration::from_secs(5);
+
 struct CachedDid {
     doc: Value,
     fetched_at: Instant,
+    /// The last fetch caused by a key the document did not list.
+    refetch: Option<Refetch>,
+}
+
+#[derive(Clone, Copy)]
+struct Refetch {
+    at: Instant,
+    /// Why it brought no document, when it did not.
+    failed: Option<StatusCode>,
 }
 
 /// Keyed by URL (not just a single slot) so the cache degrades safely if this
@@ -104,12 +121,22 @@ pub async fn verify_passport_jws(
     // The key the `kid` names in the operator's document, so rotation-archived
     // keys stay usable. A token that names none is not checked against a default.
     //
-    // The document was fetched, so this is a property of the proof and not of the
-    // network: a proof signed before keys were named by thumbprint carries a `kid`
-    // no current document names, and never will. It is as unverifiable as a bad
-    // signature and reads the same, where a `503` would invite retries that
-    // cannot help and an unreachable-DID code would point the log at the network.
-    let Some(pub_key) = jws::resolve_verification_key(&did_doc, jws) else {
+    // The document may be a cached one from before a rotation, so a key it does
+    // not list is looked for in a new one before the proof is judged.
+    let mut pub_key = jws::resolve_verification_key(&did_doc, jws);
+    if pub_key.is_none()
+        && let Some(newer) = fetch_did_again(http, operator_did_url, &did_doc).await?
+    {
+        pub_key = jws::resolve_verification_key(&newer, jws);
+    }
+
+    // The current document does not list it either, so this is a property of the
+    // proof and not of the network: a proof signed before keys were named by
+    // thumbprint carries a `kid` no current document names, and never will. It is
+    // as unverifiable as a bad signature and reads the same, where a `503` would
+    // invite retries that cannot help and an unreachable-DID code would point the
+    // log at the network.
+    let Some(pub_key) = pub_key else {
         metrics::counter!("jws_verify_total", "outcome" => "tampered").increment(1);
         tracing::warn!(
             code = event_codes::JWS_TAMPER,
@@ -176,13 +203,7 @@ async fn fetch_did(http: &reqwest::Client, url: &str) -> Result<Value, StatusCod
     // Serialize concurrent misses for this URL onto one fetch: whoever gets
     // here first does the real work; everyone else waits on the lock and then
     // finds the cache already warm, rather than each firing its own request.
-    let lock = {
-        let mut locks = fetch_locks().lock().expect("fetch lock map poisoned");
-        locks
-            .entry(url.to_owned())
-            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
-            .clone()
-    };
+    let lock = fetch_lock(url);
     let _guard = lock.lock().await;
 
     // A concurrent caller may have populated the cache while this one waited.
@@ -190,6 +211,63 @@ async fn fetch_did(http: &reqwest::Client, url: &str) -> Result<Value, StatusCod
         return Ok(doc);
     }
 
+    request_did(http, url, None).await
+}
+
+/// The document as it is now, for a proof whose key `judged` does not list.
+///
+/// Asked for at most once in [`UNLISTED_KEY_REFETCH_INTERVAL`]. In between, the
+/// answer is that of the last fetch: `None`, nothing newer to judge by, or its
+/// failure. A failed one says nothing of the key, so it must not make the proof
+/// read as tampered.
+async fn fetch_did_again(
+    http: &reqwest::Client,
+    url: &str,
+    judged: &Value,
+) -> Result<Option<Value>, StatusCode> {
+    let lock = fetch_lock(url);
+    let _guard = lock.lock().await;
+
+    if let Some(entry) = did_doc_cache().read().await.get(url) {
+        // Replaced while this caller waited, or before it got here.
+        if entry.doc != *judged {
+            return Ok(Some(entry.doc.clone()));
+        }
+        if let Some(last) = entry.refetch
+            && last.at.elapsed() < UNLISTED_KEY_REFETCH_INTERVAL
+        {
+            return last.failed.map_or(Ok(None), Err);
+        }
+    }
+
+    let mut refetch = Refetch {
+        at: Instant::now(),
+        failed: None,
+    };
+    let answer = request_did(http, url, Some(refetch)).await;
+    if let Err(status) = answer {
+        refetch.failed = Some(status);
+        if let Some(entry) = did_doc_cache().write().await.get_mut(url) {
+            entry.refetch = Some(refetch);
+        }
+    }
+    answer.map(Some)
+}
+
+fn fetch_lock(url: &str) -> Arc<AsyncMutex<()>> {
+    let mut locks = fetch_locks().lock().expect("fetch lock map poisoned");
+    locks
+        .entry(url.to_owned())
+        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+        .clone()
+}
+
+/// Request the document and cache it. The caller holds the URL's fetch lock.
+async fn request_did(
+    http: &reqwest::Client,
+    url: &str,
+    refetch: Option<Refetch>,
+) -> Result<Value, StatusCode> {
     let resp = http.get(url).send().await.map_err(|e| {
         tracing::warn!(code = event_codes::DID_UNREACHABLE, url, error = %e, "could not fetch operator DID document");
         StatusCode::SERVICE_UNAVAILABLE
@@ -208,6 +286,7 @@ async fn fetch_did(http: &reqwest::Client, url: &str) -> Result<Value, StatusCod
         CachedDid {
             doc: doc.clone(),
             fetched_at: Instant::now(),
+            refetch,
         },
     );
 
