@@ -583,6 +583,10 @@ fn transfer_reason_values() -> clap::builder::PossibleValuesParser {
     enum_values(dpp_domain::transfer::TransferReason::ALL)
 }
 
+fn lawful_basis_values() -> clap::builder::PossibleValuesParser {
+    enum_values(&crate::commands::personal_data::LAWFUL_BASES)
+}
+
 #[derive(Subcommand)]
 pub enum ProductGroupCommands {
     /// List every product group this node knows of, with whether a passport is
@@ -967,7 +971,7 @@ pub enum PersonalDataCommands {
         #[arg(long)]
         field: String,
         /// The lawful basis of GDPR Art. 6(1) for holding it
-        #[arg(long, value_parser = crate::commands::personal_data::LAWFUL_BASES)]
+        #[arg(long, value_parser = lawful_basis_values())]
         basis: String,
         /// A file holding the content as JSON, or `-` to read it from stdin
         #[arg(long)]

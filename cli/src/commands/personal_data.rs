@@ -13,14 +13,14 @@ use crate::{
     stateless::render::plain,
 };
 
-/// The bases of GDPR Art. 6(1), as the node spells them.
-pub const LAWFUL_BASES: [&str; 6] = [
-    "consent",
-    "contract",
-    "legalObligation",
-    "vitalInterests",
-    "publicTask",
-    "legitimateInterests",
+/// The bases of GDPR Art. 6(1).
+pub const LAWFUL_BASES: [LawfulBasis; 6] = [
+    LawfulBasis::Consent,
+    LawfulBasis::Contract,
+    LawfulBasis::LegalObligation,
+    LawfulBasis::VitalInterests,
+    LawfulBasis::PublicTask,
+    LawfulBasis::LegitimateInterests,
 ];
 
 pub fn lawful_basis(name: &str) -> Result<LawfulBasis> {
@@ -93,10 +93,10 @@ mod tests {
     use super::{LAWFUL_BASES, lawful_basis};
 
     #[test]
-    fn every_basis_offered_is_one_core_knows() {
-        for name in LAWFUL_BASES {
-            let basis = lawful_basis(name).expect(name);
-            assert_eq!(serde_json::to_value(basis).unwrap(), name);
+    fn every_basis_offered_is_read_back_as_itself() {
+        for basis in LAWFUL_BASES {
+            let name = serde_json::to_value(basis).unwrap();
+            assert_eq!(lawful_basis(name.as_str().unwrap()).unwrap(), basis);
         }
     }
 }

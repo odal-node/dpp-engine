@@ -7,10 +7,12 @@
 //! two still agree. `odal passport publish` stopped after 20 drafts for as long as
 //! every stand-in had fewer.
 //!
-//! It is one walk and not a test per command, because each step needs what the one
-//! before it left, and a node takes seconds to start. After a step the node is asked
-//! what it holds, not `odal` what it did. The last step holds the commands that ran
-//! against `odal --help`, so a command nobody added here fails it.
+//! It is three walks and not a test per command, because each step needs what the one
+//! before it left, and a node takes seconds to start. One brings products in and
+//! publishes them, one takes passports to their end, and one looks after the node. After
+//! a step the node is asked what it holds, not `odal` what it did. Each walk ends by
+//! holding the commands that ran against `odal --help`, so a command nobody added here
+//! fails one of them.
 
 #![cfg(feature = "integration-tests")]
 
@@ -28,6 +30,29 @@ const NOT_RUN: [(&str, &str); 3] = [
     ("up", "starts the Compose stack"),
     ("down", "stops the Compose stack"),
     ("update", "rebuilds or pulls the images"),
+];
+
+/// The commands the walk to a passport's end answers for, by the words they begin with.
+const ENDINGS: [&str; 6] = [
+    "passport eol",
+    "passport export",
+    "passport retire",
+    "passport supersede",
+    "passport suspend",
+    "passport transfer",
+];
+
+/// Those of the walk that looks after the node. Every command in neither list belongs to
+/// the walk that publishes.
+const UPKEEP: [&str; 8] = [
+    "credential",
+    "key",
+    "obligations",
+    "product-group",
+    "profile",
+    "schema",
+    "unsold-goods",
+    "webhook",
 ];
 
 /// A field the textile schema marks as able to hold personal data.
@@ -126,6 +151,27 @@ impl Walk {
             "Collected on Monday",
         ]);
     }
+
+    /// Fail for each command that is this walk's own and that it did not run.
+    fn ran_every_command(&self, is_its_own: impl Fn(&str) -> bool) {
+        let missed: Vec<String> = self
+            .odal
+            .every_command()
+            .into_iter()
+            .filter(|c| is_its_own(c) && !self.odal.has_run(c))
+            .filter(|c| !NOT_RUN.iter().any(|(n, _)| n == c))
+            .collect();
+        assert!(missed.is_empty(), "no step here runs {missed:?}");
+    }
+}
+
+/// Whether `command` begins with the words of one of `groups`.
+fn is_in(groups: &[&str], command: &str) -> bool {
+    groups.iter().any(|group| {
+        command
+            .strip_prefix(group)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
 }
 
 fn battery(name: &str, gtin: &str) -> Value {
@@ -139,28 +185,35 @@ fn battery(name: &str, gtin: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_command_works_against_a_real_node() {
+async fn products_are_brought_in_and_published_by_command() {
     let walk = set_up().await;
     let first = bring_products_in(&walk).await;
     publish(&walk, &first).await;
     prove(&walk, &first).await;
-    let corrected = correct(&walk, &first).await;
+    correct(&walk, &first).await;
     erase(&walk).await;
-    withdraw_and_return(&walk, &corrected).await;
-    hand_over_and_end(&walk, &corrected).await;
+    what_this_node_refuses(&walk, &first);
+    walk.ran_every_command(|c| !is_in(&ENDINGS, c) && !is_in(&UPKEEP, c));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn passports_come_to_their_end_by_command() {
+    let walk = set_up().await;
+    let sold = walk.import("Walk Battery", &battery("Walk Battery", "09590000000069"));
+    walk.odal.ok(&["passport", "publish", &sold]);
+    withdraw_and_return(&walk, &sold).await;
+    hand_over_and_end(&walk, &sold).await;
     replace_and_export(&walk).await;
+    walk.ran_every_command(|c| is_in(&ENDINGS, c));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_is_looked_after_by_command() {
+    let walk = set_up().await;
     administer(&walk).await;
     record_a_discard(&walk).await;
     ask_what_the_node_knows(&walk);
-    what_this_node_refuses(&walk, &first);
-
-    let missed: Vec<String> = walk
-        .odal
-        .every_command()
-        .into_iter()
-        .filter(|c| !walk.odal.has_run(c) && !NOT_RUN.iter().any(|(n, _)| n == c))
-        .collect();
-    assert!(missed.is_empty(), "no step here runs {missed:?}");
+    walk.ran_every_command(|c| is_in(&UPKEEP, c));
 }
 
 /// From nothing to a node that may publish a battery.
@@ -442,7 +495,7 @@ async fn prove(walk: &Walk, id: &str) {
     }
 }
 
-async fn correct(walk: &Walk, id: &str) -> String {
+async fn correct(walk: &Walk, id: &str) {
     let patch = walk
         .odal
         .file("patch.json", r#"{"productName":"Walk Battery Mk2"}"#);
@@ -470,7 +523,6 @@ async fn correct(walk: &Walk, id: &str) -> String {
         corrected["productGroupData"],
         walk.passport(id).await["productGroupData"]
     );
-    successor
 }
 
 async fn withdraw_and_return(walk: &Walk, id: &str) {
@@ -506,7 +558,8 @@ async fn hand_over_and_end(walk: &Walk, id: &str) {
 /// A successor made on its own, and everything the node holds in a file.
 async fn replace_and_export(walk: &Walk) {
     let odal = &walk.odal;
-    let old = walk.named("Good Row");
+    let old = walk.import("Old Model", &battery("Old Model", "09590000000076"));
+    odal.ok(&["passport", "publish", &old]);
     let mut body = battery("Replacement", "09590000000076");
     body["supersedesId"] = json!(old);
     let new = walk.import("Replacement", &body);
@@ -538,8 +591,8 @@ async fn replace_and_export(walk: &Walk) {
     ]);
     assert_eq!(
         odal.read("./old.csv").lines().count(),
-        3,
-        "a header and two passports"
+        2,
+        "a header and one passport"
     );
 }
 
