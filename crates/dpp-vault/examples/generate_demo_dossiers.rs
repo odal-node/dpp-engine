@@ -501,6 +501,7 @@ fn dossier(node: &Party, partner: &Party, o: Opts) -> DossierV1 {
         eol_event,
         checkpoint: None,
         calc_receipts: vec![],
+        earlier_transfer_chains: Vec::new(),
         component_graph: None,
         qualified_seal: None,
     };

@@ -26,6 +26,32 @@ use uuid::Uuid;
 use super::PassportService;
 
 impl PassportService {
+    /// Whether a transfer chain records that the battery was handed over for waste:
+    /// the passport's own, or that of a passport it replaced. A correction after
+    /// the handover does not undo it.
+    async fn handed_over_for_waste(&self, passport: &Passport) -> Result<bool, DppError> {
+        let Some(store) = &self.transfer_store else {
+            return Ok(false);
+        };
+        let mut passports = vec![passport.id];
+        passports.extend(self.replaced_passports(passport).await?);
+        for id in passports {
+            match store.get_chain(id).await {
+                Ok(Some(stored)) => {
+                    if stored.chain.records().iter().any(|record| {
+                        record.is_complete()
+                            && matches!(&record.reason, TransferReason::WasteHandover)
+                    }) {
+                        return Ok(true);
+                    }
+                }
+                Ok(None) | Err(ChainError::Refused(_)) => {}
+                Err(ChainError::Other(error)) => return Err(error),
+            }
+        }
+        Ok(false)
+    }
+
     /// Declare a passport end-of-life: recycled, destroyed (with a
     /// derogation), exported, or lost. Transitions to `Deactivated` (terminal;
     /// the record is retained — the DPP outlives the product, EN 18221). The
@@ -79,26 +105,14 @@ impl PassportService {
         if matches!(&eol.reason, DeactivationReason::Recycled)
             && passport.product_group == ProductGroup::Battery
             && passport.life_status.as_ref() != Some(&LifeStatus::Waste)
+            && !self.handed_over_for_waste(&passport).await?
         {
-            let completed_waste_handover = match &self.transfer_store {
-                Some(store) => match store.get_chain(id).await {
-                    Ok(Some(stored)) => stored.chain.records().iter().any(|record| {
-                        record.is_complete()
-                            && matches!(&record.reason, TransferReason::WasteHandover)
-                    }),
-                    Ok(None) | Err(ChainError::Refused(_)) => false,
-                    Err(ChainError::Other(error)) => return Err(error),
-                },
-                None => false,
-            };
-            if !completed_waste_handover {
-                return Err(DppError::Validation(ValidationErrors {
-                    errors: vec![FieldError {
-                        field: "/reason/kind".to_owned(),
-                        message: "A battery may be declared recycled only when its `lifeStatus` is `waste` or its transfer chain contains a completed `wasteHandover`.".to_owned(),
-                    }],
-                }));
-            }
+            return Err(DppError::Validation(ValidationErrors {
+                errors: vec![FieldError {
+                    field: "/reason/kind".to_owned(),
+                    message: "A battery may be declared recycled only when its `lifeStatus` is `waste` or its transfer chain contains a completed `wasteHandover`.".to_owned(),
+                }],
+            }));
         }
 
         if matches!(eol.reason, DeactivationReason::Destroyed { .. }) {

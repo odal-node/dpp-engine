@@ -499,8 +499,8 @@
       },
       "put": {
         "operationId": "updateDpp",
-        "summary": "Update a DPP",
-        "description": "JSON merge-patch on a `draft` or `active` DPP.\nThe request body is a free-form JSON object; only supplied\nfields are changed. Returns `409 Conflict` if the DPP is\n`suspended` or `retired`.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This node\nrelease does not expose the versioned `lifeStatus` waste-transition route.\nThe transfer route accepts reason `wasteHandover` for the responsibility\nhandover, but does not change either status.\n",
+        "summary": "Update a draft DPP",
+        "description": "Change fields of a `draft`. The request body is a free-form JSON object;\nonly supplied fields are changed, and each one is replaced as a whole. This\nis not a JSON merge-patch: a supplied `productGroupData` takes the place of\nthe stored one, and a fact it leaves out is gone. Send all of it.\n\nReturns `409 Conflict` if the DPP is in any other state. A published DPP is\ncorrected with `POST /vault/api/v1/dpp/{dppId}/amend`.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This node\nrelease does not expose the versioned `lifeStatus` waste-transition route.\nThe transfer route accepts reason `wasteHandover` for the responsibility\nhandover, but does not change either status.\n",
         "tags": [
           "DPP Management"
         ],
@@ -528,7 +528,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "Free-form merge-patch. Supply only the fields being changed.\n\n`carrierSerial` is fixed when the passport is created. A value other\nthan the serial the passport prints is refused with `422` naming\n`/carrierSerial`, not ignored, because it is what the label carries.\nThe same value is accepted.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This\nnode release does not expose the versioned `lifeStatus` transition\nroute. The transfer route accepts reason `wasteHandover` for the\nhandover, but does not change either status.\n"
+                "description": "The fields being changed. Each one replaces the stored value as a\nwhole, `productGroupData` included: send all of it, not only the fact\nthat changes.\n\n`carrierSerial` is fixed when the passport is created. A value other\nthan the serial the passport prints is refused with `422` naming\n`/carrierSerial`, not ignored, because it is what the label carries.\nThe same value is accepted.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This\nnode release does not expose the versioned `lifeStatus` transition\nroute. The transfer route accepts reason `wasteHandover` for the\nhandover, but does not change either status.\n"
               }
             }
           }
@@ -976,7 +976,7 @@
       "post": {
         "operationId": "publishDpp",
         "summary": "Publish a DPP",
-        "description": "Transition a DPP from `draft` to `active`.\n\nOn success:\n1. `qrCodeUrl` is set to the passport's GS1 Digital Link carrier:\n   `{resolverBase}/01/{gtin}/21/{serial}` for a trade item, else\n   `{resolverBase}/dpp/{id}`\n2. The identity service signs the VC payload with Ed25519. Publishing fails\n   closed: when the signer cannot sign, the answer is `500` and the passport\n   stays a `draft` with no `jwsSignature`, rather than being published\n   without a signature the resolver would then refuse to serve\n3. `retentionLocked` is set to `true` permanently\n4. `status` = `active`, `publishedAt` = now\n5. A `dpp.published` NATS event is emitted (fire-after-commit)\n\nNo request body is required.\n\nRefused with `422` naming `/carrierSerial` when another published passport\nalready prints the same carrier serial under the same GTIN and is not in\nthis one's amendment chain. Create refuses that too, but two creates that\narrive together can both pass it; this is where the label goes live, so\nthe second to publish stays a draft rather than making one label name two\npassports.\n\nA draft states its `responsibleOperator` here, from the operator as it\nstands now and the role and legal basis it was given. Where the product\ngroup's passport obligation is live, a passport whose responsible operator\ncannot be stated is refused with `422`, naming what the node lacks: no role\nand basis were stated for the node or with the passport, or the operator's\n`legalName` or `country` is not configured. Nothing is defaulted, because a\npublished passport is corrected by a successor and not an edit. Any other\nproduct group publishes without one.\n\nA battery passport whose `productGroupData.batteryStatus` is `waste` is\nrefused with `422`, including a legacy draft written before that value was\nrefused on create and update. This node release does not expose the versioned\n`lifeStatus` waste-transition route. The transfer route accepts reason\n`wasteHandover` for the responsibility handover, but does not change either\nstatus.\n",
+        "description": "Transition a DPP from `draft` to `active`.\n\nOn success:\n1. `qrCodeUrl` is set to the passport's GS1 Digital Link carrier:\n   `{resolverBase}/01/{gtin}/21/{serial}` for a trade item, else\n   `{resolverBase}/dpp/{id}`\n2. The identity service signs the VC payload with Ed25519. Publishing fails\n   closed: when the signer cannot sign, the answer is `500` and the passport\n   stays a `draft` with no `jwsSignature`, rather than being published\n   without a signature the resolver would then refuse to serve\n3. `retentionLocked` is set to `true` permanently\n4. `status` = `active`, `publishedAt` = now\n5. A `dpp.published` NATS event is emitted (fire-after-commit)\n\nNo request body is required.\n\nRefused with `422` naming `/carrierSerial` when another published passport\nalready prints the same carrier serial under the same GTIN and is not in\nthis one's amendment chain. Create refuses that too, but two creates that\narrive together can both pass it; this is where the label goes live, so\nthe second to publish stays a draft rather than making one label name two\npassports.\n\nA draft states its `responsibleOperator` here, from the operator as it\nstands now and the role and legal basis it was given. Where the product\ngroup's passport obligation is live, a passport whose responsible operator\ncannot be stated is refused with `422`, naming what the node lacks: no role\nand basis were stated for the node or with the passport, or the operator's\n`legalName` or `country` is not configured. Nothing is defaulted, because a\npublished passport is corrected by a successor and not an edit. Any other\nproduct group publishes without one.\n\nRefused with `409` when another request changed the passport while this one\nwas signing: a retirement, an end of life, an edit or another publish.\nNothing is written then, so read the passport again and decide.\n\nA battery passport whose `productGroupData.batteryStatus` is `waste` is\nrefused with `422`, including a legacy draft written before that value was\nrefused on create and update. This node release does not expose the versioned\n`lifeStatus` waste-transition route. The transfer route accepts reason\n`wasteHandover` for the responsibility handover, but does not change either\nstatus.\n",
         "tags": [
           "DPP Lifecycle"
         ],
@@ -1096,7 +1096,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "One of two conflicts, told apart by the problem document.\n\n**An earlier attempt carrying this `Idempotency-Key` is still running.**\nReturned instead of letting a duplicate execute alongside it. Retry\nshortly with the same key and the same body; `Retry-After` carries the\nsuggested delay. A claim left behind by a process that died mid-request\nis reclaimed automatically after 60 seconds, so this can never wedge a\nkey permanently.\n\n**The predecessor is not published.** The problem detail says only a\npublished DPP can be amended; drafts are edited in place, and a\nsuspended, retired, superseded or deactivated DPP cannot be superseded.\nA committed amend whose outcome was not recorded can also leave the\npredecessor superseded; read its history and follow `successorId` to\nrecover the committed successor.\n",
+            "description": "One of three conflicts, told apart by the problem document.\n\n**An earlier attempt carrying this `Idempotency-Key` is still running.**\nReturned instead of letting a duplicate execute alongside it. Retry\nshortly with the same key and the same body; `Retry-After` carries the\nsuggested delay. A claim left behind by a process that died mid-request\nis reclaimed automatically after 60 seconds, so this can never wedge a\nkey permanently.\n\n**The predecessor is not published.** The problem detail says only a\npublished DPP can be amended; drafts are edited in place, and a\nsuspended, retired, superseded or deactivated DPP cannot be superseded.\nA committed amend whose outcome was not recorded can also leave the\npredecessor superseded; read its history and follow `successorId` to\nrecover the committed successor.\n\n**The successor is published and the predecessor was not superseded.**\nAnother request suspended or ended the predecessor while the successor was\nbeing published. The detail names the successor, which is live. Do not\namend again, which would publish another one: finish with\n`POST /vault/api/v1/dpp/{dppId}/supersede` once the predecessor is\n`active`, or suspend the successor.\n",
             "headers": {
               "Retry-After": {
                 "description": "Present for an identical keyed request that is still in flight; its\nvalue suggests when to retry.\n",
@@ -8486,7 +8486,7 @@
               "string",
               "null"
             ],
-            "description": "Compact JWS from the outgoing operator, authorising the handover."
+            "description": "Compact JWS over the handover's terms, authorising it for the outgoing\noperator. The hosting node signs it with its own key, so it is verified\nagainst the node's DID document and not against `fromOperator.did`.\n"
           },
           "nodeAcceptanceAttestation": {
             "type": [
@@ -9008,6 +9008,13 @@
             ],
             "description": "Present iff the passport has ever changed responsible operator."
           },
+          "earlierTransferChains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceTransferChain"
+            },
+            "description": "The transfer chains of the passports this one replaced, oldest first, each\nnaming its own passport. A correction gets a new id and starts a chain of\nits own, so handovers from before it are found here. Omitted when no\nreplaced passport changed responsible operator.\n"
+          },
           "eolEvent": {
             "type": [
               "object",
@@ -9069,6 +9076,7 @@
         "properties": {
           "formatVersion": {
             "type": "string",
+            "description": "`2` for a dossier that carries `earlierTransferChains`, `1` for every other.",
             "example": "1"
           },
           "passportId": {
@@ -12112,9 +12120,15 @@
             "enum": [
               "sigCryptoFailure",
               "hashFailure",
+              "revoked",
+              "expired",
+              "notYetValid",
+              "revokedNoPoe",
+              "outOfBoundsNoPoe",
+              "tryLater",
               null
             ],
-            "description": "The table 6 value qualifying the indication, where one applies.\n\n`sigCryptoFailure`: the signature value could not be verified with the public key in the signing certificate: a seal this node reports as `notIntact`.\n\n`hashFailure`: a hash of signed data does not match. Reported for a seal that is intact over a *different* digest, because validating **this passport's current signature** against it fails on the hash. The seal remains a sound attestation of the signature it does cover, which is why the node counts it apart and refuses to repair it.\n\n`null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. The two `null` cases are different diagnostics (\"the certificate was never checked\" and \"these bytes could not be read\") and `binding` keeps them apart."
+            "description": "The table 6 value qualifying the indication, where one applies.\n\n`sigCryptoFailure`: the signature value could not be verified with the public key in the signing certificate: a seal this node reports as `notIntact`.\n\n`hashFailure`: a hash of signed data does not match. Reported for a seal that is intact over a *different* digest, because validating **this passport's current signature** against it fails on the hash. The seal remains a sound attestation of the signature it does cover, which is why the node counts it apart and refuses to repair it.\n\n`revoked`, `expired`, `notYetValid`: with `totalFailed`. At the time a time stamp in the seal states, the signing certificate was already revoked, had expired, or was not valid yet.\n\n`revokedNoPoe`: with `indeterminate`. The certificate is revoked, and nothing in the seal proves on which side of the revocation it was made.\n\n`outOfBoundsNoPoe`: with `indeterminate`. The certificate is outside its validity window, and nothing in the seal proves that it was made inside it. The ordinary state of an old seal without a time stamp this node believes.\n\n`tryLater`: with `indeterminate`. The seal carries no usable revocation information, so the question could not be asked. **The ordinary answer for a sound seal** below `B-LT`, and not a defect.\n\n`null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. With `coversThisSignature`, the certificate was not checked, or every check of it passed, which is not a validation. With `unknown`, the bytes could not be read."
           }
         }
       },
@@ -12662,16 +12676,22 @@
         "properties": {
           "patch": {
             "type": "object",
-            "description": "The correction, in the same shape the draft-update body takes: only the\npatchable content fields (`productName`, `co2ePerUnit`,\n`repairabilityScore`, `productGroupData`, `componentRefs`, `personalData`) take\neffect.\n\nOther keys are ignored rather than refused, so a client that sends a full\ncreate-shaped body still works and still cannot make a create-time field\ntake effect. Fields fixed at issuance (the product group, the schema\nversion, the manufacturer, the lineage edges) are not amendable; a\npassport whose product group is wrong is not the same product.\n\n`carrierSerial` is fixed at issuance too, and is the one such key that is\nrefused rather than ignored when it differs from the serial the passport\nprints, with `422` naming `/carrierSerial`. It is what the label carries,\nand the successor keeps the predecessor's so that the label stays the\nsame. The same value is accepted.\n",
+            "description": "The correction, in the same shape the draft-update body takes: only the\npatchable content fields (`productName`, `co2ePerUnit`,\n`repairabilityScore`, `productGroupData`, `componentRefs`, `personalData`) take\neffect.\n\nEach one replaces the predecessor's value as a whole. A `productGroupData`\nwith only the corrected fact is not merged into the old one: the successor\nis published without everything it leaves out, and the predecessor is\nsuperseded, which is final. Send all of it.\n\nOther keys are ignored rather than refused, so a client that sends a full\ncreate-shaped body still works and still cannot make a create-time field\ntake effect. Fields fixed at issuance (the product group, the schema\nversion, the manufacturer, the lineage edges) are not amendable; a\npassport whose product group is wrong is not the same product.\n\n`carrierSerial` is fixed at issuance too, and is the one such key that is\nrefused rather than ignored when it differs from the serial the passport\nprints, with `422` naming `/carrierSerial`. It is what the label carries,\nand the successor keeps the predecessor's so that the label stays the\nsame. The same value is accepted.\n",
             "additionalProperties": true,
             "example": {
               "productName": "Model X Battery Pack (rev B)",
               "productGroupData": {
+                "productGroup": "battery",
                 "productIdentifier": {
                   "scheme": "gs1",
-                  "gtin": "01234567890128"
+                  "gtin": "09506000134352"
                 },
-                "batteryType": "industrial"
+                "batteryChemistry": "NiMH",
+                "batteryType": "portable",
+                "nominalVoltageV": 12,
+                "nominalCapacityAh": 40,
+                "expectedLifetimeCycles": 900,
+                "co2ePerUnitKg": 20
               }
             }
           },
@@ -13016,7 +13036,7 @@
         "name": "Idempotency-Key",
         "in": "header",
         "required": false,
-        "description": "An opaque, client-minted string that makes this write safe to retry.\nIt must contain 1–255 printable ASCII characters and not consist only of\nspaces; leading and trailing spaces are trimmed.\nA malformed value is rejected with `400` before the operation runs.\n\nSend the same key with the same body and the first outcome is returned\ninstead of a second resource being created. The replayed response carries\n`Idempotency-Replayed: true`, so a client can tell a replay from a first\nexecution without comparing anything.\n\nOnly the routes that document this parameter accept it. Sending it to any\nother route is a `400` rather than being ignored: a route that is idempotent\nby shape records nothing, and silently accepting the header would suggest a\nprotection that is not there.\n\n**A retry must resend byte-identical bytes.** The key is bound to a SHA-256\nof the raw request body, not of a canonicalised form, so re-serialising with\ndifferent member order or whitespace counts as a different request and is\nrefused with `422`. Use a fresh key whenever the body changes.\n\nOn a `multipart/form-data` route this includes the **boundary**: the whole\nencoded body is what is hashed. Most HTTP clients generate a fresh boundary\nper request, which makes the retry differ in bytes and be refused. Either\npin the boundary across attempts, or omit the key on multipart uploads.\n\nKeys are scoped to the authenticated caller and to this route, so the same\nkey may safely be reused across different operations, and one caller can\nnever observe another's. A key is honoured for **24 hours**; after that the\nsame key starts a new request.\n\nWhile a first attempt is still running, a duplicate receives `409` with\n`Retry-After`.\n",
+        "description": "An opaque, client-minted string that makes this write safe to retry.\nIt must contain 1–255 printable ASCII characters and not consist only of\nspaces; leading and trailing spaces are trimmed.\nA malformed value is rejected with `400` before the operation runs.\n\nSend the same key with the same body and the first outcome is returned\ninstead of a second resource being created. The replayed response carries\n`Idempotency-Replayed: true`, so a client can tell a replay from a first\nexecution without comparing anything.\n\nOnly the routes that document this parameter accept it. Sending it to any\nother route is a `400` rather than being ignored: a route that is idempotent\nby shape records nothing, and silently accepting the header would suggest a\nprotection that is not there.\n\n**A retry must resend byte-identical bytes to the same path.** The key is\nbound to a SHA-256 of the path, the query and the raw request body, not of a\ncanonicalised form, so re-serialising with different member order or\nwhitespace counts as a different request and is refused with `422`. So is the\nsame body sent to another passport. Use a fresh key whenever either changes.\n\n**That `422` says nothing about the first request**, which may have taken\neffect. A key first used on release 0.17.0 or earlier is refused too when it\nis retried after the upgrade. Look at what the first request did before\nsending it again with a fresh key.\n\nOn a `multipart/form-data` route this includes the **boundary**: the whole\nencoded body is what is hashed. Most HTTP clients generate a fresh boundary\nper request, which makes the retry differ in bytes and be refused. Either\npin the boundary across attempts, or omit the key on multipart uploads.\n\nKeys are scoped to the authenticated caller and to this route, so the same\nkey may safely be reused across different operations, and one caller can\nnever observe another's. A key is honoured for **24 hours**; after that the\nsame key starts a new request.\n\nWhile a first attempt is still running, a duplicate receives `409` with\n`Retry-After`.\n",
         "schema": {
           "type": "string",
           "minLength": 1,
