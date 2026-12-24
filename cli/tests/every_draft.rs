@@ -12,15 +12,26 @@ use helpers::{home_with_node, odal_env};
 
 const KEY: &[(&str, &str)] = &[("ODAL_API_KEY", "odal_sk_test")];
 
+/// What happens on the node while the list is read.
+#[derive(Clone, Copy)]
+enum Meanwhile {
+    Nothing,
+    /// The count beside the page fails, and the node answers with a total of 0.
+    TheCountFails,
+    /// Somebody else publishes the newest draft after the first page was read.
+    OneIsPublished,
+}
+
 /// A node holding `total` drafts. It serves the ones not published yet by the page
 /// rule of the real one, newest first, so publishing while paging would skip some.
 /// Returns its origin and the ids it was asked to publish.
-fn node_with_drafts(total: usize) -> (String, Arc<Mutex<Vec<String>>>) {
+fn node_with_drafts(total: usize, meanwhile: Meanwhile) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port");
     let port = listener.local_addr().expect("the bound port").port();
     let published: Arc<Mutex<Vec<String>>> = Arc::default();
     let log = published.clone();
     std::thread::spawn(move || {
+        let mut gone: Vec<String> = Vec::new();
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             // Small requests, but the body may come apart from the head.
@@ -52,7 +63,14 @@ fn node_with_drafts(total: usize) -> (String, Arc<Mutex<Vec<String>>>) {
                     r#"{"bootstrapped":true,"operatorComplete":true}"#.to_owned(),
                 )
             } else if method == "GET" && path.contains("/api/v1/dpps") {
-                ("200 OK", drafts_page(path, total, &log.lock().unwrap()))
+                let gone_now = [&gone[..], &log.lock().unwrap()].concat();
+                let mut page = drafts_page(path, total, &gone_now);
+                match meanwhile {
+                    Meanwhile::Nothing => {}
+                    Meanwhile::TheCountFails => page["total"] = 0.into(),
+                    Meanwhile::OneIsPublished => gone = vec![format!("draft-{}", total - 1)],
+                }
+                ("200 OK", page.to_string())
             } else if let Some(id) = path
                 .split_once("/api/v1/dpp/")
                 .and_then(|(_, rest)| rest.strip_suffix("/publish"))
@@ -73,7 +91,7 @@ fn node_with_drafts(total: usize) -> (String, Arc<Mutex<Vec<String>>>) {
     (format!("http://127.0.0.1:{port}"), published)
 }
 
-fn drafts_page(path: &str, total: usize, published: &[String]) -> String {
+fn drafts_page(path: &str, total: usize, published: &[String]) -> serde_json::Value {
     let param = |name: &str| {
         path.split(['?', '&'])
             .find_map(|p| p.strip_prefix(name)?.parse::<usize>().ok())
@@ -91,12 +109,12 @@ fn drafts_page(path: &str, total: usize, published: &[String]) -> String {
         .take(limit)
         .map(|id| serde_json::json!({ "id": id, "productName": id }))
         .collect();
-    serde_json::json!({ "dpps": page, "total": drafts.len() }).to_string()
+    serde_json::json!({ "dpps": page, "total": drafts.len() })
 }
 
 #[test]
 fn publish_without_an_id_publishes_every_draft() {
-    let (origin, published) = node_with_drafts(245);
+    let (origin, published) = node_with_drafts(245, Meanwhile::Nothing);
     let home = home_with_node(&origin);
     let run = odal_env(home.path(), &["passport", "publish"], KEY);
     assert_eq!(run.code, 0, "{}", run.output());
@@ -110,14 +128,20 @@ fn publish_without_an_id_publishes_every_draft() {
 }
 
 #[test]
-fn validate_checks_every_draft() {
-    let (origin, _) = node_with_drafts(245);
-    let home = home_with_node(&origin);
-    let run = odal_env(home.path(), &["passport", "validate"], KEY);
-    let checked = run
-        .stdout
-        .lines()
-        .filter(|line| line.trim_start().starts_with("draft-"))
-        .count();
-    assert_eq!(checked, 245, "{}", run.output());
+fn validate_checks_every_draft_whatever_happens_meanwhile() {
+    let checked = [
+        Meanwhile::Nothing,
+        Meanwhile::TheCountFails,
+        Meanwhile::OneIsPublished,
+    ]
+    .map(|meanwhile| {
+        let (origin, _) = node_with_drafts(245, meanwhile);
+        let home = home_with_node(&origin);
+        let run = odal_env(home.path(), &["passport", "validate"], KEY);
+        run.stdout
+            .lines()
+            .filter(|line| line.trim_start().starts_with("draft-"))
+            .count()
+    });
+    assert_eq!(checked, [245, 245, 245]);
 }
