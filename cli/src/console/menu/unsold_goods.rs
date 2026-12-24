@@ -10,7 +10,8 @@ use inquire::{Text, validator::Validation};
 use serde_json::{Map, Value};
 
 use super::{
-    IdRow, MenuItem, ask, choose, client, confirm, file_path, hint, print_err, run, wire_names,
+    Attempts, IdRow, MenuItem, ask, choose, client, confirm, file_path, hint, print_err, run,
+    wire_names,
 };
 use crate::{
     commands::unsold_goods::{run_discard_attach, run_discard_list, run_discard_missing},
@@ -113,6 +114,7 @@ async fn record() -> Result<()> {
         }
     };
     let mut discard = Map::new();
+    let mut attempts = Attempts::new();
     loop {
         if !fill("Discard", "Record it", &schema, &mut discard)? {
             println!("\n  {} Left without saving.\n", style("ℹ").cyan());
@@ -125,8 +127,9 @@ async fn record() -> Result<()> {
         if !confirm("Record this discard?")? {
             continue;
         }
-        let stored =
-            action_discard_record(&Value::Object(discard.clone()), &[], &client, &cfg).await;
+        let record = Value::Object(discard.clone());
+        let key = Some(attempts.key());
+        let stored = action_discard_record(&record, &[], key, &client, &cfg).await;
         match stored.and_then(|answer| stored_record_id(&answer).map(str::to_owned)) {
             Ok(id) => {
                 println!("\n  {} Recorded as {id}.", style("✓").green());
@@ -134,7 +137,7 @@ async fn record() -> Result<()> {
                 println!();
                 return Ok(());
             }
-            Err(e) => print_err(format!("{e:#}")),
+            Err(e) => attempts.failed(&e),
         }
     }
 }

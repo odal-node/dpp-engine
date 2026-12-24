@@ -10,7 +10,9 @@ use crate::core::registry_identity::{
 };
 
 use super::super::validators::Required;
-use super::{IdRow, MenuItem, ask, client, confirm, hint, print_err, run, skip_msg};
+use super::{
+    IdRow, MenuItem, ask, choose_or_removed, client, confirm, hint, print_err, run, skip_msg,
+};
 use crate::commands::{
     operator_id::{run_operator_id_remove, run_operator_id_set_primary},
     registry::run_operator_id_audit,
@@ -103,7 +105,7 @@ pub(super) async fn operator_ids_menu() -> Result<()> {
                     }
                 }
                 "History" => {
-                    if let Some(id) = pick_operator_id("Which identifier?").await? {
+                    if let Some(id) = pick_or_removed("Which identifier?").await? {
                         run(
                             &format!("odal operator-id audit {id}"),
                             run_operator_id_audit(&id),
@@ -170,6 +172,29 @@ fn prompt_operator_id(first: bool) -> Result<Option<OperatorIdCreateParams>> {
 
 /// List operator identifiers and let the operator pick one — returns the chosen id.
 async fn pick_operator_id(prompt: &str) -> Result<Option<String>> {
+    let Some(choices) = operator_ids().await? else {
+        return Ok(None);
+    };
+    if choices.is_empty() {
+        println!(
+            "\n  {} No operator identifiers configured.\n",
+            style("ℹ").cyan()
+        );
+        return Ok(None);
+    }
+    Ok(ask(Select::new(prompt, choices).prompt())?.map(|r| r.id))
+}
+
+/// As [`pick_operator_id`], for what goes on after an identifier was removed.
+async fn pick_or_removed(prompt: &str) -> Result<Option<String>> {
+    match operator_ids().await? {
+        Some(choices) => choose_or_removed(prompt, choices),
+        None => Ok(None),
+    }
+}
+
+/// The identifiers new passports can use. `None` when the node does not say.
+async fn operator_ids() -> Result<Option<Vec<IdRow>>> {
     let (client, cfg) = match client() {
         Ok(c) => c,
         Err(e) => {
@@ -184,14 +209,7 @@ async fn pick_operator_id(prompt: &str) -> Result<Option<String>> {
             return Ok(None);
         }
     };
-    if rows.is_empty() {
-        println!(
-            "\n  {} No operator identifiers configured.\n",
-            style("ℹ").cyan()
-        );
-        return Ok(None);
-    }
-    let choices: Vec<IdRow> = rows
+    let choices = rows
         .iter()
         .map(|o| IdRow {
             id: o.id.clone(),
@@ -203,5 +221,5 @@ async fn pick_operator_id(prompt: &str) -> Result<Option<String>> {
             ),
         })
         .collect();
-    Ok(ask(Select::new(prompt, choices).prompt())?.map(|r| r.id))
+    Ok(Some(choices))
 }

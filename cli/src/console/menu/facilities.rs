@@ -9,7 +9,9 @@ use crate::core::registry_identity::{
 };
 
 use super::super::validators::{Required, valid_optional_country};
-use super::{IdRow, MenuItem, ask, client, confirm, hint, print_err, run, skip_msg};
+use super::{
+    IdRow, MenuItem, ask, choose_or_removed, client, confirm, hint, print_err, run, skip_msg,
+};
 use crate::commands::{
     facility::{run_facility_remove, run_facility_set_default},
     registry::run_facility_audit,
@@ -100,7 +102,7 @@ pub(super) async fn facilities_menu() -> Result<()> {
                     }
                 }
                 "History" => {
-                    if let Some(id) = pick_facility("Which facility?").await? {
+                    if let Some(id) = pick_or_removed("Which facility?").await? {
                         run(
                             &format!("odal facility audit {id}"),
                             run_facility_audit(&id),
@@ -183,6 +185,26 @@ fn prompt_facility(first: bool) -> Result<Option<FacilityCreateParams>> {
 
 /// List facilities and let the operator pick one — returns the chosen id.
 async fn pick_facility(prompt: &str) -> Result<Option<String>> {
+    let Some(choices) = facilities().await? else {
+        return Ok(None);
+    };
+    if choices.is_empty() {
+        println!("\n  {} No facilities configured.\n", style("ℹ").cyan());
+        return Ok(None);
+    }
+    Ok(ask(Select::new(prompt, choices).prompt())?.map(|r| r.id))
+}
+
+/// As [`pick_facility`], for what goes on after a facility was removed.
+async fn pick_or_removed(prompt: &str) -> Result<Option<String>> {
+    match facilities().await? {
+        Some(choices) => choose_or_removed(prompt, choices),
+        None => Ok(None),
+    }
+}
+
+/// The facilities new passports can use. `None` when the node does not say.
+async fn facilities() -> Result<Option<Vec<IdRow>>> {
     let (client, cfg) = match client() {
         Ok(c) => c,
         Err(e) => {
@@ -197,11 +219,7 @@ async fn pick_facility(prompt: &str) -> Result<Option<String>> {
             return Ok(None);
         }
     };
-    if rows.is_empty() {
-        println!("\n  {} No facilities configured.\n", style("ℹ").cyan());
-        return Ok(None);
-    }
-    let choices: Vec<IdRow> = rows
+    let choices = rows
         .iter()
         .map(|f| IdRow {
             id: f.id.clone(),
@@ -214,5 +232,5 @@ async fn pick_facility(prompt: &str) -> Result<Option<String>> {
             ),
         })
         .collect();
-    Ok(ask(Select::new(prompt, choices).prompt())?.map(|r| r.id))
+    Ok(Some(choices))
 }

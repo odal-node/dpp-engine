@@ -5,10 +5,10 @@ use anyhow::{Context, Result};
 use console::style;
 use serde_json::{Map, Value, json};
 
-use super::{choose, confirm, hint, optional, print_err};
+use super::{Attempts, choose, confirm, hint, optional, print_err};
 use crate::{
     config::Config,
-    console::schema_form::{fill, may_hold_personal_data},
+    console::schema_form::{Marked, fill, may_hold_personal_data},
     core::{
         catalog::{action_schema_list, action_schema_show},
         onboarding::action_operator_show,
@@ -137,7 +137,7 @@ pub(super) async fn create_replacement(
     cfg: &Config,
 ) -> Result<Option<String>> {
     let mut draft = content(old);
-    for member in ["manufacturer", "commodityCode"] {
+    for member in members(fixed_at_creation()).keys() {
         if let Some(value) = old.get(member).filter(|v| !v.is_null()) {
             draft.insert(member.to_owned(), value.clone());
         }
@@ -169,22 +169,25 @@ async fn fill_and_create(
         asked,
         &["productName", "manufacturer", "productGroupData"],
     );
+    let mut answered = Vec::new();
+    let mut attempts = Attempts::new();
     loop {
         if !fill("New passport", "Create the draft", &form, &mut draft)? {
             left_unsaved();
             return Ok(None);
         }
-        if !state_personal_data(&schema, &mut draft)? {
+        if !state_personal_data(&schema, &mut draft, &mut answered)? {
             continue;
         }
-        match action_create(&Value::Object(draft.clone()), client, cfg).await {
+        let body = Value::Object(draft.clone());
+        match action_create(&body, attempts.key(), client, cfg).await {
             Ok(id) => {
                 println!("\n  {} Draft created: {id}", style("✓").green());
                 hint("odal passport import <file.json>");
                 println!();
                 return Ok(Some(id));
             }
-            Err(e) => print_err(format!("{e:#}")),
+            Err(e) => attempts.failed(&e),
         }
     }
 }
@@ -262,27 +265,30 @@ async fn change(
         }
     };
     let before = content(doc);
-    // The node changes these and does not take one away again.
-    let needed: Vec<&str> = before.keys().map(String::as_str).collect();
+    // The node changes these and does not take one away again. The components are a list,
+    // and an empty one is a change.
+    let needed: Vec<&str> = before
+        .keys()
+        .map(String::as_str)
+        .filter(|name| *name != COMPONENTS)
+        .collect();
     let form = passport_schema(&schema, members(changeable()), &needed);
     let mut after = before.clone();
     if let Some(stated) = doc.get("personalData") {
         after.insert("personalData".to_owned(), stated.clone());
     }
+    // What the passport states, it states of what stands in it now.
+    let mut answered = may_hold_personal_data(&schema, &doc["productGroupData"]);
     let title = plain(doc["productName"].as_str().unwrap_or("Passport"));
     loop {
         if !fill(&title, done, &form, &mut after)? {
             left_unsaved();
             return Ok(());
         }
-        if !state_personal_data(&schema, &mut after)? {
+        if !state_personal_data(&schema, &mut after, &mut answered)? {
             continue;
         }
-        let patch: Map<String, Value> = after
-            .iter()
-            .filter(|(name, value)| before.get(*name).or(doc.get(*name)) != Some(*value))
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
+        let patch = changes(doc, &before, &after);
         if patch.is_empty() {
             println!("\n  {} Nothing was changed.\n", style("ℹ").cyan());
             return Ok(());
@@ -293,6 +299,25 @@ async fn change(
             Err(e) => print_err(format!("{e:#}")),
         }
     }
+}
+
+const COMPONENTS: &str = "componentRefs";
+
+/// What turns the content `before` of `doc` into `after`.
+fn changes(
+    doc: &Value,
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut patch: Map<String, Value> = after
+        .iter()
+        .filter(|(name, value)| before.get(*name).or(doc.get(*name)) != Some(*value))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    if before.contains_key(COMPONENTS) && !after.contains_key(COMPONENTS) {
+        patch.insert(COMPONENTS.to_owned(), json!([]));
+    }
+    patch
 }
 
 fn left_unsaved() {
@@ -313,7 +338,7 @@ fn content(doc: &Value) -> Map<String, Value> {
             "repairabilityScore",
             figure("repairabilityScore", "overall"),
         ),
-        ("componentRefs", Some(doc["componentRefs"].clone())),
+        (COMPONENTS, Some(doc[COMPONENTS].clone())),
         ("productGroupData", Some(doc["productGroupData"].clone())),
     ]
     .into_iter()
@@ -322,9 +347,14 @@ fn content(doc: &Value) -> Map<String, Value> {
     .collect()
 }
 
-/// Ask about every filled-in field that can hold personal data and states nothing.
-/// `false` sends the person back to the form, to take the data out.
-fn state_personal_data(group: &Value, draft: &mut Map<String, Value>) -> Result<bool> {
+/// Ask about every filled-in field that can hold personal data, once for what stands in
+/// it: `answered` is what was asked before, and an answer does not go for a value that
+/// came later. `false` sends the person back to the form, to take the data out.
+fn state_personal_data(
+    group: &Value,
+    draft: &mut Map<String, Value>,
+    answered: &mut Vec<Marked>,
+) -> Result<bool> {
     let data = draft.get("productGroupData").unwrap_or(&Value::Null);
     let mut stated = draft
         .get("personalData")
@@ -332,8 +362,9 @@ fn state_personal_data(group: &Value, draft: &mut Map<String, Value>) -> Result<
         .cloned()
         .unwrap_or_default();
     let before = stated.len();
-    for field in may_hold_personal_data(group, data) {
-        if stated.contains_key(&field) {
+    for marked in may_hold_personal_data(group, data) {
+        let field = marked.0.clone();
+        if stated.contains_key(&field) && answered.contains(&marked) {
             continue;
         }
         const NOBODY: &str = "No, it identifies nobody";
@@ -343,7 +374,11 @@ fn state_personal_data(group: &Value, draft: &mut Map<String, Value>) -> Result<
             vec![NOBODY, SOMEBODY],
         )? {
             Some(NOBODY) => {
-                stated.insert(field, json!({ "held": "nothing" }));
+                // A record that is held outside for this field stays the statement.
+                stated
+                    .entry(field)
+                    .or_insert_with(|| json!({ "held": "nothing" }));
+                answered.push(marked);
             }
             Some(_) => {
                 println!(
@@ -382,6 +417,24 @@ mod tests {
                 "productName": "A", "co2ePerUnit": 4.5, "repairabilityScore": 7.5,
                 "productGroupData": { "productGroup": "battery" }
             })
+        );
+    }
+
+    #[test]
+    fn a_change_is_what_differs_and_the_last_component_can_go() {
+        let doc = json!({
+            "productName": "A", "co2ePerUnit": { "valueKg": 4.5 },
+            "componentRefs": [{ "role": "cell" }], "personalData": { "x": { "held": "nothing" } }
+        });
+        let before = content(&doc);
+        let mut after = before.clone();
+        after.insert("personalData".to_owned(), doc["personalData"].clone());
+        assert_eq!(changes(&doc, &before, &after), Map::new());
+        after.insert("productName".to_owned(), json!("B"));
+        after.remove(COMPONENTS);
+        assert_eq!(
+            Value::Object(changes(&doc, &before, &after)),
+            json!({ "productName": "B", "componentRefs": [] })
         );
     }
 }

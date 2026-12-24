@@ -473,6 +473,55 @@ async fn an_amended_passport_prints_the_carrier_of_the_one_it_replaced() {
     assert_eq!(served["id"], successor["id"]);
 }
 
+/// The example in the published description, sent as it stands. It is accepted, and
+/// it does what the text beside it says: `productGroupData` is replaced as a whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_documented_amendment_example_is_accepted() {
+    const SPEC: &str = include_str!("../../../api/openapi.bundled.json");
+    let spec: serde_json::Value = serde_json::from_str(SPEC).expect("the bundle is JSON");
+    let patch =
+        spec["components"]["schemas"]["AmendRequest"]["properties"]["patch"]["example"].clone();
+    assert!(patch.is_object(), "the description has no example");
+
+    let pg = start_postgres().await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    seed_complete_operator(&pg.dal).await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000003");
+    let client = TestClient::new(&vault_url, &token);
+
+    let mut body = draft("Model X Battery Pack");
+    body["productGroupData"]["ratedEnergyWh"] = serde_json::json!(480.0);
+    let resp = client.post_json("/api/v1/dpp", body).await;
+    assert_eq!(resp.status(), 201);
+    let created: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(created["productGroupData"]["ratedEnergyWh"], 480.0);
+    let id = created["id"].as_str().unwrap();
+    let resp = client
+        .post_json(&format!("/api/v1/dpp/{id}/publish"), serde_json::json!({}))
+        .await;
+    assert_eq!(resp.status(), 200);
+
+    let resp = client
+        .post_json(
+            &format!("/api/v1/dpp/{id}/amend"),
+            serde_json::json!({ "patch": patch }),
+        )
+        .await;
+    let status = resp.status();
+    let text = resp.text().await.unwrap();
+    assert_eq!(status, 201, "{text}");
+    let successor: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(successor["productName"], patch["productName"]);
+    assert_eq!(
+        successor["productGroupData"]["expectedLifetimeCycles"],
+        patch["productGroupData"]["expectedLifetimeCycles"]
+    );
+    assert!(
+        successor["productGroupData"]["ratedEnergyWh"].is_null(),
+        "the example leaves it out, and the description says that this removes it: {successor}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn amendment_refuses_battery_status_waste() {
     let pg = start_postgres().await;

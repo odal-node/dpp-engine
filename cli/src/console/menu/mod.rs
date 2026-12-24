@@ -28,7 +28,10 @@ use super::{
     validators::{Required, valid_file},
 };
 
-use crate::config::Config;
+use crate::{
+    config::Config,
+    http::{Refused, may_have_reached_the_node},
+};
 
 // ── Menu item ─────────────────────────────────────────────────────────────────
 
@@ -238,6 +241,63 @@ async fn run(command: &str, action: impl Future<Output = Result<()>>) -> bool {
     worked
 }
 
+/// Pick one of `choices`, or name one that is in the list no more. The node keeps what
+/// happened to it and lists only what can still be used.
+fn choose_or_removed(question: &str, mut choices: Vec<IdRow>) -> Result<Option<String>> {
+    choices.push(IdRow {
+        id: String::new(),
+        label: "One that was removed".to_owned(),
+    });
+    match choose(question, choices)? {
+        Some(row) if row.id.is_empty() => text("Its id:", "Removing it printed the id"),
+        picked => Ok(picked.map(|row| row.id)),
+    }
+}
+
+/// The `Idempotency-Key` of one thing a person makes in a form. It stays the same while
+/// nobody can say whether the node stored the thing, so sending it again stores it once.
+/// A definite no gives it a new one, because what is sent next is something else.
+struct Attempts {
+    key: String,
+    /// An earlier try may be stored.
+    open: bool,
+}
+
+impl Attempts {
+    fn new() -> Self {
+        Self {
+            key: uuid::Uuid::now_v7().to_string(),
+            open: false,
+        }
+    }
+
+    fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Say why the node did not confirm it, and what that means for the next try.
+    fn failed(&mut self, e: &anyhow::Error) {
+        print_err(format!("{e:#}"));
+        if e.is::<Refused>() {
+            if self.open {
+                println!(
+                    "  {} What you sent before this may be stored. Look in the list before you send\n  \
+                     it again.\n",
+                    style("⚠").yellow()
+                );
+            }
+            *self = Self::new();
+        } else if may_have_reached_the_node(e) {
+            self.open = true;
+            println!(
+                "  {} The node may have stored it all the same. Send it again without a change,\n  \
+                 and it is stored once.\n",
+                style("ℹ").cyan()
+            );
+        }
+    }
+}
+
 /// The names core gives the values of an enum on the wire.
 fn wire_names<T: serde::Serialize>(values: &[T]) -> Vec<String> {
     values
@@ -316,4 +376,24 @@ pub async fn event_loop() -> Result<()> {
     }
     println!("\n  {} Goodbye.\n", style("⬢").cyan().bold());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use reqwest::StatusCode;
+
+    use super::Attempts;
+    use crate::http::write_failed;
+
+    #[test]
+    fn what_may_be_stored_is_sent_again_as_the_same() {
+        let mut attempts = Attempts::new();
+        let first = attempts.key().to_owned();
+        attempts.failed(&anyhow::anyhow!("the connection was dropped"));
+        attempts.failed(&write_failed("no", StatusCode::BAD_GATEWAY, ""));
+        attempts.failed(&write_failed("no", StatusCode::CONFLICT, ""));
+        assert_eq!(attempts.key(), first);
+        attempts.failed(&write_failed("no", StatusCode::UNPROCESSABLE_ENTITY, ""));
+        assert_ne!(attempts.key(), first);
+    }
 }

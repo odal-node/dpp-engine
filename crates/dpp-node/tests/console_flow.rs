@@ -187,7 +187,7 @@ async fn a_person_takes_passports_to_their_end() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_looks_after_the_node() {
     let mut person = set_up().await;
-    register_the_operator(&mut person);
+    register_the_operator(&mut person).await;
     record_a_discard(&mut person).await;
     look_up_the_rules(&mut person);
     look_after_the_node(&mut person).await;
@@ -315,7 +315,7 @@ fn state_who_is_responsible(person: &mut Person) {
 }
 
 /// Its facilities, and the identifiers it is known by.
-fn register_the_operator(person: &mut Person) {
+async fn register_the_operator(person: &mut Person) {
     let c = &mut person.console;
     const IDENTITY: &str = "Registry identity — what would you like to do?";
     const FACILITIES: &str = "Facilities — what would you like to do?";
@@ -343,13 +343,23 @@ fn register_the_operator(person: &mut Person) {
     c.pick(FACILITIES, "Set default");
     c.pick("the default?", "New Plant");
     c.said("≡ odal facility set-default");
+    let facilities = person.get("facilities").await;
+    let default = chosen(&facilities, "isDefault", "identifierValue");
+    assert_eq!(default, "4012345000016");
+    let c = &mut person.console;
     c.pick(FACILITIES, "History");
     c.pick("Which facility?", "Old Plant");
     c.said("provenance");
     c.pick(FACILITIES, "Remove");
     c.pick("Remove which facility?", "Old Plant");
     c.yes("Remove this facility?");
-    c.said("≡ odal facility remove");
+    let removed = c.said("≡ odal facility remove");
+    let removed = removed.rsplit(' ').next().expect("an id");
+    // It is in no list any more, and what happened to it can still be read.
+    c.pick(FACILITIES, "History");
+    c.pick("Which facility?", "One that was removed");
+    c.answer("Its id:", removed);
+    c.said("≡ odal facility audit");
     // Esc on the last question is a no to the whole thing.
     c.pick(FACILITIES, "Add");
     c.answer("name", "Ghost Plant");
@@ -376,6 +386,10 @@ fn register_the_operator(person: &mut Person) {
     }
     c.pick(IDS, "Set primary");
     c.pick("primary?", "lei");
+    c.said("≡ odal operator-id set-primary");
+    let ids = person.get("operator-identifiers").await;
+    assert_eq!(chosen(&ids, "isPrimary", "value"), "529900T8BM49AURSDO55");
+    let c = &mut person.console;
     c.pick(IDS, "History");
     c.pick("Which identifier?", "lei");
     c.said("provenance");
@@ -386,6 +400,18 @@ fn register_the_operator(person: &mut Person) {
     c.said("529900T8BM49AURSDO55");
     c.leave(IDS);
     c.leave(IDENTITY);
+}
+
+/// The member `value` of the only one of `rows` that has the mark `which`.
+fn chosen<'a>(rows: &'a Value, which: &str, value: &str) -> &'a str {
+    let mut marked = rows
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|row| row[which] == true);
+    let one = marked.next().unwrap_or_else(|| panic!("no {which}"));
+    assert!(marked.next().is_none(), "more than one {which}: {rows}");
+    one[value].as_str().expect("a value")
 }
 
 /// A passport typed in, one field at a time, and changed as a draft.
@@ -479,7 +505,20 @@ async fn create_and_edit(person: &mut Person) {
         "nothing"
     );
 
+    // The answer was given for that address. Another one is asked about again.
     let c = &mut person.console;
+    c.pick(DRAFT, "Edit");
+    c.pick(EDIT, "productGroupData");
+    c.pick(DATA, "repairHistoryUrl");
+    c.answer("repairHistoryUrl:", "https://repairs.example/how-to/2");
+    c.pick(DATA, "Done");
+    c.pick(EDIT, "Save the draft");
+    c.pick(
+        "can what you entered identify a person?",
+        "No, it identifies nobody",
+    );
+    c.said("Draft saved");
+
     c.pick(DRAFT, "Edit");
     c.leave(EDIT);
     c.said("Left without saving");
@@ -651,9 +690,20 @@ async fn hand_over_and_end(person: &mut Person) {
         c.yes("Sign the handover?");
         c.said("Transfer initiated");
         c.pick("Hand over", end);
-        c.yes("pen handover");
+        c.yes("pen handover to did:web:recycler.example?");
         c.said(&format!("Transfer {}", end.to_lowercase()));
     }
+    // Now it is the other operator who hands it on.
+    c.pick("Hand over", "Start");
+    c.answer(
+        "Who is responsible now — legal name:",
+        "Nord Recycling GmbH",
+    );
+    let did = c.enter("Who is responsible now — DID");
+    assert!(did.ends_with("did:web:recycler.example"), "{did}");
+    c.leave("Who is responsible now — country");
+    c.pick("Hand over", "Accept");
+    c.said("No handover is open");
     c.leave("Hand over");
     c.pick(ACTIVE, "End of life");
     c.pick("What happened to the product?", "recycled");
@@ -688,6 +738,9 @@ async fn replace(person: &mut Person) {
     c.said("≡ odal passport publish");
     person.close("Fleece Jacket 2");
     let new = person.expect("Fleece Jacket 2", "active").await;
+    let old = person.expect(JACKET, "active").await;
+    assert_eq!(new["batchId"], old["batchId"]);
+    assert!(new["batchId"].is_string(), "{new}");
 
     person.open(JACKET);
     let c = &mut person.console;
@@ -731,11 +784,13 @@ async fn ask_about_all(person: &mut Person) {
         assert!(states.contains(&state), "no {state} in {states:?}");
     }
 
-    // A draft nobody wants any more.
+    // A draft nobody wants any more, of another batch than the passport in force.
+    let next = person.odal.read("textile.csv").replace("BATCH-", "NEXT-");
+    person.odal.file("next.csv", next);
     let c = &mut person.console;
     c.pick(PASSPORTS, "Import");
     c.pick("Choose your import file:", "Type a path");
-    c.answer("Path to CSV, TSV, or JSON file:", "textile.csv");
+    c.answer("Path to CSV, TSV, or JSON file:", "next.csv");
     c.pick("What kind of product is it?", "textile");
     c.enter("Check your drafts now");
     c.pick(PASSPORTS, "Browse / search");
@@ -900,11 +955,16 @@ async fn look_after_the_node(person: &mut Person) {
     c.answer("Its new name:", "third");
     c.pick(PROFILES, "Switch");
     c.pick("Switch to profile:", "third");
-    c.pick(PROFILES, "Switch");
-    c.pick("Switch to profile:", "default");
+    // The one the console works with is renamed and removed under it, and it goes on.
+    c.pick(PROFILES, "Rename");
+    c.pick("Rename which profile?", "third");
+    c.answer("Its new name:", "fourth");
+    c.pick(PROFILES, "Show");
+    c.said("fourth");
     c.pick(PROFILES, "Remove");
-    c.pick("Remove which profile?", "third");
-    c.yes("Forget 'third'");
+    c.pick("Remove which profile?", "fourth");
+    c.yes("Forget 'fourth'");
+    c.said("The console works with 'default' now");
     c.pick(PROFILES, "List");
     c.pick(PROFILES, "Show");
     c.leave(PROFILES);

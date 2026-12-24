@@ -26,7 +26,9 @@ pub use lifecycle::{
 pub use list::{action_get, action_list};
 pub use publish::action_publish;
 pub use stats::{action_operator_stats, action_passport_stats};
-pub use transfer::{action_transfer_initiate, action_transfer_resolve};
+pub use transfer::{
+    Handovers, action_handovers, action_transfer_initiate, action_transfer_resolve,
+};
 pub use update::action_update;
 pub use validate::{action_validate, action_validate_body};
 pub use versions::action_versions;
