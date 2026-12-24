@@ -68,7 +68,7 @@ async fn claim_complete_replay() {
     let pg = start_pg().await;
     let repo = PgIdempotencyRepo::new(pg.dal.clone());
     let k = key("k-1");
-    let fp = fingerprint(b"body");
+    let fp = fingerprint("/dpp", b"body");
 
     let token = claimed(&repo, &k, &fp).await;
     assert_eq!(
@@ -97,8 +97,8 @@ async fn a_different_body_is_a_mismatch_in_either_state() {
     let pg = start_pg().await;
     let repo = PgIdempotencyRepo::new(pg.dal.clone());
     let k = key("k-1");
-    let first = fingerprint(b"body-a");
-    let other = fingerprint(b"body-b");
+    let first = fingerprint("/dpp", b"body-a");
+    let other = fingerprint("/dpp", b"body-b");
 
     let token = claimed(&repo, &k, &first).await;
     assert_eq!(
@@ -120,7 +120,7 @@ async fn an_expired_lease_is_reclaimable() {
     let pg = start_pg().await;
     let repo = PgIdempotencyRepo::new(pg.dal.clone());
     let k = key("k-1");
-    let fp = fingerprint(b"body");
+    let fp = fingerprint("/dpp", b"body");
 
     claimed(&repo, &k, &fp).await;
     assert_eq!(
@@ -141,7 +141,7 @@ async fn an_expired_key_is_claimable_again_and_is_swept() {
     let pg = start_pg().await;
     let repo = PgIdempotencyRepo::new(pg.dal.clone());
     let k = key("k-1");
-    let fp = fingerprint(b"body");
+    let fp = fingerprint("/dpp", b"body");
 
     let token = claimed(&repo, &k, &fp).await;
     repo.complete(&k, &token, &stored(201)).await.unwrap();
@@ -171,7 +171,7 @@ async fn release_frees_an_in_flight_key_but_never_a_completed_one() {
     let pg = start_pg().await;
     let repo = PgIdempotencyRepo::new(pg.dal.clone());
     let k = key("k-1");
-    let fp = fingerprint(b"body");
+    let fp = fingerprint("/dpp", b"body");
 
     let first = claimed(&repo, &k, &fp).await;
     assert_eq!(repo.release(&k, &first).await.unwrap(), Settled::Applied);
@@ -195,7 +195,7 @@ async fn release_frees_an_in_flight_key_but_never_a_completed_one() {
 async fn the_key_is_scoped_by_principal_and_route() {
     let pg = start_pg().await;
     let repo = PgIdempotencyRepo::new(pg.dal.clone());
-    let fp = fingerprint(b"body");
+    let fp = fingerprint("/dpp", b"body");
 
     let mine = key("shared");
     let token = claimed(&repo, &mine, &fp).await;
@@ -219,7 +219,7 @@ async fn the_key_is_scoped_by_principal_and_route() {
 async fn only_one_of_many_concurrent_claims_wins() {
     let pg = start_pg().await;
     let repo = Arc::new(PgIdempotencyRepo::new(pg.dal.clone()));
-    let fp = fingerprint(b"body");
+    let fp = fingerprint("/dpp", b"body");
 
     let mut handles = Vec::new();
     for _ in 0..8 {
@@ -252,7 +252,7 @@ async fn a_stale_complete_cannot_overwrite_a_reclaimed_claim() {
     let pg = start_pg().await;
     let repo = PgIdempotencyRepo::new(pg.dal.clone());
     let k = key("k-1");
-    let fp = fingerprint(b"body");
+    let fp = fingerprint("/dpp", b"body");
 
     let first = claimed(&repo, &k, &fp).await;
     let_the_lease_run_out(&repo, &k).await;
@@ -289,7 +289,7 @@ async fn a_stale_release_cannot_delete_a_reclaimed_claim() {
     let pg = start_pg().await;
     let repo = PgIdempotencyRepo::new(pg.dal.clone());
     let k = key("k-1");
-    let fp = fingerprint(b"body");
+    let fp = fingerprint("/dpp", b"body");
 
     let first = claimed(&repo, &k, &fp).await;
     let_the_lease_run_out(&repo, &k).await;
@@ -313,7 +313,7 @@ async fn a_swept_claim_is_superseded() {
     let pg = start_pg().await;
     let repo = PgIdempotencyRepo::new(pg.dal.clone());
     let k = key("k-1");
-    let fp = fingerprint(b"body");
+    let fp = fingerprint("/dpp", b"body");
 
     let token = claimed(&repo, &k, &fp).await;
     let past = chrono::Utc::now() - chrono::Duration::seconds(1);
