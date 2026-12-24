@@ -117,13 +117,15 @@ impl PassportService {
     /// to the product under an earlier record happened to it. The transfer chain
     /// stays where it was signed, on the earlier one, and this is how to reach it.
     ///
-    /// Only through a passport that is `Superseded`. `supersedesId` is what a
-    /// passport says of itself; the predecessor's status says that it was replaced.
+    /// Only through a passport that was superseded by the one before it in the walk.
+    /// `supersedesId` is what a passport says of itself, and two can name the same
+    /// predecessor. Which of them replaced it is in the predecessor's audit trail.
     pub(super) async fn replaced_passports(
         &self,
         passport: &Passport,
     ) -> Result<Vec<PassportId>, DppError> {
         let mut replaced = Vec::new();
+        let mut claimant = passport.id;
         let mut next = passport.supersedes_id;
         while let Some(id) = next {
             if id == passport.id || replaced.contains(&id) {
@@ -139,13 +141,26 @@ impl PassportService {
                 });
             }
             let earlier = self.find_by_id(id).await?;
-            if earlier.status != PassportStatus::Superseded {
+            if earlier.status != PassportStatus::Superseded
+                || self.recorded_successor(id).await? != Some(claimant.to_string())
+            {
                 break;
             }
             replaced.push(id);
+            claimant = id;
             next = earlier.supersedes_id;
         }
         Ok(replaced)
+    }
+
+    /// The passport that superseded `id`, as its audit trail records it.
+    async fn recorded_successor(&self, id: PassportId) -> Result<Option<String>, DppError> {
+        let trail = self.audit.list_by_passport(&id.to_string()).await?;
+        Ok(trail
+            .iter()
+            .rev()
+            .find_map(|entry| entry.metadata.as_ref()?.get("successorId")?.as_str())
+            .map(str::to_owned))
     }
 
     /// Accept a pending transfer: verify the authorisation this node signed for the

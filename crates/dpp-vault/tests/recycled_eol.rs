@@ -194,6 +194,11 @@ async fn a_waste_handover_counts_after_the_passport_was_corrected() {
     claim["supersedesId"] = json!(current);
     let claims = publish(&client, claim).await;
     assert_eq!(declare_recycled(&client, &claims).await.status(), 422);
+
+    // Nor when the other one was replaced, by a third. The handover passed to that one.
+    let successor = amend(&client, &current, "Corrected").await;
+    assert_eq!(declare_recycled(&client, &claims).await.status(), 422);
+    assert_eq!(declare_recycled(&client, &successor).await.status(), 200);
 }
 
 #[tokio::test(flavor = "multi_thread")]

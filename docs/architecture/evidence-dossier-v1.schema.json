@@ -63,7 +63,10 @@
       "additionalProperties": false,
       "required": ["formatVersion", "passportId", "issuerDid", "createdAt", "nodeVersion", "contentHashes"],
       "properties": {
-        "formatVersion": { "const": "1" },
+        "formatVersion": {
+          "description": "\"2\" for a dossier that carries earlierTransferChains, \"1\" for every other.",
+          "enum": ["1", "2"]
+        },
         "passportId": { "type": "string" },
         "issuerDid": { "type": "string", "pattern": "^did:web:" },
         "createdAt": { "type": "string", "format": "date-time" },

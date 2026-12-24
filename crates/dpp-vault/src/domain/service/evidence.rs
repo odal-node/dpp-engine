@@ -338,7 +338,8 @@ impl PassportService {
 
         let mut dossier = DossierV1 {
             manifest: DossierManifest {
-                format_version: "1".to_string(),
+                format_version: DossierManifest::format_version_of(&earlier_transfer_chains)
+                    .to_owned(),
                 passport_id: id.to_string(),
                 issuer_did,
                 created_at: chrono::Utc::now(),

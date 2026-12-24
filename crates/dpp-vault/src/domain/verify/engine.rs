@@ -37,24 +37,27 @@ pub fn verify_dossier(
     verify_members(dossier, None, seals)
 }
 
-/// A `transferChain` member that dpp-core refuses to read, so a dossier could
-/// not hold it as a typed chain.
-struct RefusedChainMember<'a> {
-    /// The member as the document carries it.
-    raw: &'a serde_json::Value,
-    /// Core's structured refusal, naming the passport and record it cited.
-    refusal: TransferError,
+/// The members of a dossier that hold transfer chains.
+const CHAIN_MEMBERS: [&str; 2] = ["earlierTransferChains", "transferChain"];
+
+/// The members with a chain that dpp-core refuses to read, so a dossier could not
+/// hold them as typed chains.
+struct RefusedChains {
+    /// Each of those members, as the document carries it.
+    members: Vec<(&'static str, serde_json::Value)>,
+    /// Core's structured refusals, each naming the passport and record it cited.
+    refusals: Vec<TransferError>,
 }
 
-/// [`verify_dossier`], for a dossier read without its `transferChain` member
-/// because dpp-core refuses that member (`refused`).
+/// [`verify_dossier`], for a dossier read without the chain members that dpp-core
+/// refuses (`refused`).
 ///
-/// The member is checked as the document carries it: its hash is compared with
-/// the one the manifest commits to, and the transfer-chain check fails with
-/// core's refusal. Every other check reads the rest of the dossier as usual.
+/// Those are checked as the document carries them: their hashes are compared with
+/// the ones the manifest commits to, and the transfer-chain check fails with core's
+/// refusals. Every other check reads the rest of the dossier as usual.
 fn verify_members(
     dossier: &DossierV1,
-    refused: Option<&RefusedChainMember<'_>>,
+    refused: Option<&RefusedChains>,
     seals: Option<&dyn dpp_types::SealInspector>,
 ) -> VerificationReport {
     let mut checks = Vec::new();
@@ -89,8 +92,8 @@ fn verify_members(
     checks.push(CheckResult {
         name: "content_integrity".into(),
         status: match compute_content_hashes(dossier).and_then(|mut hashes| {
-            if let Some(member) = refused {
-                hashes.insert("transferChain".to_owned(), content_hash(member.raw)?);
+            for (name, raw) in refused.iter().flat_map(|refused| &refused.members) {
+                hashes.insert((*name).to_owned(), content_hash(raw)?);
             }
             Ok(hashes)
         }) {
@@ -146,9 +149,14 @@ fn verify_members(
     checks.push(CheckResult {
         name: "transfer_chain".into(),
         status: match refused {
-            Some(member) => CheckStatus::Fail(format!(
+            Some(refused) => CheckStatus::Fail(format!(
                 "the transfer chain is refused by dpp-core: {}",
-                member.refusal
+                refused
+                    .refusals
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ")
             )),
             None => transfer_chains_status(dossier),
         },
@@ -398,37 +406,58 @@ pub fn verify_dossier_json(
     Ok(report)
 }
 
-/// Verify a dossier whose `transferChain` member alone is refused by dpp-core.
+/// Verify a dossier in which only transfer chains are refused by dpp-core.
 ///
-/// The member is checked before the whole dossier is deserialized, so no
+/// The chains are read before the whole dossier is deserialized, so no
 /// `serde_json::Error` from `DossierV1` needs to be classified. The document is
-/// still refused if any object in `bytes` holds a key twice, or if the dossier
-/// without the chain member is malformed. `raw` is taken apart rather than copied.
+/// still refused if any object in `bytes` holds a key twice, if a chain is malformed
+/// and not refused, or if the dossier without the refused members is malformed. `raw`
+/// is taken apart rather than copied.
 fn verify_with_refused_chain(
     bytes: &[u8],
     raw: &mut serde_json::Value,
     seals: Option<&dyn dpp_types::SealInspector>,
 ) -> Result<Option<VerificationReport>, DossierParseError> {
-    let Some(member) = raw.get("transferChain") else {
+    let mut names = Vec::new();
+    let mut refusals = Vec::new();
+    for name in CHAIN_MEMBERS {
+        let chains = match (name, raw.get(name)) {
+            ("transferChain", Some(chain)) => std::slice::from_ref(chain),
+            (_, Some(serde_json::Value::Array(chains))) => chains.as_slice(),
+            _ => &[],
+        };
+        let before = refusals.len();
+        for chain in chains {
+            match TransferChain::from_value(chain) {
+                Ok(_) => {}
+                Err(ChainReadError::Refused(refusal)) => refusals.push(refusal),
+                // Malformed, or absent as `null`. Reading the whole dossier says which.
+                Err(_) => {
+                    refusals.truncate(before);
+                    break;
+                }
+            }
+        }
+        if refusals.len() > before {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
         return Ok(None);
-    };
-    let Err(ChainReadError::Refused(refusal)) = TransferChain::from_value(member) else {
-        return Ok(None);
-    };
+    }
     // Parsing into `Value` keeps the last of any two duplicate keys. Check the
     // original bytes before using that parsed value.
     serde_json::from_slice::<UniqueKeys>(bytes)?;
-    let chain = raw
-        .as_object_mut()
-        .and_then(|members| members.remove("transferChain"))
-        .expect("transferChain was read above");
+    let mut members = Vec::new();
+    if let Some(all) = raw.as_object_mut() {
+        for name in names {
+            members.extend(all.remove(name).map(|member| (name, member)));
+        }
+    }
     let dossier = DossierV1::deserialize(&*raw)?;
 
-    let member = RefusedChainMember {
-        raw: &chain,
-        refusal,
-    };
-    let mut report = verify_members(&dossier, Some(&member), seals);
+    let refused = RefusedChains { members, refusals };
+    let mut report = verify_members(&dossier, Some(&refused), seals);
     report.checks.push(input_fidelity_check(raw, &dossier));
     Ok(Some(report))
 }
@@ -1233,21 +1262,15 @@ mod tests {
         assert!(!report.all_verified());
     }
 
-    /// A dossier whose signed manifest commits to a `transferChain` member that
-    /// dpp-core refuses to read: a record that says it completed and carries no
-    /// signature.
-    fn dossier_bytes_with_a_refused_chain(
-        tamper_after_signing: bool,
-    ) -> (Vec<u8>, serde_json::Value) {
-        let signing_key = SigningKey::from_bytes(&[9u8; 32]);
-        let mut dossier = valid_dossier(&signing_key);
+    /// A chain that dpp-core refuses to read: a record that says it completed and
+    /// carries no signature.
+    fn refused_chain(passport: &str, transfer: &str) -> serde_json::Value {
         let operator = |did: &str| serde_json::json!({ "did": did, "name": "Acme", "role": "distributor", "country": "DE" });
-        let passport = "01990000-0000-7000-8000-000000000001";
-        let mut chain = serde_json::json!({
+        serde_json::json!({
             "passportId": passport,
             "originalOperator": operator("did:web:from.example"),
             "transfers": [{
-                "transferId": "01990000-0000-7000-8000-0000000000aa",
+                "transferId": transfer,
                 "passportId": passport,
                 "fromOperator": operator("did:web:from.example"),
                 "toOperator": operator("did:web:to.example"),
@@ -1258,19 +1281,106 @@ mod tests {
                 "completedAt": "2026-11-02T00:00:00Z",
                 "notes": null
             }]
-        });
+        })
+    }
+
+    /// A dossier whose signed manifest commits to `members` as they stand here.
+    fn dossier_with(members: &[(&str, serde_json::Value)]) -> serde_json::Value {
+        let signing_key = SigningKey::from_bytes(&[9u8; 32]);
+        let mut dossier = valid_dossier(&signing_key);
         let mut hashes = compute_content_hashes(&dossier).unwrap();
-        hashes.insert("transferChain".into(), content_hash(&chain).unwrap());
+        for (name, member) in members {
+            hashes.insert((*name).to_owned(), content_hash(member).unwrap());
+        }
         dossier.manifest.content_hashes = hashes;
         let manifest_value = serde_json::to_value(&dossier.manifest).unwrap();
         dossier.manifest_jws = sign("did:web:node.example", &signing_key, &manifest_value);
-
-        if tamper_after_signing {
-            chain["transfers"][0]["notes"] = serde_json::json!("changed after signing");
-        }
         let mut value = serde_json::to_value(&dossier).unwrap();
-        value["transferChain"] = chain.clone();
+        for (name, member) in members {
+            value[*name] = member.clone();
+        }
+        value
+    }
+
+    fn dossier_bytes_with_a_refused_chain(
+        tamper_after_signing: bool,
+    ) -> (Vec<u8>, serde_json::Value) {
+        let chain = refused_chain(
+            "01990000-0000-7000-8000-000000000001",
+            "01990000-0000-7000-8000-0000000000aa",
+        );
+        let mut value = dossier_with(&[("transferChain", chain)]);
+        if tamper_after_signing {
+            value["transferChain"]["transfers"][0]["notes"] =
+                serde_json::json!("changed after signing");
+        }
+        let chain = value["transferChain"].clone();
         (serde_json::to_vec(&value).unwrap(), chain)
+    }
+
+    /// The passports it replaced have chains of their own, and one of those can be
+    /// refused too, with this passport's or without it.
+    #[test]
+    fn a_refused_chain_of_a_replaced_passport_fails_only_the_transfer_chain_check() {
+        let transfer = |n: u8| format!("01990000-0000-7000-8000-0000000000{n:02}");
+        let chain = |n: u8| {
+            let passport = format!("01990000-0000-7000-8000-0000000001{n:02}");
+            refused_chain(&passport, &transfer(n))
+        };
+        let earlier = (
+            "earlierTransferChains",
+            serde_json::json!([chain(1), chain(2)]),
+        );
+        let current = ("transferChain", chain(3));
+        for (members, transfers) in [
+            (vec![earlier.clone()], vec![1, 2]),
+            (vec![earlier, current], vec![1, 2, 3]),
+        ] {
+            let mut value = dossier_with(&members);
+            let report = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), None)
+                .expect("a refused chain is a failed check, not an unreadable dossier");
+            let CheckStatus::Fail(detail) = by_name(&report, "transfer_chain") else {
+                panic!("the transfer-chain check must fail: {report:?}");
+            };
+            for n in transfers {
+                assert!(
+                    detail.contains(&transfer(n)),
+                    "names transfer {n}: {detail}"
+                );
+            }
+            let failed = report.checks.iter().filter(|c| c.status.is_failure());
+            assert_eq!(failed.count(), 1, "{report:?}");
+
+            value["earlierTransferChains"][1]["transfers"][0]["notes"] =
+                serde_json::json!("changed after signing");
+            let report = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), None)
+                .expect("still a dossier");
+            assert!(
+                matches!(by_name(&report, "content_integrity"), CheckStatus::Fail(d) if d.contains("earlierTransferChains")),
+                "{report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_chain_of_a_replaced_passport_is_a_parse_error() {
+        let refused = refused_chain(
+            "01990000-0000-7000-8000-000000000001",
+            "01990000-0000-7000-8000-0000000000aa",
+        );
+        let value = dossier_with(&[("earlierTransferChains", serde_json::json!([refused, {}]))]);
+        let err = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), None)
+            .expect_err("a chain with no members is malformed");
+        assert!(matches!(err, DossierParseError::Json(_)));
+    }
+
+    #[test]
+    fn a_dossier_of_a_version_this_build_does_not_know_is_refused() {
+        let mut value = dossier_with(&[]);
+        value["manifest"]["formatVersion"] = serde_json::json!("3");
+        let err = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), None)
+            .expect_err("an unknown version is not checked in part");
+        assert!(err.to_string().contains("format version \"3\""), "{err}");
     }
 
     #[test]

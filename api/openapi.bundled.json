@@ -9076,6 +9076,7 @@
         "properties": {
           "formatVersion": {
             "type": "string",
+            "description": "`2` for a dossier that carries `earlierTransferChains`, `1` for every other.",
             "example": "1"
           },
           "passportId": {

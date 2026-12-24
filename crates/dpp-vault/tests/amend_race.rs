@@ -8,9 +8,12 @@
 
 mod helpers;
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -98,7 +101,7 @@ async fn an_amendment_stopped_half_way_names_the_passport_it_published() {
     assert_eq!(post("publish", json!({})).await.status(), 200);
 
     gate.armed.store(true, Ordering::SeqCst);
-    let amendment = {
+    let mut amendment = {
         let client = client.clone();
         let path = format!("/api/v1/dpp/{old}/amend");
         tokio::spawn(async move {
@@ -109,7 +112,11 @@ async fn an_amendment_stopped_half_way_names_the_passport_it_published() {
             (status, answer.json::<Value>().await.expect("a problem"))
         })
     };
-    gate.reached.notified().await;
+    tokio::select! {
+        () = gate.reached.notified() => {}
+        answer = &mut amendment => panic!("the amendment ended before it signed: {answer:?}"),
+        () = tokio::time::sleep(Duration::from_secs(30)) => panic!("the amendment never signed"),
+    }
     assert_eq!(post("suspend", json!({})).await.status(), 200);
     gate.go.notify_one();
 
