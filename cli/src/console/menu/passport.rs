@@ -19,7 +19,7 @@ use crate::{
         seal::{run_seal_repair, run_seal_status},
         stats::run_passport_stats,
     },
-    config::Config,
+    config::{Config, export_target},
     core::{
         passport::{action_export, action_get, action_versions},
         types::ExportParams,
@@ -366,6 +366,10 @@ async fn replacements(id: &str, client: &OdalClient, cfg: &Config) -> Result<Vec
 
 async fn dossier(id: &str, client: &OdalClient, cfg: &Config) -> Result<()> {
     let name = format!("dossier-{id}.json");
+    let there = export_target(&name)?;
+    if there.exists() && !confirm(&format!("{} exists. Replace it?", there.display()))? {
+        return Ok(());
+    }
     let made = run(
         &format!("odal passport evidence {id} -o {name}"),
         run_evidence(id, Some(&name)),

@@ -536,6 +536,9 @@ async fn publish_and_prove(person: &mut Person) {
     c.pick(ACTIVE, "Evidence dossier");
     c.yes("Check the dossier now?");
     c.said("VERIFIED");
+    // The saved one is not written over by the next without a yes.
+    c.pick(ACTIVE, "Evidence dossier");
+    c.enter("exists. Replace it?");
     for look in ["History", "Scan telemetry", "Component tree"] {
         c.pick(ACTIVE, look);
         c.said("≡ odal passport");

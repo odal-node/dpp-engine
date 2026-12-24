@@ -15,7 +15,7 @@ use crate::{
         passport::{action_amend, action_create, action_update},
     },
     http::OdalClient,
-    stateless::render::plain,
+    stateless::render::{plain, truncate},
 };
 
 /// The members a passport has beside its product-group data that can be changed on a
@@ -136,15 +136,102 @@ pub(super) async fn create_replacement(
     client: &OdalClient,
     cfg: &Config,
 ) -> Result<Option<String>> {
+    if old["lifeStatus"] == "waste" {
+        println!(
+            "  {} This product is stated to be waste, and a new passport cannot begin with that. The\n  \
+             replacement would lose it, so none is made.\n",
+            style("⚠").yellow()
+        );
+        return Ok(None);
+    }
+    let mut draft = replacement(old);
+    let taken: Vec<&String> = draft.keys().filter(|m| UNSEEN.contains(&&***m)).collect();
+    if !taken.is_empty() {
+        println!("  Taken over as it is, and not in the form:");
+        for member in taken {
+            let value = draft[member].to_string();
+            println!("    {member}: {}", truncate(&plain(&value), 100));
+        }
+        println!();
+    }
+    let Some(responsibility) = responsibility_of(old, client, cfg).await? else {
+        return Ok(None);
+    };
+    if let Some(stated) = responsibility {
+        draft.insert("responsibility".to_owned(), stated);
+    }
+    let group = old["productGroup"].as_str().unwrap_or_default().to_owned();
+    fill_and_create(&group, draft, client, cfg).await
+}
+
+/// What a new passport can state and the form does not ask for.
+const UNSEEN: [&str; 4] = ["materials", "lifeStatus", "derivedFrom", "carrierSerial"];
+
+/// The content of the passport that replaces `old`, to begin with. The node takes nothing
+/// over by itself, so what is left out here is lost. What was said about personal data is
+/// asked again, and who is responsible is [`responsibility_of`].
+fn replacement(old: &Value) -> Map<String, Value> {
     let mut draft = content(old);
-    for member in members(fixed_at_creation()).keys() {
-        if let Some(value) = old.get(member).filter(|v| !v.is_null()) {
+    let fixed = members(fixed_at_creation());
+    for member in fixed.keys().map(String::as_str).chain(UNSEEN) {
+        let empty = |v: &Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
+        if let Some(value) = old.get(member).filter(|v| !empty(v)) {
             draft.insert(member.to_owned(), value.clone());
         }
     }
     draft.insert("supersedesId".to_owned(), old["id"].clone());
-    let group = old["productGroup"].as_str().unwrap_or_default().to_owned();
-    fill_and_create(&group, draft, client, cfg).await
+    draft
+}
+
+/// What the replacement of `old` states about who is responsible, when that is not what
+/// the node states for every passport, which is the inner `None`. The outer one is for a
+/// person who leaves.
+async fn responsibility_of(
+    old: &Value,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<Option<Option<Value>>> {
+    let who = &old["responsibleOperator"];
+    if who.is_null() {
+        return Ok(Some(None));
+    }
+    let stated = json!({ "role": who["role"], "basis": who["basis"] });
+    let own = match action_operator_show(client, cfg).await {
+        Ok(operator) => operator["responsibility"].clone(),
+        Err(e) => {
+            print_err(format!("{e:#}"));
+            return Ok(None);
+        }
+    };
+    if own.is_null() {
+        return Ok(Some(Some(stated)));
+    }
+    if own == stated {
+        return Ok(Some(None));
+    }
+    let said = |by: &str, r: &Value| {
+        format!(
+            "{by}: {} · {}",
+            plain_text(&r["role"]),
+            plain_text(&r["basis"])
+        )
+    };
+    let keep = said("As the old passport says", &stated);
+    let choices = vec![keep.clone(), said("As this node says now", &own)];
+    Ok(match choose("What are you for this product?", choices)? {
+        Some(chosen) if chosen == keep => Some(Some(stated)),
+        Some(_) => Some(None),
+        None => None,
+    })
+}
+
+/// A value from the node on one line: a text as it is, anything else as JSON.
+fn plain_text(value: &Value) -> String {
+    plain(
+        &value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned),
+    )
 }
 
 /// Ask until the node takes the draft or the person leaves. What was typed stays when
@@ -396,6 +483,8 @@ fn state_personal_data(
 
 #[cfg(test)]
 mod tests {
+    use dpp_types::CreatePassportRequest;
+
     use super::*;
 
     #[test]
@@ -412,6 +501,56 @@ mod tests {
             json!({
                 "productName": "A", "co2ePerUnit": 4.5, "repairabilityScore": 7.5,
                 "productGroupData": { "productGroup": "battery" }
+            })
+        );
+    }
+
+    /// Every member a new passport can state is taken over, shown in the form, asked
+    /// about, or left to the node. A new one has to be put into one of the four.
+    #[test]
+    fn a_replacement_leaves_nothing_out() {
+        fn every_member(request: CreatePassportRequest) {
+            let CreatePassportRequest {
+                product_name: _,
+                manufacturer: _,
+                co2e_per_unit: _,
+                repairability_score: _,
+                product_group_data: _,
+                component_refs: _,
+                batch_id: _,
+                placed_on_market_date: _,
+                commodity_code: _,
+                supersedes_id: _,
+                materials: _,
+                life_status: _,
+                derived_from: _,
+                carrier_serial: _,
+                // Asked again.
+                personal_data: _,
+                responsibility: _,
+                // In `productGroupData`, and the node's to choose.
+                product_group: _,
+                schema_version: _,
+            } = request;
+        }
+        let _ = every_member;
+        let old = json!({
+            "id": "old", "status": "active", "productGroup": "battery", "schemaVersion": "1.0.0",
+            "productName": "A", "manufacturer": { "name": "M", "address": "X" },
+            "batchId": "B", "placedOnMarketDate": "2026-01-02", "commodityCode": "8507",
+            "materials": [{ "name": "lithium" }], "lifeStatus": "repurposed",
+            "derivedFrom": [{ "operation": "repurposed" }], "carrierSerial": "S1",
+            "componentRefs": [], "personalData": { "x": { "held": "nothing" } },
+            "productGroupData": { "productGroup": "battery" }, "seal": null
+        });
+        assert_eq!(
+            Value::Object(replacement(&old)),
+            json!({
+                "productName": "A", "manufacturer": { "name": "M", "address": "X" },
+                "batchId": "B", "placedOnMarketDate": "2026-01-02", "commodityCode": "8507",
+                "materials": [{ "name": "lithium" }], "lifeStatus": "repurposed",
+                "derivedFrom": [{ "operation": "repurposed" }], "carrierSerial": "S1",
+                "productGroupData": { "productGroup": "battery" }, "supersedesId": "old"
             })
         );
     }
