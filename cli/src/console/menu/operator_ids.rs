@@ -153,11 +153,13 @@ fn prompt_operator_id(first: bool) -> Result<Option<OperatorIdCreateParams>> {
         Some(_) => None,
         None => return Ok(None),
     };
-    let primary = ask(Confirm::new("Make this the primary identifier?")
+    let Some(primary) = ask(Confirm::new("Make this the primary identifier?")
         .with_default(first)
         .with_help_message("New passports name the primary one")
         .prompt())?
-    .unwrap_or(false);
+    else {
+        return Ok(None);
+    };
     Ok(Some(OperatorIdCreateParams {
         scheme,
         value,

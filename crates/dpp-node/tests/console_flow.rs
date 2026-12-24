@@ -210,6 +210,54 @@ async fn publish_the_template(person: &Person) {
     odal.ok(&["passport", "publish"]);
 }
 
+/// An installation whose node is not running.
+fn without_a_node() -> Odal {
+    let odal = Odal::new("wrong");
+    odal.file(
+        ".env",
+        "NODE_PORT=1\nRESOLVER_PORT=1\nADMIN_USERNAME=admin\nADMIN_PASSWORD=wrong\n",
+    );
+    std::fs::create_dir(odal.home.path().join("docker")).expect("docker/");
+    odal.file("docker/docker-compose.yml", "services: {}\n");
+    odal
+}
+
+/// The set-up is for a node on this machine, and the profile can be for another.
+#[test]
+fn a_profile_for_another_node_is_moved_only_on_a_yes() {
+    let odal = without_a_node();
+    let node = "https://node.example.com";
+    odal.ok(&["profile", "create", "prod", "--node-url", node]);
+    let mut c = Console::open(&odal);
+    c.enter("Point 'prod' at this machine");
+    c.said("Nothing was changed");
+    assert!(odal.ok(&["profile", "show"]).contains(node));
+    c.pick(TOP, "Setup / Reconfigure");
+    c.yes("Point 'prod' at this machine");
+    c.said("Using local node at http://localhost:1/");
+    c.leave("tart services now?");
+    c.pick(TOP, "Quit");
+    c.said("Goodbye");
+    c.close();
+    assert!(!odal.ok(&["profile", "show"]).contains(node));
+}
+
+/// Nothing answers where the node should be. The menu used to come back without a word,
+/// as if the set-up had worked.
+#[test]
+fn a_set_up_that_stops_says_why() {
+    let odal = without_a_node();
+    let mut c = Console::open(&odal);
+    c.no("tart services now?");
+    c.said("Set-up stopped: ");
+    c.pick(TOP, "Setup / Reconfigure");
+    c.leave("tart services now?");
+    c.said("Set-up stopped. Choose Setup / Reconfigure");
+    c.pick(TOP, "Quit");
+    c.said("Goodbye");
+    c.close();
+}
+
 /// A machine `odal` never ran on: the console begins with the guided set-up.
 async fn set_up() -> Person {
     let pg = start_pg().await;
@@ -302,9 +350,19 @@ fn register_the_operator(person: &mut Person) {
     c.pick("Remove which facility?", "Old Plant");
     c.yes("Remove this facility?");
     c.said("≡ odal facility remove");
+    // Esc on the last question is a no to the whole thing.
+    c.pick(FACILITIES, "Add");
+    c.answer("name", "Ghost Plant");
+    c.enter("cheme");
+    c.answer("dentifier value", "4012345000023");
+    c.answer("Country", "DE");
+    c.enter("Address (optional):");
+    c.leave("Make this the default facility?");
     c.pick(FACILITIES, "List");
     c.said("New Plant");
     c.leave(FACILITIES);
+    let kept = person.odal.ok(&["facility", "list"]);
+    assert!(!kept.contains("Ghost Plant"), "{kept}");
 
     const IDS: &str = "Operator identifiers — what would you like to do?";
     c.pick(IDENTITY, "Operator identifiers");
