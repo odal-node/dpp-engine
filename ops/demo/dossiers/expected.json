@@ -346,7 +346,7 @@
         "status": "pass"
       },
       {
-        "detail": "broken at transfer 0: Acceptance(\"signature does not verify against did:web:node.acme.example's key, or covers different content than the transfer terms\")",
+        "detail": "broken at transfer 0 of passport 0199a3c2-7b10-7e4a-9c3d-2f1e8b6a5d40: Acceptance(\"signature does not verify against did:web:node.acme.example's key, or covers different content than the transfer terms\")",
         "name": "transfer_chain",
         "status": "fail"
       },
@@ -432,7 +432,7 @@
     "exit": 1
   },
   "09-unknown-top-level-field.json": {
-    "error": "not a valid dossier — malformed JSON or an unrecognised field: unknown field `verifiedBy`, expected one of `manifest`, `manifestJws`, `fullView`, `publicView`, `didDocuments`, `auditEntries`, `transferChain`, `eolEvent`, `checkpoint`, `calcReceipts`, `componentGraph`, `qualifiedSeal` at line 799 column 14",
+    "error": "not a valid dossier — malformed JSON or an unrecognised field: unknown field `verifiedBy`, expected one of `manifest`, `manifestJws`, `fullView`, `publicView`, `didDocuments`, `auditEntries`, `transferChain`, `earlierTransferChains`, `eolEvent`, `checkpoint`, `calcReceipts`, `componentGraph`, `qualifiedSeal` at line 799 column 14",
     "exit": 2
   },
   "10-not-json.txt": {

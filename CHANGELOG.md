@@ -12,6 +12,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **The evidence dossier of a corrected passport can have format version 2 (#872).** When
+  a passport it replaced had been handed over, the dossier carries those handovers in a
+  new member, `earlierTransferChains`, and its `formatVersion` is `"2"`. Every other
+  dossier stays at `"1"` and is unchanged.
+  **Migration:** none for a dossier with version `"1"`. A verifier built before this
+  release refuses version `"2"`, so whoever checks your dossiers with an `odal` or a node
+  of their own needs this release before you send them one.
+
 - **The node starts only on the schema it was built with, and Compose migrates before it
   (#845).** `dpp-node migrate` applies the migrations with `DATABASE_MIGRATE_URL` and
   exits. The Compose file runs it as a one-shot `migrate` service that the node waits
@@ -218,12 +226,42 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **Outbound calls reach a host that has both IPv4 and IPv6 addresses (#869).** The
+  client was pinned to one of the addresses the guard had approved, the last one. On a
+  machine without an IPv6 route, which is what a container on Docker's default network
+  is, that was the address it could not reach. Trusted lists, webhook deliveries, status
+  lists, evidence and component checks failed for such hosts, `ec.europa.eu` among them.
+  Every approved address is pinned now, and still no other.
+- **An `Idempotency-Key` is bound to the passport it was sent for (#869).** The same
+  key with the same body on another passport was answered with the first passport's
+  outcome, and nothing was done for the second: any two `POST /dpp/{dppId}/evidence`, and
+  an amendment sent to several passports. It is refused with `422` now, as a changed body
+  is. A key first used on the release before this one is refused the same way when it is
+  retried after the upgrade, and the answer says to look at what the first request did
+  before sending it with a new key. A claim left by a request that died goes to its own
+  retry only, no longer to any request with the same key.
+- **A repeated refusal no longer says that a secret was delivered (#869).** Creating
+  an API key or a webhook with an `Idempotency-Key`, being refused, and trying again
+  answered `secretAlreadyDelivered: true`, although nothing had been created. The replay
+  is the same refusal now.
 - **The node has room for the largest trusted lists it downloads (#320, #840).** A list
   now has 60 seconds to arrive instead of 5, and may be 16 MiB instead of 8. Germany's is
   6.5 MB, grew by a fifth in ten weeks, and could be cut off partway. The signature check
   also accepts twice as many node-set entries, which Italy's and France's lists were using
   about 70% of. Germany's list still cannot be verified: two limits inside `xml-sec` are
   too low for it, and the node reports the territory as unchecked, as before.
+- **An evidence dossier still verifies after the signing key is rotated (#870).** The
+  verifier checked the passport's two views with the key that signed the dossier. A
+  dossier is signed when it is exported and the views when the passport was published, so
+  after `odal key rotate` every older passport's dossier failed both checks, although the
+  old key was still listed. Each signature is checked with the key it names now. After
+  `--compromised`, what the revoked key signed fails as before, and the report says that
+  the key is no longer listed.
+- **The resolver serves a passport signed with a newly rotated key at once (#870).**
+  It keeps the operator's DID document for five minutes, and until that ran out it
+  answered `409` and told the reader that the passport may have been tampered with. It now
+  asks for the document again when the one it holds does not list the key, at most once in
+  five seconds. A key that no document lists is still refused.
 - **PostgreSQL is not reported healthy before it is set up (#844).** Both Compose files
   probed the database over its local socket, where the image runs a temporary server
   while it creates the roles. Whatever waited for the health check could start before
@@ -231,10 +269,32 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   TCP, which the temporary server does not listen on. An installation scaffolded by
   `odal init` keeps its own copy of the file, so change the `pg_isready` line there by
   hand.
+- **A publish no longer overwrites what another request did while it was signing
+  (#871).** It wrote back the passport it had read, whatever had happened since. A
+  passport retired or declared at its end of life in between was `active` again, and an
+  edit of a draft was lost, or stored in the published record without a signature that
+  covers it. The write now compares the stored passport with the one it read, under the
+  row lock, and answers `409` when they differ. A seal or a lint result written in the
+  meantime is no difference. Two publishes of one draft at once answer `409` to the
+  second, where it was `500`.
 - **The production runbook's tamper check says what a correct installation does (#846).**
   It asked for a field to be changed in the database and expected `409` from the
   resolver. The database refuses that change, so the check failed on an installation
   with nothing wrong. It now gives the statements to run and the answer to each.
+- **A battery can be declared recycled after its passport was corrected (#872).** A
+  correction publishes a new passport, and the waste handover stays in the transfer chain
+  of the one it replaced, so the declaration was refused with `422`. The chains of the
+  passports it replaced are read too now, and an evidence dossier carries them.
+- **A passport handed over twice passes its dossier's transfer chain check (#872).**
+  A node signs both halves of a handover with its own key, and the verifier looked for the
+  key of the first half in the outgoing operator's DID document. From the second handover
+  on that is another company's document, so every dossier reported a broken chain. Both
+  halves are checked against the node's DID, and the documentation says that both are the
+  node's.
+- **An amendment that stops half way names the passport it published (#872).** When
+  the old passport was suspended or ended while the corrected one was being published, the
+  answer was `409` "Only a published DPP can be amended", although the correction was live.
+  It now names the published passport and says how to finish.
 - **The node and the resolver stop cleanly when asked to (#843).** Neither handled
   SIGTERM, and in a container a process that does not is not ended by it: every
   `docker stop`, upgrade and reboot waited out the timeout and then killed them in the
@@ -263,6 +323,16 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   battery already at `waste` needs no completed handover.
   Malformed stored data remains an internal error. Dossier verification still
   reports a refused chain as a failed check and rejects malformed dossiers.
+- **The API description says that `productGroupData` is replaced as a whole
+  (#874).** `PUT /vault/api/v1/dpp/{dppId}` was described as a merge-patch, and an
+  amendment as the same. A caller who sent only the corrected fact published a passport
+  without all the others. The example of an amendment is one the node accepts now, and
+  `PUT` is described for a draft only, the one state it works on.
+- **The API description lists every status a seal can have (#874).** The node
+  answers eight sub-indications and the description named two. `tryLater`, the ordinary
+  one for a sound seal, was missing, so a client that checks answers refused it.
+- **`SECURITY.md` says what a plugin can read (#874).** It said that random numbers
+  are denied. They come from the host, on purpose, and the clock is fixed for each call.
 - **The CLI refuses to remove its last profile (#802).** `odal profile remove` keeps
   the sole configured profile and explains that another profile must be created
   first; removing one of several profiles still selects a remaining profile when
