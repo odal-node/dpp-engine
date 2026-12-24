@@ -314,5 +314,9 @@ pub async fn run_setup() -> Result<()> {
         "  {} Setup complete. Welcome to Odal Node.\n",
         style("✓").green().bold()
     );
+    println!(
+        "  Before you publish: state Operator › Who is responsible, and add a facility and an\n  \
+         operator identifier under Registry identity. Then Passports › Create one or Import.\n"
+    );
     Ok(())
 }

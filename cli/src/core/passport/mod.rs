@@ -1,5 +1,6 @@
 //! Passport actions: import, export, list, publish, suspend, retire, history, validate.
 
+mod create;
 mod evidence;
 mod export;
 mod import;
@@ -13,9 +14,10 @@ mod update;
 mod validate;
 mod versions;
 
+pub use create::action_create;
 pub use evidence::action_evidence;
 pub use export::action_export;
-pub use import::action_import;
+pub use import::{action_import, states_product_group};
 pub(crate) use inspect::eol_payload;
 pub use inspect::{action_eol, action_find_by_identity, action_lint, action_verify_tree};
 pub use lifecycle::{

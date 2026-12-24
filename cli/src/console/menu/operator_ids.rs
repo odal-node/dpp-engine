@@ -7,16 +7,20 @@ use inquire::{Confirm, InquireError, Select, Text};
 
 use crate::core::registry_identity::{
     OperatorIdCreateParams, action_operator_id_add, action_operator_id_list,
-    action_operator_id_remove, action_operator_id_set_primary,
 };
 
 use super::super::validators::Required;
-use super::{IdRow, MenuItem, ask, client, hint, print_err, skip_msg};
+use super::{IdRow, MenuItem, ask, client, confirm, hint, print_err, run, skip_msg};
+use crate::commands::{
+    operator_id::{run_operator_id_remove, run_operator_id_set_primary},
+    registry::run_operator_id_audit,
+};
 
 const OPERATOR_IDS: &[MenuItem] = &[
     MenuItem::new("List", "show operator identifiers (primary marked *)"),
     MenuItem::new("Add", "add an identifier (EORI/VAT/LEI/DUNS)"),
     MenuItem::new("Set primary", "choose which identifier new passports use"),
+    MenuItem::new("History", "who added it, changed it or removed it"),
     MenuItem::new("Remove", "delete an identifier"),
     MenuItem::new("← Back", ""),
 ];
@@ -63,7 +67,14 @@ pub(super) async fn operator_ids_menu() -> Result<()> {
                     Err(e) => print_err(e),
                 },
                 "Add" => {
-                    if let Some(params) = prompt_operator_id()? {
+                    // The first one is what every publish needs: a primary.
+                    let first = match client() {
+                        Ok((client, cfg)) => action_operator_id_list(&client, &cfg)
+                            .await
+                            .is_ok_and(|rows| rows.is_empty()),
+                        Err(_) => false,
+                    };
+                    if let Some(params) = prompt_operator_id(first)? {
                         match client() {
                             Ok((client, cfg)) => {
                                 match action_operator_id_add(&params, &client, &cfg).await {
@@ -83,42 +94,32 @@ pub(super) async fn operator_ids_menu() -> Result<()> {
                     }
                 }
                 "Set primary" => {
-                    if let Some(id) = pick_operator_id("Make which identifier the primary?").await?
-                    {
-                        match client() {
-                            Ok((client, cfg)) => {
-                                match action_operator_id_set_primary(&id, &client, &cfg).await {
-                                    Ok(()) => println!(
-                                        "\n  {} Primary identifier set.\n",
-                                        style("✓").green()
-                                    ),
-                                    Err(e) => print_err(e),
-                                }
-                            }
-                            Err(e) => print_err(e),
-                        }
+                    if let Some(id) = pick_operator_id("Make which identifier primary?").await? {
+                        run(
+                            &format!("odal operator-id set-primary {id}"),
+                            run_operator_id_set_primary(&id),
+                        )
+                        .await;
+                    }
+                }
+                "History" => {
+                    if let Some(id) = pick_operator_id("Which identifier?").await? {
+                        run(
+                            &format!("odal operator-id audit {id}"),
+                            run_operator_id_audit(&id),
+                        )
+                        .await;
                     }
                 }
                 "Remove" => {
-                    if let Some(id) = pick_operator_id("Remove which identifier?").await? {
-                        let ok = ask(Confirm::new("Remove this operator identifier?")
-                            .with_default(false)
-                            .prompt())?
-                        .unwrap_or(false);
-                        if ok {
-                            match client() {
-                                Ok((client, cfg)) => {
-                                    match action_operator_id_remove(&id, &client, &cfg).await {
-                                        Ok(()) => println!(
-                                            "\n  {} Operator identifier removed.\n",
-                                            style("✓").green()
-                                        ),
-                                        Err(e) => print_err(e),
-                                    }
-                                }
-                                Err(e) => print_err(e),
-                            }
-                        }
+                    if let Some(id) = pick_operator_id("Remove which identifier?").await?
+                        && confirm("Remove this operator identifier?")?
+                    {
+                        run(
+                            &format!("odal operator-id remove {id}"),
+                            run_operator_id_remove(&id),
+                        )
+                        .await;
                     }
                 }
                 "← Back" => break,
@@ -132,7 +133,7 @@ pub(super) async fn operator_ids_menu() -> Result<()> {
 }
 
 /// Prompt for a new operator identifier. `None` if the operator cancels.
-fn prompt_operator_id() -> Result<Option<OperatorIdCreateParams>> {
+fn prompt_operator_id(first: bool) -> Result<Option<OperatorIdCreateParams>> {
     let scheme = match ask(Select::new("Scheme:", vec!["vat", "lei", "eori", "duns"]).prompt())? {
         Some(s) => s.to_owned(),
         None => return Ok(None),
@@ -153,7 +154,8 @@ fn prompt_operator_id() -> Result<Option<OperatorIdCreateParams>> {
         None => return Ok(None),
     };
     let primary = ask(Confirm::new("Make this the primary identifier?")
-        .with_default(false)
+        .with_default(first)
+        .with_help_message("New passports name the primary one")
         .prompt())?
     .unwrap_or(false);
     Ok(Some(OperatorIdCreateParams {

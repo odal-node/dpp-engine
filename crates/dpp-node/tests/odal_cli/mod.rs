@@ -9,6 +9,9 @@
 // Each suite uses its own part of this.
 #![allow(dead_code)]
 
+#[cfg(unix)]
+pub mod terminal;
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
@@ -39,6 +42,15 @@ fn odal_binary() -> PathBuf {
         path.display()
     );
     path
+}
+
+/// Whether `command` begins with the words of one of `groups`.
+pub fn is_in(groups: &[&str], command: &str) -> bool {
+    groups.iter().any(|group| {
+        command
+            .strip_prefix(group)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
 }
 
 /// `odal`, run as an operator runs it: its own home, the admin password from

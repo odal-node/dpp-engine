@@ -10,6 +10,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use reqwest::{Method, StatusCode};
@@ -17,6 +18,24 @@ use serde_json::Value;
 
 /// The local admin every node here is started with. Its password is new each time.
 pub const ADMIN_USER: &str = "node-process-admin";
+
+/// A port for a node to listen on.
+///
+/// Not one the system hands out. A node opens its port about a second after it is
+/// started, and until then the system gives the same number to any connection a test
+/// opens. These are below the numbers it uses for that. Each test process begins the
+/// search at a place of its own.
+fn free_port() -> u16 {
+    const PORTS: std::ops::Range<u32> = 10_000..20_000;
+    static STARTED: AtomicU32 = AtomicU32::new(0);
+    let nth = STARTED.fetch_add(1, Ordering::Relaxed);
+    let from = std::process::id().wrapping_mul(16).wrapping_add(nth);
+    let count = PORTS.end - PORTS.start;
+    (0..count)
+        .map(|i| (PORTS.start + from.wrapping_add(i) % count) as u16)
+        .find(|port| std::net::TcpListener::bind(("0.0.0.0", *port)).is_ok())
+        .expect("a free port")
+}
 
 /// The key store a release left beside its dump, and the DID its signatures name.
 ///
@@ -72,10 +91,7 @@ impl Node {
     /// rewrite the committed file.
     pub fn spawn(app_url: &str, settings: Settings<'_>) -> Node {
         let dir = tempfile::tempdir().expect("node dir");
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("a free port")
-            .port();
+        let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
         let admin_password = uuid::Uuid::new_v4().to_string();
         fs::create_dir(dir.path().join("plugins")).expect("plugins dir");

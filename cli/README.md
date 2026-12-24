@@ -77,9 +77,15 @@ The kind controls the start-up checks, not what is started:
 | `odal` with no arguments, in a terminal | Interactive console: a menu of grouped actions with guided forms |
 | `odal <command> [flags]` | Scripting: one command, a meaningful exit code, no prompts |
 
-Both modes call the same functions, so behaviour and output match. In the console:
+Both modes call the same functions, so behaviour and output match. The console reaches
+everything the commands do, from the guided setup to the end of life of a passport. In it:
 
-- Suspend, retire and bulk publish ask for confirmation and state the consequence first.
+- Choose a passport under Passports › Browse / search. Its menu offers what the state it
+  is in allows: edit, publish, correct, hand over, suspend, replace, end of life, retire.
+- New passports, changes and corrections are filled in one field at a time. The form comes
+  from the product group's schema. When the node refuses, what was typed is still there.
+- Everything that is public or final asks for confirmation and states the consequence
+  first. Enter alone is a no.
 - After each action the console prints the equivalent command (`≡ odal passport import …`).
 - When the active profile points at a non-local node, the start, stop and update
   actions are hidden: the CLI cannot manage containers on another host.

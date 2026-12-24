@@ -21,7 +21,7 @@ mod odal_cli;
 
 use dpp_dal::test_harness::{TestPg, start_pg};
 use node_process::{Node, Settings, printed};
-use odal_cli::{Odal, bootstrap_args};
+use odal_cli::{Odal, bootstrap_args, is_in};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -163,15 +163,6 @@ impl Walk {
             .collect();
         assert!(missed.is_empty(), "no step here runs {missed:?}");
     }
-}
-
-/// Whether `command` begins with the words of one of `groups`.
-fn is_in(groups: &[&str], command: &str) -> bool {
-    groups.iter().any(|group| {
-        command
-            .strip_prefix(group)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-    })
 }
 
 fn battery(name: &str, gtin: &str) -> Value {

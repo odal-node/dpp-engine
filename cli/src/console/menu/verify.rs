@@ -2,29 +2,83 @@
 //! the node.
 
 use anyhow::Result;
+use chrono::Utc;
 use inquire::{Select, Text};
 
-use crate::{core::verify::action_verify, stateless::render::render_verification_report};
+use crate::{
+    core::{snapshot::action_snapshot_verify, verify::action_verify},
+    stateless::render::{render_snapshot_bound, render_verification_report},
+};
 
 use super::super::validators::valid_dossier_file;
-use super::{ask, client, hint, print_err};
+use super::{MenuItem, ask, choose, client, hint, print_err, text};
 
 pub(super) async fn verify() -> Result<()> {
+    let items = vec![
+        MenuItem::new("Check a dossier", "whether its signatures and history hold"),
+        MenuItem::new(
+            "Check a snapshot",
+            "whether a copy served while the node is down is current",
+        ),
+        MenuItem::new("← Back", ""),
+    ];
+    while let Some(item) = choose("Dossiers — what would you like to do?", items.clone())? {
+        match item.label {
+            "Check a dossier" => check_dossier().await?,
+            "Check a snapshot" => check_snapshot().await?,
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+async fn check_dossier() -> Result<()> {
     let target = match prompt_target().await? {
         Some(t) => t,
         None => return Ok(()),
     };
 
     println!();
-    let (odal_client, cfg) = client()?;
-    match action_verify(&target, &odal_client, &cfg).await {
+    let report = match client() {
+        Ok((client, cfg)) => action_verify(&target, &client, &cfg).await,
+        Err(e) => Err(e),
+    };
+    match report {
         Ok(report) => {
             render_verification_report(&report, &target);
             hint(&format!("odal verify {target}"));
             println!();
         }
-        Err(e) => print_err(e),
+        Err(e) => print_err(format!("{e:#}")),
     }
+    Ok(())
+}
+
+/// The key is asked for and not looked up: this is for when the node, which publishes
+/// it, does not answer.
+async fn check_snapshot() -> Result<()> {
+    let Some(target) = text("Path or address of the snapshot:", "")? else {
+        return Ok(());
+    };
+    let Some(trust) = text(
+        "The operator's public key, or the address of its DID document:",
+        "A JWK or a base64url key, or https://…",
+    )?
+    else {
+        return Ok(());
+    };
+    let (key, did_url, flag) = if trust.starts_with("http") {
+        (None, Some(trust.as_str()), "--did-url")
+    } else {
+        (Some(trust.as_str()), None, "--key")
+    };
+    println!();
+    match action_snapshot_verify(&target, key, did_url, Utc::now()).await {
+        Ok(bound) => render_snapshot_bound(&bound, &target),
+        Err(e) => print_err(format!("{e:#}")),
+    }
+    hint(&format!("odal snapshot verify {target} {flag} …"));
+    println!();
     Ok(())
 }
 

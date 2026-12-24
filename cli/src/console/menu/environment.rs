@@ -9,13 +9,16 @@ use crate::{
     stateless::render::render_profile_banner,
 };
 
-use super::{MenuItem, ask, hint, print_err};
+use super::{MenuItem, ask, choose, confirm, hint, print_err, run, text};
+use crate::commands::profile::{run_profile_remove, run_profile_rename};
 
 const ENVIRONMENT: &[MenuItem] = &[
     MenuItem::new("List", "show all profiles"),
     MenuItem::new("Switch", "change the active profile"),
     MenuItem::new("Create", "add a new profile (dev/prod)"),
     MenuItem::new("Show", "view the active profile"),
+    MenuItem::new("Rename", "give a profile another name"),
+    MenuItem::new("Remove", "forget a node and its key"),
     MenuItem::new("← Back", ""),
 ];
 
@@ -134,6 +137,26 @@ pub(super) async fn environment() -> Result<()> {
                     }
                     Err(e) => print_err(e),
                 },
+                "Rename" => {
+                    if let Some(old) = pick_profile("Rename which profile?")?
+                        && let Some(new) = text("Its new name:", "")?
+                    {
+                        run(&format!("odal profile rename {old} {new}"), async {
+                            run_profile_rename(&old, &new)
+                        })
+                        .await;
+                    }
+                }
+                "Remove" => {
+                    if let Some(name) = pick_profile("Remove which profile?")?
+                        && confirm(&format!("Forget '{name}' and its API key?"))?
+                    {
+                        run(&format!("odal profile remove {name}"), async {
+                            run_profile_remove(&name)
+                        })
+                        .await;
+                    }
+                }
                 "← Back" => break,
                 _ => {}
             },
@@ -142,4 +165,14 @@ pub(super) async fn environment() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn pick_profile(question: &str) -> Result<Option<String>> {
+    match config::list_profiles() {
+        Ok(entries) => choose(question, entries.into_iter().map(|e| e.name).collect()),
+        Err(e) => {
+            print_err(e);
+            Ok(None)
+        }
+    }
 }
