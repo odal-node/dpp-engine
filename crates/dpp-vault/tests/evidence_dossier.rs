@@ -23,6 +23,7 @@ use dpp_domain::{
     eol::{DeactivationReason, EolEvent},
     operator::{OperatorRole, ResponsibleOperator},
     passport::{FacilitySnapshot, ManufacturerInfo, Passport, PassportId},
+    ports::passport_repo::MAX_SUCCESSION_HOPS,
     product_group::ProductGroup,
     status::PassportStatus,
     transfer::{TransferChain, TransferReason},
@@ -413,6 +414,41 @@ async fn the_dossier_of_a_correction_carries_the_handovers_before_it() {
     shortened.earlier_transfer_chains.clear();
     let report = dpp_vault::domain::verify::verify_dossier(&shortened, None);
     assert!(!report.all_verified(), "{report:#?}");
+}
+
+/// Nothing limits how often a passport is corrected, so nothing may be lost when it was
+/// corrected often. The walk along a printed label has a limit; this one has none.
+#[tokio::test]
+async fn a_passport_corrected_very_often_still_has_its_dossier() {
+    let (service, _evidence, issuer_did, _key_dir) = build_service().await;
+    let auth = auth();
+    let created = service
+        .create(draft_passport(), &auth)
+        .await
+        .expect("create");
+    let first = service.publish(created.id, &auth).await.expect("publish");
+    hand_over(
+        &service,
+        first.id,
+        &issuer_did,
+        "did:web:buyer.invalid",
+        &auth,
+    )
+    .await;
+    let mut current = first.id;
+    for n in 0..=MAX_SUCCESSION_HOPS {
+        let patch = serde_json::json!({ "productName": format!("Correction {n}") });
+        let corrected = service.amend(current, patch, None, &auth).await;
+        current = corrected.expect("amend").id;
+    }
+
+    let record = service
+        .generate_evidence(current, &auth)
+        .await
+        .expect("generate evidence");
+    let earlier = &record.dossier.earlier_transfer_chains;
+    assert_eq!(earlier.len(), 1);
+    assert_eq!(earlier[0].passport_id(), first.id);
 }
 
 #[tokio::test]

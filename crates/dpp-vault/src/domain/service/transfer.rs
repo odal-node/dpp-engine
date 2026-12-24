@@ -7,7 +7,6 @@ use dpp_domain::{
     error::DppError,
     operator::ResponsibleOperator,
     passport::{Passport, PassportId},
-    ports::passport_repo::MAX_SUCCESSION_HOPS,
     status::PassportStatus,
     transfer::{TransferChain, TransferError, TransferReason, TransferRecord, TransferStatus},
 };
@@ -120,6 +119,10 @@ impl PassportService {
     /// Only through a passport that was superseded by the one before it in the walk.
     /// `supersedesId` is what a passport says of itself, and two can name the same
     /// predecessor. Which of them replaced it is in the predecessor's audit trail.
+    ///
+    /// There is no limit on how many: nothing stops a passport from being corrected
+    /// that often, and one that was would lose its dossier. The walk ends because it
+    /// never goes to the same passport twice.
     pub(super) async fn replaced_passports(
         &self,
         passport: &Passport,
@@ -132,12 +135,6 @@ impl PassportService {
                 return Err(DppError::SuccessionUnresolvable {
                     id: passport.id.to_string(),
                     reason: "the passports it replaced form a cycle".into(),
-                });
-            }
-            if replaced.len() == MAX_SUCCESSION_HOPS {
-                return Err(DppError::SuccessionUnresolvable {
-                    id: passport.id.to_string(),
-                    reason: format!("the chain is longer than {MAX_SUCCESSION_HOPS} hops"),
                 });
             }
             let earlier = self.find_by_id(id).await?;
