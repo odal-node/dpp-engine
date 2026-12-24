@@ -603,6 +603,11 @@ async fn complete_job(
     rejected_before_the_batch: Vec<RowError>,
 ) {
     batch.errors.splice(0..0, rejected_before_the_batch);
+    for error in &mut batch.errors {
+        // A message can quote the cell. PostgreSQL holds no NUL in JSON, and one here
+        // would lose the result of every other row with it.
+        error.message = error.message.replace('\0', "\\0");
+    }
     let failed_rows: BTreeSet<usize> = batch.errors.iter().map(|e| e.row).collect();
     let event = DppEvent::v1(
         event::subjects::IMPORT_COMPLETED,
@@ -2772,14 +2777,17 @@ mod job_outcome_tests {
         let refused = vec![RowError {
             row: 2,
             field: "gtin".into(),
-            message: "refused by validation".into(),
+            message: "\"12\0\" is not a GTIN".into(),
         }];
         complete_job(&store, &bus, &summary, batch, refused).await;
 
         let job = store.get(summary.job_id).await.unwrap();
         assert!(matches!(job.status, JobStatus::Completed));
-        let rows: Vec<usize> = job.result.unwrap().errors.iter().map(|e| e.row).collect();
+        let errors = job.result.unwrap().errors;
+        let rows: Vec<usize> = errors.iter().map(|e| e.row).collect();
         assert_eq!(rows, [2, 3], "each refused row once, in either place");
+        // PostgreSQL refuses a NUL in JSON, and the whole result with it.
+        assert_eq!(errors[0].message, "\"12\\0\" is not a GTIN");
         let event = bus.only();
         assert_eq!(event.event_type, subjects::IMPORT_COMPLETED);
         assert_eq!(event.data["productGroup"], "battery");
