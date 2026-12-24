@@ -3,52 +3,15 @@
 use anyhow::{Context, Result};
 
 use super::super::types::{ExportParams, ExportResult};
-use crate::{
-    config::Config,
-    http::{OdalClient, describe_error},
-};
+use super::list::every_passport;
+use crate::{config::Config, http::OdalClient};
 
 pub async fn action_export(
     params: &ExportParams,
     client: &OdalClient,
     cfg: &Config,
 ) -> Result<ExportResult> {
-    const PAGE: u32 = 100;
-    let mut all: Vec<serde_json::Value> = Vec::new();
-    let mut skip = 0u32;
-
-    loop {
-        let mut url = format!("{}/api/v1/dpps?limit={PAGE}&skip={skip}", cfg.vault_url);
-        if let Some(s) = &params.status_filter {
-            url.push_str(&format!("&status={s}"));
-        }
-
-        let (http_status, body) = client.get(&url).await?;
-        if !http_status.is_success() {
-            anyhow::bail!(
-                "Export request failed: {}",
-                describe_error(http_status, &body)
-            );
-        }
-
-        let envelope: serde_json::Value =
-            serde_json::from_str(&body).context("Failed to parse vault response as JSON")?;
-        let page: Vec<serde_json::Value> = envelope
-            .get("dpps")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-
-        let fetched = page.len();
-        all.extend(page);
-
-        let total = envelope.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-        if all.len() >= total || fetched < PAGE as usize {
-            break;
-        }
-        skip += PAGE;
-    }
-
+    let all = every_passport(client, &cfg.vault_url, params.status_filter.as_deref()).await?;
     let records = serde_json::Value::Array(all);
 
     let data = match params.format.as_str() {

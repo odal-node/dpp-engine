@@ -10040,7 +10040,7 @@ components:
           type:
             - object
             - 'null'
-          description: Populated on completion (created/errors) or failure (reason).
+          description: Populated on completion (created/updated/errors) or failure (reason). `errors` lists every rejected row, whether validation refused it before anything was sent or the vault refused it.
         report:
           type:
             - object
