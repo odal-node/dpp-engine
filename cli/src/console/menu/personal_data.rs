@@ -8,6 +8,7 @@ use super::{IdRow, MenuItem, choose, confirm, hint, print_err, run, text, wire_n
 use crate::{
     commands::personal_data::{
         LAWFUL_BASES, lawful_basis, run_personal_data_erase, run_personal_data_list,
+        say_what_is_unnamed,
     },
     config::Config,
     console::schema_form::personal_data_fields,
@@ -95,6 +96,7 @@ async fn hold(id: &str, doc: &Value, client: &OdalClient, cfg: &Config) -> Resul
             hint(&format!(
                 "odal personal-data add {id} --field {field} --basis {basis} --file -"
             ));
+            say_what_is_unnamed(id, client, cfg).await;
             println!();
         }
         Err(e) => print_err(format!("{e:#}")),

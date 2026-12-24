@@ -7,9 +7,12 @@ use dpp_domain::LawfulBasis;
 use serde_json::Value;
 
 use crate::{
+    config::Config,
     core::personal_data::{
         action_personal_data_add, action_personal_data_erase, action_personal_data_list,
+        action_personal_data_unnamed,
     },
+    http::OdalClient,
     stateless::render::plain,
 };
 
@@ -48,7 +51,28 @@ pub async fn run_personal_data_add(id: &str, field: &str, basis: &str, file: &st
     println!("Held outside the passport, in record {record}.");
     println!("The draft now says so for {field}. Nothing gives the content out again.");
     println!("\nTo erase it: odal personal-data erase {record}");
+    say_what_is_unnamed(id, &client, &cfg).await;
     Ok(())
+}
+
+/// Name every record that is held for the draft and that it does not name, after one was
+/// added.
+pub async fn say_what_is_unnamed(id: &str, client: &OdalClient, cfg: &Config) {
+    match action_personal_data_unnamed(id, client, cfg).await {
+        Ok(unnamed) => {
+            for (field, record) in unnamed {
+                println!(
+                    "\nWarning: the draft does not name record {} for {}. Somebody may have added it\n\
+                     at the same moment. Erase it and add the data again.",
+                    plain(&record),
+                    plain(&field),
+                );
+            }
+        }
+        Err(e) => println!(
+            "\nWarning: could not check that the draft still names its other records: {e:#}"
+        ),
+    }
 }
 
 pub async fn run_personal_data_list(id: &str, json: bool) -> Result<()> {

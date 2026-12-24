@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 
 use crate::{
-    core::passport::{action_get, action_update, action_versions},
+    core::passport::{action_get, action_update, action_versions, worked_out_instead},
     stateless::render::{plain, render_passport_details},
 };
 
@@ -28,6 +28,13 @@ pub async fn run_passport_update(id: &str, patch_file: &str) -> Result<()> {
     let (client, cfg) = crate::http::load_client()?;
     let draft = action_update(id, &patch, &client, &cfg).await?;
     println!("Draft {id} saved.");
+    let instead = worked_out_instead(&patch, &draft);
+    if !instead.is_empty() {
+        println!(
+            "The node works out {} itself, so what the file says there was not used.",
+            instead.join(", ")
+        );
+    }
     render_passport_details(&draft);
     Ok(())
 }

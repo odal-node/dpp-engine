@@ -29,21 +29,25 @@ pub async fn action_personal_data_add(
     let sent = client
         .post_json(&url, &json!({ "field": field, "content": content }))
         .await;
+    let look = format!(
+        "the node may hold the personal data all the same, in a record the draft does not name. \
+         Look with `odal personal-data list {id}`, and erase it there before you try again"
+    );
     let (status, body) = match sent {
-        Err(e) if may_have_reached_the_node(&e) => {
-            return Err(e.context(format!(
-                "the answer was lost, so the node may hold the personal data in a record the \
-                 draft does not name. Look with `odal personal-data list {id}`, and erase it \
-                 there before you try again"
-            )));
-        }
+        Err(e) if may_have_reached_the_node(&e) => return Err(e.context(look)),
         sent => sent?,
     };
     if !status.is_success() {
-        anyhow::bail!(
+        let failed = anyhow::anyhow!(
             "holding the personal data failed: {}",
             describe_error(status, &body)
         );
+        // The node stores first and then reads the record back for its answer.
+        return Err(if status.is_server_error() {
+            failed.context(look)
+        } else {
+            failed
+        });
     }
     let record = serde_json::from_str::<Value>(&body)
         .ok()
@@ -84,6 +88,34 @@ pub async fn action_personal_data_add(
              if `personalData` does not name it"
         ))),
     }
+}
+
+/// The records that are held for the passport and that it does not name, each with its
+/// field.
+///
+/// The statements of a draft are replaced together. Of two people who add data to it at
+/// the same moment, the later one takes the other's statement away, and neither write
+/// fails. Whoever wrote last finds the other's record here.
+pub async fn action_personal_data_unnamed(
+    id: &str,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<Vec<(String, String)>> {
+    let records = action_personal_data_list(id, client, cfg).await?;
+    let draft = action_get(id, client, cfg).await?;
+    let named = |record: &Value| {
+        draft["personalData"]
+            .as_object()
+            .is_some_and(|stated| stated.values().any(|s| s["record"] == *record))
+    };
+    Ok(records
+        .iter()
+        .filter(|r| r["state"] != "erased" && !named(&r["record"]))
+        .map(|r| {
+            let text = |key: &str| r[key].as_str().unwrap_or("—").to_owned();
+            (text("field"), text("record"))
+        })
+        .collect())
 }
 
 /// Every record held for the passport, present or erased, oldest first. Never their
