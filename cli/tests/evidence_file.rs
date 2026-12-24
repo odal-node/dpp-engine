@@ -72,6 +72,23 @@ fn a_bare_name_is_found_where_an_export_put_it() {
     assert_eq!(run.code, 2, "a path means that path: {}", run.output());
 }
 
+/// An id asks for the dossier the node stored, whatever lies in the exports directory.
+#[test]
+fn an_id_is_not_answered_with_an_exported_file_of_that_name() {
+    const ID: &str = "0198f000-0000-7000-8000-0000000000aa";
+    let (origin, received) = recording_server("200 OK", REPORT);
+    let home = home_with_node(&origin);
+    let exports = home.path().join(".config/odal/exports");
+    std::fs::create_dir_all(&exports).unwrap();
+    std::fs::write(exports.join(ID), DOSSIER).unwrap();
+
+    let key = [("ODAL_API_KEY", "odal_sk_test")];
+    let run = odal_env(home.path(), &["verify", ID], &key);
+    assert_eq!(run.code, 0, "{}", run.output());
+    let sent = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(sent.path, format!("/vault/api/v1/evidence/{ID}/verify"));
+}
+
 #[test]
 fn a_file_holding_the_dossier_itself_goes_up_as_it_is() {
     let (run, sent) = verify_file(DOSSIER);

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::passport::{action_get, action_update};
 use crate::{
     config::Config,
-    http::{OdalClient, describe_error},
+    http::{OdalClient, describe_error, may_have_reached_the_node},
 };
 
 /// Hold `content` for `field` of the draft `id`, and state in the draft that it is
@@ -26,9 +26,19 @@ pub async fn action_personal_data_add(
     cfg: &Config,
 ) -> Result<String> {
     let url = format!("{}/api/v1/dpp/{id}/personal-data", cfg.vault_url);
-    let (status, body) = client
+    let sent = client
         .post_json(&url, &json!({ "field": field, "content": content }))
-        .await?;
+        .await;
+    let (status, body) = match sent {
+        Err(e) if may_have_reached_the_node(&e) => {
+            return Err(e.context(format!(
+                "the answer was lost, so the node may hold the personal data in a record the \
+                 draft does not name. Look with `odal personal-data list {id}`, and erase it \
+                 there before you try again"
+            )));
+        }
+        sent => sent?,
+    };
     if !status.is_success() {
         anyhow::bail!(
             "holding the personal data failed: {}",
@@ -57,13 +67,23 @@ pub async fn action_personal_data_add(
         );
         action_update(id, &json!({ "personalData": statements }), client, cfg).await
     };
-    stated.await.with_context(|| {
-        format!(
+    let Err(e) = stated.await else {
+        return Ok(record);
+    };
+    // The answer can be lost after the draft was changed, and erasing cannot be undone.
+    // So the draft is asked before anybody is told to erase what it may name.
+    match action_get(id, client, cfg).await {
+        Ok(draft) if draft["personalData"][field]["record"] == record => Ok(record),
+        Ok(_) => Err(e.context(format!(
             "the personal data is held in record {record}, but the draft does not say so. Erase \
              the record with `odal personal-data erase {record}` and try again"
-        )
-    })?;
-    Ok(record)
+        ))),
+        Err(_) => Err(e.context(format!(
+            "the personal data is held in record {record}, and the node did not say whether the \
+             draft names it. Look with `odal passport show {id} --json`: erase the record only \
+             if `personalData` does not name it"
+        ))),
+    }
 }
 
 /// Every record held for the passport, present or erased, oldest first. Never their
