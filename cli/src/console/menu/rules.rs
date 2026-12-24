@@ -59,12 +59,13 @@ async fn product_groups() -> Result<()> {
         return Ok(());
     }
     let (client, cfg) = client_unchecked()?;
-    let groups: Vec<String> = action_product_group_list(&client, &cfg)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|group| group.product_group)
-        .collect();
+    let groups: Vec<String> = match action_product_group_list(&client, &cfg).await {
+        Ok(rows) => rows.into_iter().map(|row| row.product_group).collect(),
+        Err(e) => {
+            print_err(format!("{e:#}"));
+            return Ok(());
+        }
+    };
     while let Some(group) = choose("Which one in detail? (Esc to go back)", groups.clone())? {
         run(
             &format!("odal product-group show {group}"),

@@ -73,7 +73,7 @@ async fn check_snapshot() -> Result<()> {
         (Some(trust.as_str()), None, "--key")
     };
     println!();
-    match action_snapshot_verify(&target, key, did_url, Utc::now()).await {
+    match action_snapshot_verify(&target, key, did_url, Utc::now).await {
         Ok(bound) => render_snapshot_bound(&bound, &target),
         Err(e) => print_err(format!("{e:#}")),
     }

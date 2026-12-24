@@ -46,7 +46,7 @@ pub async fn action_snapshot_verify(
     target: &str,
     key: Option<&str>,
     did_url: Option<&str>,
-    now: DateTime<Utc>,
+    now: impl FnOnce() -> DateTime<Utc>,
 ) -> Result<SnapshotBound> {
     let document = load_document(target).await?;
     // No outer proof is the verdict `Absent` whatever key would have checked it,
@@ -66,7 +66,8 @@ pub async fn action_snapshot_verify(
         return Ok(SnapshotBound::Absent);
     }
     let key = resolve_key(&document, key, did_url).await?;
-    Ok(dpp_vc::verify_snapshot_bound(&document, &key, now))
+    // Read now and not before the two fetches: the bound can pass while they run.
+    Ok(dpp_vc::verify_snapshot_bound(&document, &key, now()))
 }
 
 /// The client both fetches use.
@@ -458,7 +459,7 @@ mod tests {
         let path = dir.path().join("public.json");
         std::fs::write(&path, serde_json::to_vec(document).expect("serialise")).expect("write");
         let bound =
-            action_snapshot_verify(path.to_str().expect("utf-8 path"), Some(key), None, now)
+            action_snapshot_verify(path.to_str().expect("utf-8 path"), Some(key), None, || now)
                 .await
                 .expect("the document is readable");
         (dir, bound)
@@ -558,7 +559,7 @@ mod tests {
     #[tokio::test]
     async fn an_unreadable_target_is_an_error_not_a_verdict() {
         let (_dir, _store, key) = keystore();
-        let err = action_snapshot_verify("no/such/snapshot.json", Some(&key), None, Utc::now())
+        let err = action_snapshot_verify("no/such/snapshot.json", Some(&key), None, Utc::now)
             .await
             .expect_err("a missing file cannot produce a verdict");
         assert!(
@@ -578,7 +579,7 @@ mod tests {
 
         // clap enforces this too, but the action is callable on its own and a
         // key source that silently defaulted would be the wrong kind of helpful.
-        let err = action_snapshot_verify(path.to_str().expect("utf-8"), None, None, as_of)
+        let err = action_snapshot_verify(path.to_str().expect("utf-8"), None, None, || as_of)
             .await
             .expect_err("no key source");
         assert!(format!("{err:?}").contains("--key"), "got: {err:?}");
@@ -675,7 +676,7 @@ mod tests {
             path.to_str().expect("utf-8"),
             None,
             Some("https://identity.invalid/.well-known/did.json"),
-            as_of,
+            || as_of,
         )
         .await
         .expect("a stripped proof is a verdict, not a check that did not happen");
@@ -698,7 +699,7 @@ mod tests {
                 path.to_str().expect("utf-8"),
                 None,
                 Some("https://identity.invalid/.well-known/did.json"),
-                Utc::now(),
+                Utc::now,
             )
             .await
             .expect("a value that is not a snapshot is a verdict");
@@ -726,7 +727,7 @@ mod tests {
             // A host that does not resolve: if this were reached, the error
             // would be a DNS failure rather than the refusal under test.
             Some("http://identity.invalid/.well-known/did.json"),
-            as_of,
+            || as_of,
         )
         .await
         .expect_err("a plaintext trust anchor is refused");

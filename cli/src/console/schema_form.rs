@@ -456,10 +456,13 @@ fn shorten(text: &str, max: usize) -> String {
     format!("{head}…")
 }
 
-/// The members with a value that `schema` marks as able to hold personal data, by the
-/// name a statement about them goes under: nested ones joined with a point.
-pub fn may_hold_personal_data(schema: &Value, value: &Value) -> Vec<String> {
-    fn walk(schema: Schema<'_>, value: &Value, path: &str, found: &mut Vec<String>) {
+/// A member that can hold personal data, by the name a statement about it goes under
+/// (nested ones joined with a point), and every value that stands there.
+pub type Marked = (String, Vec<Value>);
+
+/// The members with a value that `schema` marks as able to hold personal data.
+pub fn may_hold_personal_data(schema: &Value, value: &Value) -> Vec<Marked> {
+    fn walk(schema: Schema<'_>, value: &Value, path: &str, found: &mut Vec<Marked>) {
         if let Value::Array(entries) = value {
             let entry = schema.at(&schema.here["items"]);
             entries.iter().for_each(|e| walk(entry, e, path, found));
@@ -474,8 +477,11 @@ pub fn may_hold_personal_data(schema: &Value, value: &Value) -> Vec<String> {
             } else {
                 format!("{path}.{name}")
             };
-            if member.here["x-personal-data"] == json!(true) && !found.contains(&path) {
-                found.push(path.clone());
+            if member.here["x-personal-data"] == json!(true) {
+                match found.iter_mut().find(|(name, _)| *name == path) {
+                    Some((_, values)) => values.push(inner.clone()),
+                    None => found.push((path.clone(), vec![inner.clone()])),
+                }
             }
             walk(member, inner, &path, found);
         }
@@ -572,9 +578,14 @@ mod tests {
             personal_data_fields(&schema),
             ["history.note", "maker.note"]
         );
-        let value =
-            json!({ "history": [{ "name": "a" }, { "note": "b" }], "maker": { "name": "c" } });
-        assert_eq!(may_hold_personal_data(&schema, &value), ["history.note"]);
+        let value = json!({
+            "history": [{ "name": "a" }, { "note": "b" }, { "note": "d" }],
+            "maker": { "name": "c" }
+        });
+        assert_eq!(
+            may_hold_personal_data(&schema, &value),
+            [("history.note".to_owned(), vec![json!("b"), json!("d")])]
+        );
     }
 
     #[test]

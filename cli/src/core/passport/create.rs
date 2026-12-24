@@ -5,18 +5,21 @@ use serde_json::Value;
 
 use crate::{
     config::Config,
-    http::{OdalClient, describe_error},
+    http::{OdalClient, write_failed},
 };
 
-/// Create a draft from `body` and return its id.
-pub async fn action_create(body: &Value, client: &OdalClient, cfg: &Config) -> Result<String> {
+/// Create a draft from `body` and return its id. `key` is its `Idempotency-Key`: the same
+/// body sent again under it creates no second draft.
+pub async fn action_create(
+    body: &Value,
+    key: &str,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<String> {
     let url = format!("{}/api/v1/dpp", cfg.vault_url);
-    let (status, answer) = client.post_json_creating(&url, body).await?;
+    let (status, answer) = client.post_json_creating_as(&url, body, key).await?;
     if !status.is_success() {
-        anyhow::bail!(
-            "the draft was not created: {}",
-            describe_error(status, &answer)
-        );
+        return Err(write_failed("the draft was not created", status, &answer));
     }
     serde_json::from_str::<Value>(&answer)
         .ok()

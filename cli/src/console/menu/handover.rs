@@ -6,14 +6,20 @@ use dpp_domain::{OperatorRole, transfer::TransferReason};
 use inquire::Text;
 
 use super::super::validators::{Required, valid_country};
-use super::{MenuItem, ask, choose, confirm, optional, run, wire_names};
+use super::{MenuItem, ask, choose, confirm, optional, print_err, run, wire_names};
 use crate::{
     cli_args::TransferInitiateArgs,
     commands::transfer::{run_transfer_initiate, run_transfer_resolve},
     config::Config,
-    core::onboarding::action_operator_show,
+    core::{
+        onboarding::action_operator_show,
+        passport::{Handovers, action_handovers},
+    },
     http::OdalClient,
+    stateless::render::plain,
 };
+
+const BACK: &str = "← Back";
 
 pub(super) async fn handover(id: &str, cfg: &Config, client: &OdalClient) -> Result<()> {
     let items = vec![
@@ -21,12 +27,15 @@ pub(super) async fn handover(id: &str, cfg: &Config, client: &OdalClient) -> Res
         MenuItem::new("Accept", "complete an open handover"),
         MenuItem::new("Reject", "the other operator does not take it"),
         MenuItem::new("Cancel", "you do not hand it over after all"),
-        MenuItem::new("← Back", ""),
+        MenuItem::new(BACK, ""),
     ];
-    while let Some(item) = choose("Hand over", items.clone())? {
+    while let Some(item) = choose("Hand over", items.clone())?.filter(|item| item.label != BACK) {
+        let Some(now) = handovers(id, cfg, client).await else {
+            continue;
+        };
         let (verb, question) = match item.label {
             "Start" => {
-                if let Some(args) = ask_both_sides(id, cfg, client).await? {
+                if let Some(args) = ask_both_sides(id, now.responsible, cfg, client).await? {
                     run(
                         &format!("odal passport transfer initiate {id} …"),
                         run_transfer_initiate(&args),
@@ -35,12 +44,24 @@ pub(super) async fn handover(id: &str, cfg: &Config, client: &OdalClient) -> Res
                 }
                 continue;
             }
-            "Accept" => ("accept", "Complete the open handover?"),
-            "Reject" => ("reject", "End the open handover as refused?"),
-            "Cancel" => ("cancel", "Withdraw the open handover?"),
-            _ => break,
+            "Accept" => ("accept", "Complete"),
+            "Reject" => ("reject", "End as refused"),
+            _ => ("cancel", "Withdraw"),
         };
-        if confirm(question)? {
+        let Some((_, to)) = &now.open else {
+            println!("\n  {} No handover is open.\n", style("ℹ").cyan());
+            continue;
+        };
+        if confirm(&format!("{question} the open handover to {}?", plain(to)))? {
+            // The node ends whichever one is open, so it has to be the one that was shown.
+            match handovers(id, cfg, client).await {
+                Some(still) if still.open == now.open => {}
+                Some(_) => {
+                    print_err("the open handover changed while you were asked. Look at it again");
+                    continue;
+                }
+                None => continue,
+            }
             run(
                 &format!("odal passport transfer {verb} {id}"),
                 run_transfer_resolve(id, verb),
@@ -49,6 +70,13 @@ pub(super) async fn handover(id: &str, cfg: &Config, client: &OdalClient) -> Res
         }
     }
     Ok(())
+}
+
+async fn handovers(id: &str, cfg: &Config, client: &OdalClient) -> Option<Handovers> {
+    action_handovers(id, client, cfg)
+        .await
+        .inspect_err(|e| print_err(format!("{e:#}")))
+        .ok()
 }
 
 struct Side {
@@ -60,6 +88,7 @@ struct Side {
 
 async fn ask_both_sides(
     id: &str,
+    responsible: Option<String>,
     cfg: &Config,
     client: &OdalClient,
 ) -> Result<Option<TransferInitiateArgs>> {
@@ -67,11 +96,18 @@ async fn ask_both_sides(
         "\n  {} Both operators are named in the signed record. It has to match who is responsible now.\n",
         style("ℹ").cyan()
     );
-    let own = action_operator_show(client, cfg).await.unwrap_or_default();
+    let own_did = own_did(client, cfg).await.unwrap_or_default();
+    let did = responsible.unwrap_or_else(|| own_did.clone());
+    // Of another operator the history gives the DID and nothing more.
+    let own = if did == own_did {
+        action_operator_show(client, cfg).await.unwrap_or_default()
+    } else {
+        serde_json::Value::Null
+    };
     let known = |field: &str| own[field].as_str().unwrap_or_default().to_owned();
     let Some(from) = ask_side(
         "Who is responsible now",
-        &own_did(client, cfg).await.unwrap_or_default(),
+        &did,
         &known("legalName"),
         &known("country"),
     )?

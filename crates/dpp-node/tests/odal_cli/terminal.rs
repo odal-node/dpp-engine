@@ -113,11 +113,11 @@ impl Console {
         self.said(why);
     }
 
-    /// Take what stands there.
-    pub fn enter(&mut self, question: &str) {
+    /// Take what stands there, and return the line that says what it was.
+    pub fn enter(&mut self, question: &str) -> String {
         self.asked(question);
         self.send("\r");
-        self.answered(question);
+        self.answered(question)
     }
 
     pub fn yes(&mut self, question: &str) {
@@ -185,10 +185,10 @@ impl Console {
     }
 
     /// The console repeats an answered question with another sign in front.
-    fn answered(&mut self, question: &str) {
+    fn answered(&mut self, question: &str) -> String {
         self.wait(question, |line| {
             line.trim_start().starts_with("> ") && line.contains(question)
-        });
+        })
     }
 
     fn wait(&mut self, what: &str, is_it: impl Fn(&str) -> bool) -> String {

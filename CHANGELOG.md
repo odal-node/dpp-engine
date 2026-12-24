@@ -95,7 +95,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   does not state it. Unsold goods, obligations, access credentials, webhooks, personal
   data, seals, the registry and key rotation have menus. Enter alone no longer publishes
   every draft: the question is answered no unless you say yes. The first facility and the
-  first operator identifier become the default ones, without which nothing is published.
+  first operator identifier become the default ones: a product group whose passport
+  obligation is in force is not published without them. `odal key use` keeps the saved
+  key unless the node confirms the new one, and sends none over plain HTTP to another
+  machine.
 - **A node says whether its trusted-list anchor is still up to date (#346).**
   `GET /vault/api/v1/seal` gains `trustedListAnchor`: the publication this build's
   certificates were taken from, whether the EU list of trusted lists names anything newer

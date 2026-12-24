@@ -292,7 +292,13 @@ async fn replace(doc: &Value, id: &str, client: &OdalClient, cfg: &Config) -> Re
          takes the place of this one.\n",
         style("ℹ").cyan()
     );
-    let mut waiting = replacements(id, client, cfg).await;
+    let mut waiting = match replacements(id, client, cfg).await {
+        Ok(waiting) => waiting,
+        Err(e) => {
+            print_err(format!("{e:#}"));
+            return Ok(());
+        }
+    };
     if waiting.is_empty() {
         println!("  No published passport says that it replaces this one.\n");
         if !confirm("Make the replacement now?")? {
@@ -304,7 +310,18 @@ async fn replace(doc: &Value, id: &str, client: &OdalClient, cfg: &Config) -> Re
         println!("  Publish it, then go back to finish the replacement.\n");
         // Boxed, because the menu of one passport is what called this.
         Box::pin(passport(&new, client, cfg)).await?;
-        waiting = replacements(id, client, cfg).await;
+        waiting = match replacements(id, client, cfg).await {
+            Ok(waiting) => waiting,
+            Err(e) => {
+                print_err(format!("{e:#}"));
+                println!("  Nothing was replaced yet. Once {new} is published, this finishes it:");
+                hint(&format!(
+                    "odal passport supersede {id} --superseded-by {new}"
+                ));
+                println!();
+                return Ok(());
+            }
+        };
         if waiting.is_empty() {
             println!(
                 "\n  {} The replacement is not published yet, so nothing was replaced.\n",
@@ -329,27 +346,22 @@ async fn replace(doc: &Value, id: &str, client: &OdalClient, cfg: &Config) -> Re
     Ok(())
 }
 
-/// The published passports that say they replace `id`. None when the node cannot be
-/// asked, after saying so.
-async fn replacements(id: &str, client: &OdalClient, cfg: &Config) -> Vec<super::IdRow> {
+/// The published passports that say they replace `id`.
+async fn replacements(id: &str, client: &OdalClient, cfg: &Config) -> Result<Vec<super::IdRow>> {
     let published = ExportParams {
         format: "json".to_owned(),
         status_filter: Some("active".to_owned()),
     };
-    let all: Vec<Value> = match action_export(&published, client, cfg).await {
-        Ok(all) => serde_json::from_str(&all.data).unwrap_or_default(),
-        Err(e) => {
-            print_err(format!("{e:#}"));
-            Vec::new()
-        }
-    };
-    all.iter()
+    let all = action_export(&published, client, cfg).await?;
+    let all: Vec<Value> = serde_json::from_str(&all.data)?;
+    Ok(all
+        .iter()
         .filter(|p| p["supersedesId"] == id)
         .map(|p| super::IdRow {
             id: p["id"].as_str().unwrap_or_default().to_owned(),
             label: plain(p["productName"].as_str().unwrap_or("(unnamed)")),
         })
-        .collect()
+        .collect())
 }
 
 async fn dossier(id: &str, client: &OdalClient, cfg: &Config) -> Result<()> {

@@ -11,7 +11,7 @@ use crate::{
         },
         types::{KeyCreateParams, KeyRevokeParams, SigningKeyRotateParams},
     },
-    http::OdalClient,
+    http::{OdalClient, describe_error, require_secure_transport},
     stateless::render::{render_key_create, render_key_list, render_signing_key_rotated},
 };
 
@@ -105,13 +105,21 @@ pub async fn run_key_use(secret: &str) -> Result<()> {
         bail!("that doesn't look like an Odal API key (expected an 'odal_sk_…' secret)");
     }
     let mut cfg = Config::load()?;
+    require_secure_transport(&cfg.vault_url)?;
     // Verify against an authenticated route before persisting. Any valid key —
     // even least-privilege — can list passports; only a bad key gets a 401.
     let client = OdalClient::new(secret);
     let url = format!("{}/api/v1/dpps?limit=1", cfg.vault_url);
-    let (status, _) = client.get(&url).await?;
+    let (status, body) = client.get(&url).await?;
     if status.as_u16() == 401 {
         bail!("the node rejected that key (401) — it may be revoked, expired, or mistyped");
+    }
+    // Anything else but a yes says nothing about the key, and the saved one may be good.
+    if !status.is_success() {
+        bail!(
+            "the node did not confirm that key, so the saved one stays: {}",
+            describe_error(status, &body)
+        );
     }
     cfg.api_key = secret.to_owned();
     cfg.save()?;
