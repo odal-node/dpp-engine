@@ -1306,6 +1306,85 @@ fn enum_schemas_list_every_variant_the_server_can_emit() {
     );
 }
 
+/// Every seal status the node can answer is one the published schema lists.
+///
+/// The schema listed two sub-indications while the code answered eight, and the
+/// commonest answer for a sound seal was among the six missing. So the statuses
+/// are not listed here either: they are computed from every combination of what a
+/// seal and its certificate can show, and a new one cannot be forgotten.
+#[test]
+fn seal_validation_status_lists_every_status_the_node_can_answer() {
+    use dpp_types::{
+        CertificateStanding, JudgedTime, RevocationStanding, SealBinding, SealValidationStatus,
+        ValidityWindow, WindowStanding,
+    };
+
+    let at = chrono::Utc::now();
+    let day = chrono::Duration::days(1);
+    let mut certificates = vec![None];
+    for standing in [
+        WindowStanding::Inside,
+        WindowStanding::Expired,
+        WindowStanding::NotYetValid,
+    ] {
+        for attested in [true, false] {
+            for revocation in [
+                RevocationStanding::NotRevoked { as_of: at },
+                RevocationStanding::Revoked { at: at - day },
+                RevocationStanding::Revoked { at: at + day },
+                RevocationStanding::NotAvailable,
+                RevocationStanding::Unusable {
+                    reason: "unparseable".into(),
+                },
+            ] {
+                certificates.push(Some(CertificateStanding {
+                    validity: ValidityWindow {
+                        not_before: at,
+                        not_after: at,
+                        standing,
+                    },
+                    judged_at: JudgedTime { at, attested },
+                    revocation,
+                }));
+            }
+        }
+    }
+
+    let mut answered = [BTreeSet::new(), BTreeSet::new()];
+    for binding in [
+        SealBinding::CoversThisSignature,
+        SealBinding::CoversAnotherDigest {
+            covered: "7".repeat(64),
+        },
+        SealBinding::NotIntact,
+        SealBinding::Unknown,
+    ] {
+        for certificate in &certificates {
+            let status =
+                serde_json::to_value(SealValidationStatus::of(&binding, certificate.as_ref()))
+                    .expect("a status serialises");
+            for (values, field) in answered.iter_mut().zip(["indication", "subIndication"]) {
+                values.insert(status[field].to_string());
+            }
+        }
+    }
+
+    let spec = spec();
+    let properties = &schemas(&spec)["SealValidationStatus"]["properties"];
+    for (values, field) in answered.iter().zip(["indication", "subIndication"]) {
+        let listed: BTreeSet<String> = properties[field]["enum"]
+            .as_array()
+            .expect("an enum")
+            .iter()
+            .map(Value::to_string)
+            .collect();
+        assert_eq!(
+            *values, listed,
+            "{field}: what the node answers, then the schema"
+        );
+    }
+}
+
 #[test]
 fn deactivation_reason_documents_every_kind() {
     let spec = spec();
