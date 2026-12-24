@@ -27,6 +27,19 @@ fn section(title: &str) {
 
 // ── Step 1: Connect ───────────────────────────────────────────────────────────
 
+/// The URL and the API key saved for the profile `name`, if it is saved. Not what
+/// [`Config::load`] gives, where `ODAL_VAULT_URL` and `ODAL_API_KEY` stand for them: what
+/// is moved here is the saved profile.
+fn saved_target(name: &str) -> Result<Option<(String, Option<String>)>> {
+    let Some(saved) = list_profiles()?.into_iter().find(|p| p.name == name) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        saved.profile.vault_url,
+        crate::credentials::load_key(name)?,
+    )))
+}
+
 /// Point the profile at the node of this machine. `false` when the person keeps it where
 /// it points, and nothing was changed.
 fn step_connect() -> Result<bool> {
@@ -41,13 +54,15 @@ fn step_connect() -> Result<bool> {
     // would write over a profile the person did not name.
     let mut cfg = Config::load()?;
     let (vault, identity, resolver) = local_urls();
-    let saved = list_profiles()?.iter().any(|p| p.name == cfg.name);
-    if saved && cfg.vault_url != vault {
+    let saved = saved_target(&cfg.name)?;
+    let from = saved.as_ref().map_or(&cfg.vault_url, |(url, _)| url);
+    let moves = *from != vault;
+    if moves && saved.is_some() {
         println!(
             "  {} The profile '{}' points at {}.\n  This set-up is for a node on this machine, at {vault}.\n",
             style("⚠").yellow(),
             cfg.name,
-            style(&cfg.vault_url).cyan(),
+            style(from).cyan(),
         );
         let moved = Confirm::new(&format!(
             "Point '{}' at this machine and forget its API key?",
@@ -64,12 +79,19 @@ fn step_connect() -> Result<bool> {
             );
             return Ok(false);
         }
+        // The yes was for the profile that was shown, and its key may be the only copy.
+        anyhow::ensure!(
+            saved_target(&cfg.name)? == saved,
+            "the profile '{}' was changed while you were asked, so this left it alone. Run the \
+             set-up again",
+            cfg.name
+        );
     }
     // The profile's key was issued by the node it pointed at before. Pointing the
     // profile somewhere else must not carry that key along, or the next request
     // sends it to a node that never issued it. Clearing it first leaves nothing to
     // send if setup stops before a key is issued.
-    if cfg.vault_url != vault {
+    if moves {
         crate::credentials::remove_key(&cfg.name)?;
         cfg.api_key.clear();
     }

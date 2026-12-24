@@ -658,8 +658,11 @@ struct ProblemFieldError {
 /// rendered one per line instead of as `detail`'s semicolon-joined sentence.
 /// The result is multi-line: callers embedding it inside a wider line should
 /// pass it through [`crate::stateless::render::indent_continuation`].
+///
+/// Whatever answered wrote these words, and every command prints them, so nothing in
+/// them but a new line steers the terminal.
 pub fn describe_error(status: StatusCode, body: &str) -> String {
-    match serde_json::from_str::<ProblemBody>(body) {
+    let said = match serde_json::from_str::<ProblemBody>(body) {
         Ok(p) if !p.errors.is_empty() => render_field_errors(&p),
         Ok(p) => match p.detail.filter(|d| !d.is_empty()) {
             Some(d) => format!("{} — {d}", p.title),
@@ -669,7 +672,12 @@ pub fn describe_error(status: StatusCode, body: &str) -> String {
             "HTTP {status}: {}",
             crate::stateless::render::truncate(body, 300)
         ),
-    }
+    };
+    let lines: Vec<String> = said
+        .split('\n')
+        .map(crate::stateless::render::plain)
+        .collect();
+    lines.join("\n")
 }
 
 /// One line per rejected field, with any clause every message repeats lifted
@@ -815,6 +823,25 @@ mod tests {
             describe_error(StatusCode::NOT_FOUND, body),
             "Not Found — passport abc123 does not exist"
         );
+    }
+
+    #[test]
+    fn describe_error_lets_no_answer_steer_the_terminal() {
+        let problem = r#"{"title":"No\u001b[2J","detail":"a\nb\u0007","status":400}"#;
+        let field =
+            r#"{"title":"No","status":422,"errors":[{"field":"x\u001b[H","message":"\u009bbad"}]}"#;
+        for (body, words) in [
+            (problem, "No[2J — a\nb"),
+            (field, "x[H  bad"),
+            ("\u{1b}]0;title\u{7}", "]0;title"),
+        ] {
+            let said = describe_error(StatusCode::BAD_REQUEST, body);
+            assert!(said.contains(words), "{said:?}");
+            assert!(
+                !said.chars().any(|c| c.is_control() && c != '\n'),
+                "{said:?}"
+            );
+        }
     }
 
     #[test]

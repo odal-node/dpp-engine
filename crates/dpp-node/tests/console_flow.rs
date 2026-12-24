@@ -232,6 +232,16 @@ fn a_profile_for_another_node_is_moved_only_on_a_yes() {
     c.enter("Point 'prod' at this machine");
     c.said("Nothing was changed");
     assert!(odal.ok(&["profile", "show"]).contains(node));
+
+    // A yes is for the profile that was shown, not for one put there meanwhile.
+    let other = "https://other.example.com";
+    c.pick(TOP, "Setup / Reconfigure");
+    c.said("This set-up is for a node on this machine");
+    odal.ok(&["profile", "create", "prod", "--force", "--node-url", other]);
+    c.yes("Point 'prod' at this machine");
+    c.said("was changed while you were asked");
+    assert!(odal.ok(&["profile", "show"]).contains(other));
+
     c.pick(TOP, "Setup / Reconfigure");
     c.yes("Point 'prod' at this machine");
     c.said("Using local node at http://localhost:1/");
@@ -239,7 +249,7 @@ fn a_profile_for_another_node_is_moved_only_on_a_yes() {
     c.pick(TOP, "Quit");
     c.said("Goodbye");
     c.close();
-    assert!(!odal.ok(&["profile", "show"]).contains(node));
+    assert!(!odal.ok(&["profile", "show"]).contains(other));
 }
 
 /// Nothing answers where the node should be. The menu used to come back without a word,

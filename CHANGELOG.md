@@ -320,7 +320,7 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   the first question, and a mistyped `--profile` overwrote the profile `default`. It now
   asks, and an unknown profile is an error. The console says why a set-up stopped, Esc on
   the last question no longer creates a facility or an operator identifier, and product
-  and key names are printed without control characters.
+  names, key names and the node's error messages are printed without control characters.
 - **Transfer-chain refusals no longer depend on core's error wording (#719).**
   Stored chains are classified through `dpp-domain`'s typed `ChainReadError`: a
   refused chain remains `409` on routes that cannot continue with it. For a

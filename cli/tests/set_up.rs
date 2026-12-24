@@ -55,6 +55,25 @@ fn a_profile_for_another_node_is_not_moved_without_an_answer() {
     assert_untouched(&home, &run.output());
 }
 
+/// The variable says where this one run goes. What the set-up would write over is the
+/// saved profile, so that is what it has to ask about.
+#[test]
+fn a_url_from_the_environment_does_not_hide_where_the_profile_points() {
+    let home = home_of_a_remote_node("prod");
+    let run = odal_env(
+        home.path(),
+        &["--reconfigure"],
+        &[("ODAL_VAULT_URL", "http://localhost:8001/vault")],
+    );
+    assert_ne!(run.code, 0, "{}", run.output());
+    assert!(
+        run.output().contains("https://node.example.com/vault"),
+        "{}",
+        run.output()
+    );
+    assert_untouched(&home, &run.output());
+}
+
 #[test]
 fn a_mistyped_profile_is_an_error_and_not_the_default_profile() {
     let home = home_of_a_remote_node("default");

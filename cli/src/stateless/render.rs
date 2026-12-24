@@ -351,7 +351,7 @@ pub fn render_validation_report(report: &ValidationReport) {
         };
         println!(
             "{:<36} {:<30} {}",
-            rec.id,
+            plain(&rec.id),
             plain(&rec.product_name),
             plain(&issues_str)
         );
@@ -459,13 +459,13 @@ pub fn render_publish_summary(summary: &PublishSummary, single: bool) {
             if single {
                 println!("Published: {name}");
                 if let Some(qr) = &item.qr_url {
-                    println!("  QR URL: {qr}");
+                    println!("  QR URL: {}", plain(qr));
                 }
-                println!("  ID:     {}", item.id);
+                println!("  ID:     {}", plain(&item.id));
             } else {
                 println!("  OK    {name}");
                 if let Some(qr) = &item.qr_url {
-                    println!("        {qr}");
+                    println!("        {}", plain(qr));
                 }
             }
         } else if !single {
@@ -763,9 +763,9 @@ pub fn render_key_list(keys: &[ApiKeyEntry]) {
     for k in keys {
         println!(
             "{:<38}  {:<20}  {:<12}  {}",
-            k.id,
+            plain(&k.id),
             plain(&k.name),
-            k.prefix,
+            plain(&k.prefix),
             k.is_active
         );
     }
