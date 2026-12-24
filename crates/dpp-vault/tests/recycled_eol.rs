@@ -147,6 +147,60 @@ async fn store_waste_handover(pg: &helpers::PgContainer, id: &str, complete: boo
         .expect("store transfer chain");
 }
 
+async fn amend(client: &TestClient, id: &str, name: &str) -> String {
+    let response = client
+        .post_json(
+            &format!("/api/v1/dpp/{id}/amend"),
+            json!({"patch": {"productName": name}}),
+        )
+        .await;
+    assert_eq!(response.status(), 201);
+    let successor: Value = response.json().await.expect("the successor");
+    successor["id"].as_str().expect("an id").to_owned()
+}
+
+/// A correction gets a new id and the handover stays with the passport it replaced.
+/// The battery was handed over all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waste_handover_counts_after_the_passport_was_corrected() {
+    let pg = start_postgres().await;
+    let vault = start_vault(pg.dal.clone()).await;
+    seed_complete_operator(&pg.dal).await;
+    let client = TestClient::new(&vault, make_jwt("00000000-0000-0000-0000-000000000003"));
+
+    let handed_over = publish(&client, battery()).await;
+    store_waste_handover(&pg, &handed_over, true).await;
+    let once = amend(&client, &handed_over, "Corrected").await;
+    let twice = amend(&client, &once, "Corrected again").await;
+    let response = declare_recycled(&client, &twice).await;
+    assert_eq!(
+        response.status(),
+        200,
+        "{}",
+        response.text().await.unwrap_or_default()
+    );
+
+    // A correction adds no evidence of its own.
+    let pending = publish(&client, battery()).await;
+    store_waste_handover(&pg, &pending, false).await;
+    let corrected = amend(&client, &pending, "Corrected").await;
+    assert_eq!(declare_recycled(&client, &corrected).await.status(), 422);
+
+    // Nor does a passport that only says it replaces another one. The first is
+    // still current, so what it records has not passed to the second.
+    let current = publish(&client, battery()).await;
+    store_waste_handover(&pg, &current, true).await;
+    let mut claim = battery();
+    claim["supersedesId"] = json!(current);
+    let claims = publish(&client, claim).await;
+    assert_eq!(declare_recycled(&client, &claims).await.status(), 422);
+
+    // Nor when the other one was replaced, by a third. The handover passed to that one.
+    let successor = amend(&client, &current, "Corrected").await;
+    assert_eq!(declare_recycled(&client, &claims).await.status(), 422);
+    assert_eq!(declare_recycled(&client, &successor).await.status(), 200);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn recycled_eol_requires_waste_evidence_only_for_batteries() {
     let pg = start_postgres().await;

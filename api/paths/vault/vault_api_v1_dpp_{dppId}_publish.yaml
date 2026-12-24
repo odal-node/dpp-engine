@@ -34,6 +34,10 @@ post:
     published passport is corrected by a successor and not an edit. Any other
     product group publishes without one.
 
+    Refused with `409` when another request changed the passport while this one
+    was signing: a retirement, an end of life, an edit or another publish.
+    Nothing is written then, so read the passport again and decide.
+
     A battery passport whose `productGroupData.batteryStatus` is `waste` is
     refused with `422`, including a legacy draft written before that value was
     refused on create and update. This node release does not expose the versioned

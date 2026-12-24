@@ -122,7 +122,8 @@ Product group plugins run in a sandboxed Wasm environment:
 |---|---|
 | Filesystem | Denied |
 | Network | Denied |
-| System random | Denied |
+| System random | Available, from the host. A plugin whose answer depends on it is a faulty plugin |
+| Clock | Fixed: one instant for the whole call |
 | Threads | Denied (single-threaded) |
 | CPU | Capped by fuel metering (10M fuel) |
 | Memory | Capped per instance (64 MiB) |
