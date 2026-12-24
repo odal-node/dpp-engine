@@ -1,14 +1,20 @@
 //! `odal obligations` — which dated obligations are coming, and from which act.
 
 use anyhow::Result;
-use chrono::{Days, NaiveDate, Utc};
+use chrono::{Months, NaiveDate, Utc};
 use serde_json::Value;
 
 use crate::{core::obligations::action_obligations, stateless::render::plain};
 
 /// How far ahead to look when no last day is given. The acts give years of notice,
 /// and a passport start is worth knowing of when the product is designed.
-const YEARS_AHEAD: u64 = 5;
+const YEARS_AHEAD: u32 = 5;
+
+/// The same day [`YEARS_AHEAD`] years on, or the last of February for the 29th.
+fn years_ahead(from: NaiveDate) -> NaiveDate {
+    from.checked_add_months(Months::new(YEARS_AHEAD * 12))
+        .unwrap_or(NaiveDate::MAX)
+}
 
 pub async fn run_obligations(
     from: Option<NaiveDate>,
@@ -17,7 +23,7 @@ pub async fn run_obligations(
 ) -> Result<()> {
     let (client, cfg) = crate::http::load_client()?;
     let from = from.unwrap_or_else(|| Utc::now().date_naive());
-    let to = to.unwrap_or(from + Days::new(YEARS_AHEAD * 365));
+    let to = to.unwrap_or_else(|| years_ahead(from));
     let answer = action_obligations(from, to, &client, &cfg).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&answer)?);
@@ -48,7 +54,8 @@ pub async fn run_obligations(
             .filter(|n| n["announced"] == Value::Bool(true))
             .count();
         if announced > 0 {
-            println!("  {announced} notice(s) sent");
+            // Recorded, and queued for the webhooks. Whether one arrived is not here.
+            println!("  {announced} notice(s) announced");
         }
         println!();
     }
@@ -63,4 +70,16 @@ pub async fn run_obligations(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_years_on_is_the_same_day() {
+        let day = |text: &str| text.parse::<NaiveDate>().expect("a day");
+        assert_eq!(years_ahead(day("2022-08-18")), day("2027-08-18"));
+        assert_eq!(years_ahead(day("2024-02-29")), day("2029-02-28"));
+    }
 }
