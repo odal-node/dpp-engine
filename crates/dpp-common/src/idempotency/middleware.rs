@@ -246,7 +246,10 @@ pub async fn idempotency_middleware(
                 "This `Idempotency-Key` was already used for a different request: another path, \
                  another query or another body. A retry must resend byte-identical bytes — \
                  member order and whitespace count, because the fingerprint is over the raw \
-                 body. Use a new key for a new request.",
+                 body. Use a new key for a new request. This refusal does not mean that the \
+                 first request failed. A key first used before this node was upgraded can be \
+                 refused as well, so if this is a retry, look at what the first request did \
+                 before sending it with a new key.",
             );
         }
         Ok(Claim::Claimed(token)) => token,

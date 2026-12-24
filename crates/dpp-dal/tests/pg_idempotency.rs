@@ -135,6 +135,26 @@ async fn an_expired_lease_is_reclaimable() {
     claimed(&repo, &k, &fp).await;
 }
 
+/// The key of a request that died stays that request's. Handed to another one, it
+/// would run a write for a second passport under a key the first may have spent.
+#[tokio::test]
+async fn an_abandoned_claim_is_not_given_to_a_different_request() {
+    let pg = start_pg().await;
+    let repo = PgIdempotencyRepo::new(pg.dal.clone());
+    let k = key("k-1");
+    let first = fingerprint("/dpp/a/evidence", b"");
+    let other = fingerprint("/dpp/b/evidence", b"");
+
+    claimed(&repo, &k, &first).await;
+    let_the_lease_run_out(&repo, &k).await;
+    assert_eq!(
+        repo.claim(&k, &other, LEASE, RETENTION).await.unwrap(),
+        Claim::FingerprintMismatch
+    );
+    // Still there for its own retry.
+    claimed(&repo, &k, &first).await;
+}
+
 /// Past retention the key is no longer honoured, and the sweep reaches it.
 #[tokio::test]
 async fn an_expired_key_is_claimable_again_and_is_swept() {

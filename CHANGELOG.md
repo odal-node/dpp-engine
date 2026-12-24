@@ -210,7 +210,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   outcome, and nothing was done for the second: any two `POST /dpp/{dppId}/evidence`, and
   an amendment sent to several passports. It is refused with `422` now, as a changed body
   is. A key first used on the release before this one is refused the same way when it is
-  retried after the upgrade.
+  retried after the upgrade, and the answer says to look at what the first request did
+  before sending it with a new key. A claim left by a request that died goes to its own
+  retry only, no longer to any request with the same key.
 - **A repeated refusal no longer says that a secret was delivered (#869).** Creating
   an API key or a webhook with an `Idempotency-Key`, being refused, and trying again
   answered `secretAlreadyDelivered: true`, although nothing had been created. The replay
