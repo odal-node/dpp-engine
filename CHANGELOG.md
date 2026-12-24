@@ -242,6 +242,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   TCP, which the temporary server does not listen on. An installation scaffolded by
   `odal init` keeps its own copy of the file, so change the `pg_isready` line there by
   hand.
+- **A publish no longer overwrites what another request did while it was signing
+  (#871).** It wrote back the passport it had read, whatever had happened since. A
+  passport retired or declared at its end of life in between was `active` again, and an
+  edit of a draft was lost, or stored in the published record without a signature that
+  covers it. The write now compares the stored passport with the one it read, under the
+  row lock, and answers `409` when they differ. A seal or a lint result written in the
+  meantime is no difference. Two publishes of one draft at once answer `409` to the
+  second, where it was `500`.
 - **The production runbook's tamper check says what a correct installation does (#846).**
   It asked for a field to be changed in the database and expected `409` from the
   resolver. The database refuses that change, so the check failed on an installation

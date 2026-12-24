@@ -54,7 +54,26 @@ impl PgStateChangeLog {
                 insert_passport_in_tx(tx, &passport).await?;
                 Ok(passport)
             }
-            PassportWrite::Replace(passport) => {
+            PassportWrite::Replace { passport, read } => {
+                let stored = self
+                    .passports
+                    .current_for_update_in_tx(tx, passport.id)
+                    .await?
+                    .ok_or_else(|| DppError::NotFound(passport.id.to_string()))?;
+                // As for a status below: what the caller decided on may have been
+                // replaced since it was read.
+                if stored.status != read.status {
+                    return Err(DppError::InvalidTransition {
+                        current: stored.status.to_string(),
+                        required: read.status.to_string(),
+                    });
+                }
+                if !same_content(&stored, &read)? {
+                    return Err(DppError::InvalidTransition {
+                        current: "changed by another request since it was read".into(),
+                        required: "the passport as it was read".into(),
+                    });
+                }
                 self.passports.update_in_tx(tx, &passport).await?;
                 Ok(passport)
             }
@@ -89,6 +108,28 @@ impl PgStateChangeLog {
             }
         }
     }
+}
+
+/// What this node writes beside a passport's content, whenever it is ready: the
+/// seal when the provider answers, the lint result when it is asked for again.
+/// Neither is a change a publish has to give way to. A publish stores the lint result
+/// it signed, over one written meanwhile: that one was made of the draft, and may
+/// report what publishing has settled.
+const WRITTEN_BESIDE_THE_CONTENT: [&str; 2] = ["seal", "lintResult"];
+
+/// Whether two readings of one passport hold the same content.
+fn same_content(a: &Passport, b: &Passport) -> Result<bool, DppError> {
+    let content = |passport: &Passport| {
+        let mut doc = serde_json::to_value(passport)
+            .map_err(|e| DppError::Internal(format!("serialize: {e}")))?;
+        if let Some(members) = doc.as_object_mut() {
+            for member in WRITTEN_BESIDE_THE_CONTENT {
+                members.remove(member);
+            }
+        }
+        Ok::<_, DppError>(doc)
+    };
+    Ok(content(a)? == content(b)?)
 }
 
 #[async_trait]
