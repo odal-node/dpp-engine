@@ -25,6 +25,11 @@
       "description": "Present iff the passport has ever changed responsible operator. A dpp-domain core type — not strict here; see EVIDENCE-DOSSIER.md's Strictness section on why input_fidelity exists.",
       "type": ["object", "null"]
     },
+    "earlierTransferChains": {
+      "description": "The transfer chains of the passports this one replaced, oldest first, each naming its own passport. Omitted when no replaced passport changed responsible operator.",
+      "type": "array",
+      "items": { "type": "object" }
+    },
     "eolEvent": {
       "description": "Present iff the passport was declared end-of-life.",
       "type": ["object", "null"]

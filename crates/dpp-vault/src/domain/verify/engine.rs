@@ -144,25 +144,15 @@ fn verify_members(
         },
     });
 
-    // 6. Transfer chain.
+    // 6. Transfer chain, and those of the passports this one replaced.
     checks.push(CheckResult {
         name: "transfer_chain".into(),
-        status: match (&dossier.transfer_chain, refused) {
-            (_, Some(member)) => CheckStatus::Fail(format!(
+        status: match refused {
+            Some(member) => CheckStatus::Fail(format!(
                 "the transfer chain is refused by dpp-core: {}",
                 member.refusal
             )),
-            (None, None) => CheckStatus::Absent("no transfer chain on this passport".into()),
-            (Some(chain), None) => match verify_transfer_chain(
-                chain,
-                &dossier.did_documents,
-                &dossier.manifest.issuer_did,
-            ) {
-                Ok(()) => CheckStatus::Pass,
-                Err(brk) => {
-                    CheckStatus::Fail(format!("broken at transfer {}: {:?}", brk.index, brk.issue))
-                }
-            },
+            None => transfer_chains_status(dossier),
         },
     });
 
@@ -536,6 +526,30 @@ fn input_fidelity_check(raw: &serde_json::Value, parsed: &DossierV1) -> CheckRes
     }
 }
 
+fn transfer_chains_status(dossier: &DossierV1) -> CheckStatus {
+    let mut chains = dossier
+        .earlier_transfer_chains
+        .iter()
+        .chain(&dossier.transfer_chain)
+        .peekable();
+    if chains.peek().is_none() {
+        return CheckStatus::Absent("no transfer chain on this passport".into());
+    }
+    for chain in chains {
+        if let Err(brk) =
+            verify_transfer_chain(chain, &dossier.did_documents, &dossier.manifest.issuer_did)
+        {
+            return CheckStatus::Fail(format!(
+                "broken at transfer {} of passport {}: {:?}",
+                brk.index,
+                chain.passport_id(),
+                brk.issue
+            ));
+        }
+    }
+    CheckStatus::Pass
+}
+
 fn layer_check(
     name: &'static str,
     issuer_key: &Option<dpp_crypto::jws::PublicKey>,
@@ -660,6 +674,7 @@ mod tests {
             )]),
             audit_entries,
             transfer_chain: None,
+            earlier_transfer_chains: Vec::new(),
             eol_event: None,
             checkpoint: None,
             calc_receipts: Vec::new(),
@@ -958,8 +973,6 @@ mod tests {
         use dpp_domain::transfer::{TransferChain, TransferReason, TransferRecord};
 
         let signing_key = SigningKey::from_bytes(&[9u8; 32]);
-        let from_key = SigningKey::from_bytes(&[3u8; 32]);
-        let to_key = SigningKey::from_bytes(&[4u8; 32]);
         let mut dossier = valid_dossier(&signing_key);
 
         let operator = |did: &str| ResponsibleOperator {
@@ -988,13 +1001,13 @@ mod tests {
             cancelled_at: None,
             notes: None,
         };
-        let payload = record.signing_payload();
-        record.from_signature = Some(sign("did:web:from.example", &from_key, &payload));
-        // Signed by the dossier's *issuer* — the hosting node — over the
-        // acceptance payload, which is what the verifier now checks it against.
-        // Signing it with `to_key` over the initiation payload, as this once
-        // did, is the shape that made the attestation indistinguishable from a
-        // copy of `from_signature`.
+        // Both by the dossier's *issuer*, the hosting node, over two payloads:
+        // the terms, and the acceptance of them.
+        record.from_signature = Some(sign(
+            "did:web:node.example",
+            &signing_key,
+            &record.signing_payload(),
+        ));
         record.node_acceptance_attestation = Some(sign(
             "did:web:node.example",
             &signing_key,
@@ -1006,14 +1019,6 @@ mod tests {
             .initiate_transfer(record)
             .expect("a completed, fully signed transfer from the original operator");
         dossier.transfer_chain = Some(chain);
-        dossier.did_documents.insert(
-            "did:web:from.example".to_string(),
-            did_doc_for("did:web:from.example", &from_key),
-        );
-        dossier.did_documents.insert(
-            "did:web:to.example".to_string(),
-            did_doc_for("did:web:to.example", &to_key),
-        );
         dossier.manifest.content_hashes =
             compute_content_hashes(&dossier).expect("test dossier canonicalises");
         let manifest_value = serde_json::to_value(&dossier.manifest).unwrap();
@@ -1023,14 +1028,9 @@ mod tests {
         let clean_report = verify_dossier(&dossier, None);
         assert!(clean_report.all_verified(), "{clean_report:?}");
 
-        // Tamper the outgoing operator's signature, then re-sign the manifest so
-        // only the transfer-chain check (not content_integrity) is isolated.
-        //
-        // Either signature would now do — both are verified, against different
-        // parties — but this stays on `from_signature` so the test keeps
-        // isolating the property it was written for: a broken transfer
-        // signature flips this check and no other. The acceptance half has its
-        // own tamper test in `transfer_chain`.
+        // Tamper the authorisation, then re-sign the manifest so only the
+        // transfer-chain check (not content_integrity) is isolated. The
+        // acceptance half has its own tamper test in `transfer_chain`.
         // A record in a chain cannot be edited in place, so the tamper goes
         // through the stored form, as a forged dossier would.
         if let Some(chain) = &mut dossier.transfer_chain {
@@ -1051,6 +1051,16 @@ mod tests {
         ));
         assert_eq!(*by_name(&report, "full_view_signature"), CheckStatus::Pass);
         assert_eq!(*by_name(&report, "audit_chain"), CheckStatus::Pass);
+
+        // The same broken chain as that of a passport this one replaced: it is
+        // checked there too, and the answer names the passport.
+        let earlier = dossier.transfer_chain.take().unwrap();
+        let replaced = earlier.passport_id();
+        dossier.earlier_transfer_chains = vec![earlier];
+        match by_name(&verify_dossier(&dossier, None), "transfer_chain") {
+            CheckStatus::Fail(reason) => assert!(reason.contains(&replaced.to_string())),
+            other => panic!("a broken earlier chain passed: {other:?}"),
+        }
     }
 
     // ── verify_dossier_json / strictness / fidelity ────────────────────────

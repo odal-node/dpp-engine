@@ -163,10 +163,18 @@ impl PassportService {
 
         let eol_event = declared_eol(&audit_raw);
 
-        let transfer_chain = match &self.transfer_store {
-            Some(store) => store.get_chain(id).await?.map(|stored| stored.chain),
-            None => None,
-        };
+        let mut earlier_transfer_chains = Vec::new();
+        let mut transfer_chain = None;
+        if let Some(store) = &self.transfer_store {
+            transfer_chain = store.get_chain(id).await?.map(|stored| stored.chain);
+            for earlier in self.replaced_passports(&passport).await? {
+                if let Some(stored) = store.get_chain(earlier).await? {
+                    earlier_transfer_chains.push(stored.chain);
+                }
+            }
+            // Oldest first, as the handovers took place.
+            earlier_transfer_chains.reverse();
+        }
 
         let own_doc = self.identity.own_did_document().await?;
         let issuer_did = own_doc
@@ -181,10 +189,10 @@ impl PassportService {
         did_documents.insert(issuer_did.clone(), own_doc);
 
         // Best-effort: fetch each transfer counterparty's DID document over
-        // HTTPS. An unresolvable remote DID is simply left out of the map —
-        // the verifier then reports that signature as unverifiable rather
-        // than silently skipping it (fail-closed, never false-green).
-        if let Some(chain) = &transfer_chain {
+        // HTTPS, for a reader who wants to know who the parties are. An
+        // unresolvable remote DID is simply left out of the map: no check needs
+        // it, because both signatures on a transfer record are this node's.
+        for chain in earlier_transfer_chains.iter().chain(&transfer_chain) {
             for record in chain.records() {
                 for did in [&record.from_operator.did, &record.to_operator.did] {
                     if did_documents.contains_key(did) {
@@ -199,7 +207,7 @@ impl PassportService {
                                 passport_id = %id,
                                 did = %did,
                                 error = %e,
-                                "evidence export: could not fetch counterparty DID document (non-fatal — verifier will report Unverifiable)"
+                                "evidence export: could not fetch counterparty DID document (non-fatal, no check reads it)"
                             );
                         }
                     }
@@ -351,6 +359,7 @@ impl PassportService {
             did_documents,
             audit_entries: audit_raw,
             transfer_chain,
+            earlier_transfer_chains,
             eol_event,
             checkpoint: None,
             calc_receipts: Vec::new(),

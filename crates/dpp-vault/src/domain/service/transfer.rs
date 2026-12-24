@@ -6,7 +6,8 @@ use dpp_common::{event, event_codes};
 use dpp_domain::{
     error::DppError,
     operator::ResponsibleOperator,
-    passport::PassportId,
+    passport::{Passport, PassportId},
+    ports::passport_repo::MAX_SUCCESSION_HOPS,
     status::PassportStatus,
     transfer::{TransferChain, TransferError, TransferReason, TransferRecord, TransferStatus},
 };
@@ -76,7 +77,7 @@ impl PassportService {
             cancelled_at: None,
             notes,
         };
-        // The outgoing operator signs the canonical handover terms.
+        // This node signs the canonical handover terms, for the outgoing operator.
         let payload = record.signing_payload();
         record.from_signature = Some(self.identity.sign_passport(id, &payload).await?.jws);
 
@@ -109,8 +110,46 @@ impl PassportService {
         Ok(record)
     }
 
-    /// Accept a pending transfer: verify the outgoing operator's signature,
-    /// countersign as the incoming operator, and complete the handover. The
+    /// The passports `passport` replaced, newest first: the one it corrects, the
+    /// one that corrected, and so on.
+    ///
+    /// A correction publishes a new record for the same product, so what happened
+    /// to the product under an earlier record happened to it. The transfer chain
+    /// stays where it was signed, on the earlier one, and this is how to reach it.
+    ///
+    /// Only through a passport that is `Superseded`. `supersedesId` is what a
+    /// passport says of itself; the predecessor's status says that it was replaced.
+    pub(super) async fn replaced_passports(
+        &self,
+        passport: &Passport,
+    ) -> Result<Vec<PassportId>, DppError> {
+        let mut replaced = Vec::new();
+        let mut next = passport.supersedes_id;
+        while let Some(id) = next {
+            if id == passport.id || replaced.contains(&id) {
+                return Err(DppError::SuccessionUnresolvable {
+                    id: passport.id.to_string(),
+                    reason: "the passports it replaced form a cycle".into(),
+                });
+            }
+            if replaced.len() == MAX_SUCCESSION_HOPS {
+                return Err(DppError::SuccessionUnresolvable {
+                    id: passport.id.to_string(),
+                    reason: format!("the chain is longer than {MAX_SUCCESSION_HOPS} hops"),
+                });
+            }
+            let earlier = self.find_by_id(id).await?;
+            if earlier.status != PassportStatus::Superseded {
+                break;
+            }
+            replaced.push(id);
+            next = earlier.supersedes_id;
+        }
+        Ok(replaced)
+    }
+
+    /// Accept a pending transfer: verify the authorisation this node signed for the
+    /// outgoing operator, attest the acceptance, and complete the handover. The
     /// incoming operator becomes the current responsible operator on the chain.
     pub async fn accept_transfer(
         &self,

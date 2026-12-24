@@ -47,8 +47,8 @@ pub struct DossierManifest {
     pub format_version: String,
     pub passport_id: String,
     /// The DID that signed the manifest, `full_view`, and `public_view` —
-    /// the node operator's own identity. Transfer-chain signatures carry
-    /// their own signer DIDs on each record instead.
+    /// the node operator's own identity. It also signed both halves of every
+    /// transfer record: the parties a record names signed neither.
     pub issuer_did: String,
     pub created_at: DateTime<Utc>,
     pub node_version: String,
@@ -87,8 +87,8 @@ pub struct DossierV1 {
     #[serde(serialize_with = "serialize_in_signed_key_order")]
     pub public_view: SignedLayer,
     /// DID document snapshots, keyed by DID. Always contains at least
-    /// `manifest.issuer_did`; may contain other operators' DIDs when a
-    /// transfer chain is present.
+    /// `manifest.issuer_did`, the one every check uses; may contain other
+    /// operators' DIDs when a transfer chain is present.
     #[serde(serialize_with = "serialize_in_signed_key_order")]
     pub did_documents: BTreeMap<String, serde_json::Value>,
     /// Ordered ascending by timestamp (chain order).
@@ -100,6 +100,16 @@ pub struct DossierV1 {
         serialize_with = "serialize_in_signed_key_order"
     )]
     pub transfer_chain: Option<TransferChain>,
+    /// The transfer chains of the passports this one replaced, oldest first, each
+    /// naming its own passport. Present iff the passport corrects one whose
+    /// responsible operator had changed: a correction gets a new id and starts a
+    /// chain of its own, and the handovers before it happened to the same product.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "serialize_in_signed_key_order"
+    )]
+    pub earlier_transfer_chains: Vec<TransferChain>,
     /// Present iff the passport was deactivated (End-of-Life declared).
     #[serde(
         default,
@@ -251,6 +261,12 @@ pub fn compute_content_hashes(
         hashes.insert(
             "transferChain".to_string(),
             content_hash(&serde_json::to_value(chain)?)?,
+        );
+    }
+    if !dossier.earlier_transfer_chains.is_empty() {
+        hashes.insert(
+            "earlierTransferChains".to_string(),
+            content_hash(&serde_json::to_value(&dossier.earlier_transfer_chains)?)?,
         );
     }
     if let Some(eol) = &dossier.eol_event {
@@ -413,6 +429,7 @@ mod tests {
             did_documents: BTreeMap::new(),
             audit_entries: Vec::new(),
             transfer_chain: None,
+            earlier_transfer_chains: Vec::new(),
             eol_event: None,
             checkpoint: None,
             calc_receipts: Vec::new(),

@@ -3956,6 +3956,7 @@ mod fixtures {
             did_documents,
             audit_entries: vec![audit_entry()],
             transfer_chain: Some(transfer_chain()),
+            earlier_transfer_chains: vec![transfer_chain()],
             eol_event: Some(json!({ "kind": "recycled" })),
             checkpoint: Some(json!({})),
             calc_receipts: vec![json!({})],

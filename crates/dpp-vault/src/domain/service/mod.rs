@@ -21,6 +21,7 @@
 //!
 
 mod amend;
+pub use amend::AmendError;
 mod claim;
 mod create;
 /// What create asks of an assembled draft that needs no store, shared with the

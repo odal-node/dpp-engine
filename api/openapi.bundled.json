@@ -1096,7 +1096,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "One of two conflicts, told apart by the problem document.\n\n**An earlier attempt carrying this `Idempotency-Key` is still running.**\nReturned instead of letting a duplicate execute alongside it. Retry\nshortly with the same key and the same body; `Retry-After` carries the\nsuggested delay. A claim left behind by a process that died mid-request\nis reclaimed automatically after 60 seconds, so this can never wedge a\nkey permanently.\n\n**The predecessor is not published.** The problem detail says only a\npublished DPP can be amended; drafts are edited in place, and a\nsuspended, retired, superseded or deactivated DPP cannot be superseded.\nA committed amend whose outcome was not recorded can also leave the\npredecessor superseded; read its history and follow `successorId` to\nrecover the committed successor.\n",
+            "description": "One of three conflicts, told apart by the problem document.\n\n**An earlier attempt carrying this `Idempotency-Key` is still running.**\nReturned instead of letting a duplicate execute alongside it. Retry\nshortly with the same key and the same body; `Retry-After` carries the\nsuggested delay. A claim left behind by a process that died mid-request\nis reclaimed automatically after 60 seconds, so this can never wedge a\nkey permanently.\n\n**The predecessor is not published.** The problem detail says only a\npublished DPP can be amended; drafts are edited in place, and a\nsuspended, retired, superseded or deactivated DPP cannot be superseded.\nA committed amend whose outcome was not recorded can also leave the\npredecessor superseded; read its history and follow `successorId` to\nrecover the committed successor.\n\n**The successor is published and the predecessor was not superseded.**\nAnother request suspended or ended the predecessor while the successor was\nbeing published. The detail names the successor, which is live. Do not\namend again, which would publish another one: finish with\n`POST /vault/api/v1/dpp/{dppId}/supersede` once the predecessor is\n`active`, or suspend the successor.\n",
             "headers": {
               "Retry-After": {
                 "description": "Present for an identical keyed request that is still in flight; its\nvalue suggests when to retry.\n",
@@ -8486,7 +8486,7 @@
               "string",
               "null"
             ],
-            "description": "Compact JWS from the outgoing operator, authorising the handover."
+            "description": "Compact JWS over the handover's terms, authorising it for the outgoing\noperator. The hosting node signs it with its own key, so it is verified\nagainst the node's DID document and not against `fromOperator.did`.\n"
           },
           "nodeAcceptanceAttestation": {
             "type": [
@@ -9007,6 +9007,13 @@
               }
             ],
             "description": "Present iff the passport has ever changed responsible operator."
+          },
+          "earlierTransferChains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceTransferChain"
+            },
+            "description": "The transfer chains of the passports this one replaced, oldest first, each\nnaming its own passport. A correction gets a new id and starts a chain of\nits own, so handovers from before it are found here. Omitted when no\nreplaced passport changed responsible operator.\n"
           },
           "eolEvent": {
             "type": [

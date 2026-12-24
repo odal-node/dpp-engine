@@ -31,9 +31,10 @@ verifier is `crates/dpp-vault/src/domain/verify/engine.rs`; the wire types are i
 | `manifestJws` | string | Compact EdDSA JWS over the JCS-canonical bytes of `manifest` |
 | `fullView` | `SignedLayer` | The full passport payload exactly as signed, and its JWS |
 | `publicView` | `SignedLayer` | The public (redacted) payload exactly as signed, and its JWS |
-| `didDocuments` | map of DID to DID document | Every DID document needed to verify the signatures: the issuer's, and any transfer counterparties' |
+| `didDocuments` | map of DID to DID document | The issuer's, which every signature here is checked against, and those of transfer counterparties that could be fetched, which no check needs |
 | `auditEntries` | `PassportAuditEntry[]` | The full hash-chained audit trail, oldest first |
 | `transferChain` | `TransferChain`, optional | Present when responsibility for the passport has ever been transferred |
+| `earlierTransferChains` | `TransferChain[]`, optional | The chains of the passports this one replaced, oldest first, each naming its own passport. Present when this passport corrects one that was handed over |
 | `eolEvent` | object, optional | Present when end of life was declared |
 | `checkpoint` | object | Always `null` in v1: signed checkpoints are not built yet |
 | `calcReceipts` | array | Always `[]` in v1: calculations are not yet recorded in the dossier |
@@ -46,7 +47,7 @@ verifier is `crates/dpp-vault/src/domain/verify/engine.rs`; the wire types are i
 |---|---|
 | `formatVersion` | `"1"` |
 | `passportId` | The passport |
-| `issuerDid` | The operator's `did:web` DID, which signed `manifest`, `fullView` and `publicView`. Transfer records carry their own signer DIDs |
+| `issuerDid` | The operator's `did:web` DID, which signed `manifest`, `fullView`, `publicView` and both signatures of every transfer record |
 | `createdAt` | When the dossier was assembled |
 | `nodeVersion` | The engine version that produced it |
 | `rulesetVersion` | The ruleset version, when a compliance determination ran |
@@ -73,7 +74,7 @@ signed payload means the verifier only checks that the signature covers this pay
 | `full_view_signature` | `fullView.jws` covers `fullView.payload` |
 | `public_view_signature` | `publicView.jws` covers `publicView.payload` |
 | `audit_chain` | The audit hash chain is unbroken |
-| `transfer_chain` | Every transfer record's signatures verify. Not applicable without a chain |
+| `transfer_chain` | Both signatures of every transfer record verify, in the passport's own chain and in those of the passports it replaced. Both are the issuer's: a node holds no other party's key, so the chain shows what the operator recorded, not that the other party agreed. Not applicable without a chain |
 | `checkpoint` | Not applicable in v1 |
 | `calc_receipts` | Not applicable in v1 |
 | `component_graph` | The embedded tree report shows no integrity violation. A component that was unreachable when the dossier was built is reported as incomplete, not failed |
@@ -101,7 +102,7 @@ member, even with another genuinely signed one, changes its hash and fails
 The dossier's own types (`DossierV1`, `DossierManifest`, `SignedLayer`,
 `PassportAuditEntry`) reject unknown fields. Some members are not strict:
 `didDocuments`, `checkpoint` and `calcReceipts` are untyped JSON, and
-`transferChain` uses `dpp-core` domain types that tolerate unknown fields elsewhere.
+the transfer chains use `dpp-core` domain types that tolerate unknown fields elsewhere.
 An unknown field nested there would be dropped silently while parsing, and because
 content hashes are computed from the parsed structure, no hash would change.
 `input_fidelity` compares the canonical bytes of the raw input with the re-serialised

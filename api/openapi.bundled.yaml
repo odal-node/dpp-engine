@@ -1078,7 +1078,7 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: |
-            One of two conflicts, told apart by the problem document.
+            One of three conflicts, told apart by the problem document.
 
             **An earlier attempt carrying this `Idempotency-Key` is still running.**
             Returned instead of letting a duplicate execute alongside it. Retry
@@ -1093,6 +1093,13 @@ paths:
             A committed amend whose outcome was not recorded can also leave the
             predecessor superseded; read its history and follow `successorId` to
             recover the committed successor.
+
+            **The successor is published and the predecessor was not superseded.**
+            Another request suspended or ended the predecessor while the successor was
+            being published. The detail names the successor, which is live. Do not
+            amend again, which would publish another one: finish with
+            `POST /vault/api/v1/dpp/{dppId}/supersede` once the predecessor is
+            `active`, or suspend the successor.
           headers:
             Retry-After:
               description: |
@@ -7519,7 +7526,10 @@ components:
           type:
             - string
             - 'null'
-          description: Compact JWS from the outgoing operator, authorising the handover.
+          description: |
+            Compact JWS over the handover's terms, authorising it for the outgoing
+            operator. The hosting node signs it with its own key, so it is verified
+            against the node's DID document and not against `fromOperator.did`.
         nodeAcceptanceAttestation:
           type:
             - string
@@ -7969,6 +7979,15 @@ components:
             - $ref: '#/components/schemas/EvidenceTransferChain'
             - type: 'null'
           description: Present iff the passport has ever changed responsible operator.
+        earlierTransferChains:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceTransferChain'
+          description: |
+            The transfer chains of the passports this one replaced, oldest first, each
+            naming its own passport. A correction gets a new id and starts a chain of
+            its own, so handovers from before it are found here. Omitted when no
+            replaced passport changed responsible operator.
         eolEvent:
           type:
             - object
