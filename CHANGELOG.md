@@ -223,6 +223,18 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   also accepts twice as many node-set entries, which Italy's and France's lists were using
   about 70% of. Germany's list still cannot be verified: two limits inside `xml-sec` are
   too low for it, and the node reports the territory as unchecked, as before.
+- **An evidence dossier still verifies after the signing key is rotated (#870).** The
+  verifier checked the passport's two views with the key that signed the dossier. A
+  dossier is signed when it is exported and the views when the passport was published, so
+  after `odal key rotate` every older passport's dossier failed both checks, although the
+  old key was still listed. Each signature is checked with the key it names now. After
+  `--compromised`, what the revoked key signed fails as before, and the report says that
+  the key is no longer listed.
+- **The resolver serves a passport signed with a newly rotated key at once (#870).**
+  It keeps the operator's DID document for five minutes, and until that ran out it
+  answered `409` and told the reader that the passport may have been tampered with. It now
+  asks for the document again when the one it holds does not list the key, at most once in
+  five seconds. A key that no document lists is still refused.
 - **PostgreSQL is not reported healthy before it is set up (#844).** Both Compose files
   probed the database over its local socket, where the image runs a temporary server
   while it creates the roles. Whatever waited for the health check could start before
