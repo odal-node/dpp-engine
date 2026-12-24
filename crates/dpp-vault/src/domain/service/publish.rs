@@ -208,7 +208,8 @@ impl PassportService {
     /// # Errors
     ///
     /// Returns `DppError::InvalidTransition` if the passport is not in a publishable
-    /// state, or `DppError::Signing` if the identity service fails.
+    /// state or was changed by another request while this one was signing, or
+    /// `DppError::Signing` if the identity service fails.
     pub async fn publish(&self, id: PassportId, auth: &AuthContext) -> Result<Passport, DppError> {
         self.publish_with_response_limit(id, auth, None).await
     }
@@ -236,6 +237,9 @@ impl PassportService {
         response_limit: Option<usize>,
     ) -> Result<Passport, DppError> {
         let mut passport = self.find_by_id(id).await?;
+        // What the write below must still find: signing takes time, and another
+        // request may retire or edit the passport meanwhile.
+        let read = Box::new(passport.clone());
 
         if !passport
             .status
@@ -824,7 +828,8 @@ impl PassportService {
         // commits with it (ESPR Art. 13), and the node's drain task performs
         // the registration with backoff. Without one — no outbox (in-memory
         // test doubles), or nothing registrable — the passport alone.
-        let mut change = StateChange::new(entry).with_passport(PassportWrite::Replace(passport));
+        let mut change =
+            StateChange::new(entry).with_passport(PassportWrite::Replace { passport, read });
         if let Some(payload) = registration {
             change = change.with_registration(payload);
         }

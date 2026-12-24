@@ -59,10 +59,8 @@ fn verify_members(
 ) -> VerificationReport {
     let mut checks = Vec::new();
 
-    let issuer_key = dossier
-        .did_documents
-        .get(&dossier.manifest.issuer_did)
-        .and_then(|doc| resolve_public_key(&dossier.manifest_jws, doc));
+    let issuer_doc = dossier.did_documents.get(&dossier.manifest.issuer_did);
+    let issuer_key = issuer_doc.and_then(|doc| resolve_public_key(&dossier.manifest_jws, doc));
 
     // 1. Manifest authenticity.
     checks.push(CheckResult {
@@ -120,7 +118,7 @@ fn verify_members(
     // 3. Full-view passport JWS.
     checks.push(layer_check(
         "full_view_signature",
-        &issuer_key,
+        issuer_doc,
         &dossier.manifest.issuer_did,
         &dossier.full_view.jws,
         &dossier.full_view.payload,
@@ -129,7 +127,7 @@ fn verify_members(
     // 4. Public-view passport JWS.
     checks.push(layer_check(
         "public_view_signature",
-        &issuer_key,
+        issuer_doc,
         &dossier.manifest.issuer_did,
         &dossier.public_view.jws,
         &dossier.public_view.payload,
@@ -144,25 +142,15 @@ fn verify_members(
         },
     });
 
-    // 6. Transfer chain.
+    // 6. Transfer chain, and those of the passports this one replaced.
     checks.push(CheckResult {
         name: "transfer_chain".into(),
-        status: match (&dossier.transfer_chain, refused) {
-            (_, Some(member)) => CheckStatus::Fail(format!(
+        status: match refused {
+            Some(member) => CheckStatus::Fail(format!(
                 "the transfer chain is refused by dpp-core: {}",
                 member.refusal
             )),
-            (None, None) => CheckStatus::Absent("no transfer chain on this passport".into()),
-            (Some(chain), None) => match verify_transfer_chain(
-                chain,
-                &dossier.did_documents,
-                &dossier.manifest.issuer_did,
-            ) {
-                Ok(()) => CheckStatus::Pass,
-                Err(brk) => {
-                    CheckStatus::Fail(format!("broken at transfer {}: {:?}", brk.index, brk.issue))
-                }
-            },
+            None => transfer_chains_status(dossier),
         },
     });
 
@@ -536,21 +524,53 @@ fn input_fidelity_check(raw: &serde_json::Value, parsed: &DossierV1) -> CheckRes
     }
 }
 
+fn transfer_chains_status(dossier: &DossierV1) -> CheckStatus {
+    let mut chains = dossier
+        .earlier_transfer_chains
+        .iter()
+        .chain(&dossier.transfer_chain)
+        .peekable();
+    if chains.peek().is_none() {
+        return CheckStatus::Absent("no transfer chain on this passport".into());
+    }
+    for chain in chains {
+        if let Err(brk) =
+            verify_transfer_chain(chain, &dossier.did_documents, &dossier.manifest.issuer_did)
+        {
+            return CheckStatus::Fail(format!(
+                "broken at transfer {} of passport {}: {:?}",
+                brk.index,
+                chain.passport_id(),
+                brk.issue
+            ));
+        }
+    }
+    CheckStatus::Pass
+}
+
 fn layer_check(
     name: &'static str,
-    issuer_key: &Option<dpp_crypto::jws::PublicKey>,
+    issuer_doc: Option<&serde_json::Value>,
     issuer_did: &str,
     jws: &str,
     payload: &serde_json::Value,
 ) -> CheckResult {
-    let status = match issuer_key {
+    let status = match issuer_doc {
         None => CheckStatus::Fail(format!("no DID document available for issuer {issuer_did}")),
-        Some(key) => match verify_jws_content(jws, key, payload) {
-            Ok(true) => CheckStatus::Pass,
-            Ok(false) => CheckStatus::Fail(
-                "signature invalid, or covers different content than this payload".into(),
-            ),
-            Err(e) => CheckStatus::Fail(format!("malformed signature: {e}")),
+        // The key this signature names, not the manifest's. The manifest is signed at
+        // export and the views were signed at publish, and a key rotation may lie
+        // between the two.
+        Some(doc) => match resolve_public_key(jws, doc) {
+            None => CheckStatus::Fail(format!(
+                "the signature names a key that the DID document of {issuer_did} does not list"
+            )),
+            Some(key) => match verify_jws_content(jws, &key, payload) {
+                Ok(true) => CheckStatus::Pass,
+                Ok(false) => CheckStatus::Fail(
+                    "signature invalid, or covers different content than this payload".into(),
+                ),
+                Err(e) => CheckStatus::Fail(format!("malformed signature: {e}")),
+            },
         },
     };
     CheckResult {
@@ -590,11 +610,13 @@ mod tests {
 
     /// A signature by `did`'s key, naming it by the absolute URL of its method.
     fn sign(did: &str, signing_key: &SigningKey, payload: &serde_json::Value) -> String {
+        sign_as(&format!("{did}#root"), signing_key, payload)
+    }
+
+    fn sign_as(kid: &str, signing_key: &SigningKey, payload: &serde_json::Value) -> String {
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        let header = b64.encode(
-            serde_json::to_vec(&serde_json::json!({"alg": "EdDSA", "kid": format!("{did}#root")}))
-                .unwrap(),
-        );
+        let header = b64
+            .encode(serde_json::to_vec(&serde_json::json!({"alg": "EdDSA", "kid": kid})).unwrap());
         let body = b64.encode(canonicalize(payload).unwrap());
         let signing_input = format!("{header}.{body}");
         let sig = signing_key.sign(signing_input.as_bytes());
@@ -660,6 +682,7 @@ mod tests {
             )]),
             audit_entries,
             transfer_chain: None,
+            earlier_transfer_chains: Vec::new(),
             eol_event: None,
             checkpoint: None,
             calc_receipts: Vec::new(),
@@ -685,6 +708,78 @@ mod tests {
         let report = verify_dossier(&dossier, None);
         assert!(report.all_verified(), "{report:?}");
         assert_eq!(report.exit_code(), 0);
+    }
+
+    /// A dossier of a passport published under `old` and exported under `new`,
+    /// whose DID document lists the keys in `listed`.
+    fn dossier_across_a_rotation(
+        old: &SigningKey,
+        new: &SigningKey,
+        listed: &[(&str, &SigningKey)],
+    ) -> DossierV1 {
+        const DID: &str = "did:web:node.example";
+        let mut dossier = valid_dossier(old);
+        let methods: Vec<serde_json::Value> = listed
+            .iter()
+            .map(|(name, key)| {
+                let mut method = did_doc_for(DID, key)["verificationMethod"][0].clone();
+                method["id"] = format!("{DID}#{name}").into();
+                method
+            })
+            .collect();
+        let ids: Vec<serde_json::Value> = methods.iter().map(|m| m["id"].clone()).collect();
+        dossier.did_documents.insert(
+            DID.to_owned(),
+            serde_json::json!({
+                "id": DID,
+                "verificationMethod": methods,
+                "assertionMethod": ids,
+            }),
+        );
+        dossier.manifest.content_hashes =
+            compute_content_hashes(&dossier).expect("test dossier canonicalises");
+        let manifest = serde_json::to_value(&dossier.manifest).unwrap();
+        dossier.manifest_jws = sign_as(&format!("{DID}#next"), new, &manifest);
+        dossier
+    }
+
+    /// The manifest is signed when a dossier is exported, the views when the
+    /// passport was published. After a routine rotation the document lists both
+    /// keys, and each signature is checked with the one it names.
+    #[test]
+    fn a_dossier_exported_after_a_key_rotation_verifies() {
+        let old = SigningKey::from_bytes(&[9u8; 32]);
+        let new = SigningKey::from_bytes(&[10u8; 32]);
+        let dossier = dossier_across_a_rotation(&old, &new, &[("next", &new), ("root", &old)]);
+        let report = verify_dossier(&dossier, None);
+        assert!(report.all_verified(), "{report:?}");
+        assert_eq!(
+            *by_name(&report, "full_view_signature"),
+            CheckStatus::Pass,
+            "{report:?}"
+        );
+        assert_eq!(
+            *by_name(&report, "public_view_signature"),
+            CheckStatus::Pass,
+            "{report:?}"
+        );
+    }
+
+    /// A key revoked as compromised leaves the document, and nothing it signed
+    /// verifies any more: not even in a dossier the new key signed.
+    #[test]
+    fn views_signed_with_a_revoked_key_fail() {
+        let old = SigningKey::from_bytes(&[9u8; 32]);
+        let new = SigningKey::from_bytes(&[10u8; 32]);
+        let dossier = dossier_across_a_rotation(&old, &new, &[("next", &new)]);
+        let report = verify_dossier(&dossier, None);
+        assert_eq!(*by_name(&report, "manifest_signature"), CheckStatus::Pass);
+        for view in ["full_view_signature", "public_view_signature"] {
+            let CheckStatus::Fail(reason) = by_name(&report, view) else {
+                panic!("{view}: {report:?}");
+            };
+            assert!(reason.contains("does not list"), "{view}: {reason}");
+        }
     }
 
     /// Attach an attested component-graph report and re-bind + re-sign the
@@ -958,8 +1053,6 @@ mod tests {
         use dpp_domain::transfer::{TransferChain, TransferReason, TransferRecord};
 
         let signing_key = SigningKey::from_bytes(&[9u8; 32]);
-        let from_key = SigningKey::from_bytes(&[3u8; 32]);
-        let to_key = SigningKey::from_bytes(&[4u8; 32]);
         let mut dossier = valid_dossier(&signing_key);
 
         let operator = |did: &str| ResponsibleOperator {
@@ -988,13 +1081,13 @@ mod tests {
             cancelled_at: None,
             notes: None,
         };
-        let payload = record.signing_payload();
-        record.from_signature = Some(sign("did:web:from.example", &from_key, &payload));
-        // Signed by the dossier's *issuer* — the hosting node — over the
-        // acceptance payload, which is what the verifier now checks it against.
-        // Signing it with `to_key` over the initiation payload, as this once
-        // did, is the shape that made the attestation indistinguishable from a
-        // copy of `from_signature`.
+        // Both by the dossier's *issuer*, the hosting node, over two payloads:
+        // the terms, and the acceptance of them.
+        record.from_signature = Some(sign(
+            "did:web:node.example",
+            &signing_key,
+            &record.signing_payload(),
+        ));
         record.node_acceptance_attestation = Some(sign(
             "did:web:node.example",
             &signing_key,
@@ -1006,14 +1099,6 @@ mod tests {
             .initiate_transfer(record)
             .expect("a completed, fully signed transfer from the original operator");
         dossier.transfer_chain = Some(chain);
-        dossier.did_documents.insert(
-            "did:web:from.example".to_string(),
-            did_doc_for("did:web:from.example", &from_key),
-        );
-        dossier.did_documents.insert(
-            "did:web:to.example".to_string(),
-            did_doc_for("did:web:to.example", &to_key),
-        );
         dossier.manifest.content_hashes =
             compute_content_hashes(&dossier).expect("test dossier canonicalises");
         let manifest_value = serde_json::to_value(&dossier.manifest).unwrap();
@@ -1023,14 +1108,9 @@ mod tests {
         let clean_report = verify_dossier(&dossier, None);
         assert!(clean_report.all_verified(), "{clean_report:?}");
 
-        // Tamper the outgoing operator's signature, then re-sign the manifest so
-        // only the transfer-chain check (not content_integrity) is isolated.
-        //
-        // Either signature would now do — both are verified, against different
-        // parties — but this stays on `from_signature` so the test keeps
-        // isolating the property it was written for: a broken transfer
-        // signature flips this check and no other. The acceptance half has its
-        // own tamper test in `transfer_chain`.
+        // Tamper the authorisation, then re-sign the manifest so only the
+        // transfer-chain check (not content_integrity) is isolated. The
+        // acceptance half has its own tamper test in `transfer_chain`.
         // A record in a chain cannot be edited in place, so the tamper goes
         // through the stored form, as a forged dossier would.
         if let Some(chain) = &mut dossier.transfer_chain {
@@ -1051,6 +1131,16 @@ mod tests {
         ));
         assert_eq!(*by_name(&report, "full_view_signature"), CheckStatus::Pass);
         assert_eq!(*by_name(&report, "audit_chain"), CheckStatus::Pass);
+
+        // The same broken chain as that of a passport this one replaced: it is
+        // checked there too, and the answer names the passport.
+        let earlier = dossier.transfer_chain.take().unwrap();
+        let replaced = earlier.passport_id();
+        dossier.earlier_transfer_chains = vec![earlier];
+        match by_name(&verify_dossier(&dossier, None), "transfer_chain") {
+            CheckStatus::Fail(reason) => assert!(reason.contains(&replaced.to_string())),
+            other => panic!("a broken earlier chain passed: {other:?}"),
+        }
     }
 
     // ── verify_dossier_json / strictness / fidelity ────────────────────────

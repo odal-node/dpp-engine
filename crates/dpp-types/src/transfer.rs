@@ -79,24 +79,31 @@ pub struct RefusedChain {
 
 impl RefusedChain {
     /// The refusal a stored or uploaded dossier document carries in its
-    /// `transferChain` member, wherever else the document fails to read.
+    /// `transferChain` member, or in one of its `earlierTransferChains`, wherever
+    /// else the document fails to read.
     ///
     /// Reading a whole dossier stops at the first fault in member order, so a
     /// dossier that also fails elsewhere may not report the chain at all. This
-    /// reads the member alone.
+    /// reads the chains alone.
     #[must_use]
     pub fn from_dossier_document(
         passport_id: PassportId,
         document: &serde_json::Value,
     ) -> Option<Self> {
-        let member = document.get("transferChain")?;
-        match TransferChain::from_value(member) {
-            Err(ChainReadError::Refused(refusal)) => Some(Self {
-                passport_id,
-                refusal,
-            }),
-            _ => None,
-        }
+        let earlier = document
+            .get("earlierTransferChains")
+            .and_then(serde_json::Value::as_array);
+        document
+            .get("transferChain")
+            .into_iter()
+            .chain(earlier.into_iter().flatten())
+            .find_map(|chain| match TransferChain::from_value(chain) {
+                Err(ChainReadError::Refused(refusal)) => Some(Self {
+                    passport_id,
+                    refusal,
+                }),
+                _ => None,
+            })
     }
 }
 
@@ -203,6 +210,12 @@ mod tests {
             } if passport_id == PASSPORT
                 && transfer_id == "01990000-0000-7000-8000-0000000000aa"
         ));
+    }
+
+    #[test]
+    fn a_refused_chain_of_an_earlier_passport_is_found_too() {
+        let document = json!({"earlierTransferChains": [completed_without_signatures()]});
+        assert!(RefusedChain::from_dossier_document(id(), &document).is_some());
     }
 
     #[test]

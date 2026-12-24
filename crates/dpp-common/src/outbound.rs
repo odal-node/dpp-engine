@@ -213,14 +213,14 @@ pub async fn pinned_client_for(shared: &Client, url: &str) -> Result<Client, Fet
 /// where a fresh connection is not the expensive part. IP-literal targets skip
 /// this entirely and keep the shared pool, since there is no name to rebind.
 fn pinned_client(target: &url_guard::CheckedTarget) -> Result<Client, FetchError> {
-    let mut builder = Client::builder()
+    Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .timeout(DEFAULT_TIMEOUT);
-    for addr in &target.addrs {
-        builder = builder.resolve(&target.host, *addr);
-    }
-    builder
+        .timeout(DEFAULT_TIMEOUT)
+        // All of them in one call: `resolve` replaces the entry for the host, so
+        // calling it per address would keep the last one only. That one is IPv6 for
+        // a host with both kinds, and unreachable where there is no IPv6 route.
+        .resolve_to_addrs(&target.host, &target.addrs)
         .build()
         .map_err(|e| FetchError::Unreachable(format!("could not build a pinned client: {e}")))
 }
@@ -590,6 +590,35 @@ mod tests {
         };
         assert!(!named.is_literal());
         assert!(pinned_client(&named).is_ok(), "a named host must pin");
+    }
+
+    /// The guard approves every address of a host, and the client may use every one
+    /// of them. A host with an IPv4 and an IPv6 address has to stay reachable from a
+    /// machine that has a route to only one of the two.
+    #[tokio::test]
+    async fn a_pinned_client_can_connect_to_any_approved_address() {
+        let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+        let live: std::net::SocketAddr = spawn(app)
+            .await
+            .trim_start_matches("http://")
+            .parse()
+            .expect("the test server's address");
+        // Loopback too, so nothing leaves the machine, and nothing listens on it.
+        let dead = std::net::SocketAddr::new([127, 0, 0, 2].into(), live.port());
+
+        for addrs in [vec![live, dead], vec![dead, live]] {
+            let target = url_guard::CheckedTarget {
+                host: "pinned.example".into(),
+                port: live.port(),
+                addrs: addrs.clone(),
+            };
+            let answer = pinned_client(&target)
+                .expect("a client")
+                .get(format!("http://pinned.example:{}/", live.port()))
+                .send()
+                .await;
+            assert!(answer.is_ok(), "approved {addrs:?}: {answer:?}");
+        }
     }
 
     #[test]
