@@ -215,12 +215,6 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
-- **The guided set-up asks before it moves a profile (#880).** `odal --reconfigure` with
-  a profile for another node pointed it at this machine and deleted its API key before
-  the first question, and a mistyped `--profile` overwrote the profile `default`. It now
-  asks, and an unknown profile is an error. The console says why a set-up stopped, Esc on
-  the last question no longer creates a facility or an operator identifier, and product
-  and key names are printed without control characters.
 - **The node has room for the largest trusted lists it downloads (#320, #840).** A list
   now has 60 seconds to arrive instead of 5, and may be 16 MiB instead of 8. Germany's is
   6.5 MB, grew by a fifth in ten weeks, and could be cut off partway. The signature check
@@ -258,6 +252,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 - **`odal passport publish` and `odal passport validate` handle every draft (#873).**
   Both asked the node for drafts without a limit and got its first page, so they stopped
   after 20 and reported that as all.
+- **The guided set-up asks before it moves a profile (#880).** `odal --reconfigure` with
+  a profile for another node pointed it at this machine and deleted its API key before
+  the first question, and a mistyped `--profile` overwrote the profile `default`. It now
+  asks, and an unknown profile is an error. The console says why a set-up stopped, Esc on
+  the last question no longer creates a facility or an operator identifier, and product
+  and key names are printed without control characters.
 - **Transfer-chain refusals no longer depend on core's error wording (#719).**
   Stored chains are classified through `dpp-domain`'s typed `ChainReadError`: a
   refused chain remains `409` on routes that cannot continue with it. For a
