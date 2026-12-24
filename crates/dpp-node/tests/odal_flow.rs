@@ -17,7 +17,7 @@
 mod node_process;
 mod odal_cli;
 
-use dpp_dal::test_harness::{RawPg, start_pg_raw};
+use dpp_dal::test_harness::{TestPg, start_pg};
 use node_process::{Node, Settings, printed};
 use odal_cli::{Odal, bootstrap_args};
 use reqwest::{Method, StatusCode};
@@ -37,7 +37,7 @@ struct Walk {
     node: Node,
     odal: Odal,
     key: String,
-    _pg: RawPg,
+    _pg: TestPg,
 }
 
 impl Walk {
@@ -161,7 +161,7 @@ async fn every_command_works_against_a_real_node() {
 
 /// From nothing to a node that may publish a battery.
 async fn set_up() -> Walk {
-    let pg = start_pg_raw().await;
+    let pg = start_pg().await;
     // Named as a deployment is, by a public host: a handover to or from an address
     // nobody else can reach is refused.
     let settings = Settings {
