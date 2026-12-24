@@ -47,6 +47,22 @@ pub fn export_target(output: &str) -> Result<PathBuf> {
     Ok(dir.join(output))
 }
 
+/// The file `input` names: itself, or one `-o` wrote under that bare name, which is
+/// in [`export_dir`]. `None` when there is neither.
+pub fn existing_file(input: &str) -> Option<PathBuf> {
+    let given = PathBuf::from(input);
+    if given.is_file() {
+        return Some(given);
+    }
+    if has_dir_component(input) {
+        return None;
+    }
+    export_dir()
+        .ok()
+        .map(|dir| dir.join(input))
+        .filter(|exported| exported.is_file())
+}
+
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))

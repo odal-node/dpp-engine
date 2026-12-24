@@ -80,6 +80,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Added
 
+- **`odal` does what only the API could (#876).** `odal passport show` prints one
+  passport, `update` changes a draft and names a member the node left as it was, and
+  `versions` shows how a passport stood before each change. `odal obligations` lists
+  what takes effect and when, with the act behind it. `odal personal-data add` holds
+  data outside a draft and states it in the draft in one step, `list` shows what is
+  held, and `erase` removes it. `odal verify` finds a dossier written with `-o` under a
+  bare name.
 - **A node says whether its trusted-list anchor is still up to date (#346).**
   `GET /vault/api/v1/seal` gains `trustedListAnchor`: the publication this build's
   certificates were taken from, whether the EU list of trusted lists names anything newer

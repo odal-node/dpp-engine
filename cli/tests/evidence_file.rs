@@ -52,6 +52,26 @@ fn a_file_holding_the_stored_record_is_verified_as_the_dossier_it_holds() {
     );
 }
 
+/// `odal passport evidence -o d.json` puts a bare name in the exports directory, and
+/// `odal verify d.json` has to look there. A file beside the operator comes first.
+#[test]
+fn a_bare_name_is_found_where_an_export_put_it() {
+    let (origin, received) = recording_server("200 OK", REPORT);
+    let home = home_with_node(&origin);
+    let exports = home.path().join(".config/odal/exports");
+    std::fs::create_dir_all(&exports).unwrap();
+    std::fs::write(exports.join("d.json"), DOSSIER).unwrap();
+    let key = [("ODAL_API_KEY", "odal_sk_test")];
+
+    let run = odal_env(home.path(), &["verify", "d.json"], &key);
+    assert_eq!(run.code, 0, "{}", run.output());
+    let sent = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(sent.body, DOSSIER.as_bytes());
+
+    let run = odal_env(home.path(), &["verify", "./d.json"], &key);
+    assert_eq!(run.code, 2, "a path means that path: {}", run.output());
+}
+
 #[test]
 fn a_file_holding_the_dossier_itself_goes_up_as_it_is() {
     let (run, sent) = verify_file(DOSSIER);

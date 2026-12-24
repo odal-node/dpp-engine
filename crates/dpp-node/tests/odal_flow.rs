@@ -30,6 +30,9 @@ const NOT_RUN: [(&str, &str); 3] = [
     ("update", "rebuilds or pulls the images"),
 ];
 
+/// A field the textile schema marks as able to hold personal data.
+const FIELD: &str = "repairHistoryUrl";
+
 /// The host in the node's DID.
 const HOST: &str = "node.example";
 
@@ -142,6 +145,7 @@ async fn every_command_works_against_a_real_node() {
     publish(&walk, &first).await;
     prove(&walk, &first).await;
     let corrected = correct(&walk, &first).await;
+    erase(&walk).await;
     withdraw_and_return(&walk, &corrected).await;
     hand_over_and_end(&walk, &corrected).await;
     replace_and_export(&walk).await;
@@ -301,10 +305,78 @@ async fn bring_products_in(walk: &Walk) -> String {
     assert!(said.contains("1 records failed"), "{said}");
     walk.named("Good Row");
 
+    change_a_draft(walk, &id).await;
+    hold_personal_data(walk, &from_template[0]).await;
+
     odal.ok(&["passport", "validate"]);
     let lint = odal.ok(&["passport", "lint", &id]);
     assert!(lint.contains("Publish readiness: ready"), "{lint}");
     id
+}
+
+async fn change_a_draft(walk: &Walk, id: &str) {
+    let odal = &walk.odal;
+    let before = walk.passport(id).await["repairabilityScore"].clone();
+    let change = odal.file("change.json", r#"{"repairabilityScore":7.5}"#);
+    odal.ok(&["passport", "update", id, "--patch", &change]);
+    let after = walk.passport(id).await["repairabilityScore"].clone();
+    assert_eq!(after["overall"], 7.5, "{after}");
+    assert!(odal.ok(&["passport", "show", id]).contains("Walk Battery"));
+    let whole: Value =
+        serde_json::from_str(&odal.ok(&["passport", "show", id, "--json"])).expect("JSON");
+    assert_eq!(whole, walk.passport(id).await);
+
+    // The node answers 200 to this as well, and changes nothing.
+    let change = odal.file("change.json", r#"{"batchId":"ANOTHER"}"#);
+    let said = odal.refused(&["passport", "update", id, "--patch", &change]);
+    assert!(said.contains("batchId"), "{said}");
+
+    let versions = odal.ok(&["passport", "versions", id, "--json"]);
+    let versions: Value = serde_json::from_str(&versions).expect("JSON");
+    let earlier = &versions[0]["doc"];
+    assert_eq!(earlier["repairabilityScore"], before, "{earlier}");
+}
+
+/// The record a passport names, made while it is a draft.
+async fn hold_personal_data(walk: &Walk, id: &str) {
+    let odal = &walk.odal;
+    let content = odal.file("content.json", r#""https://repairs.example/log/42""#);
+    odal.ok(&[
+        "personal-data",
+        "add",
+        id,
+        "--field",
+        FIELD,
+        "--basis",
+        "consent",
+        "--file",
+        &content,
+    ]);
+    let stated = &walk.passport(id).await["personalData"][FIELD];
+    assert_eq!(stated["held"], "outside", "{stated}");
+    assert_eq!(stated["lawfulBasis"], "consent");
+    let listed = odal.ok(&["personal-data", "list", id]);
+    assert!(
+        listed.contains(stated["record"].as_str().expect("a record")),
+        "{listed}"
+    );
+}
+
+/// Consent withdrawn once the passport is out, when nothing in it can change.
+async fn erase(walk: &Walk) {
+    let odal = &walk.odal;
+    for id in walk.listed(&["--status", "active"]) {
+        let stated = walk.passport(&id).await["personalData"][FIELD].clone();
+        let Some(record) = stated["record"].as_str() else {
+            continue;
+        };
+        odal.ok(&["personal-data", "erase", record]);
+        let listed = odal.ok(&["personal-data", "list", &id]);
+        assert!(listed.contains("erased"), "{listed}");
+        assert_eq!(walk.passport(&id).await["personalData"][FIELD], stated);
+        return;
+    }
+    panic!("no published passport names a record");
 }
 
 async fn publish(walk: &Walk, first: &str) {
@@ -347,6 +419,9 @@ async fn prove(walk: &Walk, id: &str) {
     odal.ok(&["passport", "evidence", id, "-o", "./dossier.json"]);
     odal.ok(&["verify", "./dossier.json"]);
     odal.ok(&["verify", "./dossier.json", "--offline"]);
+    // Under a bare name it goes where exports go, and is found there again.
+    odal.ok(&["passport", "evidence", id, "-o", "bare.json"]);
+    odal.ok(&["verify", "bare.json"]);
     let record: Value = serde_json::from_str(&odal.read("./dossier.json")).expect("JSON");
     odal.ok(&[
         "verify",
@@ -578,6 +653,11 @@ async fn record_a_discard(walk: &Walk) {
 
 fn ask_what_the_node_knows(walk: &Walk) {
     let odal = &walk.odal;
+    let coming = odal.ok(&["obligations", "--from", "2027-01-01", "--to", "2027-12-31"]);
+    assert!(
+        coming.contains("2027-02-18") && coming.contains("battery"),
+        "{coming}"
+    );
     assert!(odal.ok(&["product-group", "list"]).contains("battery"));
     odal.ok(&["product-group", "show", "battery"]);
     assert!(odal.ok(&["schema", "list"]).contains("textile"));

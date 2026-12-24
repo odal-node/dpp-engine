@@ -3,8 +3,10 @@
 pub mod catalog;
 pub mod credential;
 pub mod infra;
+pub mod obligations;
 pub mod onboarding;
 pub mod passport;
+pub mod personal_data;
 pub mod plugin;
 pub mod registry;
 pub mod registry_identity;

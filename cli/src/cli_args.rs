@@ -117,6 +117,12 @@ pub enum Commands {
         #[command(subcommand)]
         command: CredentialCommands,
     },
+    /// Hold personal data outside a passport, where it can be erased (GDPR Art. 17)
+    #[command(name = "personal-data")]
+    PersonalData {
+        #[command(subcommand)]
+        command: PersonalDataCommands,
+    },
     /// Record the ESPR Art. 24 and Art. 25 discards of unsold consumer products,
     /// and the documents that stand behind them.
     ///
@@ -196,6 +202,18 @@ pub enum Commands {
         #[command(subcommand)]
         command: ProductGroupCommands,
     },
+    /// Which dated obligations are coming, and the act behind each
+    Obligations {
+        /// First day to look at, as YYYY-MM-DD (today if omitted)
+        #[arg(long)]
+        from: Option<chrono::NaiveDate>,
+        /// Last day to look at, as YYYY-MM-DD (five years on if omitted)
+        #[arg(long)]
+        to: Option<chrono::NaiveDate>,
+        /// Output raw JSON, with every notice, instead of a list
+        #[arg(long)]
+        json: bool,
+    },
     /// Download the CSV import template for a product group (the header row
     /// `odal passport import` expects; import it with `--product-group`)
     Template {
@@ -253,6 +271,37 @@ pub enum PassportCommands {
         #[arg(long, default_value = "50")]
         limit: u32,
         /// Output raw JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one passport
+    Show {
+        /// Passport ID
+        id: String,
+        /// Output the whole passport as JSON instead of a summary
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change a draft. A published passport is corrected with `amend` instead.
+    Update {
+        /// Passport ID of the draft
+        id: String,
+        /// Path to a JSON file holding the change: productName, co2ePerUnit,
+        /// repairabilityScore, productGroupData, componentRefs or personalData.
+        /// Each one replaces the stored one as a whole, so give a
+        /// `productGroupData` complete (`odal passport show <id> --json` prints it)
+        #[arg(long)]
+        patch: String,
+    },
+    /// List the earlier versions of a passport: how it stood before each change
+    Versions {
+        /// Passport ID
+        id: String,
+        /// Only the version that was current at this instant, for example
+        /// 2027-02-18T09:00:00Z
+        #[arg(long = "as-of", value_name = "INSTANT")]
+        as_of: Option<String>,
+        /// Output the versions whole, as JSON, instead of a table
         #[arg(long)]
         json: bool,
     },
@@ -899,6 +948,43 @@ pub enum CredentialCommands {
         /// Lifetime in days (1-90)
         #[arg(long)]
         valid_for_days: Option<i64>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PersonalDataCommands {
+    /// Hold personal data for one field of a draft, and say so in the draft
+    ///
+    /// A published passport is signed and copied, so nothing can be taken out of it.
+    /// Data that may have to be erased is held outside it, in a record the passport
+    /// names. No command gives the content out again.
+    Add {
+        /// Passport ID of the draft
+        id: String,
+        /// The field it is about, as the product group's schema names it, for
+        /// example repairHistoryUrl or usageHistory.negativeEvents. The node
+        /// lists the fields it accepts when it refuses one
+        #[arg(long)]
+        field: String,
+        /// The lawful basis of GDPR Art. 6(1) for holding it
+        #[arg(long, value_parser = crate::commands::personal_data::LAWFUL_BASES)]
+        basis: String,
+        /// A file holding the content as JSON, or `-` to read it from stdin
+        #[arg(long)]
+        file: String,
+    },
+    /// List the records held for a passport, never their content
+    List {
+        /// Passport ID
+        id: String,
+        /// Output raw JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
+    /// Erase a record's content for good, as a withdrawn consent requires
+    Erase {
+        /// The record, as `list` prints it
+        record: String,
     },
 }
 

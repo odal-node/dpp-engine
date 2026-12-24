@@ -5,19 +5,20 @@ use anyhow::{Context, Result, bail};
 use dpp_types::evidence::VerificationReport;
 
 use crate::{
-    config::Config,
+    config::{Config, existing_file},
     http::{OdalClient, describe_error},
 };
 
 /// `target` is either a path to a dossier JSON file on disk, or a stored
-/// dossier's id — whichever resolves is used.
+/// dossier's id — whichever resolves is used. A bare name is looked for where
+/// `odal passport evidence -o` puts one, too.
 pub async fn action_verify(
     target: &str,
     client: &OdalClient,
     cfg: &Config,
 ) -> Result<VerificationReport> {
-    let (status, body) = if std::path::Path::new(target).is_file() {
-        let bytes = std::fs::read(target).with_context(|| format!("Cannot read file: {target}"))?;
+    let (status, body) = if let Some(file) = existing_file(target) {
+        let bytes = std::fs::read(&file).with_context(|| format!("Cannot read file: {target}"))?;
         client
             .post_bytes(
                 &format!("{}/api/v1/evidence/verify", cfg.vault_url),
@@ -51,11 +52,9 @@ pub async fn action_verify(
 /// This makes no network requests and therefore does not establish whether the
 /// embedded document is current.
 pub fn action_verify_offline(target: &str) -> Result<VerificationReport> {
-    anyhow::ensure!(
-        std::path::Path::new(target).is_file(),
-        "`{target}` is not a file; --offline requires a dossier file"
-    );
-    let bytes = std::fs::read(target).with_context(|| format!("Cannot read file: {target}"))?;
+    let file = existing_file(target)
+        .with_context(|| format!("`{target}` is not a file; --offline requires a dossier file"))?;
+    let bytes = std::fs::read(file).with_context(|| format!("Cannot read file: {target}"))?;
     dpp_vault::domain::verify::verify_dossier_json(&dossier_body(bytes), None)
         .with_context(|| format!("Cannot verify dossier file: {target}"))
 }
