@@ -43,11 +43,21 @@ pub async fn action_update(
     Ok(after)
 }
 
-/// What the node works out from the content, again at every change of it. It can differ
-/// from before and still not be what was sent.
-const WORKED_OUT: &str = "complianceResult";
+/// The members of `sent` that the node works out itself at every change, where it came to
+/// something else. No failure: a file made from `odal passport show --json` holds them,
+/// as they were then.
+pub fn worked_out_instead(sent: &Value, after: &Value) -> Vec<&'static str> {
+    const WORKED_OUT: [&str; 3] = ["complianceResult", "lintResult", "updatedAt"];
+    WORKED_OUT
+        .into_iter()
+        .filter(|key| {
+            sent.get(key)
+                .is_some_and(|value| !same(&after[*key], value))
+        })
+        .collect()
+}
 
-/// The members of `sent` that ask for a change and did not bring it.
+/// The members of `sent` that ask for a change and brought none.
 fn not_applied<'a>(before: &Value, sent: &'a Value, after: &Value) -> Vec<&'a str> {
     let Some(sent) = sent.as_object() else {
         return Vec::new();
@@ -56,7 +66,7 @@ fn not_applied<'a>(before: &Value, sent: &'a Value, after: &Value) -> Vec<&'a st
         .filter(|(key, value)| {
             let (before, after) = (&before[key.as_str()], &after[key.as_str()]);
             let asks = !same(before, value) && !same(figure(before), value);
-            asks && (same(before, after) || *key == WORKED_OUT && !same(after, value))
+            asks && same(before, after)
         })
         .map(|(key, _)| key.as_str())
         .collect()
@@ -90,7 +100,7 @@ fn same(a: &Value, b: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::not_applied;
+    use super::{not_applied, worked_out_instead};
     use serde_json::json;
 
     #[test]
@@ -120,12 +130,23 @@ mod tests {
     }
 
     #[test]
-    fn what_the_node_works_out_itself_is_not_taken_from_a_patch() {
-        let before = json!({ "productName": "A", "complianceResult": { "status": "unknown" } });
-        let after = json!({ "productName": "B", "complianceResult": { "status": "failed" } });
-        let mut sent = json!({ "productName": "B", "complianceResult": { "status": "passed" } });
-        assert_eq!(not_applied(&before, &sent, &after), ["complianceResult"]);
-        sent["complianceResult"] = before["complianceResult"].clone();
+    fn what_the_node_works_out_itself_is_named_and_is_no_failure() {
+        let doc = |name: &str, status: &str, at: &str| {
+            json!({
+                "productName": name, "complianceResult": { "status": status },
+                "lintResult": { "assessedAt": at }, "updatedAt": at
+            })
+        };
+        let before = doc("A", "unknown", "1");
+        let after = doc("B", "failed", "2");
+        let sent = json!({ "productName": "B", "lintResult": {} });
+        assert_eq!(worked_out_instead(&sent, &after), ["lintResult"]);
+        let sent = doc("B", "passed", "1");
         assert_eq!(not_applied(&before, &sent, &after), [""; 0]);
+        assert_eq!(
+            worked_out_instead(&sent, &after),
+            ["complianceResult", "lintResult", "updatedAt"]
+        );
+        assert_eq!(worked_out_instead(&after, &after), [""; 0]);
     }
 }
