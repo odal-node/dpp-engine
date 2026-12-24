@@ -2,8 +2,8 @@
 //! request does in that time has to survive: a retirement or an end of life is
 //! final, and an edit was answered as stored.
 //!
-//! The signer here holds the first signature until the test lets it go, so the
-//! two requests overlap every time and not by luck.
+//! The signer here holds a signature until the test lets it go, so the two requests
+//! overlap every time and not by luck.
 
 #![cfg(feature = "integration-tests")]
 
@@ -11,7 +11,7 @@ mod helpers;
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicUsize, Ordering},
 };
 
 use async_trait::async_trait;
@@ -24,13 +24,15 @@ use helpers::{
     start_vault_with_signer,
 };
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::Semaphore;
 
-#[derive(Default)]
+/// Holds the next `armed` signatures. Each one that arrives adds to `reached` and
+/// waits for one of `go`. `asked` counts every signature, held or not.
 struct Gate {
-    armed: AtomicBool,
-    reached: Notify,
-    go: Notify,
+    asked: AtomicUsize,
+    armed: AtomicUsize,
+    reached: Semaphore,
+    go: Semaphore,
 }
 
 struct GatedSigner(Arc<Gate>);
@@ -42,9 +44,14 @@ impl IdentityPort for GatedSigner {
         id: PassportId,
         payload: &Value,
     ) -> Result<SignedCredential, DppError> {
-        if self.0.armed.swap(false, Ordering::SeqCst) {
-            self.0.reached.notify_one();
-            self.0.go.notified().await;
+        self.0.asked.fetch_add(1, Ordering::SeqCst);
+        let held = self
+            .0
+            .armed
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        if held.is_ok() {
+            self.0.reached.add_permits(1);
+            self.0.go.acquire().await.expect("open").forget();
         }
         MockIdentity.sign_passport(id, payload).await
     }
@@ -69,7 +76,12 @@ struct Bench {
 impl Bench {
     async fn with_a_draft() -> Self {
         let pg = start_postgres().await;
-        let gate = Arc::new(Gate::default());
+        let gate = Arc::new(Gate {
+            asked: AtomicUsize::new(0),
+            armed: AtomicUsize::new(0),
+            reached: Semaphore::new(0),
+            go: Semaphore::new(0),
+        });
         let url =
             start_vault_with_signer(pg.dal.clone(), Arc::new(GatedSigner(gate.clone()))).await;
         seed_complete_operator(&pg.dal).await;
@@ -115,14 +127,20 @@ impl Bench {
             .as_u16()
     }
 
-    /// A publish that has read the passport and is waiting for its signature.
-    async fn publish_until_it_signs(&self) -> tokio::task::JoinHandle<u16> {
-        self.gate.armed.store(true, Ordering::SeqCst);
+    fn publish(&self) -> tokio::task::JoinHandle<u16> {
         let client = self.client.clone();
         let path = format!("/api/v1/dpp/{}/publish", self.id);
-        let publish =
-            tokio::spawn(async move { client.post_json(&path, json!({})).await.status().as_u16() });
-        self.gate.reached.notified().await;
+        tokio::spawn(async move { client.post_json(&path, json!({})).await.status().as_u16() })
+    }
+
+    /// A publish that has read the passport and is waiting for its signature.
+    async fn publish_until_it_signs(&self) -> tokio::task::JoinHandle<u16> {
+        self.gate.armed.fetch_add(1, Ordering::SeqCst);
+        let mut publish = self.publish();
+        tokio::select! {
+            reached = self.gate.reached.acquire() => reached.expect("open").forget(),
+            answer = &mut publish => panic!("answered {answer:?} before it signed"),
+        }
         publish
     }
 
@@ -141,7 +159,7 @@ async fn a_retirement_during_a_publish_stands() {
     let bench = Bench::with_a_draft().await;
     let publish = bench.publish_until_it_signs().await;
     assert_eq!(bench.post("retire", json!({})).await, 200);
-    bench.gate.go.notify_one();
+    bench.gate.go.add_permits(1);
 
     assert_eq!(publish.await.expect("the publish"), 409);
     let stored = bench.stored().await;
@@ -163,7 +181,7 @@ async fn an_end_of_life_during_a_re_publish_stands() {
             .await,
         200
     );
-    bench.gate.go.notify_one();
+    bench.gate.go.add_permits(1);
 
     assert_eq!(publish.await.expect("the publish"), 409);
     assert_eq!(bench.stored().await["status"], "deactivated");
@@ -189,7 +207,7 @@ async fn an_edit_during_a_publish_is_kept_and_signed_by_the_next_one() {
         )
         .await;
     assert_eq!(edited.status(), 200);
-    bench.gate.go.notify_one();
+    bench.gate.go.add_permits(1);
 
     assert_eq!(publish.await.expect("the publish"), 409);
     let draft = bench.stored().await;
@@ -215,22 +233,32 @@ async fn an_edit_during_a_publish_is_kept_and_signed_by_the_next_one() {
 /// Two publishes of one draft: one publishes it, the other is told it is late.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_second_of_two_publishes_answers_409() {
-    let bench = Bench::with_a_draft().await;
-    let held = bench.publish_until_it_signs().await;
-    let second = {
-        let client = bench.client.clone();
-        let path = format!("/api/v1/dpp/{}/publish", bench.id);
-        tokio::spawn(async move { client.post_json(&path, json!({})).await.status().as_u16() })
+    let alone = {
+        let bench = Bench::with_a_draft().await;
+        assert_eq!(bench.post("publish", json!({})).await, 200);
+        bench.gate.asked.load(Ordering::SeqCst)
     };
-    // Time for the second to read the draft, or to queue behind the first.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    bench.gate.go.notify_one();
+    for _ in 0..5 {
+        let bench = Bench::with_a_draft().await;
+        let first = bench.publish_until_it_signs().await;
+        let second = bench.publish();
+        // Time for the second to read the draft. It then waits for the first, so the
+        // gate cannot tell when it has.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        bench.gate.go.add_permits(1);
 
-    let mut answers = [
-        held.await.expect("the first"),
-        second.await.expect("the second"),
-    ];
-    answers.sort_unstable();
-    assert_eq!(answers, [200, 409]);
-    assert_eq!(bench.stored().await["status"], "active");
+        let mut answers = [
+            first.await.expect("the first"),
+            second.await.expect("the second"),
+        ];
+        answers.sort_unstable();
+        assert_eq!(answers, [200, 409]);
+        assert_eq!(bench.stored().await["status"], "active");
+        // Had it read the published passport, it would have been refused before it
+        // signed, and the write would not have been put to the test.
+        if bench.gate.asked.load(Ordering::SeqCst) > alone {
+            return;
+        }
+    }
+    panic!("the second publish never read the draft before the first wrote it");
 }

@@ -112,7 +112,9 @@ impl PgStateChangeLog {
 
 /// What this node writes beside a passport's content, whenever it is ready: the
 /// seal when the provider answers, the lint result when it is asked for again.
-/// Neither is a change a publish has to give way to.
+/// Neither is a change a publish has to give way to. A publish stores the lint result
+/// it signed, over one written meanwhile: that one was made of the draft, and may
+/// report what publishing has settled.
 const WRITTEN_BESIDE_THE_CONTENT: [&str; 2] = ["seal", "lintResult"];
 
 /// Whether two readings of one passport hold the same content.
