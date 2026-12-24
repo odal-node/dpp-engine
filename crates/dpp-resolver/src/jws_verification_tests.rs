@@ -342,6 +342,151 @@ async fn a_proof_naming_no_key_in_the_document_returns_conflict() {
 
 /// A published passport with no signature must fail closed (`409`), not
 /// render as valid.
+/// A DID endpoint whose document can be changed while it is served, and the number
+/// of times it was asked.
+async fn serve_changing_did(
+    doc: serde_json::Value,
+) -> (
+    String,
+    Arc<std::sync::Mutex<serde_json::Value>>,
+    Arc<AtomicUsize>,
+) {
+    let served = Arc::new(std::sync::Mutex::new(doc));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (current, count) = (served.clone(), asked.clone());
+    let router = Router::new().route(
+        "/.well-known/did.json",
+        get(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let doc = current.lock().unwrap().clone();
+            async move { axum::Json(doc) }
+        }),
+    );
+    let port = start_mock_vault(router).await;
+    (
+        format!("http://127.0.0.1:{port}/.well-known/did.json"),
+        served,
+        asked,
+    )
+}
+
+/// `jws` and its document with the key renamed, so that two keys can share one
+/// document. The signature covers the header, so it is made again.
+fn sign_as_key(name: &str, payload: &serde_json::Value) -> (String, serde_json::Value) {
+    use base64::Engine;
+    use ed25519_dalek::{Signer, SigningKey};
+    let key = SigningKey::generate(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let id = format!("did:web:test.resolver.example#{name}");
+    let header = b64.encode(json!({ "alg": "EdDSA", "kid": id }).to_string());
+    let input = format!(
+        "{header}.{}",
+        b64.encode(serde_json::to_vec(payload).unwrap())
+    );
+    let signature = b64.encode(key.sign(input.as_bytes()).to_bytes());
+    let method = json!({
+        "id": id,
+        "type": "JsonWebKey2020",
+        "controller": "did:web:test.resolver.example",
+        "publicKeyJwk": { "kty": "OKP", "crv": "Ed25519",
+            "x": b64.encode(key.verifying_key().as_bytes()) }
+    });
+    (format!("{input}.{signature}"), method)
+}
+
+fn did_doc_listing(methods: &[&serde_json::Value]) -> serde_json::Value {
+    let ids: Vec<&serde_json::Value> = methods.iter().map(|m| &m["id"]).collect();
+    json!({
+        "id": "did:web:test.resolver.example",
+        "verificationMethod": methods,
+        "assertionMethod": ids,
+    })
+}
+
+/// The operator rotates its key and publishes with the new one while this resolver
+/// still holds the document from before. The passport is sound, and calling it
+/// tampered would send its reader away from it.
+#[tokio::test]
+async fn a_passport_signed_with_a_key_rotated_in_since_the_document_was_cached_is_served() {
+    let (before, after) = (json!({ "id": "a" }), json!({ "id": "b" }));
+    let (old_jws, old_key) = sign_as_key("old", &before);
+    let (new_jws, new_key) = sign_as_key("new", &after);
+    let (url, served, asked) = serve_changing_did(did_doc_listing(&[&old_key])).await;
+    let http = reqwest::Client::new();
+    let read = |id: &str, jws: &str| json!({ "id": id, "publicJwsSignature": jws });
+
+    let first = crate::infra::did::verify_passport_jws(&http, &url, &read("a", &old_jws)).await;
+    assert_eq!(first, Ok(before));
+
+    *served.lock().unwrap() = did_doc_listing(&[&new_key, &old_key]);
+    let second = crate::infra::did::verify_passport_jws(&http, &url, &read("b", &new_jws)).await;
+    assert_eq!(second, Ok(after));
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        2,
+        "one fetch more, and no other"
+    );
+}
+
+/// A key no document lists is refused, and reading such proofs again and again
+/// costs one fetch in the interval, not one each.
+#[tokio::test]
+async fn proofs_naming_a_key_that_no_document_lists_do_not_cost_a_fetch_each() {
+    let payload = json!({ "id": "a" });
+    let (jws, _) = sign_as_key("never-listed", &payload);
+    let (_, listed) = sign_as_key("listed", &payload);
+    let (url, _served, asked) = serve_changing_did(did_doc_listing(&[&listed])).await;
+    let http = reqwest::Client::new();
+    let passport = json!({ "id": "a", "publicJwsSignature": jws });
+
+    for _ in 0..10 {
+        let answer = crate::infra::did::verify_passport_jws(&http, &url, &passport).await;
+        assert_eq!(answer, Err(StatusCode::CONFLICT));
+    }
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        2,
+        "the document, and once more for the key it does not list"
+    );
+}
+
+/// The operator's document cannot be had while a proof names a key the cached one
+/// does not list. That is a reason to try later and no finding about the proof, and
+/// asking again for every such proof would load an endpoint that is already down.
+#[tokio::test]
+async fn a_failed_refetch_reads_as_unavailable_and_is_not_repeated_at_once() {
+    let payload = json!({ "id": "a" });
+    let (jws, _) = sign_as_key("new", &payload);
+    let (_, old_key) = sign_as_key("old", &payload);
+    let document = did_doc_listing(&[&old_key]);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let router = Router::new().route(
+        "/.well-known/did.json",
+        get(move || {
+            let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+            let doc = document.clone();
+            async move {
+                if first {
+                    Ok(axum::Json(doc))
+                } else {
+                    Err(StatusCode::BAD_GATEWAY)
+                }
+            }
+        }),
+    );
+    let port = start_mock_vault(router).await;
+    let url = format!("http://127.0.0.1:{port}/.well-known/did.json");
+    let http = reqwest::Client::new();
+    let passport = json!({ "id": "a", "publicJwsSignature": jws });
+
+    for _ in 0..10 {
+        let answer = crate::infra::did::verify_passport_jws(&http, &url, &passport).await;
+        assert_eq!(answer, Err(StatusCode::SERVICE_UNAVAILABLE));
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+}
+
 #[tokio::test]
 async fn missing_signature_returns_conflict() {
     let (_jws, did_doc) = sign_jws(&json!({"id": "x"}));

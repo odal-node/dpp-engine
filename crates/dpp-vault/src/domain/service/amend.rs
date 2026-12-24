@@ -44,6 +44,25 @@ use dpp_types::{
 use super::PassportService;
 use super::create::{apply_compliance, apply_lint, apply_patch, guard_personal_data};
 
+/// Why an amendment did not complete.
+///
+/// Its two halves are two commits, and the caller's next step depends on which one
+/// failed: nothing was published, or a passport they do not know of is live.
+#[derive(Debug, thiserror::Error)]
+pub enum AmendError {
+    /// Nothing was published, and the passport is as it was.
+    #[error(transparent)]
+    Refused(#[from] DppError),
+    /// The successor is published, and the passport it corrects was not superseded.
+    #[error("{successor} is published but its predecessor was not superseded: {cause}")]
+    PredecessorKept {
+        /// The passport that was published.
+        successor: PassportId,
+        /// Why the predecessor was not superseded.
+        cause: DppError,
+    },
+}
+
 impl PassportService {
     /// Issue a corrected successor to a published passport.
     ///
@@ -65,9 +84,12 @@ impl PassportService {
     ///
     /// # Errors
     ///
-    /// [`DppError::InvalidTransition`] if the passport is not `Published`;
-    /// whatever [`PassportService::publish`] returns if the successor is
-    /// refused; [`DppError::NotFound`] if `id` does not exist.
+    /// [`AmendError::Refused`] with [`DppError::InvalidTransition`] if the
+    /// passport is not `Published`, whatever [`PassportService::publish`] returns
+    /// if the successor is refused, and [`DppError::NotFound`] if `id` does not
+    /// exist. [`AmendError::PredecessorKept`] if the successor was published and
+    /// the predecessor could not be superseded, because another request suspended
+    /// or ended it in between, for one.
     #[tracing::instrument(skip(self, patch, reason), fields(passport_id = %id, successor_id = tracing::field::Empty))]
     pub async fn amend(
         &self,
@@ -75,7 +97,7 @@ impl PassportService {
         patch: serde_json::Value,
         reason: Option<String>,
         auth: &AuthContext,
-    ) -> Result<Passport, DppError> {
+    ) -> Result<Passport, AmendError> {
         let predecessor = self.find_by_id(id).await?;
 
         // `Published` is the only state that can be superseded — a draft is
@@ -87,10 +109,10 @@ impl PassportService {
             .status
             .can_transition_to(&PassportStatus::Superseded)
         {
-            return Err(DppError::InvalidTransition {
+            return Err(AmendError::Refused(DppError::InvalidTransition {
                 current: predecessor.status.to_string(),
                 required: PassportStatus::Published.to_string(),
-            });
+            }));
         }
 
         let successor = self.draft_successor(&predecessor, &patch)?;
@@ -106,7 +128,11 @@ impl PassportService {
         let published = self.publish_for_amend(successor_id, auth).await?;
 
         self.supersede_predecessor(&predecessor, successor_id, reason, auth)
-            .await?;
+            .await
+            .map_err(|cause| AmendError::PredecessorKept {
+                successor: successor_id,
+                cause,
+            })?;
 
         Ok(published)
     }
@@ -280,6 +306,7 @@ impl PassportService {
 mod lifecycle_tests {
     use dpp_domain::DppError;
 
+    use super::AmendError;
     use crate::domain::service::test_support::{auth, draft, service};
 
     #[tokio::test]
@@ -297,7 +324,10 @@ mod lifecycle_tests {
             )
             .await;
 
-        assert!(matches!(result, Err(DppError::InvalidTransition { .. })));
+        assert!(matches!(
+            result,
+            Err(AmendError::Refused(DppError::InvalidTransition { .. }))
+        ));
         assert_eq!(
             harness
                 .service

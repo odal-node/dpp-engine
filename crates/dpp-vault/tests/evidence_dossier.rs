@@ -23,6 +23,7 @@ use dpp_domain::{
     eol::{DeactivationReason, EolEvent},
     operator::{OperatorRole, ResponsibleOperator},
     passport::{FacilitySnapshot, ManufacturerInfo, Passport, PassportId},
+    ports::passport_repo::MAX_SUCCESSION_HOPS,
     product_group::ProductGroup,
     status::PassportStatus,
     transfer::{TransferChain, TransferReason},
@@ -307,6 +308,149 @@ fn draft_passport() -> Passport {
 // The tests
 // ---------------------------------------------------------------------------
 
+/// A complete handover through the service, as the two routes drive it.
+async fn hand_over(
+    service: &PassportService,
+    id: PassportId,
+    from: &str,
+    to: &str,
+    auth: &AuthContext,
+) {
+    let operator = |did: &str| ResponsibleOperator {
+        did: did.into(),
+        name: "An Operator".into(),
+        role: OperatorRole::Distributor,
+        eu_operator_id: None,
+        eu_operator_id_scheme: None,
+        registered_trade_name: None,
+        postal_address: None,
+        electronic_address: None,
+        country: "DE".into(),
+        identifier: None,
+    };
+    service
+        .initiate_transfer(
+            id,
+            operator(from),
+            operator(to),
+            TransferReason::Sale,
+            Some("evidence dossier test".into()),
+            auth,
+        )
+        .await
+        .expect("initiate transfer");
+    service
+        .accept_transfer(id, auth)
+        .await
+        .expect("accept transfer");
+}
+
+/// A correction gets a new id, and the handovers before it stay in the chain of the
+/// passport it replaced. The dossier of the correction carries that chain too.
+#[tokio::test]
+async fn the_dossier_of_a_correction_carries_the_handovers_before_it() {
+    let (service, _evidence, issuer_did, _key_dir) = build_service().await;
+    let auth = auth();
+    let created = service
+        .create(draft_passport(), &auth)
+        .await
+        .expect("create");
+    let first = service.publish(created.id, &auth).await.expect("publish");
+    let buyer = "did:web:buyer.invalid";
+    hand_over(&service, first.id, &issuer_did, buyer, &auth).await;
+
+    let correct = |id: PassportId, name: &'static str| {
+        let (service, auth) = (&service, &auth);
+        async move {
+            service
+                .amend(id, serde_json::json!({ "productName": name }), None, auth)
+                .await
+                .expect("amend")
+        }
+    };
+    // Corrected twice, with a handover only before the first correction, then one
+    // more on the passport that is current.
+    let second = correct(first.id, "Corrected").await;
+    let third = correct(second.id, "Corrected again").await;
+    hand_over(&service, third.id, buyer, "did:web:recycler.invalid", &auth).await;
+
+    let record = service
+        .generate_evidence(third.id, &auth)
+        .await
+        .expect("generate evidence");
+    let of = |chain: &TransferChain| (chain.passport_id(), chain.records().len());
+    assert_eq!(
+        record
+            .dossier
+            .earlier_transfer_chains
+            .iter()
+            .map(of)
+            .collect::<Vec<_>>(),
+        [(first.id, 1)],
+        "the second passport was never handed over, so it has no chain"
+    );
+    assert_eq!(
+        record.dossier.transfer_chain.as_ref().map(of),
+        Some((third.id, 1))
+    );
+    // A verifier that does not know the member learns it from the version. A dossier
+    // without one stays at the version every verifier reads.
+    assert_eq!(record.dossier.manifest.format_version, "2");
+    let plain = service
+        .generate_evidence(first.id, &auth)
+        .await
+        .expect("generate evidence");
+    assert_eq!(plain.dossier.manifest.format_version, "1");
+
+    // As stored, and as an uploaded document, which is read and compared whole.
+    let report = service.verify_evidence(record.id).await.expect("verify");
+    assert!(report.all_verified(), "{report:#?}");
+    let document = serde_json::to_vec(&record.dossier).expect("serialises");
+    let report = dpp_vault::domain::verify::verify_dossier_json(&document, None).expect("reads");
+    assert!(report.all_verified(), "{report:#?}");
+
+    // Left out, it is missed: the manifest commits to it.
+    let mut shortened = record.dossier.clone();
+    shortened.earlier_transfer_chains.clear();
+    let report = dpp_vault::domain::verify::verify_dossier(&shortened, None);
+    assert!(!report.all_verified(), "{report:#?}");
+}
+
+/// Nothing limits how often a passport is corrected, so nothing may be lost when it was
+/// corrected often. The walk along a printed label has a limit; this one has none.
+#[tokio::test]
+async fn a_passport_corrected_very_often_still_has_its_dossier() {
+    let (service, _evidence, issuer_did, _key_dir) = build_service().await;
+    let auth = auth();
+    let created = service
+        .create(draft_passport(), &auth)
+        .await
+        .expect("create");
+    let first = service.publish(created.id, &auth).await.expect("publish");
+    hand_over(
+        &service,
+        first.id,
+        &issuer_did,
+        "did:web:buyer.invalid",
+        &auth,
+    )
+    .await;
+    let mut current = first.id;
+    for n in 0..=MAX_SUCCESSION_HOPS {
+        let patch = serde_json::json!({ "productName": format!("Correction {n}") });
+        let corrected = service.amend(current, patch, None, &auth).await;
+        current = corrected.expect("amend").id;
+    }
+
+    let record = service
+        .generate_evidence(current, &auth)
+        .await
+        .expect("generate evidence");
+    let earlier = &record.dossier.earlier_transfer_chains;
+    assert_eq!(earlier.len(), 1);
+    assert_eq!(earlier[0].passport_id(), first.id);
+}
+
 #[tokio::test]
 async fn generate_evidence_fails_for_a_draft_passport() {
     let (service, _evidence, _issuer_did, _key_dir) = build_service().await;
@@ -337,37 +481,15 @@ async fn publish_transfer_eol_then_generate_verifies_and_persists() {
     assert!(published.jws_signature.is_some());
     assert!(published.public_jws_signature.is_some());
 
-    // Transfer: today this node signs on behalf of both parties (see
-    // transfer.rs's own doc comment — a documented single-node
-    // simplification), so both operator DIDs must be the node's own DID for
-    // the signatures to verify against a DID document this test can supply.
-    let operator = |name: &str| ResponsibleOperator {
-        did: issuer_did.clone(),
-        name: name.into(),
-        role: OperatorRole::Distributor,
-        eu_operator_id: None,
-        eu_operator_id_scheme: None,
-        registered_trade_name: None,
-        postal_address: None,
-        electronic_address: None,
-        country: "DE".into(),
-        identifier: None,
-    };
-    service
-        .initiate_transfer(
-            published.id,
-            operator("From Operator"),
-            operator("To Operator"),
-            TransferReason::Sale,
-            Some("evidence dossier test".into()),
-            &auth,
-        )
-        .await
-        .expect("initiate transfer");
-    service
-        .accept_transfer(published.id, &auth)
-        .await
-        .expect("accept transfer");
+    // Two handovers: from this operator to a buyer, and from the buyer on. This
+    // node signs both, and the buyer's DID names no document it could sign for.
+    let buyer = "did:web:buyer.invalid";
+    for (from, to) in [
+        (issuer_did.as_str(), buyer),
+        (buyer, "did:web:recycler.invalid"),
+    ] {
+        hand_over(&service, published.id, from, to, &auth).await;
+    }
 
     // End of life.
     let eol = EolEvent::new(
@@ -398,7 +520,7 @@ async fn publish_transfer_eol_then_generate_verifies_and_persists() {
     let dossier = &record.dossier;
     assert_eq!(
         dossier.transfer_chain.as_ref().map(|c| c.records().len()),
-        Some(1)
+        Some(2)
     );
     assert!(dossier.eol_event.is_some(), "EOL event should be present");
     assert!(

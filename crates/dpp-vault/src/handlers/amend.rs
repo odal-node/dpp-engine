@@ -14,6 +14,9 @@ use dpp_common::extract::Json;
 use super::error::{
     conflict_error, field_validation_error, internal_error, not_found_error, parse_passport_id,
 };
+use crate::domain::service::AmendError;
+use dpp_common::http_problem;
+use dpp_domain::{DppError, passport::PassportId};
 
 /// Request body for the amend endpoint.
 ///
@@ -45,7 +48,8 @@ pub struct AmendRequest {
 /// passport from the one in the path, which is the point of the operation.
 /// `409` if the passport is not published, `422` if the correction is refused by
 /// the same gates that govern a first publish or its serialized size exceeds the
-/// limit required for idempotent response recording.
+/// limit required for idempotent response recording. A `409` or `500` after the
+/// successor was published names it.
 pub async fn amend_handler(
     State(state): State<AppState>,
     // The gate is an extractor, and it precedes the body extractor
@@ -66,12 +70,41 @@ pub async fn amend_handler(
         .await
     {
         Ok(p) => (StatusCode::CREATED, Json(&p)).into_response(),
-        Err(dpp_domain::DppError::NotFound(_)) => not_found_error("DPP not found."),
-        Err(dpp_domain::DppError::InvalidTransition { .. }) => conflict_error(
+        Err(AmendError::PredecessorKept { successor, cause }) => {
+            half_done(passport_id, successor, &cause)
+        }
+        Err(AmendError::Refused(DppError::NotFound(_))) => not_found_error("DPP not found."),
+        Err(AmendError::Refused(DppError::InvalidTransition { .. })) => conflict_error(
             "Only a published DPP can be amended. A draft is edited in place; a suspended, \
              retired, superseded or deactivated DPP cannot be superseded.",
         ),
-        Err(dpp_domain::DppError::Validation(errs)) => field_validation_error(&errs),
-        Err(e) => internal_error(e),
+        Err(AmendError::Refused(DppError::Validation(errs))) => field_validation_error(&errs),
+        Err(AmendError::Refused(e)) => internal_error(e),
     }
+}
+
+/// The answer when the successor is live and `predecessor` was not superseded.
+/// It names the successor, which the caller has no other way to learn of, and says
+/// not to send the amendment again, which would publish another one.
+fn half_done(
+    predecessor: PassportId,
+    successor: PassportId,
+    cause: &DppError,
+) -> axum::response::Response {
+    let published = format!(
+        "The corrected passport was published as {successor}, but {predecessor} was not \
+         superseded"
+    );
+    let finish = format!(
+        "Do not amend again. To finish, call `POST /vault/api/v1/dpp/{predecessor}/supersede` \
+         with `supersededBy` {successor} once {predecessor} is active, or suspend {successor}."
+    );
+    if let DppError::InvalidTransition { current, .. } = cause {
+        return conflict_error(&format!(
+            "{published}: another request changed it while the correction was being published, \
+             and it is now {current}. {finish}"
+        ));
+    }
+    http_problem::internal_error(format!("{published}: an internal error occurred. {finish}"))
+        .into_response()
 }

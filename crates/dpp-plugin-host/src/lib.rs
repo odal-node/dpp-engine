@@ -9,8 +9,10 @@
 //! Every plugin invocation runs inside a fresh `wasmtime::Store` (see
 //! [`runtime`]) bounded by a 10M fuel budget and a 64 MiB memory cap — both
 //! actively enforced (`runtime::build_store`'s `ResourceLimiter`, see the W-9
-//! regression test in `tests.rs`), with deny-all WASI (no filesystem,
-//! network, clock, or environment access). Loading is gated by [`loader`]'s
+//! regression test in `tests.rs`), with a WASI context that grants no
+//! filesystem, network or environment access. The clock it shows is pinned to one
+//! instant per call, and random numbers come from the host; see
+//! [`runtime::build_store`] for why. Loading is gated by [`loader`]'s
 //! signing policy — see `loader::signing`'s doc comment for exactly when
 //! that refusal is enforced vs. merely warned.
 

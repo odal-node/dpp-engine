@@ -958,6 +958,7 @@ fn minimal_dossier(passport_id: &str) -> DossierV1 {
         did_documents: std::collections::BTreeMap::new(),
         audit_entries: vec![],
         transfer_chain: None,
+        earlier_transfer_chains: vec![],
         eol_event: None,
         checkpoint: None,
         calc_receipts: vec![],
