@@ -290,12 +290,28 @@ impl Attempts {
         } else if may_have_reached_the_node(e) {
             self.open = true;
             println!(
-                "  {} The node may have stored it all the same. Send it again without a change,\n  \
-                 and it is stored once.\n",
-                style("ℹ").cyan()
+                "  {} The node may have stored it all the same. Look in the list before you send it\n  \
+                 again, and send it without a change: then the node knows it for the same one.\n",
+                style("⚠").yellow()
             );
         }
     }
+
+    /// Say what became of it when the person leaves the form.
+    fn left(&self) {
+        if self.open {
+            println!(
+                "\n  {} Left. What you sent may be stored: look in the list before you enter it anew.\n",
+                style("⚠").yellow()
+            );
+        } else {
+            left_unsaved();
+        }
+    }
+}
+
+fn left_unsaved() {
+    println!("\n  {} Left without saving.\n", style("ℹ").cyan());
 }
 
 /// The names core gives the values of an enum on the wire.

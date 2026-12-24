@@ -43,7 +43,11 @@ pub async fn action_update(
     Ok(after)
 }
 
-/// The members of `sent` that ask for a change and brought none.
+/// What the node works out from the content, again at every change of it. It can differ
+/// from before and still not be what was sent.
+const WORKED_OUT: &str = "complianceResult";
+
+/// The members of `sent` that ask for a change and did not bring it.
 fn not_applied<'a>(before: &Value, sent: &'a Value, after: &Value) -> Vec<&'a str> {
     let Some(sent) = sent.as_object() else {
         return Vec::new();
@@ -51,7 +55,8 @@ fn not_applied<'a>(before: &Value, sent: &'a Value, after: &Value) -> Vec<&'a st
     sent.iter()
         .filter(|(key, value)| {
             let (before, after) = (&before[key.as_str()], &after[key.as_str()]);
-            !same(figure(before), value) && same(before, after)
+            let asks = !same(before, value) && !same(figure(before), value);
+            asks && (same(before, after) || *key == WORKED_OUT && !same(after, value))
         })
         .map(|(key, _)| key.as_str())
         .collect()
@@ -109,7 +114,18 @@ mod tests {
         let before = json!({ "co2ePerUnit": { "valueKg": 4.5 } });
         let sent = json!({ "co2ePerUnit": 4.5 });
         assert_eq!(not_applied(&before, &sent, &before), [""; 0]);
+        assert_eq!(not_applied(&before, &before, &before), [""; 0]);
         let sent = json!({ "co2ePerUnit": 5 });
         assert_eq!(not_applied(&before, &sent, &before), ["co2ePerUnit"]);
+    }
+
+    #[test]
+    fn what_the_node_works_out_itself_is_not_taken_from_a_patch() {
+        let before = json!({ "productName": "A", "complianceResult": { "status": "unknown" } });
+        let after = json!({ "productName": "B", "complianceResult": { "status": "failed" } });
+        let mut sent = json!({ "productName": "B", "complianceResult": { "status": "passed" } });
+        assert_eq!(not_applied(&before, &sent, &after), ["complianceResult"]);
+        sent["complianceResult"] = before["complianceResult"].clone();
+        assert_eq!(not_applied(&before, &sent, &after), [""; 0]);
     }
 }

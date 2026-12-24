@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use console::style;
 use serde_json::{Map, Value, json};
 
-use super::{Attempts, choose, confirm, hint, optional, print_err};
+use super::{Attempts, choose, confirm, hint, left_unsaved, optional, print_err};
 use crate::{
     config::Config,
     console::schema_form::{Marked, fill, may_hold_personal_data},
@@ -173,7 +173,7 @@ async fn fill_and_create(
     let mut attempts = Attempts::new();
     loop {
         if !fill("New passport", "Create the draft", &form, &mut draft)? {
-            left_unsaved();
+            attempts.left();
             return Ok(None);
         }
         if !state_personal_data(&schema, &mut draft, &mut answered)? {
@@ -318,10 +318,6 @@ fn changes(
         patch.insert(COMPONENTS.to_owned(), json!([]));
     }
     patch
-}
-
-fn left_unsaved() {
-    println!("\n  {} Left without saving.\n", style("ℹ").cyan());
 }
 
 /// The content of `doc` a person may change, as it is sent.
