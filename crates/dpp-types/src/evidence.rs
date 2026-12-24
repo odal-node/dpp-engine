@@ -43,7 +43,10 @@ pub struct SignedLayer {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DossierManifest {
-    /// Dossier wire format version, `"1"`.
+    /// Dossier wire format version: `"1"`, or `"2"` for a dossier that carries
+    /// `earlierTransferChains`, which a verifier that knows only `"1"` refuses.
+    /// Reading any other is refused.
+    #[serde(deserialize_with = "known_format_version")]
     pub format_version: String,
     pub passport_id: String,
     /// The DID that signed the manifest, `full_view`, and `public_view` —
@@ -69,6 +72,30 @@ pub struct DossierManifest {
     /// older audit trail that omits a later suspend event) without the
     /// manifest's own signature catching the mismatch.
     pub content_hashes: BTreeMap<String, String>,
+}
+
+impl DossierManifest {
+    /// The format version of a dossier that carries `earlier_transfer_chains`.
+    #[must_use]
+    pub fn format_version_of(earlier_transfer_chains: &[TransferChain]) -> &'static str {
+        if earlier_transfer_chains.is_empty() {
+            "1"
+        } else {
+            "2"
+        }
+    }
+}
+
+fn known_format_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let version = String::deserialize(deserializer)?;
+    match version.as_str() {
+        "1" | "2" => Ok(version),
+        _ => Err(serde::de::Error::custom(format!(
+            "dossier format version {version:?} is not one this build knows (1 and 2)"
+        ))),
+    }
 }
 
 /// A complete evidence dossier: a self-contained, signed snapshot of a

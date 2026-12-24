@@ -12,6 +12,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **The evidence dossier of a corrected passport can have format version 2 (#872).** When
+  a passport it replaced had been handed over, the dossier carries those handovers in a
+  new member, `earlierTransferChains`, and its `formatVersion` is `"2"`. Every other
+  dossier stays at `"1"` and is unchanged.
+  **Migration:** none for a dossier with version `"1"`. A verifier built before this
+  release refuses version `"2"`, so whoever checks your dossiers with an `odal` or a node
+  of their own needs this release before you send them one.
+
 - **The node starts only on the schema it was built with, and Compose migrates before it
   (#845).** `dpp-node migrate` applies the migrations with `DATABASE_MIGRATE_URL` and
   exits. The Compose file runs it as a one-shot `migrate` service that the node waits
@@ -257,9 +265,7 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 - **A battery can be declared recycled after its passport was corrected (#872).** A
   correction publishes a new passport, and the waste handover stays in the transfer chain
   of the one it replaced, so the declaration was refused with `422`. The chains of the
-  replaced passports are read too now. An evidence dossier carries them in a new member,
-  `earlierTransferChains`; a verifier built before this release refuses a dossier that
-  has it.
+  passports it replaced are read too now, and an evidence dossier carries them.
 - **A passport handed over twice passes its dossier's transfer chain check (#872).**
   A node signs both halves of a handover with its own key, and the verifier looked for the
   key of the first half in the outgoing operator's DID document. From the second handover

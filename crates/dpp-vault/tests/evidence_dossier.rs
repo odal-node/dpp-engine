@@ -392,6 +392,14 @@ async fn the_dossier_of_a_correction_carries_the_handovers_before_it() {
         record.dossier.transfer_chain.as_ref().map(of),
         Some((third.id, 1))
     );
+    // A verifier that does not know the member learns it from the version. A dossier
+    // without one stays at the version every verifier reads.
+    assert_eq!(record.dossier.manifest.format_version, "2");
+    let plain = service
+        .generate_evidence(first.id, &auth)
+        .await
+        .expect("generate evidence");
+    assert_eq!(plain.dossier.manifest.format_version, "1");
 
     // As stored, and as an uploaded document, which is read and compared whole.
     let report = service.verify_evidence(record.id).await.expect("verify");

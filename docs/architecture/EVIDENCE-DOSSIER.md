@@ -18,7 +18,8 @@ odal verify dossier.json                                # verify a file
 | Verify a stored dossier | `POST /vault/api/v1/evidence/{id}/verify` |
 | Verify an uploaded dossier | `POST /vault/api/v1/evidence/verify` |
 
-`formatVersion` is `"1"`. The machine-readable schema is
+`formatVersion` is `"1"`, or `"2"` for a dossier that carries `earlierTransferChains`: a
+verifier that knows only `"1"` refuses that member. The machine-readable schema of both is
 [`evidence-dossier-v1.schema.json`](evidence-dossier-v1.schema.json); the reference
 verifier is `crates/dpp-vault/src/domain/verify/engine.rs`; the wire types are in
 `crates/dpp-types/src/evidence.rs`.
@@ -45,7 +46,7 @@ verifier is `crates/dpp-vault/src/domain/verify/engine.rs`; the wire types are i
 
 | Field | Contents |
 |---|---|
-| `formatVersion` | `"1"` |
+| `formatVersion` | `"1"`, or `"2"` with `earlierTransferChains` |
 | `passportId` | The passport |
 | `issuerDid` | The operator's `did:web` DID, which signed `manifest`, `fullView`, `publicView` and both signatures of every transfer record |
 | `createdAt` | When the dossier was assembled |
