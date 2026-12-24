@@ -58,9 +58,10 @@ pub async fn publish_handler(
     match state.service.publish(passport_id, &auth).await {
         Ok(p) => (StatusCode::OK, Json(&p)).into_response(),
         Err(dpp_domain::DppError::NotFound(_)) => not_found_error("DPP not found."),
-        Err(dpp_domain::DppError::InvalidTransition { .. }) => {
-            conflict_error("DPP cannot be published from its current state.")
-        }
+        Err(dpp_domain::DppError::InvalidTransition { .. }) => conflict_error(
+            "DPP cannot be published from its current state, or another request changed it \
+                 while it was being published. Read it again before retrying.",
+        ),
         // Publish-time gates (Annex III completeness, binding compliance
         // violations, product group-data validation) surface as client errors, not 500s.
         Err(dpp_domain::DppError::Validation(msg)) => field_validation_error(&msg),

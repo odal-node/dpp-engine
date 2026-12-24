@@ -272,6 +272,92 @@ async fn the_same_key_with_a_different_body_is_refused() {
     );
 }
 
+/// Same key and same body on another passport is another request. The route
+/// template and the body are the same, so the concrete path has to tell them
+/// apart: answering with the first passport's outcome would report work that was
+/// never done for the second.
+#[tokio::test]
+async fn the_same_key_on_another_passport_is_refused() {
+    let ran: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = ran.clone();
+    let inner = Router::new()
+        .route(
+            "/dpp/{dppId}/evidence",
+            post(
+                move |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    log.lock().unwrap().push(id.clone());
+                    (StatusCode::CREATED, format!("dossier of {id}"))
+                },
+            ),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            IdempotencyLayerState {
+                store: Arc::new(MemStore::default()),
+                principal: Arc::new(|_| Some("operator@example.com".to_owned())),
+            },
+            idempotency_middleware,
+        ));
+    let app = Router::new().nest("/vault", Router::new().nest("/api/v1", inner));
+    let evidence = |id: &str| {
+        Request::post(format!("/vault/api/v1/dpp/{id}/evidence"))
+            .header("idempotency-key", "k-1")
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let first = app.clone().oneshot(evidence("a")).await.unwrap();
+    assert_eq!(first.status(), StatusCode::CREATED);
+
+    let other = app.clone().oneshot(evidence("b")).await.unwrap();
+    assert_eq!(other.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = body_of(other).await;
+    assert!(body.contains("idempotency-key-reuse"), "{body}");
+    assert!(!body.contains("dossier of a"), "{body}");
+
+    let retry = app.clone().oneshot(evidence("a")).await.unwrap();
+    assert_eq!(retry.status(), StatusCode::CREATED);
+    assert_eq!(body_of(retry).await, "dossier of a");
+    assert_eq!(*ran.lock().unwrap(), ["a"]);
+}
+
+/// A refusal on a route that returns a secret delivered none, so its replay is the
+/// refusal and nothing else. The mark would send the operator looking for a
+/// credential that was never created.
+#[tokio::test]
+async fn a_replayed_refusal_does_not_say_a_secret_was_delivered() {
+    let inner = Router::new()
+        .route(
+            "/webhooks",
+            post(|| async {
+                dpp_common::http_problem::unprocessable("webhook URL must use https")
+            }),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            IdempotencyLayerState {
+                store: Arc::new(MemStore::default()),
+                principal: Arc::new(|_| Some("operator@example.com".to_owned())),
+            },
+            idempotency_middleware,
+        ));
+    let app = Router::new().nest("/vault", Router::new().nest("/api/v1", inner));
+    let send = || {
+        let request = Request::post("/vault/api/v1/webhooks")
+            .header("idempotency-key", "k-1")
+            .body(Body::from(r#"{"url":"http://x"}"#))
+            .unwrap();
+        app.clone().oneshot(request)
+    };
+
+    let first = send().await.unwrap();
+    assert_eq!(first.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let first = body_of(first).await;
+
+    let replay = send().await.unwrap();
+    assert_eq!(replay.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(replay.headers()["idempotency-replayed"], "true");
+    assert_eq!(body_of(replay).await, first);
+}
+
 /// Refused, not ignored. Silently accepting the header here would tell a client
 /// its retry is protected on a route where nothing records it.
 #[tokio::test]
@@ -468,7 +554,7 @@ async fn a_claim_still_in_flight_answers_409_with_retry_after() {
                 path: "/vault/api/v1/dpp".into(),
                 key: "k-1".into(),
             },
-            &dpp_common::idempotency::fingerprint(br#"{"productName":"n"}"#),
+            &dpp_common::idempotency::fingerprint("/vault/api/v1/dpp", br#"{"productName":"n"}"#),
             Duration::from_secs(60),
             Duration::from_secs(86_400),
         )
