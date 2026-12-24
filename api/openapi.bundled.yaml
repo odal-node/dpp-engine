@@ -11687,10 +11687,16 @@ components:
         by shape records nothing, and silently accepting the header would suggest a
         protection that is not there.
 
-        **A retry must resend byte-identical bytes.** The key is bound to a SHA-256
-        of the raw request body, not of a canonicalised form, so re-serialising with
-        different member order or whitespace counts as a different request and is
-        refused with `422`. Use a fresh key whenever the body changes.
+        **A retry must resend byte-identical bytes to the same path.** The key is
+        bound to a SHA-256 of the path, the query and the raw request body, not of a
+        canonicalised form, so re-serialising with different member order or
+        whitespace counts as a different request and is refused with `422`. So is the
+        same body sent to another passport. Use a fresh key whenever either changes.
+
+        **That `422` says nothing about the first request**, which may have taken
+        effect. A key first used on release 0.17.0 or earlier is refused too when it
+        is retried after the upgrade. Look at what the first request did before
+        sending it again with a fresh key.
 
         On a `multipart/form-data` route this includes the **boundary**: the whole
         encoded body is what is hashed. Most HTTP clients generate a fresh boundary

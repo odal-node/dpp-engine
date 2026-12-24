@@ -199,6 +199,24 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **Outbound calls reach a host that has both IPv4 and IPv6 addresses (#869).** The
+  client was pinned to one of the addresses the guard had approved, the last one. On a
+  machine without an IPv6 route, which is what a container on Docker's default network
+  is, that was the address it could not reach. Trusted lists, webhook deliveries, status
+  lists, evidence and component checks failed for such hosts, `ec.europa.eu` among them.
+  Every approved address is pinned now, and still no other.
+- **An `Idempotency-Key` is bound to the passport it was sent for (#869).** The same
+  key with the same body on another passport was answered with the first passport's
+  outcome, and nothing was done for the second: any two `POST /dpp/{dppId}/evidence`, and
+  an amendment sent to several passports. It is refused with `422` now, as a changed body
+  is. A key first used on the release before this one is refused the same way when it is
+  retried after the upgrade, and the answer says to look at what the first request did
+  before sending it with a new key. A claim left by a request that died goes to its own
+  retry only, no longer to any request with the same key.
+- **A repeated refusal no longer says that a secret was delivered (#869).** Creating
+  an API key or a webhook with an `Idempotency-Key`, being refused, and trying again
+  answered `secretAlreadyDelivered: true`, although nothing had been created. The replay
+  is the same refusal now.
 - **The node has room for the largest trusted lists it downloads (#320, #840).** A list
   now has 60 seconds to arrive instead of 5, and may be 16 MiB instead of 8. Germany's is
   6.5 MB, grew by a fifth in ten weeks, and could be cut off partway. The signature check
