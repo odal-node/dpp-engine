@@ -42,6 +42,7 @@ struct CachedDid {
 
 #[derive(Clone, Copy)]
 struct Refetch {
+    /// When it was sent, or when it failed.
     at: Instant,
     /// Why it brought no document, when it did not.
     failed: Option<StatusCode>,
@@ -211,7 +212,7 @@ async fn fetch_did(http: &reqwest::Client, url: &str) -> Result<Value, StatusCod
         return Ok(doc);
     }
 
-    request_did(http, url, None).await
+    request_did(http, url).await
 }
 
 /// The document as it is now, for a proof whose key `judged` does not list.
@@ -240,18 +241,29 @@ async fn fetch_did_again(
         }
     }
 
-    let mut refetch = Refetch {
-        at: Instant::now(),
-        failed: None,
-    };
-    let answer = request_did(http, url, Some(refetch)).await;
-    if let Err(status) = answer {
-        refetch.failed = Some(status);
-        if let Some(entry) = did_doc_cache().write().await.get_mut(url) {
-            entry.refetch = Some(refetch);
+    // Noted before the request goes out, and as failed until it succeeds: a reader
+    // that disconnects drops this future at the await below, and the attempt it
+    // made counts like any other.
+    note_failed_refetch(url, StatusCode::SERVICE_UNAVAILABLE).await;
+    match request_did(http, url).await {
+        Ok(newer) => Ok(Some(newer)),
+        Err(status) => {
+            // Again, from the end of it. A request that timed out took as long as
+            // the limit lasts, and the readers queued behind it would each find the
+            // limit over and wait out a timeout of their own.
+            note_failed_refetch(url, status).await;
+            Err(status)
         }
     }
-    answer.map(Some)
+}
+
+async fn note_failed_refetch(url: &str, status: StatusCode) {
+    if let Some(entry) = did_doc_cache().write().await.get_mut(url) {
+        entry.refetch = Some(Refetch {
+            at: Instant::now(),
+            failed: Some(status),
+        });
+    }
 }
 
 fn fetch_lock(url: &str) -> Arc<AsyncMutex<()>> {
@@ -263,11 +275,7 @@ fn fetch_lock(url: &str) -> Arc<AsyncMutex<()>> {
 }
 
 /// Request the document and cache it. The caller holds the URL's fetch lock.
-async fn request_did(
-    http: &reqwest::Client,
-    url: &str,
-    refetch: Option<Refetch>,
-) -> Result<Value, StatusCode> {
+async fn request_did(http: &reqwest::Client, url: &str) -> Result<Value, StatusCode> {
     let resp = http.get(url).send().await.map_err(|e| {
         tracing::warn!(code = event_codes::DID_UNREACHABLE, url, error = %e, "could not fetch operator DID document");
         StatusCode::SERVICE_UNAVAILABLE
@@ -281,7 +289,17 @@ async fn request_did(
         StatusCode::SERVICE_UNAVAILABLE
     })?;
 
-    did_doc_cache().write().await.insert(
+    let mut cache = did_doc_cache().write().await;
+    // A new document takes a failure back. It does not lift the limit, whichever
+    // reader it was fetched for.
+    let refetch = cache
+        .get(url)
+        .and_then(|replaced| replaced.refetch)
+        .map(|last| Refetch {
+            failed: None,
+            ..last
+        });
+    cache.insert(
         url.to_owned(),
         CachedDid {
             doc: doc.clone(),
@@ -319,7 +337,7 @@ mod tests {
     use axum::{Router, extract::State, routing::get};
     use dpp_common::event_codes::MUTABLE_FIELDS;
 
-    use super::fetch_did;
+    use super::{DID_DOC_CACHE_TTL, StatusCode, did_doc_cache, fetch_did, fetch_did_again};
 
     async fn spawn_counting_did_server(doc: serde_json::Value) -> (String, Arc<AtomicUsize>) {
         spawn_counting_did_server_with_delay(doc, std::time::Duration::ZERO).await
@@ -414,6 +432,113 @@ mod tests {
             1,
             "5 concurrent misses for the same URL must coalesce to a single network fetch"
         );
+    }
+
+    /// A server that answers the first request and leaves every later one open.
+    async fn spawn_did_server_that_stalls(doc: serde_json::Value) -> (String, Arc<AtomicUsize>) {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_for_route = hits.clone();
+        let app = Router::new().route(
+            "/.well-known/did.json",
+            get(move || {
+                let (hits, doc) = (hits_for_route.clone(), doc.clone());
+                async move {
+                    if hits.fetch_add(1, Ordering::SeqCst) > 0 {
+                        std::future::pending::<()>().await;
+                    }
+                    axum::Json(doc)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock DID server");
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("mock DID serve");
+        });
+        (
+            format!("http://127.0.0.1:{port}/.well-known/did.json"),
+            hits,
+        )
+    }
+
+    /// Readers queued behind a fetch that times out share its failure. The limit
+    /// runs from the end of it: counted from the start, a timeout as long as the
+    /// limit would leave each of them to wait out one of its own.
+    #[tokio::test]
+    async fn a_refetch_that_times_out_is_shared_and_counted_from_its_end() {
+        let doc = serde_json::json!({"id": "did:web:stalls.example"});
+        let (url, hits) = spawn_did_server_that_stalls(doc.clone()).await;
+        let timeout = std::time::Duration::from_millis(300);
+        let http = reqwest::Client::builder().timeout(timeout).build().unwrap();
+        fetch_did(&http, &url).await.expect("the first answer");
+
+        let started = std::time::Instant::now();
+        let answers = tokio::join!(
+            fetch_did_again(&http, &url, &doc),
+            fetch_did_again(&http, &url, &doc),
+            fetch_did_again(&http, &url, &doc),
+        );
+        for answer in [answers.0, answers.1, answers.2] {
+            assert_eq!(answer, Err(StatusCode::SERVICE_UNAVAILABLE));
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "one refetch for all three");
+        let noted = did_doc_cache().read().await[&url]
+            .refetch
+            .expect("the refetch is noted");
+        assert!(noted.at.duration_since(started) >= timeout);
+    }
+
+    /// A reader that disconnects drops its fetch half way. The attempt counts, and
+    /// it says nothing of the key.
+    #[tokio::test]
+    async fn a_refetch_that_is_dropped_half_way_counts() {
+        let doc = serde_json::json!({"id": "did:web:dropped.example"});
+        let (url, hits) = spawn_did_server_that_stalls(doc.clone()).await;
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()
+            .unwrap();
+        fetch_did(&http, &url).await.expect("the first answer");
+
+        tokio::select! {
+            answer = fetch_did_again(&http, &url, &doc) => panic!("not dropped: {answer:?}"),
+            () = async {
+                while hits.load(Ordering::SeqCst) < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+
+        assert_eq!(
+            fetch_did_again(&http, &url, &doc).await,
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "no second refetch");
+    }
+
+    /// The document expires while the limit runs, and an ordinary read replaces it.
+    #[tokio::test]
+    async fn an_ordinary_refresh_does_not_lift_the_limit() {
+        let doc = serde_json::json!({"id": "did:web:refreshed.example"});
+        let (url, hits) = spawn_counting_did_server(doc.clone()).await;
+        let http = reqwest::Client::new();
+        fetch_did(&http, &url).await.expect("the first answer");
+        fetch_did_again(&http, &url, &doc).await.expect("a refetch");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        did_doc_cache()
+            .write()
+            .await
+            .get_mut(&url)
+            .expect("cached")
+            .fetched_at -= DID_DOC_CACHE_TTL;
+        fetch_did(&http, &url).await.expect("the refresh");
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+        assert_eq!(fetch_did_again(&http, &url, &doc).await, Ok(None));
+        assert_eq!(hits.load(Ordering::SeqCst), 3, "no refetch on top of it");
     }
 
     /// Two different URLs must not collide in the cache — each is fetched
