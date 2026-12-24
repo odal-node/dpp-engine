@@ -12,6 +12,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **The evidence dossier of a corrected passport can have format version 2 (#872).** When
+  a passport it replaced had been handed over, the dossier carries those handovers in a
+  new member, `earlierTransferChains`, and its `formatVersion` is `"2"`. Every other
+  dossier stays at `"1"` and is unchanged.
+  **Migration:** none for a dossier with version `"1"`. A verifier built before this
+  release refuses version `"2"`, so whoever checks your dossiers with an `odal` or a node
+  of their own needs this release before you send them one.
+
 - **The node starts only on the schema it was built with, and Compose migrates before it
   (#845).** `dpp-node migrate` applies the migrations with `DATABASE_MIGRATE_URL` and
   exits. The Compose file runs it as a one-shot `migrate` service that the node waits
@@ -254,6 +262,20 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   It asked for a field to be changed in the database and expected `409` from the
   resolver. The database refuses that change, so the check failed on an installation
   with nothing wrong. It now gives the statements to run and the answer to each.
+- **A battery can be declared recycled after its passport was corrected (#872).** A
+  correction publishes a new passport, and the waste handover stays in the transfer chain
+  of the one it replaced, so the declaration was refused with `422`. The chains of the
+  passports it replaced are read too now, and an evidence dossier carries them.
+- **A passport handed over twice passes its dossier's transfer chain check (#872).**
+  A node signs both halves of a handover with its own key, and the verifier looked for the
+  key of the first half in the outgoing operator's DID document. From the second handover
+  on that is another company's document, so every dossier reported a broken chain. Both
+  halves are checked against the node's DID, and the documentation says that both are the
+  node's.
+- **An amendment that stops half way names the passport it published (#872).** When
+  the old passport was suspended or ended while the corrected one was being published, the
+  answer was `409` "Only a published DPP can be amended", although the correction was live.
+  It now names the published passport and says how to finish.
 - **The node and the resolver stop cleanly when asked to (#843).** Neither handled
   SIGTERM, and in a container a process that does not is not ended by it: every
   `docker stop`, upgrade and reboot waited out the timeout and then killed them in the
