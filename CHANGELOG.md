@@ -296,6 +296,16 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   battery already at `waste` needs no completed handover.
   Malformed stored data remains an internal error. Dossier verification still
   reports a refused chain as a failed check and rejects malformed dossiers.
+- **The API description says that `productGroupData` is replaced as a whole
+  (#874).** `PUT /vault/api/v1/dpp/{dppId}` was described as a merge-patch, and an
+  amendment as the same. A caller who sent only the corrected fact published a passport
+  without all the others. The example of an amendment is one the node accepts now, and
+  `PUT` is described for a draft only, the one state it works on.
+- **The API description lists every status a seal can have (#874).** The node
+  answers eight sub-indications and the description named two. `tryLater`, the ordinary
+  one for a sound seal, was missing, so a client that checks answers refused it.
+- **`SECURITY.md` says what a plugin can read (#874).** It said that random numbers
+  are denied. They come from the host, on purpose, and the clock is fixed for each call.
 - **The CLI refuses to remove its last profile (#802).** `odal profile remove` keeps
   the sole configured profile and explains that another profile must be created
   first; removing one of several profiles still selects a remaining profile when
