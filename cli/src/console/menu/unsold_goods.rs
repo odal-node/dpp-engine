@@ -117,7 +117,7 @@ async fn record() -> Result<()> {
     let mut attempts = Attempts::new();
     loop {
         if !fill("Discard", "Record it", &schema, &mut discard)? {
-            println!("\n  {} Left without saving.\n", style("ℹ").cyan());
+            attempts.left();
             return Ok(());
         }
         println!(
