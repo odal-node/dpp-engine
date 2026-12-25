@@ -21,8 +21,9 @@
 #   - Dependabot opened it. A dependency bump is checked in the release's
 #     verification record (docs/governance/RELEASE.md), not entry by entry.
 #
-# Inputs, from the pull_request event (.github/workflows/changelog.yml): PR_NUMBER,
-# PR_AUTHOR, PR_LABELS (comma-separated), PR_BODY and BASE_SHA. Run from the root
+# Inputs, from .github/workflows/changelog.yml: PR_NUMBER, PR_AUTHOR, PR_LABELS
+# (comma-separated), PR_BODY and BASE_SHA. The labels and the body are read when the
+# check runs, not taken from the event. Run from the root
 # of the checkout CI makes, the pull request merged into its base, which has no
 # `origin/main` to compare with: the base is named by its commit instead.
 set -euo pipefail
