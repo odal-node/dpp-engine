@@ -24,7 +24,7 @@ use console::style;
 use inquire::{Confirm, InquireError, Select, Text};
 
 use super::{
-    setup::run_setup,
+    setup::set_up_from_the_menu,
     validators::{Required, valid_file},
 };
 
@@ -96,6 +96,12 @@ fn print_header() {
 pub(super) fn print_err(e: impl std::fmt::Display) {
     let msg = e.to_string();
     let lower = msg.to_lowercase();
+    // As a word of its own: an id in the message can hold the same digits.
+    let says = |code: &str| {
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == code)
+    };
     let remedy: Option<&str> = if lower.contains("could not reach the node") {
         // The message already says what to try for this profile. The remedies
         // below are for errors that carry no advice of their own, and the first
@@ -110,13 +116,13 @@ pub(super) fn print_err(e: impl std::fmt::Display) {
         || lower.contains("failed to lookup")
     {
         Some("DNS lookup failed — check the vault URL in ~/.config/odal/config.toml.")
-    } else if lower.contains("401") || lower.contains("unauthorized") {
+    } else if says("401") || lower.contains("unauthorized") {
         Some(
             "API key rejected — it may have been revoked or expired. Mint a fresh key with `odal bootstrap --force` (or Setup / Reconfigure), or run `odal key use <secret>` if you already hold a valid one.",
         )
-    } else if lower.contains("403") || lower.contains("forbidden") {
+    } else if says("403") || lower.contains("forbidden") {
         Some("Permission denied — your API key may lack the required scope.")
-    } else if lower.contains("404") || lower.contains("not found") {
+    } else if says("404") || lower.contains("not found") {
         Some("Not found — verify the ID is correct.")
     } else {
         None
@@ -350,9 +356,10 @@ const TOP: &[MenuItem] = &[
 ];
 
 pub async fn event_loop() -> Result<()> {
-    // First run: auto-enter setup when no API key is configured.
-    if Config::load().map(|c| c.api_key.is_empty()).unwrap_or(true) {
-        let _ = run_setup().await;
+    // First run: auto-enter setup when no API key is configured. A profile that cannot be
+    // read ends the console with the reason: every entry of the menu needs it.
+    if Config::load()?.api_key.is_empty() {
+        set_up_from_the_menu().await;
     }
 
     loop {
@@ -375,9 +382,7 @@ pub async fn event_loop() -> Result<()> {
                 "Rules" => rules::rules().await?,
                 "Node" => node::node().await?,
                 "Dossiers" => verify::verify().await?,
-                "Setup / Reconfigure" => {
-                    let _ = run_setup().await;
-                }
+                "Setup / Reconfigure" => set_up_from_the_menu().await,
                 "Quit" => break,
                 _ => {}
             },

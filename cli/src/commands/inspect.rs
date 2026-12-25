@@ -7,6 +7,7 @@ use dpp_types::passport_scope::{PassportScope, ScopeStatus};
 use crate::core::passport::{
     action_eol, action_find_by_identity, action_lint, action_verify_tree, eol_payload,
 };
+use crate::stateless::render::plain;
 
 /// `odal passport lint` — re-run the plausibility pack against a passport.
 ///
@@ -236,12 +237,12 @@ pub async fn run_find(
             Ok(())
         }
         Some(p) => {
-            println!("{}", p.product_name);
-            println!("  ID:      {}", p.id);
-            println!("  Group:   {}", p.product_group);
-            println!("  Status:  {}", p.status);
+            println!("{}", plain(&p.product_name));
+            println!("  ID:      {}", plain(&p.id));
+            println!("  Group:   {}", plain(&p.product_group));
+            println!("  Status:  {}", plain(&p.status));
             if let Some(b) = &p.batch {
-                println!("  Batch:   {b}");
+                println!("  Batch:   {}", plain(b));
             }
             Ok(())
         }

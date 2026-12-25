@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 use console::style;
-use inquire::{Confirm, Password, Text};
+use inquire::{Confirm, InquireError, Password, Text};
 use tokio::time::sleep;
 
 use crate::{
-    config::{Config, EnvKind},
+    config::{Config, EnvKind, list_profiles},
     core::{
         infra::{
             COMPOSE_FILE, action_up, deployment_env_var, find_install_root, infra_container_status,
@@ -27,20 +27,71 @@ fn section(title: &str) {
 
 // ── Step 1: Connect ───────────────────────────────────────────────────────────
 
-fn step_connect() -> Result<()> {
+/// The URL and the API key saved for the profile `name`, if it is saved. Not what
+/// [`Config::load`] gives, where `ODAL_VAULT_URL` and `ODAL_API_KEY` stand for them: what
+/// is moved here is the saved profile.
+fn saved_target(name: &str) -> Result<Option<(String, Option<String>)>> {
+    let Some(saved) = list_profiles()?.into_iter().find(|p| p.name == name) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        saved.profile.vault_url,
+        crate::credentials::load_key(name)?,
+    )))
+}
+
+/// Point the profile at the node of this machine. `false` when the person keeps it where
+/// it points, and nothing was changed.
+fn step_connect() -> Result<bool> {
     section("Connect");
 
     // The local node's URLs are determined by its `.env` (NODE_PORT /
     // RESOLVER_PORT) — there's nothing to ask the operator. We still write the
     // config so the rest of the CLI has a target to talk to; remote nodes are
     // configured separately via `odal profile create --node-url …`.
-    let mut cfg = Config::load().unwrap_or_default();
+    // An error here is not a machine without a profile: `load` answers that with the
+    // defaults. It is a name that no profile has, or a file nobody can read, and going on
+    // would write over a profile the person did not name.
+    let mut cfg = Config::load()?;
     let (vault, identity, resolver) = local_urls();
+    let saved = saved_target(&cfg.name)?;
+    let from = saved.as_ref().map_or(&cfg.vault_url, |(url, _)| url);
+    let moves = *from != vault;
+    if moves && saved.is_some() {
+        println!(
+            "  {} The profile '{}' points at {}.\n  This set-up is for a node on this machine, at {vault}.\n",
+            style("⚠").yellow(),
+            cfg.name,
+            style(from).cyan(),
+        );
+        let moved = Confirm::new(&format!(
+            "Point '{}' at this machine and forget its API key?",
+            cfg.name
+        ))
+        .with_default(false)
+        .prompt()?;
+        if !moved {
+            println!(
+                "\n  {} Nothing was changed. For a node on this machine beside it, add a profile\n  \
+                 with {} and run the set-up again.\n",
+                style("ℹ").cyan(),
+                style("odal profile create <name>").cyan()
+            );
+            return Ok(false);
+        }
+        // The yes was for the profile that was shown, and its key may be the only copy.
+        anyhow::ensure!(
+            saved_target(&cfg.name)? == saved,
+            "the profile '{}' was changed while you were asked, so this left it alone. Run the \
+             set-up again",
+            cfg.name
+        );
+    }
     // The profile's key was issued by the node it pointed at before. Pointing the
     // profile somewhere else must not carry that key along, or the next request
     // sends it to a node that never issued it. Clearing it first leaves nothing to
     // send if setup stops before a key is issued.
-    if cfg.vault_url != vault {
+    if moves {
         crate::credentials::remove_key(&cfg.name)?;
         cfg.api_key.clear();
     }
@@ -57,7 +108,7 @@ fn step_connect() -> Result<()> {
         cfg.name,
         cfg.kind
     );
-    Ok(())
+    Ok(true)
 }
 
 /// Resolve an admin credential: an exported process env var (CI) takes
@@ -285,7 +336,21 @@ async fn step_onboard(cfg: &mut Config) -> Result<()> {
     Ok(())
 }
 
-// ── Entry point ───────────────────────────────────────────────────────────────
+// ── Entry points ──────────────────────────────────────────────────────────────
+
+/// The set-up as the menu runs it: whatever stops it is said, and the menu goes on.
+pub async fn set_up_from_the_menu() {
+    let Err(e) = run_setup().await else {
+        return;
+    };
+    match e.downcast_ref::<InquireError>() {
+        Some(InquireError::OperationCanceled | InquireError::OperationInterrupted) => println!(
+            "\n  {} Set-up stopped. Choose Setup / Reconfigure to go on with it.\n",
+            style("ℹ").cyan()
+        ),
+        _ => super::menu::print_err(format!("Set-up stopped: {e:#}")),
+    }
+}
 
 pub async fn run_setup() -> Result<()> {
     println!();
@@ -300,7 +365,9 @@ pub async fn run_setup() -> Result<()> {
         style("Guided setup: connect → infrastructure → onboard.").dim()
     );
 
-    step_connect()?;
+    if !step_connect()? {
+        return Ok(());
+    }
 
     let cfg = Config::load()?;
     if cfg.is_localhost() {

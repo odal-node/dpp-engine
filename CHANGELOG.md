@@ -315,6 +315,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 - **`odal passport publish` and `odal passport validate` handle every draft (#873).**
   Both asked the node for drafts without a limit and got its first page, so they stopped
   after 20 and reported that as all.
+- **The guided set-up asks before it moves a profile (#880).** `odal --reconfigure` with
+  a profile for another node pointed it at this machine and deleted its API key before
+  the first question, and a mistyped `--profile` overwrote the profile `default`. It now
+  asks, and an unknown profile is an error. The console says why a set-up stopped, Esc on
+  the last question no longer creates a facility or an operator identifier, and product
+  names, key names and the node's error messages are printed without control characters.
 - **Transfer-chain refusals no longer depend on core's error wording (#719).**
   Stored chains are classified through `dpp-domain`'s typed `ChainReadError`: a
   refused chain remains `409` on routes that cannot continue with it. For a

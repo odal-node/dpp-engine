@@ -166,11 +166,13 @@ fn prompt_facility(first: bool) -> Result<Option<FacilityCreateParams>> {
         Some(_) => None,
         None => return Ok(None),
     };
-    let default = ask(Confirm::new("Make this the default facility?")
+    let Some(default) = ask(Confirm::new("Make this the default facility?")
         .with_default(first)
         .with_help_message("New passports name the default one")
         .prompt())?
-    .unwrap_or(false);
+    else {
+        return Ok(None);
+    };
     Ok(Some(FacilityCreateParams {
         name,
         scheme,

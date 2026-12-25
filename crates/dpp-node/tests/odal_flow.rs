@@ -154,15 +154,25 @@ impl Walk {
 
     /// Fail for each command that is this walk's own and that it did not run.
     fn ran_every_command(&self, is_its_own: impl Fn(&str) -> bool) {
-        let missed: Vec<String> = self
-            .odal
-            .every_command()
-            .into_iter()
-            .filter(|c| is_its_own(c) && !self.odal.has_run(c))
+        let every = self.odal.every_command();
+        let ran = self.odal.has_run(&every);
+        let missed: Vec<&String> = every
+            .iter()
+            .filter(|c| is_its_own(c) && !ran.contains(c))
             .filter(|c| !NOT_RUN.iter().any(|(n, _)| n == c))
             .collect();
         assert!(missed.is_empty(), "no step here runs {missed:?}");
     }
+}
+
+#[test]
+fn a_subcommand_is_not_a_run_of_the_command_above_it() {
+    let every = ["registry", "registry handle", "key"].map(str::to_owned);
+    let command = |line| odal_cli::command_of(&every, line).map(String::as_str);
+    assert_eq!(command("registry"), Some("registry"));
+    assert_eq!(command("registry handle"), Some("registry handle"));
+    assert_eq!(command("key create reader"), Some("key"));
+    assert_eq!(command("keys"), None);
 }
 
 fn battery(name: &str, gtin: &str) -> Value {
@@ -715,18 +725,29 @@ fn ask_what_the_node_knows(walk: &Walk) {
 /// exit code, never reported as done.
 fn what_this_node_refuses(walk: &Walk, id: &str) {
     let odal = &walk.odal;
-    odal.refused(&[
-        "registry",
-        "handle",
-        id,
-        "0199a3c2-7b10-7e4a-9c3d-2f1e8b6a5d40",
-    ]);
-    odal.refused(&["registry", "abandon", id, "--reason", "never accepted"]);
-    odal.refused(&["seal", "repair", id]);
-    odal.refused(&["ruleset", "reload"]);
     let plugin = odal.file("plugin.wasm", "\0asm");
     odal.file("plugin.wasm.sig", "not a signature");
-    odal.refused(&["plugin", "install", &plugin]);
+    const HANDLE: &str = "0199a3c2-7b10-7e4a-9c3d-2f1e8b6a5d40";
+    let refusals: [(&[&str], &str); 5] = [
+        (
+            &["registry", "handle", id, HANDLE],
+            "has not accepted this passport's submission yet",
+        ),
+        (
+            &["registry", "abandon", id, "--reason", "never accepted"],
+            "has not tried this registration yet",
+        ),
+        (&["seal", "repair", id], "This passport carries no seal"),
+        (&["ruleset", "reload"], "no signed ruleset channel"),
+        (&["plugin", "install", &plugin], "plugin rejected"),
+    ];
+    let other: Vec<String> = refusals
+        .iter()
+        .map(|(args, reason)| (args, reason, odal.refused(args)))
+        .filter(|(_, reason, said)| !said.contains(*reason))
+        .map(|(args, reason, said)| format!("{args:?} did not say {reason:?}: {said}"))
+        .collect();
+    assert!(other.is_empty(), "{}", other.join("\n"));
 
     // A passport is not a snapshot: it carries no bound, so none is proven.
     let copy = odal.file("snapshot.json", r#"{"id":"x"}"#);

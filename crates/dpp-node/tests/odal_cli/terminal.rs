@@ -164,17 +164,7 @@ impl Console {
         screen
             .lines()
             .filter_map(|line| Some(line.split_once("≡ odal ")?.1))
-            .filter_map(|named| {
-                every
-                    .iter()
-                    .filter(|command| {
-                        named
-                            .strip_prefix(command.as_str())
-                            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-                    })
-                    .max_by_key(|command| command.len())
-                    .cloned()
-            })
+            .filter_map(|named| super::command_of(every, named).cloned())
             .collect()
     }
 
