@@ -13,12 +13,12 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
-# Every label added or removed is an event, so a pull request labelled three
-# times started three runs side by side. Only the newest can be right.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+# No `concurrency` here. Every label is an event, so a pull request opened with
+# five labels starts six runs for one commit. Cancelling the older ones left the
+# pull request red after the newest had passed: GitHub counts a cancelled run as a
+# failed check of its commit.
 
 jobs:
   entry:
@@ -38,7 +38,14 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-          PR_BODY: ${{ github.event.pull_request.body }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bash scripts/changelog-check.sh
+          GH_TOKEN: ${{ github.token }}
+        # The labels and the text as they are now, not as the event has them: a run
+        # started before the last label was set, or started again later, would
+        # judge the pull request as it no longer is.
+        run: |
+          pr="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels,body)"
+          PR_LABELS="$(jq -r '[.labels[].name] | join(",")' <<< "$pr")"
+          PR_BODY="$(jq -r .body <<< "$pr")"
+          export PR_LABELS PR_BODY
+          bash scripts/changelog-check.sh
