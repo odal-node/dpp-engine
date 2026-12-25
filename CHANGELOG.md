@@ -288,6 +288,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   both, for a signal that arrives while they are still starting; an installation
   scaffolded by `odal init` keeps its own copy of the file, so add that line there by
   hand.
+- **An import job lists every row it rejected (#873).** Above 100 valid rows an import
+  runs as a job, and the rows that validation had refused were counted in its event but
+  missing from its `result.errors`. `odal passport import` reads that list, so it reported
+  success for a file with bad rows. It also counted a row twice when the row failed two
+  checks; it counts rows now, as for a small file.
+- **`odal passport publish` and `odal passport validate` handle every draft (#873).**
+  Both asked the node for drafts without a limit and got its first page, so they stopped
+  after 20 and reported that as all.
 - **Transfer-chain refusals no longer depend on core's error wording (#719).**
   Stored chains are classified through `dpp-domain`'s typed `ChainReadError`: a
   refused chain remains `409` on routes that cannot continue with it. For a

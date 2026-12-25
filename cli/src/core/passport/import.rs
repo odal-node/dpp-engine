@@ -261,11 +261,10 @@ async fn poll_import_job(client: &OdalClient, cfg: &Config, job_id: &str) -> Res
                     .and_then(|v| v.as_array())
                     .map(|a| a.len())
                     .unwrap_or(0);
-                let errors = error_entries(result.get("errors"));
                 return Ok(ImportSummary {
                     created,
-                    failed: errors.len(),
-                    errors,
+                    failed: failed_rows(result.get("errors")),
+                    errors: error_entries(result.get("errors")),
                 });
             }
             Some("failed") => {
@@ -280,6 +279,18 @@ async fn poll_import_job(client: &OdalClient, cfg: &Config, job_id: &str) -> Res
         }
     }
     anyhow::bail!("Import job did not complete within the polling window")
+}
+
+/// How many rows the integrator's error array is about. One row can fail several
+/// checks and then has several entries, and a small file's answer counts rows.
+fn failed_rows(errors: Option<&serde_json::Value>) -> usize {
+    errors
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .map(|e| e.get("row").and_then(|v| v.as_u64()).unwrap_or(0))
+        .collect::<std::collections::HashSet<_>>()
+        .len()
 }
 
 /// Format the integrator's per-row error array into human-readable lines.

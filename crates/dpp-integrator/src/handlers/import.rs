@@ -20,7 +20,7 @@ use std::future::Future;
 use crate::{
     admission::Admitted,
     domain::{
-        batch_runner::{BatchResult, run_batch},
+        batch_runner::{BatchResult, RowError, run_batch},
         csv_parser,
         import_report::{FindingKind, ImportMode, ImportReport, ReportRow, RowFinding},
         matcher::{self, Classification},
@@ -413,7 +413,14 @@ pub async fn import_file(
         product_group: product_group.clone(),
         total_rows,
     };
-    let rejected_before_the_batch: BTreeSet<usize> = row_errors.iter().map(|e| e.row).collect();
+    let rejected_before_the_batch: Vec<RowError> = row_errors
+        .iter()
+        .map(|e| RowError {
+            row: e.row,
+            field: e.field.clone(),
+            message: e.message.clone(),
+        })
+        .collect();
 
     // ── Sync path (≤ SYNC_THRESHOLD valid rows) ───────────────────────────────
     if valid_rows.len() <= SYNC_THRESHOLD {
@@ -462,7 +469,7 @@ pub async fn import_file(
             &*state.events,
             &summary,
             batch,
-            &rejected_before_the_batch,
+            rejected_before_the_batch,
         )
         .await;
 
@@ -510,7 +517,7 @@ pub async fn import_file(
                     &*events,
                     &summary,
                     batch,
-                    &rejected_before_the_batch,
+                    rejected_before_the_batch,
                 )
                 .await;
             }
@@ -585,19 +592,23 @@ async fn publish(events: &dyn EventBus, event: &DppEvent) {
 /// marked failed instead, and `dpp.import.failed` is sent.
 ///
 /// `rejected_before_the_batch` are the rows validation refused, which never
-/// reached the batch; the event counts them with the batch's own failures.
+/// reached the batch. The job's result lists them before the batch's own failures,
+/// and the event counts both: whoever polls a job sees every row that has no
+/// passport, as the direct answer to a small file shows them.
 async fn complete_job(
     job_store: &dyn JobStore,
     events: &dyn EventBus,
     summary: &JobSummary,
-    batch: BatchResult,
-    rejected_before_the_batch: &BTreeSet<usize>,
+    mut batch: BatchResult,
+    rejected_before_the_batch: Vec<RowError>,
 ) {
-    let failed_rows: BTreeSet<usize> = rejected_before_the_batch
-        .iter()
-        .copied()
-        .chain(batch.errors.iter().map(|e| e.row))
-        .collect();
+    batch.errors.splice(0..0, rejected_before_the_batch);
+    for error in &mut batch.errors {
+        // A message can quote the cell. PostgreSQL holds no NUL in JSON, and one here
+        // would lose the result of every other row with it.
+        error.message = error.message.replace('\0', "\\0");
+    }
+    let failed_rows: BTreeSet<usize> = batch.errors.iter().map(|e| e.row).collect();
     let event = DppEvent::v1(
         event::subjects::IMPORT_COMPLETED,
         STANDALONE_OPERATOR_ID,
@@ -1959,6 +1970,47 @@ mod tests {
         assert_eq!(mock.create_hits.load(Ordering::SeqCst), 101);
     }
 
+    /// A job's result is what `odal passport import` prints and counts. A row that
+    /// validation refused before the batch has to be in it, or a file with a bad
+    /// row reads as imported whole once it is large enough to run as a job.
+    #[tokio::test]
+    async fn a_job_result_lists_the_rows_refused_before_the_batch() {
+        let (state, mock) = live_vault_state().await;
+        let app = build_router(state.clone());
+
+        let mut csv = battery_csv(101);
+        csv.push_str(&battery_csv_row("123"));
+        csv.push('\n');
+        let body = multipart_body("X", "battery.csv", &csv, None);
+        let resp = app.oneshot(import_request("battery", body)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::ACCEPTED);
+        let json = response_json(resp).await;
+        let job_id = uuid::Uuid::parse_str(json["jobId"].as_str().unwrap()).unwrap();
+
+        let job = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(job) = state.job_store.get(job_id).await
+                    && matches!(job.status, JobStatus::Completed)
+                {
+                    return job;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("import job must complete within 10s");
+
+        let result = job.result.expect("completed job must carry a result");
+        assert_eq!(result.created.len(), 101);
+        assert_eq!(mock.create_hits.load(Ordering::SeqCst), 101);
+        assert!(!result.errors.is_empty(), "row 102 is not in the result");
+        assert!(
+            result.errors.iter().all(|e| e.row == 102),
+            "{:?}",
+            result.errors
+        );
+    }
+
     /// 🚨 With every slot taken the import is refused before its body is read,
     /// and told when to come back. The vault is never called.
     #[tokio::test]
@@ -2610,7 +2662,7 @@ mod job_outcome_tests {
     use dpp_common::event::{DppEvent, EventBus, EventBusError, subjects};
 
     use super::*;
-    use crate::domain::batch_runner::{CreatedItem, RowError};
+    use crate::domain::batch_runner::CreatedItem;
     use crate::infra::job_store::{ImportJob, InMemoryJobStore, JobStatus, JobStore};
 
     #[derive(Default)]
@@ -2722,12 +2774,20 @@ mod job_outcome_tests {
         };
 
         // Row 2 was refused by validation and never reached the batch.
-        complete_job(&store, &bus, &summary, batch, &BTreeSet::from([2])).await;
+        let refused = vec![RowError {
+            row: 2,
+            field: "gtin".into(),
+            message: "\"12\0\" is not a GTIN".into(),
+        }];
+        complete_job(&store, &bus, &summary, batch, refused).await;
 
-        assert!(matches!(
-            store.get(summary.job_id).await.unwrap().status,
-            JobStatus::Completed
-        ));
+        let job = store.get(summary.job_id).await.unwrap();
+        assert!(matches!(job.status, JobStatus::Completed));
+        let errors = job.result.unwrap().errors;
+        let rows: Vec<usize> = errors.iter().map(|e| e.row).collect();
+        assert_eq!(rows, [2, 3], "each refused row once, in either place");
+        // PostgreSQL refuses a NUL in JSON, and the whole result with it.
+        assert_eq!(errors[0].message, "\"12\\0\" is not a GTIN");
         let event = bus.only();
         assert_eq!(event.event_type, subjects::IMPORT_COMPLETED);
         assert_eq!(event.data["productGroup"], "battery");
@@ -2748,7 +2808,7 @@ mod job_outcome_tests {
             errors: vec![],
         };
 
-        complete_job(&store, &bus, &summary, batch, &BTreeSet::new()).await;
+        complete_job(&store, &bus, &summary, batch, vec![]).await;
 
         assert!(matches!(
             store.get(summary.job_id).await.unwrap().status,
