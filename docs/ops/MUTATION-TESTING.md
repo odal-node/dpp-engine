@@ -152,9 +152,12 @@ survivors were caught. `dpp-identity` is now included in the monthly workflow.
 ## Schedule and report
 
 `.github/workflows/mutants.yml` runs on the first day of each month at 02:00 UTC
-and supports manual dispatch. It uses four shards per package for
-`dpp-integrator`, `dpp-vault`, and `dpp-identity`, `cargo-nextest`, the same
-scoped globs as the baselines, and default features only. Survivors and
+and supports manual dispatch. It uses four shards per package, `cargo-nextest`,
+and default features only. `dpp-integrator`, `dpp-vault`, and `dpp-identity` keep
+the scoped globs of the baselines; `dpp-common`, `dpp-types`, `dpp-render`,
+`dpp-resolver`, and `dpp-seal` are run whole. A mutant is judged by the tests of its
+own crate: one that only another crate's tests or a database-backed suite would
+catch is listed as a survivor. Survivors and
 timeouts are listed in the workflow summary; exits `0`, `2` (survivors), and `3`
 (timeouts) are reportable outcomes, not blockers. Other tool failures remain
 visible as failed scheduled runs. The workflow does not run on pull requests.
