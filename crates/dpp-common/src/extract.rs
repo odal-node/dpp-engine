@@ -136,7 +136,7 @@ fn contains_nul(raw: &str) -> Result<bool, serde_json::Error> {
                 b'\\' => cursor += 2,
                 b'"' => {
                     cursor += 1;
-                    let value: String = serde_json::from_str(&raw[start..cursor])?;
+                    let value: String = serde_json::from_slice(&bytes[start..cursor])?;
                     if value.contains('\0') {
                         return Ok(true);
                     }

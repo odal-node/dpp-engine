@@ -83,6 +83,10 @@ fn proxy_binding_ok(request: &Request) -> bool {
 
 /// Split an RFC 4514 DN string on unescaped commas — a `\,` inside a value
 /// (e.g. `CN=Doe\, Jane`) does not start a new RDN.
+#[allow(
+    clippy::string_slice,
+    reason = "each cut is beside a comma, a byte no character of several bytes holds"
+)]
 fn split_dn(subject_dn: &str) -> impl Iterator<Item = &str> {
     let mut parts = Vec::new();
     let mut start = 0;

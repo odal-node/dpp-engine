@@ -21,7 +21,7 @@ static IDEMPOTENCY_KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLoc
 
 /// Record the `--idempotency-key` flag. Called once, from `main`.
 pub fn set_idempotency_key(key: Option<String>) {
-    let _ = IDEMPOTENCY_KEY.set(key.filter(|s| !s.trim().is_empty()));
+    IDEMPOTENCY_KEY.get_or_init(|| key.filter(|s| !s.trim().is_empty()));
 }
 
 /// The key for this invocation, if one was given.

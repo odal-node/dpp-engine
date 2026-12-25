@@ -581,22 +581,37 @@ fn a_log_within_memory_is_read() {
         .expect("an in-range log must succeed");
 }
 
+/// Where a test keeps what is logged.
+#[derive(Clone, Default)]
+struct Written(Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Written {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What `run` logs.
+fn logged_by(run: impl FnOnce()) -> Vec<u8> {
+    let written = Written::default();
+    let writer = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    let written = written.0.lock().unwrap();
+    written.clone()
+}
+
 /// What a plugin logs is written up to 8 KiB, and only where it lies in the plugin's own
 /// memory to the last byte.
 #[test]
 fn a_log_is_written_up_to_its_cap_and_from_the_plugin_s_memory_only() {
-    #[derive(Clone, Default)]
-    struct Written(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Written {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     let engine = build_engine().unwrap();
     let linker = build_linker(&engine).expect("linker");
     // One page, 65,536 bytes, every one of them a tilde.
@@ -612,13 +627,7 @@ fn a_log_is_written_up_to_its_cap_and_from_the_plugin_s_memory_only() {
     .expect("parse WAT");
     let module = wasmtime::Module::new(&engine, &wasm).expect("compile");
     let logged = |at: i32, length: i32| {
-        let written = Written::default();
-        let writer = written.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(move || writer.clone())
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        let written = logged_by(|| {
             let mut store = build_store(&engine, None, None).unwrap();
             linker
                 .instantiate(&mut store, &module)
@@ -628,7 +637,6 @@ fn a_log_is_written_up_to_its_cap_and_from_the_plugin_s_memory_only() {
                 .call(&mut store, (at, length))
                 .expect("logging never traps");
         });
-        let written = written.0.lock().unwrap();
         written.iter().filter(|byte| **byte == b'~').count()
     };
 
@@ -1154,6 +1162,37 @@ fn a_product_group_key_with_digits_and_hyphens_installs() {
     host.install("group-2", wasm, sig, false)
         .expect("a key of letters, a hyphen and a digit");
     assert!(dir.path().join("product-group-group-2.wasm").exists());
+}
+
+/// An old file that will not go away is not a reason to refuse the new plugin, and the log
+/// names it: the next start finds two files for one product group.
+#[test]
+fn an_install_stands_when_the_old_file_cannot_be_removed() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let signer = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+    let host = WasmPluginHost::with_runtime(
+        build_engine().unwrap(),
+        Some(signer.verifying_key()),
+        dir.path().to_path_buf(),
+    );
+    // A directory where the file of the other format would be.
+    let stale = dir.path().join("product-group-battery.cwasm");
+    std::fs::create_dir(&stale).unwrap();
+
+    let wasm = plugin_wasm(1, 0, 1.5);
+    let sig = sign_wasm(&signer, &wasm);
+    let log = logged_by(|| {
+        host.install("battery", wasm, sig, false)
+            .expect("the new plugin is installed");
+    });
+    assert!(host.get_plugin("battery").is_some());
+    assert!(stale.exists());
+    let log = String::from_utf8(log).expect("text");
+    assert!(
+        log.contains("could not remove a file left by a plugin install"),
+        "{log}"
+    );
+    assert!(log.contains("product-group-battery.cwasm error="), "{log}");
 }
 
 /// Green test #5: a node restart converges to the installed set.

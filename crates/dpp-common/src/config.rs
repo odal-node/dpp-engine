@@ -20,6 +20,10 @@ pub const REDACTED: &str = "[redacted]";
 /// Splits on the **last** `@` so a password containing `@` cannot smuggle part
 /// of itself into the output.
 #[must_use]
+#[allow(
+    clippy::string_slice,
+    reason = "each cut is beside a `@` or a `://` that was found, one byte per character"
+)]
 pub fn redact_url_credentials(url: &str) -> String {
     if let Some(at_pos) = url.rfind('@') {
         let scheme_end = url.find("://").map(|i| i + 3).unwrap_or(0);
@@ -103,9 +107,11 @@ pub fn parse_resolver_base_url(raw: Option<&str>) -> Result<String> {
 /// A rejected value, fit to print: userinfo stripped by
 /// [`redact_url_credentials`], and everything from the first `?` or `#` cut.
 fn shown_without_secrets(value: &str) -> String {
-    let redacted = redact_url_credentials(value);
-    let end = redacted.find(['?', '#']).unwrap_or(redacted.len());
-    redacted[..end].to_owned()
+    let mut shown = redact_url_credentials(value);
+    if let Some(end) = shown.find(['?', '#']) {
+        shown.truncate(end);
+    }
+    shown
 }
 
 #[cfg(test)]

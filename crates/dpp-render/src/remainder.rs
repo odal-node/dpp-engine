@@ -88,6 +88,10 @@ pub(crate) fn build_remainder_section(p: &Value, already_rendered: &[&str]) -> S
 /// forget a field — the exact failure this module exists to close — so an
 /// imperfect but automatic label beats a good but omittable one. Fields worth a
 /// hand-written label belong in the curated section, which is where they get one.
+#[allow(
+    clippy::string_slice,
+    reason = "the cut is at a position `char_indices` gave"
+)]
 fn humanise(key: &str) -> String {
     let mut out = String::with_capacity(key.len() + 8);
     for (i, c) in key.char_indices() {
