@@ -89,10 +89,17 @@ pub fn valid_optional_country(input: &str) -> Check {
     }
 }
 
+/// Whether a dot follows the last `@`.
+fn has_a_mail_domain(address: &str) -> bool {
+    address
+        .rsplit_once('@')
+        .is_some_and(|(_, domain)| domain.contains('.'))
+}
+
 /// Required email address.
 pub fn valid_email(input: &str) -> Check {
     let t = input.trim();
-    if t.contains('@') && t.rfind('@').is_some_and(|i| t[i..].contains('.')) {
+    if has_a_mail_domain(t) {
         Ok(Validation::Valid)
     } else {
         Ok(Validation::Invalid(
@@ -104,7 +111,7 @@ pub fn valid_email(input: &str) -> Check {
 /// Optional email address (blank allowed).
 pub fn valid_optional_email(input: &str) -> Check {
     let t = input.trim();
-    if t.is_empty() || (t.contains('@') && t.rfind('@').is_some_and(|i| t[i..].contains('.'))) {
+    if t.is_empty() || has_a_mail_domain(t) {
         Ok(Validation::Valid)
     } else {
         Ok(Validation::Invalid(

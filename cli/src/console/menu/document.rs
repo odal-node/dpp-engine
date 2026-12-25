@@ -327,7 +327,7 @@ pub(super) async fn correct(
             println!("  The passport in force now: {}", done.successor);
             hint(&format!("odal passport amend {id} --patch <file.json>"));
             println!();
-            let _ = successor.set(done.successor);
+            successor.get_or_init(|| done.successor);
             Ok(true)
         },
     )

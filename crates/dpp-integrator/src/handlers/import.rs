@@ -91,7 +91,9 @@ async fn read_upload(multipart: &mut Multipart) -> Result<Upload, Response> {
                         };
                     }
                     _ => {
-                        // Unknown fields are silently ignored
+                        // An unknown field is read past, and its error let go: a body that was cut
+                        // short never reaches its closing boundary, and ends in an error above.
+                        #[allow(clippy::let_underscore_must_use, reason = "see above")]
                         let _ = field.bytes().await;
                     }
                 }
@@ -389,10 +391,14 @@ pub async fn import_file(
     // Dry run: return validation report without creating anything
     if mode == ImportMode::DryRun {
         let rejected_rows: BTreeSet<usize> = row_errors.iter().map(|e| e.row).collect();
-        let _ = state
+        // The answer below is complete without it; only the job would look unfinished.
+        if let Err(error) = state
             .job_store
             .set_status(job_id, JobStatus::Completed)
-            .await;
+            .await
+        {
+            tracing::warn!(%job_id, %error, "a finished dry run could not be marked completed");
+        }
         return (
             StatusCode::OK,
             Json(SyncImportResponse {
@@ -1743,6 +1749,50 @@ mod tests {
         assert!(report.rows.iter().all(|r| r.valid));
     }
 
+    /// The answer is complete without the job, so the caller gets it, and the log says why the
+    /// job still looks unfinished.
+    #[tokio::test]
+    async fn a_dry_run_whose_job_cannot_be_completed_answers_and_says_so_in_the_log() {
+        let (mut state, _mock) = live_vault_state().await;
+        state.job_store = Arc::new(super::job_outcome_tests::CannotComplete(
+            InMemoryJobStore::new(),
+        ));
+        #[derive(Clone, Default)]
+        struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .finish();
+        let logging = tracing::subscriber::set_default(subscriber);
+
+        let body = multipart_body("X", "battery.csv", &battery_csv(2), Some("dry_run"));
+        let resp = build_router(state)
+            .oneshot(import_request("battery", body))
+            .await
+            .unwrap();
+        drop(logging);
+
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let json = response_json(resp).await;
+        assert_eq!(
+            (&json["totalRows"], &json["errorCount"]),
+            (&2.into(), &0.into())
+        );
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).expect("text");
+        assert!(log.contains("could not be marked completed"), "{log}");
+        assert!(log.contains("the database went away"), "{log}");
+    }
+
     #[tokio::test]
     async fn dry_run_surfaces_lint_findings_alongside_validation() {
         let (state, mock) = live_vault_state().await;
@@ -2684,8 +2734,8 @@ mod job_outcome_tests {
         }
     }
 
-    /// Completes nothing: the store a recorded result cannot reach.
-    struct CannotComplete(InMemoryJobStore);
+    /// Completes nothing: the store a result, or the end of a job, cannot reach.
+    pub(super) struct CannotComplete(pub(super) InMemoryJobStore);
 
     #[async_trait]
     impl JobStore for CannotComplete {
@@ -2695,8 +2745,8 @@ mod job_outcome_tests {
         async fn get(&self, id: Uuid) -> Option<ImportJob> {
             self.0.get(id).await
         }
-        async fn set_status(&self, id: Uuid, status: JobStatus) -> anyhow::Result<()> {
-            self.0.set_status(id, status).await
+        async fn set_status(&self, _id: Uuid, _status: JobStatus) -> anyhow::Result<()> {
+            anyhow::bail!("the database went away")
         }
         async fn complete(
             &self,

@@ -92,6 +92,10 @@ pub fn remember_dossier_dir(file: &Path) {
 }
 
 /// Best-effort: a failure to persist must never block the caller's flow.
+#[allow(
+    clippy::let_underscore_must_use,
+    reason = "a folder that is not remembered costs the next picker one step"
+)]
 fn remember_dir(remember_key: &str, file: &Path) {
     let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) else {
         return;

@@ -188,10 +188,11 @@ pub fn build_qr_svg(carrier_uri: &str) -> String {
         if *color == qrcode::Color::Dark {
             let x = (i as u32 % width as u32 + quiet) * module_size;
             let y = (i as u32 / width as u32 + quiet) * module_size;
-            let _ = write!(
+            write!(
                 rects,
                 r#"<rect x="{x}" y="{y}" width="{module_size}" height="{module_size}"/>"#
-            );
+            )
+            .expect("a String takes every write");
         }
     }
 

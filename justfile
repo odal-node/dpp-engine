@@ -50,6 +50,17 @@ COMPOSE := "docker compose --env-file .env"
 # local stage. `just core-published` removes it and the flag comes back.
 LOCKED := if path_exists(justfile_directory() + "/.cargo/config.toml") == "true" { "" } else { "--locked" }
 
+# What the node and the CLI ship may not hold, beyond what Clippy refuses by itself.
+#
+# - `unsafe`, unless the place allows it and a SAFETY comment says why it is sound;
+# - `todo!` and `unimplemented!`, which panic, and `mem::forget`, which keeps a key in memory;
+# - `let _ =` on a result: the error is handled, logged, or let go with a reason;
+# - a text cut at a byte position, which panics inside a character of several bytes.
+#
+# An exception is an `#[allow(..., reason = "...")]` at the place itself. Tests are not
+# held to these: they set environment variables, which is `unsafe`, and cut what they wrote.
+SHIPPED_LINTS := "-D unsafe_code -D clippy::undocumented_unsafe_blocks -D clippy::todo -D clippy::unimplemented -D clippy::mem_forget -D clippy::let_underscore_must_use -D clippy::string_slice"
+
 # ---------------------------------------------------------------------------
 # Why the gate's checks live in scripts/ rather than as shebang recipes
 #
@@ -169,6 +180,8 @@ test-seal-db:
 # the default build is skipped by this one. If that ever stops being true, the
 # default-feature pass has to come back.
 #
+# The second command holds what the node and the CLI ship, and no test, to SHIPPED_LINTS.
+#
 # Features are named per package rather than via `--all-features`, which would
 # also enable `cli/desktop` (pulls in rfd, kept out of server-side builds on
 # purpose — see cli/Cargo.toml). That is not a gap this
@@ -181,6 +194,7 @@ test-seal-db:
 # `cargo nextest run -p <crate> --features integration-tests --test <name>`.
 lint:
     cargo clippy {{ LOCKED }} --workspace --all-targets --features dpp-dal/integration-tests,dpp-vault/integration-tests,dpp-plugin-host/integration-tests,dpp-plugin-host/wasm-fixture-tests,dpp-node/integration-tests -- -D warnings
+    cargo clippy {{ LOCKED }} --workspace --lib --bins --features dpp-node/s3 -- -D warnings {{ SHIPPED_LINTS }}
 
 # Validate api/openapi.yaml (needs Node; no install — npx fetches on demand).
 #

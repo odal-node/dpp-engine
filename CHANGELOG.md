@@ -232,6 +232,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   the link of another item. It now answers `400`. An SGTIN-198 written in base 64 with
   the padding a tag stores it with was refused, though the same bytes in hexadecimal
   were taken. Both spellings are taken now.
+- **The node says when it cannot store what became of a registration, a transfer, a seal,
+  a webhook delivery or a page copy (#890).** The failed write was ignored: the same step
+  was taken again, and nothing in the log said why. The registry's registrations and
+  rejections were counted even so; they now count once they are stored. An old plugin
+  file that an install cannot remove is logged too.
 - **Outbound calls reach a host that has both IPv4 and IPv6 addresses (#869).** The
   client was pinned to one of the addresses the guard had approved, the last one. On a
   machine without an IPv6 route, which is what a container on Docker's default network
