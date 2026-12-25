@@ -39,7 +39,8 @@ pub(super) fn build_electronics_section(p: &serde_json::Value) -> String {
     // fixture asserted against a bare float, which is why no test caught it.
     let repair = sd
         .get("repairabilityScore")
-        .and_then(|v| v.get("overall"))
+        // A plain number until schema v1.1.0.
+        .map(|v| v.get("overall").unwrap_or(v))
         .and_then(serde_json::Value::as_f64)
         .map(|v| format!("{v:.1} / 10"))
         .unwrap_or_else(|| "-".to_owned());
@@ -77,6 +78,12 @@ mod tests {
         assert!(html.contains("42.10 kg CO\u{2082}e"));
         assert!(html.contains("7.5 / 10"));
         assert!(html.contains("5 years"));
+    }
+
+    #[test]
+    fn a_score_from_the_first_schema_version_is_shown() {
+        let p = serde_json::json!({"productGroupData": {"repairabilityScore": 7.5}});
+        assert!(build_electronics_section(&p).contains("7.5 / 10"));
     }
 
     #[test]

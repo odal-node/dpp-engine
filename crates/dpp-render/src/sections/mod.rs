@@ -26,7 +26,13 @@ pub(crate) fn build_product_group_section(p: &serde_json::Value) -> String {
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    let curated = match product_group {
+    let curated = build_curated_section(product_group, p);
+    let remainder = crate::remainder::build_remainder_section(p, rendered_keys(product_group));
+    format!("{curated}\n{remainder}")
+}
+
+fn build_curated_section(product_group: &str, p: &serde_json::Value) -> String {
+    match product_group {
         "battery" => battery::build_battery_section(p),
         "textile" | "unsoldGoods" => textile::build_textile_section(p),
         "electronics" => electronics::build_electronics_section(p),
@@ -41,10 +47,7 @@ pub(crate) fn build_product_group_section(p: &serde_json::Value) -> String {
         // still shows everything `public_view` let through — so an unknown
         // product group degrades to "all of it, plainly" rather than to nothing.
         _ => String::new(),
-    };
-
-    let remainder = crate::remainder::build_remainder_section(p, rendered_keys(product_group));
-    format!("{curated}\n{remainder}")
+    }
 }
 
 /// The `productGroupData` keys each curated section already displays.
@@ -75,57 +78,59 @@ pub(crate) fn rendered_keys(product_group: &str) -> &'static [&'static str] {
             "fibreComposition",
         ],
         "electronics" => &[
-            "countryOfOrigin",
+            "productCategory",
             "energyEfficiencyClass",
-            "expectedLifetimeHours",
-            "recycledContentPct",
+            "co2ePerUnitKg",
+            "repairabilityScore",
+            "expectedLifetimeYears",
         ],
         "steel" => &[
-            "countryOfOrigin",
-            "steelGrade",
-            "co2ePerTonneKg",
-            "recycledContentPct",
             "productionRoute",
+            "productCategory",
+            "countryOfOrigin",
+            "co2ePerTonneSteel",
+            "recycledScrapContentPct",
         ],
         "construction" => &[
             "productFamily",
             "countryOfOrigin",
-            "co2ePerFunctionalUnitKg",
             "functionalUnit",
-            "recycledContentPct",
+            "co2ePerFunctionalUnitKg",
+            "ceMarking",
         ],
         "tyre" => &[
-            "countryOfOrigin",
             "tyreClass",
-            "rollingResistanceClass",
+            "fuelEfficiencyClass",
             "wetGripClass",
-            "recycledContentPct",
+            "externalRollingNoiseDb",
+            "noisePerformanceClass",
         ],
         "toy" => &[
+            "ageGroup",
+            "primaryMaterial",
             "countryOfOrigin",
             "ceMarking",
-            "minimumAgeMonths",
-            "safetyWarnings",
         ],
         "aluminium" => &[
+            "alloyGrade",
+            "productionRoute",
             "countryOfOrigin",
-            "alloyDesignation",
             "co2ePerTonneKg",
             "recycledContentPct",
-            "productionRoute",
         ],
         "furniture" => &[
-            "countryOfOrigin",
+            "productType",
             "primaryMaterial",
-            "recycledContentPct",
-            "disassemblyInstructions",
-            "expectedLifetimeYears",
+            "countryOfOrigin",
+            "co2ePerUnitKg",
+            "repairabilityScore",
         ],
         "detergent" => &[
-            "countryOfOrigin",
             "productType",
-            "biodegradabilityPct",
-            "hazardStatements",
+            "format",
+            "countryOfOrigin",
+            "biodegradable",
+            "surfactants",
         ],
         _ => &[],
     }
@@ -172,8 +177,10 @@ mod completeness {
     //! `typed_fixture` imports `ProductGroupData`: a test carrying its own copy of the
     //! authority agrees with itself forever.
 
+    use std::collections::BTreeSet;
+
     use dpp_domain::access::ProductGroupAccessPolicy;
-    use dpp_domain::{Disclosure, ProductGroup, ProductGroupCatalog};
+    use dpp_domain::{Disclosure, ProductGroupCatalog};
 
     /// Every field the disclosure policy classifies `Public` must reach the page
     /// — through the curated section or through the remainder table.
@@ -214,10 +221,10 @@ mod completeness {
             }
             let p = serde_json::json!({ "productGroupData": product_group_data });
             let curated = super::rendered_keys(key);
-            let remainder = crate::remainder::build_remainder_section(&p, curated);
+            let section = super::build_product_group_section(&p);
 
             // Each public field is the responsibility of exactly one half.
-            // Checking the remainder's rendered output for the fields it owns,
+            // Checking the remainder's rows for the fields it owns,
             // and delegating the rest to `curated_keys_are_actually_rendered`,
             // avoids asserting on a curated section's *label* — those are
             // hand-written ("Expected Lifetime" for `expectedLifetimeCycles`)
@@ -227,9 +234,12 @@ mod completeness {
                 if curated.contains(&name.as_str()) {
                     continue;
                 }
-                let label = crate::remainder::humanise_for_test(name);
+                let row = format!(
+                    r#"<th scope="row">{}</th><td>PLACEHOLDER-VALUE</td>"#,
+                    crate::remainder::humanise_for_test(name)
+                );
                 assert!(
-                    remainder.contains(&label),
+                    section.contains(&row),
                     "{key} v{version}: `{name}` is Public in the disclosure policy \
                      — so it is in the signed public payload and in the JSON-LD view \
                      — but reaches neither the curated section nor the remainder table"
@@ -245,42 +255,70 @@ mod completeness {
         );
     }
 
-    /// Every key `rendered_keys` claims the curated section shows must actually
-    /// be shown by it. A wrong entry there hides a field from the remainder
-    /// table while the curated section does not show it either — the one way
-    /// this design could still drop a field.
+    /// `rendered_keys` names exactly the fields the curated section shows. A field it
+    /// names and the section does not show is kept off the remainder table too, so it is
+    /// nowhere on the page. A field the section shows and it does not name is there twice.
+    ///
+    /// Shown means that the section is not the same with the field and without it.
     #[test]
-    fn curated_keys_are_actually_rendered() {
-        for product_group in [
-            ProductGroup::Battery.catalog_key(),
-            "textile",
-            "electronics",
-            "steel",
-            "construction",
-            "tyre",
-            "toy",
-            "aluminium",
-            "furniture",
-            "detergent",
-        ] {
-            let claimed = super::rendered_keys(product_group);
-            if claimed.is_empty() {
-                continue;
+    fn rendered_keys_are_the_fields_the_curated_section_shows() {
+        // A section reads each field as the type its schema gives it, so a field is
+        // tried as each of the types they have.
+        let values = [
+            serde_json::json!("CURATED-MARKER"),
+            serde_json::json!(47.11),
+            serde_json::json!(4711),
+            serde_json::json!(true),
+            serde_json::json!(["CURATED-MARKER"]),
+            serde_json::json!([{ "fibre": "CURATED-MARKER", "pct": 47.11 }]),
+            serde_json::json!({ "overall": 4.7 }),
+        ];
+        let catalog = ProductGroupCatalog::new();
+        let mut wrong = Vec::new();
+        for descriptor in catalog.all() {
+            let key = descriptor.key.as_str();
+            let claimed = super::rendered_keys(key);
+            let public = catalog
+                .current_schema_version(key)
+                .and_then(|version| ProductGroupAccessPolicy::for_schema_version(key, version))
+                .map(|policy| {
+                    let public = policy.field_disclosure.into_iter();
+                    public
+                        .filter(|(_, d)| *d == Disclosure::Public)
+                        .map(|(name, _)| name)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+
+            let names: BTreeSet<&str> = claimed
+                .iter()
+                .copied()
+                .chain(public.iter().map(String::as_str))
+                .filter(|name| *name != "productGroup")
+                .collect();
+            // The other fields are filled in: some are only shown beside another one.
+            let mut others = serde_json::json!({ "productGroup": key });
+            for name in &names {
+                others[*name] = serde_json::json!(1);
             }
-            let mut product_group_data = serde_json::Map::new();
-            product_group_data.insert("productGroup".into(), serde_json::json!(product_group));
-            for k in claimed {
-                product_group_data.insert((*k).to_owned(), serde_json::json!("CURATED-MARKER"));
+            for name in &names {
+                let mut data = others.clone();
+                let mut section = |value: &serde_json::Value| {
+                    data[*name] = value.clone();
+                    super::build_curated_section(
+                        key,
+                        &serde_json::json!({ "productGroupData": data }),
+                    )
+                };
+                let without = section(&serde_json::Value::Null);
+                let shown = values.iter().any(|value| section(value) != without);
+                match (claimed.contains(name), shown) {
+                    (true, false) => wrong.push(format!("{key}: `{name}` is nowhere on the page")),
+                    (false, true) => wrong.push(format!("{key}: `{name}` is on the page twice")),
+                    _ => {}
+                }
             }
-            let p = serde_json::json!({ "productGroupData": product_group_data });
-            // With only the curated keys present, the remainder must be empty —
-            // which is exactly the assertion that every claimed key was consumed
-            // by the curated section.
-            let remainder = crate::remainder::build_remainder_section(&p, claimed);
-            assert_eq!(
-                remainder, "",
-                "{product_group}: rendered_keys claims keys the curated section does not consume"
-            );
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
