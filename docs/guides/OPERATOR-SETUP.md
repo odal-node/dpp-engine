@@ -294,8 +294,9 @@ docker compose --env-file .env -f docker/docker-compose.yml cp node:/plugins ./p
 ## Network and domain
 
 `DID_WEB_BASE_URL` must be reachable over HTTPS, because verifiers fetch the signing
-key from its `/.well-known/did.json`. The node serves the DID document at that path
-itself, so the proxy forwards everything to it:
+key from its `/.well-known/did.json`. Give the node a host name or a public port of its
+own, without a path: it refuses to start with one. The node serves the DID document itself, so the proxy
+forwards everything to it:
 
 ```nginx
 location / {

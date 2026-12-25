@@ -76,7 +76,9 @@ Use two hostnames on the operator's domain:
 `DID_WEB_BASE_URL` is the origin that serves `/.well-known/did.json`, and
 `RESOLVER_BASE_URL` is the QR code origin. Both are effectively permanent: the DID
 identifies the signer, and the resolver URL is signed into every passport. Decide them
-before the first publish.
+before the first publish. The DID is made of the host and the port alone, so
+`DID_WEB_BASE_URL` takes no path, and each node needs a host name of its own, or a public
+port of its own.
 
 ### 2. Harden the VM
 

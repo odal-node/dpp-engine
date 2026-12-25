@@ -44,13 +44,13 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// Returns an error if any required variable is absent or if `PORT` cannot
-    /// be parsed as a valid port number.
+    /// Returns an error if any required variable is absent, if `DID_WEB_BASE_URL` is
+    /// not an origin, or if `PORT` cannot be parsed as a valid port number.
     pub fn from_env() -> Result<Self> {
         Ok(Self {
             key_store_path: var("KEY_STORE_PATH")?,
             key_store_passphrase: var("KEY_STORE_PASSPHRASE")?,
-            did_web_base_url: var("DID_WEB_BASE_URL")?,
+            did_web_base_url: dpp_common::config::did_web_base_url()?,
             port: std::env::var("PORT")
                 .unwrap_or_else(|_| "8002".into())
                 .parse()
@@ -109,5 +109,35 @@ mod tests {
             error.to_string(),
             format!("missing required env var: {name}")
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_did_web_base_url_with_a_path_stops_the_service() {
+        let (_dir, passphrase) = crate::test_support::temp_keystore_passphrase();
+        let set = |base: &str| {
+            // Sound: the only test of this crate that changes the environment, and serial.
+            unsafe {
+                std::env::set_var("KEY_STORE_PATH", "/var/lib/odal/keystore.json");
+                std::env::set_var("KEY_STORE_PASSPHRASE", &passphrase);
+                std::env::set_var("DID_WEB_BASE_URL", base);
+                std::env::set_var("PORT", "8002");
+            }
+        };
+        set("https://example.com/operators/acme");
+        let refused = Config::from_env();
+        set("https://example.com/");
+        let read = Config::from_env();
+        for name in [
+            "KEY_STORE_PATH",
+            "KEY_STORE_PASSPHRASE",
+            "DID_WEB_BASE_URL",
+            "PORT",
+        ] {
+            unsafe { std::env::remove_var(name) };
+        }
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("DID_WEB_BASE_URL"), "{refused}");
+        assert_eq!(read.unwrap().did_web_base_url, "https://example.com");
     }
 }

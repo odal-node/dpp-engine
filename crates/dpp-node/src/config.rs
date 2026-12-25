@@ -166,7 +166,7 @@ impl NodeConfig {
         let database_url = var("DATABASE_URL")?;
         let key_store_path = var("KEY_STORE_PATH")?;
         let key_store_passphrase = var("KEY_STORE_PASSPHRASE")?;
-        let did_web_base_url = var("DID_WEB_BASE_URL")?;
+        let did_web_base_url = dpp_common::config::did_web_base_url()?;
         let resolver_base_url = dpp_common::config::resolver_base_url()?;
         let admin_username = std::env::var("ADMIN_USERNAME")
             .ok()
@@ -858,6 +858,16 @@ mod tests {
             "postgres://odal_app:test@localhost:5432/odal"
         );
         assert!(cfg.database_migrate_url.is_none());
+        clear_env();
+    }
+
+    #[test]
+    #[serial]
+    fn a_did_web_base_url_with_a_path_stops_the_node() {
+        set_required_env();
+        unsafe { std::env::set_var("DID_WEB_BASE_URL", "https://example.com/operators/acme") };
+        let refused = NodeConfig::from_env().unwrap_err().to_string();
+        assert!(refused.contains("DID_WEB_BASE_URL"), "{refused}");
         clear_env();
     }
 
