@@ -206,6 +206,7 @@ mod tests {
 
     #[test]
     fn humanise_splits_camel_case_and_digits() {
+        assert_eq!(humanise("scope123Emissions"), "Scope 123 Emissions");
         assert_eq!(humanise("batteryChemistry"), "Battery Chemistry");
         assert_eq!(humanise("gtin"), "Gtin");
         assert_eq!(

@@ -189,6 +189,13 @@ mod tests {
         assert!(json.get("event_type").is_none());
     }
 
+    #[test]
+    fn a_notice_sent_ahead_is_upcoming_and_one_on_the_day_is_effective() {
+        assert_eq!(obligation_subject(Some(30)), "dpp.obligation.upcoming");
+        assert_eq!(obligation_subject(Some(0)), "dpp.obligation.upcoming");
+        assert_eq!(obligation_subject(None), "dpp.obligation.effective");
+    }
+
     #[tokio::test]
     async fn noop_bus_succeeds_silently() {
         let bus = NoOpEventBus;

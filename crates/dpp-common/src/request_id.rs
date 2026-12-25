@@ -160,6 +160,97 @@ mod tests {
         assert!(!is_json_content_type("text/plain; charset=utf-8"));
     }
 
+    /// An error answer of `size` bytes of detail, as a caller gets it.
+    async fn answered(size: usize) -> (HeaderValue, serde_json::Value) {
+        use axum::{Router, http::StatusCode, middleware, routing::get};
+        use tower::ServiceExt as _;
+
+        let app = Router::new()
+            .route(
+                "/",
+                get(move || async move {
+                    crate::http_problem::Problem::new(StatusCode::BAD_REQUEST, "Bad Request")
+                        .with_detail("x".repeat(size))
+                }),
+            )
+            .layer(middleware::from_fn(inject_request_id))
+            .layer(tower_http::request_id::SetRequestIdLayer::x_request_id(
+                UuidRequestId,
+            ));
+        let request = Request::builder()
+            .uri("/")
+            .header("x-request-id", "req-1")
+            .body(Body::empty())
+            .expect("a request");
+        let response = app.oneshot(request).await.expect("an answer");
+        let content_type = response.headers()[axum::http::header::CONTENT_TYPE].clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("a body");
+        (content_type, serde_json::from_slice(&body).expect("JSON"))
+    }
+
+    #[tokio::test]
+    async fn an_error_of_up_to_64_kib_names_its_request() {
+        for size in [10, 60 * 1024] {
+            let (content_type, problem) = answered(size).await;
+            assert_eq!(content_type, "application/problem+json");
+            assert_eq!(problem["requestId"], "req-1", "{size} bytes");
+            assert_eq!(problem["detail"].as_str().map(str::len), Some(size));
+        }
+    }
+
+    /// An error that states a length over the limit is passed on whole, without the id.
+    #[tokio::test]
+    async fn an_error_that_states_a_length_over_the_limit_arrives_whole() {
+        use axum::{Router, http::StatusCode, http::header, middleware, routing::get};
+        use tower::ServiceExt as _;
+
+        let sent = format!(r#"{{"detail":"{}"}}"#, "x".repeat(MAX_INJECT_BYTES));
+        let body = sent.clone();
+        let app = Router::new()
+            .route(
+                "/",
+                get(move || async move {
+                    let headers = [
+                        (header::CONTENT_TYPE, "application/problem+json".to_owned()),
+                        (header::CONTENT_LENGTH, body.len().to_string()),
+                    ];
+                    (StatusCode::BAD_REQUEST, headers, body)
+                }),
+            )
+            .layer(middleware::from_fn(inject_request_id))
+            .layer(tower_http::request_id::SetRequestIdLayer::x_request_id(
+                UuidRequestId,
+            ));
+        let request = Request::builder()
+            .uri("/")
+            .body(Body::empty())
+            .expect("a request");
+        let response = app.oneshot(request).await.expect("an answer");
+        let read = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("a body");
+        assert!(
+            read == sent,
+            "{} of {} bytes arrived",
+            read.len(),
+            sent.len()
+        );
+    }
+
+    #[test]
+    fn a_request_without_an_id_is_given_a_uuid_v7() {
+        let id = UuidRequestId
+            .make_request_id(&axum::http::Request::new(()))
+            .expect("an id");
+        let id = id.header_value().to_str().expect("text");
+        assert_eq!(
+            id.parse::<uuid::Uuid>().expect("a UUID").get_version_num(),
+            7
+        );
+    }
+
     /// Outside a request there is no id, and asking for one must not panic —
     /// `try_with` on an unset task-local returns `Err`, `with` would abort.
     #[test]

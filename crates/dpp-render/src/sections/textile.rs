@@ -126,6 +126,31 @@ mod tests {
         assert!(html.contains("Elastane"));
     }
 
+    /// Each fibre is as wide as its share and has a colour of its own, and only a share
+    /// with room for it carries its number.
+    #[test]
+    fn the_fibre_bar_and_its_legend_name_every_fibre_and_its_share() {
+        let bar = build_fibre_bar(&[("Cotton", 90.0), ("Elastane", 10.0), ("Other", 9.4)]);
+        for segment in [
+            r##"style="width:90.0%;background:#2563eb" title="Cotton: 90.0%" aria-label="Cotton 90.0 percent">90%</div>"##,
+            r##"style="width:10.0%;background:#16a34a" title="Elastane: 10.0%" aria-label="Elastane 10.0 percent">10%</div>"##,
+            r##"style="width:9.4%;background:#d97706" title="Other: 9.4%" aria-label="Other 9.4 percent"></div>"##,
+        ] {
+            assert!(bar.contains(segment), "{segment} is not in {bar}");
+        }
+        // The eleventh fibre starts the colours again.
+        assert!(build_fibre_bar(&[("Wool", 9.0); 11]).ends_with(
+            r##"background:#2563eb" title="Wool: 9.0%" aria-label="Wool 9.0 percent"></div></div>"##
+        ));
+
+        // The legend gives each its name, its share and the same colour.
+        let legend = build_fibre_legend(&[("Cotton", 90.6), ("Elastane", 9.4)]);
+        let (cotton, elastane) = legend.split_once("Cotton 90.6%").unwrap();
+        assert!(cotton.contains("background:#2563eb"), "{legend}");
+        assert!(elastane.contains("background:#16a34a"), "{legend}");
+        assert!(elastane.contains("Elastane 9.4%"), "{legend}");
+    }
+
     #[test]
     fn missing_fields_fall_back_to_dashes() {
         let p = serde_json::json!({"productGroupData": {}});

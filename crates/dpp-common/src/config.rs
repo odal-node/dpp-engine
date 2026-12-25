@@ -1,4 +1,4 @@
-//! Environment variable helpers shared across all engine services.
+//! What more than one service reads from its environment, and how a connection URL is shown.
 
 use anyhow::{Context, Result};
 
@@ -29,11 +29,6 @@ pub fn redact_url_credentials(url: &str) -> String {
         }
     }
     url.to_owned()
-}
-
-/// Read a required environment variable by name.
-pub fn required_var(name: &str) -> Result<String> {
-    std::env::var(name).with_context(|| format!("missing required env var: {name}"))
 }
 
 /// The public origin every printed data carrier resolves at.
@@ -111,30 +106,6 @@ fn shown_without_secrets(value: &str) -> String {
     let redacted = redact_url_credentials(value);
     let end = redacted.find(['?', '#']).unwrap_or(redacted.len());
     redacted[..end].to_owned()
-}
-
-/// Read a `u16` port from an environment variable, defaulting to `default_port`.
-pub fn port_var(name: &str, default_port: u16) -> Result<u16> {
-    std::env::var(name)
-        .unwrap_or_else(|_| default_port.to_string())
-        .parse::<u16>()
-        .with_context(|| format!("{name} must be a valid u16 port number"))
-}
-
-/// Read the `LOG_LEVEL` env var, defaulting to `"info"`.
-pub fn log_level() -> String {
-    std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into())
-}
-
-/// Parse a comma-separated `CORS_ALLOWED_ORIGINS` env var into a `Vec<String>`.
-pub fn cors_origins() -> Vec<String> {
-    std::env::var("CORS_ALLOWED_ORIGINS")
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 #[cfg(test)]
@@ -224,6 +195,8 @@ mod tests {
     fn a_resolver_base_url_carrying_credentials_a_query_or_a_fragment_is_refused() {
         for raw in [
             "https://user:pw@resolver.example",
+            "https://user@resolver.example",
+            "https://:pw@resolver.example",
             "https://resolver.example/?tenant=a",
             "https://resolver.example/#top",
         ] {
@@ -246,6 +219,40 @@ mod tests {
             let msg = parse_resolver_base_url(Some(raw)).unwrap_err().to_string();
             assert!(!msg.contains("s3cret"), "{raw} leaked into: {msg}");
             assert!(msg.contains(RESOLVER_BASE_URL), "{msg}");
+        }
+    }
+
+    /// Read from the environment, and checked the same way.
+    #[test]
+    #[serial_test::serial]
+    fn the_resolver_base_url_comes_from_the_environment() {
+        // Sound: every test here that changes the environment is serial.
+        unsafe { std::env::set_var(RESOLVER_BASE_URL, "https://resolver.example/") };
+        let read = resolver_base_url();
+        unsafe { std::env::remove_var(RESOLVER_BASE_URL) };
+        assert_eq!(read.unwrap(), "https://resolver.example");
+        assert!(resolver_base_url().is_err());
+    }
+
+    /// What is left of the value has to say which one it was.
+    #[test]
+    fn a_refused_resolver_base_url_is_shown_without_what_it_may_not_carry() {
+        for (raw, shown) in [
+            (
+                "ftp://user:s3cret@resolver.example/dpp",
+                "ftp://resolver.example/dpp",
+            ),
+            (
+                "https://resolver.example/a?token=s3cret",
+                "https://resolver.example/a",
+            ),
+            (
+                "https://resolver.example/b#s3cret",
+                "https://resolver.example/b",
+            ),
+        ] {
+            let msg = parse_resolver_base_url(Some(raw)).unwrap_err().to_string();
+            assert!(msg.ends_with(&format!(": {shown}")), "{msg}");
         }
     }
 

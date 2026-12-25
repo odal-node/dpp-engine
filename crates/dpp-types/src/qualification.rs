@@ -1117,3 +1117,103 @@ mod status_shape {
         );
     }
 }
+
+#[cfg(test)]
+mod what_the_node_reports {
+    use super::*;
+
+    /// The state follows what is left to read, and stays unknown while no verified list
+    /// has named the territories.
+    #[test]
+    fn coverage_is_settled_once_nothing_is_left_to_read() {
+        use TrustedListCoverageState::{Filling, Settled, Unknown};
+        for (before, left, after) in [
+            (Filling, vec![], Settled),
+            (Settled, vec!["DE".to_owned()], Filling),
+            (Filling, vec!["DE".to_owned()], Filling),
+            (Unknown, vec![], Unknown),
+            (Unknown, vec!["DE".to_owned()], Unknown),
+        ] {
+            let mut coverage = TrustedListCoverage {
+                state: before,
+                not_yet_read: left.clone(),
+                ..TrustedListCoverage::default()
+            };
+            coverage.settle_state();
+            assert_eq!(coverage.state, after, "{before:?} with {left:?} left");
+        }
+    }
+
+    /// Alerts are written against these numbers: below 2 somebody has to look.
+    #[test]
+    fn the_anchor_gauge_says_two_only_when_the_anchor_is_current() {
+        assert_eq!(TrustedListAnchorFreshness::Unknown.gauge_value(), 0.0);
+        assert_eq!(TrustedListAnchorFreshness::Superseded.gauge_value(), 1.0);
+        assert_eq!(TrustedListAnchorFreshness::Current.gauge_value(), 2.0);
+    }
+
+    /// A seal the node made itself is told apart from one a provider made, and a list that
+    /// was never read from one that does not name the issuer.
+    #[test]
+    fn a_verdict_says_who_made_the_seal_and_how_much_was_looked_at() {
+        let not_listed = |consulted, unchecked| IssuerStanding::NotListed {
+            issuer: "CN=Provider".into(),
+            consulted,
+            unchecked,
+        };
+        for (issuer, by_a_provider, says) in [
+            (
+                IssuerStanding::SelfIssued {
+                    subject: "CN=Node".into(),
+                },
+                false,
+                "signed locally by CN=Node",
+            ),
+            (not_listed(0, 0), true, "no Trusted List was consulted"),
+            (
+                not_listed(0, 3),
+                true,
+                "3 territory(ies) were named and none could be read",
+            ),
+            (
+                not_listed(27, 0),
+                true,
+                "none of the 27 Trusted Lists consulted",
+            ),
+            (
+                not_listed(26, 1),
+                true,
+                "but 1 territory(ies) could not be consulted",
+            ),
+        ] {
+            let verdict = SealQualification {
+                issuer,
+                creation_device: CreationDevice::NoQualifiedDevice,
+                unchecked: Vec::new(),
+                trusted_list_coverage: TrustedListCoverage::default(),
+            };
+            assert_eq!(verdict.is_provider_seal(), by_a_provider, "{verdict}");
+            assert!(verdict.to_string().contains(says), "{verdict}");
+        }
+    }
+
+    #[test]
+    fn a_stamp_without_a_list_behind_it_says_so() {
+        let stamped = |consulted, unchecked| TimestampStanding::NotListed {
+            authority: "CN=Clock".into(),
+            consulted,
+            unchecked,
+        };
+        for (standing, says) in [
+            (TimestampStanding::NoAttestedTime, "carries no timestamp"),
+            (stamped(0, 0), "no Trusted List was consulted"),
+            (
+                stamped(0, 2),
+                "2 territory(ies) were named and none could be read",
+            ),
+        ] {
+            assert!(standing.to_string().contains(says), "{standing}");
+            assert!(!standing.counts_as_proof_of_existence());
+        }
+    }
+}

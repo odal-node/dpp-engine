@@ -497,6 +497,50 @@ async fn the_refusal_of_a_key_does_not_promise_that_a_retry_is_safe() {
     }
 }
 
+/// A key that names nothing, or is longer than the store keeps, is refused before anything
+/// is created. The longest one allowed is taken.
+#[tokio::test]
+async fn a_blank_or_overlong_key_is_refused() {
+    let store = Arc::new(MemStore::default());
+    let calls = Calls(Arc::new(AtomicUsize::new(0)));
+
+    for key in ["", "   ", &"k".repeat(256)] {
+        let response = app(store.clone(), calls.clone())
+            .oneshot(create(Some(key), r#"{"productName":"n"}"#))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{key:?}");
+    }
+    assert_eq!(calls.0.load(Ordering::SeqCst), 0, "nothing may be created");
+
+    let longest = "k".repeat(255);
+    let response = app(store, calls)
+        .oneshot(create(Some(&longest), r#"{"productName":"n"}"#))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+}
+
+/// The body is held to compare a retry with it, up to 9 MiB.
+#[tokio::test]
+async fn a_body_of_up_to_9_mib_can_be_sent_under_a_key_and_a_larger_one_is_refused() {
+    const LIMIT: usize = 9 * 1024 * 1024;
+    let store = Arc::new(MemStore::default());
+    let calls = Calls(Arc::new(AtomicUsize::new(0)));
+
+    for (key, size, status) in [
+        ("k-1", LIMIT, StatusCode::CREATED),
+        ("k-2", LIMIT + 1, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let response = app(store.clone(), calls.clone())
+            .oneshot(create(Some(key), &"x".repeat(size)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{size} bytes");
+    }
+    assert_eq!(calls.0.load(Ordering::SeqCst), 1);
+}
+
 /// The header is opt-in. A caller that sends none is unaffected, on a keyed
 /// route as much as anywhere else.
 #[tokio::test]

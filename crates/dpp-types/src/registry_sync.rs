@@ -392,3 +392,42 @@ pub trait RegistrySyncOutbox: Send + Sync {
     /// Re-publishing is the repair, and that is an operator's decision.
     async fn unregistered_published_count(&self) -> Result<i64, DppError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A name that did not read back would be taken for `pending`, and the drain would
+    /// register a passport whose registration was finished, refused or given up on.
+    #[test]
+    fn every_status_reads_back_from_the_column_as_itself() {
+        for (status, name, drainable) in [
+            (RegistrySyncStatus::Pending, "pending", true),
+            (RegistrySyncStatus::Submitted, "submitted", true),
+            (RegistrySyncStatus::Registered, "registered", false),
+            (RegistrySyncStatus::Rejected, "rejected", false),
+            (RegistrySyncStatus::Deactivated, "deactivated", false),
+            (RegistrySyncStatus::Abandoned, "abandoned", false),
+        ] {
+            assert_eq!(status.as_db(), name);
+            assert_eq!(RegistrySyncStatus::from_db(name), status);
+            assert_eq!(status.is_drainable(), drainable, "{name}");
+        }
+        assert_eq!(
+            RegistrySyncStatus::from_db("something else"),
+            RegistrySyncStatus::Pending
+        );
+    }
+
+    #[test]
+    fn every_status_owed_reads_back_from_the_column_as_itself() {
+        for (intent, name) in [
+            (RegistryStatusIntent::Suspended, "suspended"),
+            (RegistryStatusIntent::Deactivated, "deactivated"),
+        ] {
+            assert_eq!(intent.as_db(), name);
+            assert_eq!(RegistryStatusIntent::from_db(name), Some(intent));
+        }
+        assert_eq!(RegistryStatusIntent::from_db("something else"), None);
+    }
+}

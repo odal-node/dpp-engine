@@ -288,6 +288,23 @@ mod tests {
         assert_eq!(decompress("exMBZFlvQMDly-mRqD").as_deref(), Ok(SPEC_SERIAL));
     }
 
+    /// Every character of the two alphabets, against a decoder that is not ours.
+    #[test]
+    fn every_character_of_both_alphabets_reads_as_its_value() {
+        use base64::Engine as _;
+
+        let all = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let theirs = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(all)
+            .unwrap();
+        assert_eq!(from_base64url(all).unwrap(), theirs);
+
+        assert_eq!(
+            from_hex("0123456789abcdef").unwrap(),
+            0x0123_4567_89ab_cdef_u64.to_be_bytes()
+        );
+    }
+
     // The Tag Data Standard's own summary examples (appendix E.3), which
     // hex-encode the EPC without a compression prefix.
     #[test]

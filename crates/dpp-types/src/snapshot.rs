@@ -321,3 +321,33 @@ pub trait SnapshotOutbox: Send + Sync {
     /// Counts by status, for boot reconciliation logs and gauges.
     async fn status_counts(&self) -> Result<SnapshotOutboxCounts, DppError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The registry holds links to these files, so the addresses of files already written
+    /// must not move.
+    #[test]
+    fn the_addresses_of_a_snapshot_never_change() {
+        assert_eq!(snapshot_json_key("the-id"), "the-id/public.json");
+        assert_eq!(snapshot_html_key("the-id"), "the-id/public.html");
+    }
+
+    /// A name that did not read back would be taken for `pending` and tried for ever.
+    #[test]
+    fn every_status_reads_back_from_the_column_as_itself() {
+        for (status, name) in [
+            (SnapshotReconcileStatus::Pending, "pending"),
+            (SnapshotReconcileStatus::Reconciled, "reconciled"),
+            (SnapshotReconcileStatus::Exhausted, "exhausted"),
+        ] {
+            assert_eq!(status.as_db(), name);
+            assert_eq!(SnapshotReconcileStatus::from_db(name), status);
+        }
+        assert_eq!(
+            SnapshotReconcileStatus::from_db("something else"),
+            SnapshotReconcileStatus::Pending
+        );
+    }
+}

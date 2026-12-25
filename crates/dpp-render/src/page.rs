@@ -385,17 +385,43 @@ mod tests {
         assert!(html.contains("&quot;&gt;&lt;script&gt;"));
     }
 
-    /// Renamed from `build_qr_svg_encodes_the_carrier_uri`, which claimed more
-    /// than it checked: the URI it found was the one in the `<title>`, not
-    /// anything about the modules. What the symbol encodes is covered by the
-    /// resolver's PNG round-trip; both renderings come from the same
-    /// `QrCode::with_error_correction_level` call, so the encoding is exercised
-    /// once rather than twice.
+    /// Only the `<title>`. What the squares say is the next test's.
     #[test]
     fn build_qr_svg_names_the_carrier_uri_in_its_title() {
         let svg = build_qr_svg("https://id.odal-node.io/01/09506000134352/21/abc");
         assert!(svg.starts_with("<svg"));
         assert!(svg.contains("id.odal-node.io"));
+    }
+
+    /// The drawing is the symbol: every dark module is drawn at its own place, and
+    /// nothing else is. The squares are placed by hand here, so the resolver's PNG
+    /// round-trip, which goes through `qrcode`'s renderer, does not cover it.
+    #[test]
+    fn build_qr_svg_draws_every_dark_module_in_its_place() {
+        let uri = "https://id.odal-node.io/01/09506000134352/21/abc";
+        let code = QrCode::with_error_correction_level(
+            uri.as_bytes(),
+            crate::carrier::QR_ERROR_CORRECTION,
+        )
+        .unwrap();
+        let at = |module: usize| (module as u32 + crate::carrier::QR_QUIET_ZONE_MODULES) * 4;
+        let mut expected = Vec::new();
+        for y in 0..code.width() {
+            for x in 0..code.width() {
+                if code[(x, y)] == qrcode::Color::Dark {
+                    expected.push(format!(
+                        r#"<rect x="{}" y="{}" width="4" height="4"/>"#,
+                        at(x),
+                        at(y)
+                    ));
+                }
+            }
+        }
+
+        let svg = build_qr_svg(uri);
+        let (_, modules) = svg.split_once(r#"<g fill="black">"#).unwrap();
+        let (modules, _) = modules.split_once("</g>").unwrap();
+        assert_eq!(modules, expected.concat());
     }
 
     /// The SVG reserves the four-module quiet zone on all sides.
