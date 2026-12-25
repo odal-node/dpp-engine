@@ -142,6 +142,33 @@ mod tests {
         exported.0.lock().unwrap().get(name).copied().unwrap_or(0)
     }
 
+    #[test]
+    fn a_request_is_counted_and_its_answer_passed_on() {
+        use axum::{Router, body::Body, http::StatusCode, middleware, routing::get};
+        use tower::ServiceExt as _;
+
+        let app = Router::new()
+            .route("/tea", get(|| async { StatusCode::IM_A_TEAPOT }))
+            .layer(middleware::from_fn(http_metrics_middleware));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let request = Request::builder()
+            .uri("/tea")
+            .body(Body::empty())
+            .expect("a request");
+
+        let exported = ExportedCounters::default();
+        let response = metrics::with_local_recorder(&exported, || {
+            runtime.block_on(app.oneshot(request)).expect("an answer")
+        });
+        assert_eq!(response.status(), StatusCode::IM_A_TEAPOT);
+        assert_eq!(
+            exported.0.lock().unwrap().get("http_requests_total"),
+            Some(&1)
+        );
+    }
+
     /// A refused signature moves the counter `/metrics` exports, under the name
     /// monitors already scrape.
     #[test]

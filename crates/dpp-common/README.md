@@ -12,7 +12,7 @@ mTLS checks and the guarded outbound HTTP client. Part of
 | `http_problem` | `Problem`, the RFC 9457 problem document every handler returns on error, with constructors such as `not_found` and `unprocessable` |
 | `telemetry` | `init(log_level)`: a `tracing` subscriber writing JSON, or human-readable output with `LOG_FORMAT=pretty`. There is no OpenTelemetry exporter |
 | `metrics` | Axum middleware recording an HTTP request counter and latency histogram for Prometheus |
-| `config` | Environment helpers: `required_var`, `port_var`, `log_level`, `cors_origins`, `resolver_base_url`, and URL credential redaction for logs |
+| `config` | What several services read from the environment: `resolver_base_url`, and URL credential redaction for logs |
 | `event`, `event_codes` | The `EventBus` trait, the versioned `DppEvent` envelope and its subjects, and stable codes for security and business log events |
 | `idempotency` | `Idempotency-Key` support: the store port, the policy table of which routes accept a key, and the middleware |
 | `mtls` | Client-certificate checks for internal endpoints behind a TLS-terminating proxy |

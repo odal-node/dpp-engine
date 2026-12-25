@@ -152,6 +152,31 @@ mod tests {
         assert!(ScanBatch::default().is_empty());
     }
 
+    /// One of the two counts is enough: a window of label renders alone is sent.
+    #[test]
+    fn a_batch_that_counts_either_kind_is_not_empty() {
+        let day = NaiveDate::from_ymd_opt(2026, 7, 24).unwrap();
+        let scans = ScanBatch {
+            scans: vec![ScanBatchEntry {
+                dpp_id: "abc-123".into(),
+                day,
+                variant: ScanVariant::Html,
+                count: 1,
+            }],
+            ..ScanBatch::default()
+        };
+        let renders = ScanBatch {
+            qr_renders: vec![QrRenderBatchEntry {
+                dpp_id: "abc-123".into(),
+                day,
+                count: 1,
+            }],
+            ..ScanBatch::default()
+        };
+        assert!(!scans.is_empty());
+        assert!(!renders.is_empty());
+    }
+
     /// A batch from a resolver predating the cadence declaration still parses.
     ///
     /// The node degrades to the weaker "ever flushed" signal in that case; it

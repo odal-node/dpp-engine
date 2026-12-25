@@ -174,3 +174,25 @@ pub trait RegistryTransferOutbox: Send + Sync {
     async fn status_counts(&self, stall_threshold: i32)
     -> Result<RegistryTransferCounts, DppError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A name that did not read back would be taken for `pending` and sent again.
+    #[test]
+    fn every_status_reads_back_from_the_column_as_itself() {
+        for (status, name) in [
+            (RegistryTransferStatus::Pending, "pending"),
+            (RegistryTransferStatus::Notified, "notified"),
+            (RegistryTransferStatus::Rejected, "rejected"),
+        ] {
+            assert_eq!(status.as_db(), name);
+            assert_eq!(RegistryTransferStatus::from_db(name), status);
+        }
+        assert_eq!(
+            RegistryTransferStatus::from_db("something else"),
+            RegistryTransferStatus::Pending
+        );
+    }
+}

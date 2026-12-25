@@ -422,6 +422,34 @@ mod tests {
 
     use super::*;
 
+    /// One failed check fails the report. A check that could not be made does not.
+    #[test]
+    fn a_report_is_verified_unless_a_check_failed() {
+        let report = |statuses: &[CheckStatus]| VerificationReport {
+            trust_anchor_note: String::new(),
+            checks: statuses
+                .iter()
+                .map(|status| CheckResult {
+                    name: "check".into(),
+                    status: status.clone(),
+                })
+                .collect(),
+        };
+        let (absent, failed) = (
+            CheckStatus::Absent("no seal".into()),
+            CheckStatus::Fail("changed".into()),
+        );
+        for (statuses, verified) in [
+            (vec![CheckStatus::Pass], true),
+            (vec![CheckStatus::Pass, absent.clone()], true),
+            (vec![CheckStatus::Pass, absent, failed], false),
+        ] {
+            let report = report(&statuses);
+            assert_eq!(report.all_verified(), verified, "{statuses:?}");
+            assert_eq!(report.exit_code(), i32::from(!verified), "{statuses:?}");
+        }
+    }
+
     fn layer(payload: serde_json::Value) -> SignedLayer {
         SignedLayer {
             payload,

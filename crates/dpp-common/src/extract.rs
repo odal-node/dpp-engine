@@ -288,6 +288,32 @@ mod tests {
         );
     }
 
+    /// An escaped quote does not end a string, and an escaped backslash before a quote does.
+    #[tokio::test]
+    async fn a_string_with_escapes_is_read_to_its_end() {
+        let (status, _, body) =
+            refuse(r#"{"name":"5\" wide \\","extra":"ok"}"#, "application/json").await;
+        assert_eq!(status, axum::http::StatusCode::OK, "got {body}");
+
+        let (status, _, body) = refuse(r#"{"name":"5\" wide\u0000"}"#, "application/json").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert!(body.contains("NUL characters"), "got {body}");
+    }
+
+    #[tokio::test]
+    async fn a_value_is_answered_as_json() {
+        let response = Json(serde_json::json!({ "taken": true })).into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            response.headers()[axum::http::header::CONTENT_TYPE],
+            "application/json"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .expect("a body");
+        assert_eq!(&body[..], br#"{"taken":true}"#);
+    }
+
     #[tokio::test]
     async fn duplicate_unknown_members_without_nul_remain_accepted() {
         let (status, _, response_body) = refuse(

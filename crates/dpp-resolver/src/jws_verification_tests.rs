@@ -751,6 +751,44 @@ async fn the_aas_door_answers_406_for_a_passport_that_identifies_no_product() {
     assert!(detail.contains("no product identifier"), "{detail}");
 }
 
+/// A proof that is wrong and one that cannot be checked now read differently: only the
+/// second is worth another try. Every machine-readable door says so.
+#[tokio::test]
+async fn a_wrong_proof_and_one_that_cannot_be_checked_now_read_differently() {
+    let id = "00000000-0000-4000-8000-0000000000aa";
+    let mut signed = battery_passport_json();
+    signed["publicJwsSignature"] = sign_jws(&battery_passport_json()).0.into();
+    let did = serve_did(sign_jws(&json!({"id": id})).1).await;
+    let no_answer = "http://127.0.0.1:1/.well-known/did.json".to_owned();
+
+    for (served, did_url, status, says) in [
+        (
+            battery_passport_json(),
+            did,
+            StatusCode::CONFLICT,
+            "signature could not be verified",
+        ),
+        (
+            signed,
+            no_answer,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "try again later",
+        ),
+    ] {
+        let app = router::build(test_state_did(serve_vault(served).await, did_url));
+        for accept in ["application/aas+json", "application/json"] {
+            let request = Request::builder()
+                .uri(format!("/dpp/{id}"))
+                .header("accept", accept)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let detail = aas_refusal(response, status).await;
+            assert!(detail.contains(says), "{accept}: {detail}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn aas_accept_returns_an_environment() {
     let app = aas_app_serving(battery_passport_json()).await;
@@ -1273,4 +1311,70 @@ async fn the_gs1_route_answers_with_a_problem_document() {
             .is_some_and(|d| d.contains("No published DPP")),
         "{problem}"
     );
+}
+
+/// Each answer of the vault reads differently to the person who scanned the label.
+#[tokio::test]
+async fn the_gs1_route_says_why_a_label_resolves_to_nothing() {
+    for (vault_says, status, detail) in [
+        (404, StatusCode::NOT_FOUND, "No published DPP"),
+        (400, StatusCode::NOT_FOUND, "No published DPP"),
+        (410, StatusCode::GONE, "has been withdrawn"),
+        (
+            422,
+            StatusCode::BAD_REQUEST,
+            "GTIN in the request is not valid",
+        ),
+        (500, StatusCode::BAD_GATEWAY, ""),
+    ] {
+        let vault = Router::new().route(
+            "/public/dpp/by-gtin/{gtin}",
+            get(move || async move { StatusCode::from_u16(vault_says).unwrap() }),
+        );
+        let port = start_mock_vault(vault).await;
+        let app = router::build(test_state(format!("http://127.0.0.1:{port}")));
+        let req = Request::builder()
+            .uri("/01/09506000134352")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), status, "the vault said {vault_says}");
+        let body = axum::body::to_bytes(resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let said = problem["detail"].as_str().unwrap_or_default();
+        assert!(said.contains(detail), "the vault said {vault_says}: {said}");
+    }
+}
+
+/// The same for the passport's own address, whichever format was asked for.
+#[tokio::test]
+async fn the_passport_route_says_why_there_is_no_passport() {
+    for (vault_says, status, says) in [
+        (404, StatusCode::NOT_FOUND, "DPP not found"),
+        (400, StatusCode::NOT_FOUND, "DPP not found"),
+        (410, StatusCode::GONE, "has been withdrawn"),
+        (500, StatusCode::BAD_GATEWAY, "could not be read"),
+    ] {
+        let vault = Router::new().route(
+            "/public/dpp/{id}",
+            get(move || async move { StatusCode::from_u16(vault_says).unwrap() }),
+        );
+        let port = start_mock_vault(vault).await;
+        let app = router::build(test_state(format!("http://127.0.0.1:{port}")));
+        for accept in ["application/json", "application/aas+json"] {
+            let request = Request::builder()
+                .uri("/dpp/00000000-0000-4000-8000-000000000001")
+                .header("accept", accept)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let detail = aas_refusal(response, status).await;
+            assert!(
+                detail.contains(says),
+                "the vault said {vault_says}: {detail}"
+            );
+        }
+    }
 }

@@ -231,6 +231,22 @@ pub fn battery_status_waste_problem(status: Option<&BatteryStatus>) -> Option<&'
 }
 
 #[cfg(test)]
+mod battery_status_tests {
+    use super::{BatteryStatus, battery_status_waste_problem};
+
+    #[test]
+    fn only_waste_cannot_be_set_directly_and_the_reason_names_it() {
+        assert_eq!(battery_status_waste_problem(None), None);
+        assert_eq!(
+            battery_status_waste_problem(Some(&BatteryStatus::Original)),
+            None
+        );
+        let reason = battery_status_waste_problem(Some(&BatteryStatus::Waste)).expect("a reason");
+        assert!(reason.contains("cannot be 'waste' directly"), "{reason}");
+    }
+}
+
+#[cfg(test)]
 mod carrier_serial_tests {
     use super::carrier_serial_problem;
 
