@@ -226,6 +226,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **A compressed Digital Link that lost its last character is refused (#883).** The
+  resolver filled the missing bits with zeros, so `…/eh30164596f40c0e5cbe991a8` was read
+  as serial `123456789120` and not refused for the missing `3` of serial `123456789123`:
+  the link of another item. It now answers `400`. An SGTIN-198 written in base 64 with
+  the padding a tag stores it with was refused, though the same bytes in hexadecimal
+  were taken. Both spellings are taken now.
 - **Outbound calls reach a host that has both IPv4 and IPv6 addresses (#869).** The
   client was pinned to one of the addresses the guard had approved, the last one. On a
   machine without an IPv6 route, which is what a container on Docker's default network
