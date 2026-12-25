@@ -152,3 +152,70 @@ fn a_token_carrying_what_real_authorities_send_is_readable() {
         "fractional seconds are part of the time, not a reason to refuse it"
     );
 }
+
+/// A token's signature covers a hash of its content, not the content itself. Content that
+/// was changed after signing leaves the signature good, and only the hash gives it away.
+#[test]
+fn a_real_token_with_changed_content_no_longer_matches_what_was_signed() {
+    let token = parse(REAL_TOKEN).expect("the CMS structure parses");
+    let signed = token.econtent.clone().expect("an attached TSTInfo");
+    for at in [0, signed.len() / 2, signed.len() - 1] {
+        let mut changed = signed.clone();
+        changed[at] ^= 1;
+        assert!(!digest_matches(&token, &changed), "byte {at}");
+    }
+    assert!(!digest_matches(&token, b""));
+}
+
+/// Who stands behind the token, and until when, as its certificate states it.
+#[test]
+fn a_real_token_names_its_authority_and_when_that_ends() {
+    let token = TimestampToken {
+        token: parse(REAL_TOKEN).expect("the CMS structure parses"),
+        gen_time: chrono::Utc::now(),
+    };
+    let subject = token.subject();
+    assert!(
+        subject.contains("Sectigo Public Time Stamping Signer R37"),
+        "{subject}"
+    );
+    let issuer = token.issuer();
+    assert!(
+        issuer.contains("Sectigo Public Time Stamping CA R41"),
+        "{issuer}"
+    );
+    assert_eq!(
+        token.authority_expires(),
+        chrono::Utc
+            .with_ymd_and_hms(2037, 6, 24, 23, 59, 59)
+            .single()
+    );
+}
+
+/// `ordering` left out means that it does not hold (RFC 3161 section 2.4.2).
+#[test]
+fn a_token_that_does_not_say_it_is_ordered_is_not() {
+    let info = TstInfo::from_der(&real_world_tst_info()).expect("a TSTInfo");
+    assert!(!info.ordering);
+}
+
+#[test]
+fn a_fraction_that_is_not_one_to_nine_digits_is_no_time() {
+    let read = |fraction: &str| {
+        let text = format!("20261006123456.{fraction}Z");
+        let der = Any::new(Tag::GeneralizedTime, text.as_bytes())
+            .and_then(|any| any.to_der())
+            .expect("DER");
+        GenTime::from_der(&der).map(|time| time.0.timestamp_subsec_nanos())
+    };
+    for (fraction, nanos) in [
+        ("5", 500_000_000),
+        ("000000001", 1),
+        ("999999999", 999_999_999),
+    ] {
+        assert_eq!(read(fraction).expect(fraction), nanos);
+    }
+    for fraction in ["", "0000000001", "+1", "1a", " 1"] {
+        assert!(read(fraction).is_err(), "{fraction:?}");
+    }
+}

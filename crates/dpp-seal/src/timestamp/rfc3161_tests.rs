@@ -36,6 +36,8 @@ enum Mode {
     Refuse,
     /// A body larger than the cap allows.
     Oversize,
+    /// A body of exactly what the cap allows, and no answer.
+    AtTheCap,
     /// Not even HTTP 200.
     NotOk,
     /// A token with a byte flipped, so it is not what the authority signed.
@@ -76,6 +78,8 @@ async fn authority(State(d): State<Arc<Double>>, body: Bytes) -> Response {
         request.cert_req,
         "the request must ask for the authority's certificate, or the token is not self-contained"
     );
+    // `certReq` left out means no (RFC 3161 section 2.4.1), so it is there, as DER writes it.
+    assert!(body.ends_with(&[0x01, 0x01, 0xFF]), "{body:02x?}");
     let imprint: [u8; 32] = request
         .message_imprint
         .hashed_message
@@ -113,6 +117,7 @@ async fn authority(State(d): State<Arc<Double>>, body: Bytes) -> Response {
             body.into_response()
         }
         Mode::Oversize => vec![0u8; MAX_RESPONSE_BYTES + 1].into_response(),
+        Mode::AtTheCap => vec![0u8; MAX_RESPONSE_BYTES].into_response(),
         Mode::NotOk => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         Mode::CorruptToken => {
             let mut token = d.source.stamp_echoing(&imprint, nonce).expect("a token");
@@ -248,6 +253,12 @@ async fn an_answer_over_the_cap_is_refused() {
     let why = refusal(source.stamp(&IMPRINT).await);
 
     assert!(why.contains("over"), "{why}");
+
+    // One byte less is read, however many pieces it comes in, and then judged.
+    let (source, _double) = serve(Mode::AtTheCap).await;
+    let why = refusal(source.stamp(&IMPRINT).await);
+    assert!(why.contains("not a TimeStampResp"), "{why}");
+    assert_eq!(MAX_RESPONSE_BYTES, 262_144);
 }
 
 /// A non-200 answer is an error.
@@ -332,4 +343,10 @@ fn only_https_and_loopback_http_addresses_are_accepted() {
             "a credential must never reach an error message: {err}"
         );
     }
+}
+
+#[tokio::test]
+async fn the_source_names_the_protocol_it_speaks() {
+    let (source, _double) = serve(Mode::Honest).await;
+    assert_eq!(source.name(), "rfc3161");
 }
