@@ -367,6 +367,19 @@ mod signing_certificate_binding {
         }
     }
 
+    /// What else a publisher writes beside the certificate, such as a name for the key, is
+    /// not a second certificate.
+    #[test]
+    fn a_name_beside_the_certificate_is_not_a_second_one() {
+        const END: &str = "</ds:X509Certificate></ds:X509Data></ds:KeyInfo>";
+        let named = EU_LOTL.replace(
+            END,
+            "</ds:X509Certificate></ds:X509Data><ds:KeyName>a key</ds:KeyName></ds:KeyInfo>",
+        );
+        assert_ne!(named, EU_LOTL);
+        verify_lotl(&named).expect("one certificate, and a name");
+    }
+
     /// A certificate outside `ds:KeyInfo` is never mistaken for the signing one.
     ///
     /// `ds:Object` legitimately carries certificates — XAdES `CertificateValues`
@@ -573,6 +586,17 @@ mod anchor_freshness_signal {
     /// Treating "could not tell" as "up to date" is how a staleness signal goes
     /// quiet exactly when it matters — the same fail-closed direction the
     /// capacity and date questions take elsewhere in this workspace.
+    /// Only a `URI` names a notice, whatever else a publisher puts beside it.
+    #[test]
+    fn the_notice_is_read_from_a_uri_and_from_nothing_beside_it() {
+        let xml = "<T><SchemeInformationURI><Note>x</Note><URI>https://example.invalid/n</URI>\
+                   </SchemeInformationURI></T>";
+        assert_eq!(
+            anchor_freshness(xml, "https://example.invalid/n"),
+            AnchorFreshness::Current
+        );
+    }
+
     #[test]
     fn a_document_that_names_no_notice_is_not_reported_as_current() {
         assert_eq!(

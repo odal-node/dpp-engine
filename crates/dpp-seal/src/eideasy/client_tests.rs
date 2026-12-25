@@ -75,6 +75,9 @@ fn a_clock_inside_the_window_is_not_blamed() {
     // else, and blaming the clock would misdirect exactly as badly.
     assert_eq!(clock_hint(1710000000, Some(1710000000)), AuthHint::None);
     assert_eq!(clock_hint(1710000000, Some(1710000299)), AuthHint::None);
+    // The window is five minutes, its last second included.
+    assert_eq!(clock_hint(1710000000, Some(1710000300)), AuthHint::None);
+    assert_ne!(clock_hint(1710000000, Some(1710000301)), AuthHint::None);
     // No `Date` header: nothing to compare, so claim nothing.
     assert_eq!(clock_hint(1710000000, None), AuthHint::None);
 }
@@ -131,4 +134,11 @@ fn the_timestamp_is_bound_into_the_signature() {
         a.signature, b.signature,
         "a replayed signature would verify"
     );
+}
+
+/// The provider refuses a request whose time is more than five minutes off.
+#[test]
+fn a_request_is_stamped_with_the_present_time() {
+    let now = u64::try_from(chrono::Utc::now().timestamp()).expect("after 1970");
+    assert!(unix_now().expect("a clock").abs_diff(now) <= 2);
 }

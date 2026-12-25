@@ -458,6 +458,50 @@ fn memory_growth_beyond_cap_is_refused() {
     );
 }
 
+/// A plugin's tables grow to 100,000 elements and no further.
+///
+/// A table lives on the host's side, and `table.grow` costs one instruction of
+/// fuel whatever it asks for, so nothing but this limit stands in its way.
+/// Memory stops the same way, at its last byte allowed.
+#[test]
+fn a_table_and_a_memory_grow_to_their_limit_and_no_further() {
+    let engine = build_engine().unwrap();
+    let wasm = wat::parse_str(
+        r#"
+        (module
+          (memory 1)
+          (table 1 funcref)
+          (func (export "grow_table") (param i32) (result i32)
+            ref.null func
+            local.get 0
+            table.grow 0)
+          (func (export "grow_memory") (param i32) (result i32)
+            local.get 0
+            memory.grow)
+        )"#,
+    )
+    .expect("parse WAT");
+    let module = wasmtime::Module::new(&engine, &wasm).expect("compile");
+    let grow = |export: &str, by: i32| {
+        let mut store = build_store(&engine, None, None).unwrap();
+        let instance = wasmtime::Linker::<HostState>::new(&engine)
+            .instantiate(&mut store, &module)
+            .expect("instantiate");
+        instance
+            .get_typed_func::<i32, i32>(&mut store, export)
+            .expect("the export")
+            .call(&mut store, by)
+            .expect("growing never traps")
+    };
+
+    // Both start at one, and answer their old size, or -1 when they are refused.
+    assert_eq!(grow("grow_table", 99_999), 1, "100,000 elements");
+    assert_eq!(grow("grow_table", 100_000), -1, "one more");
+    // 64 MiB is 1,024 pages.
+    assert_eq!(grow("grow_memory", 1_023), 1, "64 MiB");
+    assert_eq!(grow("grow_memory", 1_024), -1, "one page more");
+}
+
 /// `odal::log` must not let a guest choose a host allocation.
 ///
 /// The regression: `vec![0u8; len as usize]` with `len` straight from the guest,
@@ -535,6 +579,105 @@ fn a_log_within_memory_is_read() {
         .expect("speak")
         .call(&mut store, ())
         .expect("an in-range log must succeed");
+}
+
+/// What a plugin logs is written up to 8 KiB, and only where it lies in the plugin's own
+/// memory to the last byte.
+#[test]
+fn a_log_is_written_up_to_its_cap_and_from_the_plugin_s_memory_only() {
+    #[derive(Clone, Default)]
+    struct Written(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Written {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let engine = build_engine().unwrap();
+    let linker = build_linker(&engine).expect("linker");
+    // One page, 65,536 bytes, every one of them a tilde.
+    let wasm = wat::parse_str(
+        r#"
+        (module
+          (import "odal" "log" (func $log (param i32 i32)))
+          (memory (export "memory") 1)
+          (func (export "say") (param i32 i32)
+            (memory.fill (i32.const 0) (i32.const 126) (i32.const 65536))
+            (call $log (local.get 0) (local.get 1))))"#,
+    )
+    .expect("parse WAT");
+    let module = wasmtime::Module::new(&engine, &wasm).expect("compile");
+    let logged = |at: i32, length: i32| {
+        let written = Written::default();
+        let writer = written.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let mut store = build_store(&engine, None, None).unwrap();
+            linker
+                .instantiate(&mut store, &module)
+                .expect("instantiate")
+                .get_typed_func::<(i32, i32), ()>(&mut store, "say")
+                .expect("the export")
+                .call(&mut store, (at, length))
+                .expect("logging never traps");
+        });
+        let written = written.0.lock().unwrap();
+        written.iter().filter(|byte| **byte == b'~').count()
+    };
+
+    assert_eq!(logged(16, 19), 19);
+    assert_eq!(logged(0, 8_192), 8_192, "the cap");
+    assert_eq!(logged(0, 8_193), 8_192, "one more");
+    assert_eq!(logged(65_532, 4), 4, "the last bytes");
+    assert_eq!(logged(65_533, 4), 0, "one past them");
+}
+
+/// Every clock a plugin can ask gives the one pinned instant, and says that it only ticks
+/// once a second.
+#[test]
+fn both_wasi_clocks_give_the_pinned_instant_and_how_coarse_it_is() {
+    let engine = build_engine().unwrap();
+    let mut store = build_store(&engine, None, None).unwrap();
+    let wasm = wat::parse_str(
+        r#"
+        (module
+          (import "wasi_snapshot_preview1" "clock_time_get"
+            (func $time (param i32 i64 i32) (result i32)))
+          (import "wasi_snapshot_preview1" "clock_res_get"
+            (func $resolution (param i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (func (export "time") (param i32) (result i64)
+            (drop (call $time (local.get 0) (i64.const 1) (i32.const 8)))
+            (i64.load (i32.const 8)))
+          (func (export "resolution") (param i32) (result i64)
+            (drop (call $resolution (local.get 0) (i32.const 8)))
+            (i64.load (i32.const 8))))"#,
+    )
+    .expect("parse WAT");
+    let module = wasmtime::Module::new(&engine, &wasm).expect("compile");
+    let instance = build_linker(&engine)
+        .expect("linker")
+        .instantiate(&mut store, &module)
+        .expect("instantiate");
+    let mut ask = |export: &str, clock: i32| {
+        instance
+            .get_typed_func::<i32, i64>(&mut store, export)
+            .expect("the export")
+            .call(&mut store, clock)
+            .expect("a clock answers")
+    };
+
+    let (wall, monotonic) = (0, 1);
+    assert_eq!(ask("time", monotonic), ask("time", wall));
+    assert_eq!(ask("resolution", wall), 1_000_000_000);
+    assert_eq!(ask("resolution", monotonic), 1_000_000_000);
 }
 
 /// Both clocks a plugin can reach return the same pinned instant.
@@ -853,6 +996,164 @@ fn install_verifies_persists_and_serves() {
         .filter(|e| e.file_name().to_string_lossy().starts_with(".staging-"))
         .collect();
     assert!(leftover.is_empty(), "staging dir must be cleaned up");
+}
+
+// ── what a plugin answers, through the host ──────────────────────────────
+
+/// A host serving `product_groups` with one plugin, whose two calls run the bodies given.
+/// `answer` lies at byte 8,192 of its 5 MiB of memory; [`answered`] returns it.
+fn host_running(
+    product_groups: &[&str],
+    answer: &str,
+    calculate: &str,
+    generate: &str,
+) -> WasmPluginHost {
+    let engine = build_engine().unwrap();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wasm = wat::parse_str(format!(
+        r#"(module
+  (memory (export "memory") 80)
+  (data (i32.const 8192) "{}")
+  (func (export "alloc") (param i32) (result i32) i32.const 1024)
+  (func (export "dealloc") (param i32) (param i32))
+  (func (export "calculate_metrics") (param i32) (param i32) (result i64) {calculate})
+  (func (export "generate_passport") (param i32) (param i32) (result i64) {generate})
+)"#,
+        answer.replace('"', "\\\"")
+    ))
+    .expect("parse WAT");
+    let path = write_wasm(&dir, "plugin.wasm", &wasm);
+    let host = WasmPluginHost::new();
+    for product_group in product_groups {
+        host.register((*product_group).to_owned(), load_dev(&engine, &path));
+    }
+    host
+}
+
+/// The body that returns the first `length` bytes from 8,192 on.
+fn answered(length: usize) -> String {
+    format!("i64.const {}", (8_192_u64 << 32) | length as u64)
+}
+
+/// Data of a group no schema here models: the plugins of these tests do not read it.
+fn any_data() -> ProductGroupData {
+    serde_json::from_value(serde_json::json!({ "productGroup": "unmodelled" }))
+        .expect("an unmodelled product group")
+}
+
+/// Whether a passport is owed for a product group today is the law's answer, which core
+/// holds. A battery's is in force and a textile's is not.
+#[test]
+fn a_plugin_states_compliance_only_for_a_group_whose_act_is_in_force() {
+    let calculated = r#"{"ok":{"complianceStatus":"COMPLIANT","metrics":{"co2e_score":1.5}}}"#;
+    let host = host_running(
+        &["battery", "textile"],
+        calculated,
+        &answered(calculated.len()),
+        "unreachable",
+    );
+    for (product_group, status) in [
+        ("battery", ComplianceStatus::Compliant),
+        ("textile", ComplianceStatus::NotAssessed),
+    ] {
+        let result = ComplianceRegistry::compute(&host, product_group, &any_data(), None)
+            .expect(product_group);
+        assert_eq!(result.compliance_status, status, "{product_group}");
+        assert_eq!(result.co2e_score, Some(1.5), "{product_group}");
+    }
+
+    let generated = r#"{"ok":{"name":"a","complianceStatus":"COMPLIANT","complianceResult":{}}}"#;
+    let host = host_running(
+        &["battery", "textile"],
+        generated,
+        "unreachable",
+        &answered(generated.len()),
+    );
+    for (product_group, kept) in [
+        (ProductGroup::Battery, true),
+        (ProductGroup::Textile, false),
+    ] {
+        let payload = host
+            .generate_passport_payload(&product_group, &any_data())
+            .expect("an object");
+        assert_eq!(payload["name"], "a", "{product_group:?}");
+        for claim in ["complianceStatus", "complianceResult"] {
+            assert_eq!(payload.get(claim).is_some(), kept, "{product_group:?}");
+        }
+    }
+}
+
+#[test]
+fn a_generated_passport_that_is_not_an_object_is_refused() {
+    for (answer, named) in [
+        (r#"{"ok":[1]}"#, "array"),
+        (r#"{"ok":"a"}"#, "string"),
+        (r#"{"ok":null}"#, "null"),
+    ] {
+        let host = host_running(&["battery"], answer, "unreachable", &answered(answer.len()));
+        let error = host
+            .generate_passport_payload(&ProductGroup::Battery, &any_data())
+            .expect_err(named);
+        assert!(error.message.ends_with(named), "{}", error.message);
+    }
+}
+
+/// An answer of 4 MiB is read. One byte more is refused before the host makes room for it.
+#[test]
+fn an_answer_may_be_four_mebibytes_long_and_no_longer() {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let answer = r#"{"ok":{"complianceStatus":"COMPLIANT","metrics":{"co2e_score":1.5}}}"#;
+    let compute = |length: usize| {
+        // The rest of it is spaces, which JSON allows after a value.
+        let spaces = format!(
+            "(memory.fill (i32.const {}) (i32.const 32) (i32.const {}))",
+            8_192 + answer.len(),
+            length - answer.len()
+        );
+        let calculate = format!("{spaces} {}", answered(length));
+        let host = host_running(&["battery"], answer, &calculate, "unreachable");
+        ComplianceRegistry::compute(&host, "battery", &any_data(), None)
+    };
+    assert_eq!(compute(LIMIT).expect("4 MiB").co2e_score, Some(1.5));
+    let error = compute(LIMIT + 1).expect_err("one byte more");
+    assert!(error.message.contains("too large"), "{}", error.message);
+}
+
+/// The node counts plugins that ran out of fuel by this prefix, so it has to mean that and
+/// nothing else.
+#[test]
+fn only_a_plugin_that_ran_out_of_fuel_is_said_to_have() {
+    for (calculate, out_of_fuel) in [
+        ("(loop $again (br $again)) i64.const 0", true),
+        ("unreachable", false),
+    ] {
+        let host = host_running(&["battery"], "", calculate, "unreachable");
+        let error = ComplianceRegistry::compute(&host, "battery", &any_data(), None)
+            .expect_err("neither answers");
+        assert_eq!(
+            error.message.starts_with("fuel exhausted"),
+            out_of_fuel,
+            "{}",
+            error.message
+        );
+    }
+}
+
+/// The key becomes a file name, and lowercase letters, digits and hyphens are all fine in one.
+#[test]
+fn a_product_group_key_with_digits_and_hyphens_installs() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let signer = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+    let host = WasmPluginHost::with_runtime(
+        build_engine().unwrap(),
+        Some(signer.verifying_key()),
+        dir.path().to_path_buf(),
+    );
+    let wasm = plugin_wasm(1, 0, 1.5);
+    let sig = sign_wasm(&signer, &wasm);
+    host.install("group-2", wasm, sig, false)
+        .expect("a key of letters, a hyphen and a digit");
+    assert!(dir.path().join("product-group-group-2.wasm").exists());
 }
 
 /// Green test #5: a node restart converges to the installed set.

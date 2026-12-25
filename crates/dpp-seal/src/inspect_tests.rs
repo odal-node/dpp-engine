@@ -447,3 +447,45 @@ fn a_known_supersession_survives_a_later_check_that_does_not_report_it() {
         assert_eq!(anchor.checked_at, Some(second));
     }
 }
+
+/// A second supersession is news: the operator is sent to the newest notice.
+#[test]
+fn a_later_supersession_names_the_later_notice() {
+    let lotl = crate::trustlist::verify_lotl(EU_LOTL).expect("the LOTL verifies");
+    let inspector = CadesInspector::new();
+    for named in ["the first notice", "the second notice"] {
+        let lotl =
+            lotl.clone()
+                .with_freshness_for_test(crate::trustlist::AnchorFreshness::Superseded {
+                    lotl_names: named.to_owned(),
+                });
+        inspector.publish_anchor(&lotl, anchor_checked_at());
+        let anchor = inspector.trusted_list_anchor_at(anchor_checked_at());
+        assert_eq!(anchor.superseded_by.as_deref(), Some(named));
+    }
+}
+
+/// What the seal's own bytes show, whatever the envelope says about itself.
+#[test]
+fn the_level_is_read_from_the_seal_and_not_from_its_envelope() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = crate::local::LocalIdentity::load_or_create(dir.path()).expect("identity");
+    let der = id.sign_detached(&[0x11; 32]).expect("sign");
+    let value = base64::engine::general_purpose::STANDARD.encode(&der);
+    let mut seal = envelope(value, SealFormat::Cades, false);
+    seal.conformance_level = Some(SealConformanceLevel::BaselineLta);
+
+    assert_eq!(
+        CadesInspector::new().evidenced_level(&seal),
+        Some(SealConformanceLevel::BaselineB)
+    );
+
+    // The very same bytes, called a placeholder or another format, are not read.
+    let mut placeholder = seal.clone();
+    placeholder.placeholder = true;
+    let mut other_format = seal;
+    other_format.format = SealFormat::Jades;
+    for unread in [placeholder, other_format] {
+        assert_eq!(CadesInspector::new().evidenced_level(&unread), None);
+    }
+}

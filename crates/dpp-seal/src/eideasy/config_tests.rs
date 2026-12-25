@@ -84,3 +84,17 @@ fn debug_does_not_print_the_hmac_key() {
     );
     assert!(rendered.contains("[redacted]"));
 }
+
+/// Any one of the three that says something counts, and a blank one says nothing.
+#[test]
+fn the_provider_is_named_by_any_setting_that_is_not_blank() {
+    let set = |name: &'static str, value: &'static str| {
+        any_env_set(&|asked: &str| (asked == name).then(|| value.to_owned()))
+    };
+    for name in [ENV_BASE_URL, ENV_CLIENT_ID, ENV_HMAC_KEY] {
+        assert!(set(name, "a value"), "{name}");
+        assert!(!set(name, ""), "{name}");
+        assert!(!set(name, "  "), "{name}");
+    }
+    assert!(!set("SEAL_PROVIDER", "a value"));
+}

@@ -40,6 +40,7 @@ wasm-fixture-tests = []
 uuid      = { workspace = true }
 wat       = "1"
 tempfile  = "3"
+tracing-subscriber = { workspace = true }
 criterion = { workspace = true }
 
 [[bench]]

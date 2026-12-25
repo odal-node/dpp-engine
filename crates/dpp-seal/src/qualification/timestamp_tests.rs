@@ -5,7 +5,7 @@
 
 use super::*;
 use base64::Engine as _;
-use der::Decode as _;
+use der::{Decode as _, Encode as _};
 
 use chrono::Utc;
 use cms::content_info::ContentInfo;
@@ -309,6 +309,82 @@ fn an_authority_whose_ca_is_not_carried_reports_an_incomplete_chain() {
         missing_issuer.contains("Test Timestamp CA"),
         "{missing_issuer}"
     );
+}
+
+/// `id-aa-signatureTimeStampToken` (RFC 3161, appendix A).
+const SIGNATURE_TIME_STAMP: &str = "1.2.840.113549.1.9.16.2.14";
+
+/// The same seal, its timestamp also carrying `ca`, the certificate of whoever issued the
+/// authority's.
+fn with_the_ca_carried(seal_der: &[u8], ca: &[u8]) -> Vec<u8> {
+    let info = ContentInfo::from_der(seal_der).expect("CMS");
+    let mut sd: SignedData = info.content.decode_as().expect("SignedData");
+    let mut signer = sd.signer_infos.0.as_slice()[0].clone();
+
+    let mut attributes = der::asn1::SetOfVec::new();
+    for mut attribute in signer.unsigned_attrs.iter().flat_map(|a| a.iter()).cloned() {
+        if attribute.oid == const_oid::ObjectIdentifier::new_unwrap(SIGNATURE_TIME_STAMP) {
+            let token = attribute.values.as_slice()[0].to_der().expect("token");
+            let token = ContentInfo::from_der(&token).expect("token CMS");
+            let mut token: SignedData = token.content.decode_as().expect("token SignedData");
+            let certificate = x509_cert::Certificate::from_der(ca).expect("a certificate");
+            token
+                .certificates
+                .as_mut()
+                .expect("the authority's certificate")
+                .0
+                .insert(cms::cert::CertificateChoices::Certificate(certificate))
+                .expect("one more");
+            attribute.values = der::asn1::SetOfVec::new();
+            attribute
+                .values
+                .insert(der::Any::from_der(&reencode(token)).expect("a token"))
+                .expect("value");
+        }
+        attributes.insert(attribute).expect("attribute");
+    }
+    signer.unsigned_attrs = Some(attributes);
+
+    let mut signers = der::asn1::SetOfVec::new();
+    signers.insert(signer).expect("signer");
+    sd.signer_infos = cms::signed_data::SignerInfos::from(signers);
+    reencode(sd)
+}
+
+/// "Not listed" is the one answer that says something is **not** there, so it says how many
+/// lists were read, and how many were not: a list too old to be used counts as not read.
+#[test]
+fn an_authority_no_list_names_is_reported_with_what_was_and_was_not_read() {
+    let ca = timestamp_ca("Test Timestamp CA");
+    let (seal, _dir) = seal_stamped_by(&authority_issued_by(&ca), SealConformanceLevel::BaselineT);
+    let seal = with_the_ca_carried(&seal, ca.der());
+
+    let other = timestamp_ca("Another Timestamp CA");
+    let list = |verified_at| {
+        let granted = vec![granted_since("2000-01-01T00:00:00Z")];
+        list_naming_authority_at(other.der(), granted, verified_at)
+    };
+    let now = Utc::now();
+    let too_old = now - crate::trustlist::MAX_CACHED_LIST_AGE - chrono::Duration::seconds(1);
+    let not_read = ["DE", "FR", "IT"].map(|territory| UncheckedTerritory {
+        territory: territory.to_owned(),
+        reason: "the list could not be fetched".to_owned(),
+    });
+
+    let lists = [list(now), list(now), list(too_old)];
+    let standing = qualify_timestamp(&seal, &lists, &not_read).expect("readable seal");
+    assert!(
+        matches!(
+            standing,
+            TimestampStanding::NotListed {
+                consulted: 2,
+                unchecked: 4,
+                ..
+            }
+        ),
+        "{standing:?}"
+    );
+    assert!(!standing.counts_as_proof_of_existence());
 }
 
 // ─── What the time is worth to a verdict ─────────────────────────────────────

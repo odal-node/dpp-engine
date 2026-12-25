@@ -2441,6 +2441,7 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "wasmtime",
  "wasmtime-wasi",
