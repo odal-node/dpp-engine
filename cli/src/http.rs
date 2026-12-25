@@ -368,6 +368,24 @@ impl OdalClient {
         Ok((status, body))
     }
 
+    /// PUT JSON `payload` to `url` with the client's credential.
+    pub async fn put_json(
+        &self,
+        url: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(StatusCode, String)> {
+        let resp = self
+            .inner
+            .put(url)
+            .header(AUTHORIZATION, &self.authorization)
+            .json(payload)
+            .send_to_node()
+            .await?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        Ok((status, body))
+    }
+
     /// PATCH JSON `payload` to `url` with the client's credential.
     pub async fn patch_json(
         &self,

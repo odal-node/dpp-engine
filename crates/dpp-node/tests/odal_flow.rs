@@ -7,10 +7,12 @@
 //! two still agree. `odal passport publish` stopped after 20 drafts for as long as
 //! every stand-in had fewer.
 //!
-//! It is one walk and not a test per command, because each step needs what the one
-//! before it left, and a node takes seconds to start. After a step the node is asked
-//! what it holds, not `odal` what it did. The last step holds the commands that ran
-//! against `odal --help`, so a command nobody added here fails it.
+//! It is three walks and not a test per command, because each step needs what the one
+//! before it left, and a node takes seconds to start. One brings products in and
+//! publishes them, one takes passports to their end, and one looks after the node. After
+//! a step the node is asked what it holds, not `odal` what it did. Each walk ends by
+//! holding the commands that ran against `odal --help`, so a command nobody added here
+//! fails one of them.
 
 #![cfg(feature = "integration-tests")]
 
@@ -29,6 +31,32 @@ const NOT_RUN: [(&str, &str); 3] = [
     ("down", "stops the Compose stack"),
     ("update", "rebuilds or pulls the images"),
 ];
+
+/// The commands the walk to a passport's end answers for, by the words they begin with.
+const ENDINGS: [&str; 6] = [
+    "passport eol",
+    "passport export",
+    "passport retire",
+    "passport supersede",
+    "passport suspend",
+    "passport transfer",
+];
+
+/// Those of the walk that looks after the node. Every command in neither list belongs to
+/// the walk that publishes.
+const UPKEEP: [&str; 8] = [
+    "credential",
+    "key",
+    "obligations",
+    "product-group",
+    "profile",
+    "schema",
+    "unsold-goods",
+    "webhook",
+];
+
+/// A field the textile schema marks as able to hold personal data.
+const FIELD: &str = "repairHistoryUrl";
 
 /// The host in the node's DID.
 const HOST: &str = "node.example";
@@ -123,6 +151,27 @@ impl Walk {
             "Collected on Monday",
         ]);
     }
+
+    /// Fail for each command that is this walk's own and that it did not run.
+    fn ran_every_command(&self, is_its_own: impl Fn(&str) -> bool) {
+        let missed: Vec<String> = self
+            .odal
+            .every_command()
+            .into_iter()
+            .filter(|c| is_its_own(c) && !self.odal.has_run(c))
+            .filter(|c| !NOT_RUN.iter().any(|(n, _)| n == c))
+            .collect();
+        assert!(missed.is_empty(), "no step here runs {missed:?}");
+    }
+}
+
+/// Whether `command` begins with the words of one of `groups`.
+fn is_in(groups: &[&str], command: &str) -> bool {
+    groups.iter().any(|group| {
+        command
+            .strip_prefix(group)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
 }
 
 fn battery(name: &str, gtin: &str) -> Value {
@@ -136,27 +185,35 @@ fn battery(name: &str, gtin: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_command_works_against_a_real_node() {
+async fn products_are_brought_in_and_published_by_command() {
     let walk = set_up().await;
     let first = bring_products_in(&walk).await;
     publish(&walk, &first).await;
     prove(&walk, &first).await;
-    let corrected = correct(&walk, &first).await;
-    withdraw_and_return(&walk, &corrected).await;
-    hand_over_and_end(&walk, &corrected).await;
+    correct(&walk, &first).await;
+    erase(&walk).await;
+    what_this_node_refuses(&walk, &first);
+    walk.ran_every_command(|c| !is_in(&ENDINGS, c) && !is_in(&UPKEEP, c));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn passports_come_to_their_end_by_command() {
+    let walk = set_up().await;
+    let sold = walk.import("Walk Battery", &battery("Walk Battery", "09590000000069"));
+    walk.odal.ok(&["passport", "publish", &sold]);
+    withdraw_and_return(&walk, &sold).await;
+    hand_over_and_end(&walk, &sold).await;
     replace_and_export(&walk).await;
+    walk.ran_every_command(|c| is_in(&ENDINGS, c));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_is_looked_after_by_command() {
+    let walk = set_up().await;
     administer(&walk).await;
     record_a_discard(&walk).await;
     ask_what_the_node_knows(&walk);
-    what_this_node_refuses(&walk, &first);
-
-    let missed: Vec<String> = walk
-        .odal
-        .every_command()
-        .into_iter()
-        .filter(|c| !walk.odal.has_run(c) && !NOT_RUN.iter().any(|(n, _)| n == c))
-        .collect();
-    assert!(missed.is_empty(), "no step here runs {missed:?}");
+    walk.ran_every_command(|c| is_in(&UPKEEP, c));
 }
 
 /// From nothing to a node that may publish a battery.
@@ -301,10 +358,78 @@ async fn bring_products_in(walk: &Walk) -> String {
     assert!(said.contains("1 records failed"), "{said}");
     walk.named("Good Row");
 
+    change_a_draft(walk, &id).await;
+    hold_personal_data(walk, &from_template[0]).await;
+
     odal.ok(&["passport", "validate"]);
     let lint = odal.ok(&["passport", "lint", &id]);
     assert!(lint.contains("Publish readiness: ready"), "{lint}");
     id
+}
+
+async fn change_a_draft(walk: &Walk, id: &str) {
+    let odal = &walk.odal;
+    let before = walk.passport(id).await["repairabilityScore"].clone();
+    let change = odal.file("change.json", r#"{"repairabilityScore":7.5}"#);
+    odal.ok(&["passport", "update", id, "--patch", &change]);
+    let after = walk.passport(id).await["repairabilityScore"].clone();
+    assert_eq!(after["overall"], 7.5, "{after}");
+    assert!(odal.ok(&["passport", "show", id]).contains("Walk Battery"));
+    let whole: Value =
+        serde_json::from_str(&odal.ok(&["passport", "show", id, "--json"])).expect("JSON");
+    assert_eq!(whole, walk.passport(id).await);
+
+    // The node answers 200 to this as well, and changes nothing.
+    let change = odal.file("change.json", r#"{"batchId":"ANOTHER"}"#);
+    let said = odal.refused(&["passport", "update", id, "--patch", &change]);
+    assert!(said.contains("batchId"), "{said}");
+
+    let versions = odal.ok(&["passport", "versions", id, "--json"]);
+    let versions: Value = serde_json::from_str(&versions).expect("JSON");
+    let earlier = &versions[0]["doc"];
+    assert_eq!(earlier["repairabilityScore"], before, "{earlier}");
+}
+
+/// The record a passport names, made while it is a draft.
+async fn hold_personal_data(walk: &Walk, id: &str) {
+    let odal = &walk.odal;
+    let content = odal.file("content.json", r#""https://repairs.example/log/42""#);
+    odal.ok(&[
+        "personal-data",
+        "add",
+        id,
+        "--field",
+        FIELD,
+        "--basis",
+        "consent",
+        "--file",
+        &content,
+    ]);
+    let stated = &walk.passport(id).await["personalData"][FIELD];
+    assert_eq!(stated["held"], "outside", "{stated}");
+    assert_eq!(stated["lawfulBasis"], "consent");
+    let listed = odal.ok(&["personal-data", "list", id]);
+    assert!(
+        listed.contains(stated["record"].as_str().expect("a record")),
+        "{listed}"
+    );
+}
+
+/// Consent withdrawn once the passport is out, when nothing in it can change.
+async fn erase(walk: &Walk) {
+    let odal = &walk.odal;
+    for id in walk.listed(&["--status", "active"]) {
+        let stated = walk.passport(&id).await["personalData"][FIELD].clone();
+        let Some(record) = stated["record"].as_str() else {
+            continue;
+        };
+        odal.ok(&["personal-data", "erase", record]);
+        let listed = odal.ok(&["personal-data", "list", &id]);
+        assert!(listed.contains("erased"), "{listed}");
+        assert_eq!(walk.passport(&id).await["personalData"][FIELD], stated);
+        return;
+    }
+    panic!("no published passport names a record");
 }
 
 async fn publish(walk: &Walk, first: &str) {
@@ -347,6 +472,9 @@ async fn prove(walk: &Walk, id: &str) {
     odal.ok(&["passport", "evidence", id, "-o", "./dossier.json"]);
     odal.ok(&["verify", "./dossier.json"]);
     odal.ok(&["verify", "./dossier.json", "--offline"]);
+    // Under a bare name it goes where exports go, and is found there again.
+    odal.ok(&["passport", "evidence", id, "-o", "bare.json"]);
+    odal.ok(&["verify", "bare.json"]);
     let record: Value = serde_json::from_str(&odal.read("./dossier.json")).expect("JSON");
     odal.ok(&[
         "verify",
@@ -367,7 +495,7 @@ async fn prove(walk: &Walk, id: &str) {
     }
 }
 
-async fn correct(walk: &Walk, id: &str) -> String {
+async fn correct(walk: &Walk, id: &str) {
     let patch = walk
         .odal
         .file("patch.json", r#"{"productName":"Walk Battery Mk2"}"#);
@@ -395,7 +523,6 @@ async fn correct(walk: &Walk, id: &str) -> String {
         corrected["productGroupData"],
         walk.passport(id).await["productGroupData"]
     );
-    successor
 }
 
 async fn withdraw_and_return(walk: &Walk, id: &str) {
@@ -431,7 +558,8 @@ async fn hand_over_and_end(walk: &Walk, id: &str) {
 /// A successor made on its own, and everything the node holds in a file.
 async fn replace_and_export(walk: &Walk) {
     let odal = &walk.odal;
-    let old = walk.named("Good Row");
+    let old = walk.import("Old Model", &battery("Old Model", "09590000000076"));
+    odal.ok(&["passport", "publish", &old]);
     let mut body = battery("Replacement", "09590000000076");
     body["supersedesId"] = json!(old);
     let new = walk.import("Replacement", &body);
@@ -463,8 +591,8 @@ async fn replace_and_export(walk: &Walk) {
     ]);
     assert_eq!(
         odal.read("./old.csv").lines().count(),
-        3,
-        "a header and two passports"
+        2,
+        "a header and one passport"
     );
 }
 
@@ -578,6 +706,11 @@ async fn record_a_discard(walk: &Walk) {
 
 fn ask_what_the_node_knows(walk: &Walk) {
     let odal = &walk.odal;
+    let coming = odal.ok(&["obligations", "--from", "2027-01-01", "--to", "2027-12-31"]);
+    assert!(
+        coming.contains("2027-02-18") && coming.contains("battery"),
+        "{coming}"
+    );
     assert!(odal.ok(&["product-group", "list"]).contains("battery"));
     odal.ok(&["product-group", "show", "battery"]);
     assert!(odal.ok(&["schema", "list"]).contains("textile"));

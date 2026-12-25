@@ -182,6 +182,9 @@ keeps an append-only history.
 | Command | What it does | Scope |
 |---|---|---|
 | `odal passport list [--status] [--q] [--facility-id] [--limit] [--json]` | List or search passports | read |
+| `odal passport show <id> [--json]` | Show one passport: a summary, or with `--json` the whole of it | read |
+| `odal passport update <id> --patch <file>` | Change a draft: `productName`, `co2ePerUnit`, `repairabilityScore`, `productGroupData`, `componentRefs` or `personalData`. Each one replaces the stored one as a whole. A member the node does not change is named, and the command fails. A published passport is corrected with `amend` | write |
+| `odal passport versions <id> [--as-of <instant>] [--json]` | How the passport stood before each change, or the version that was current at an instant | read |
 | `odal passport import <file> [--product-group]` | Create drafts from CSV, TSV or JSON. Results are reported per row. A CSV is imported under the product group in its `productGroup` column, or under `--product-group` when it has none, as a file from `odal template` does. A JSON record states its own | write |
 | `odal passport validate` | Check the stored drafts' product-group data against the same rule the node's publish applies first. It does not check everything publish does | read |
 | `odal passport validate <file>` | Dry-run one JSON body through the create and publish checks. Creates nothing | write |
@@ -201,7 +204,8 @@ keeps an append-only history.
 
 `export` neutralises spreadsheet formulas in CSV cells. A bare file name
 (`-o report.csv`) is written to `~/.config/odal/exports/`; a path with a directory
-(`-o ./report.csv`) is written exactly there.
+(`-o ./report.csv`) is written exactly there. `odal verify report.json` finds a bare
+name in either place.
 
 ### Transfer of responsibility
 
@@ -239,6 +243,7 @@ separate check.
 |---|---|---|
 | `odal registry [id] [--json]` | EU registry submission status: the rollup, or one passport | read |
 | `odal stats [--days 30] [--json]` | Operator-wide scan counts | read |
+| `odal obligations [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--json]` | The dated obligations that take effect from today on, for five years unless told otherwise, each with the act it comes from | read |
 | `odal product-group list [--required] [--json]` | Every product group an act reaches: whether a passport is required, and from when | none |
 | `odal product-group show <group>` | One product group, with the acts behind it and their status | none |
 | `odal schema list` | Product groups with a schema, the current version, and the older versions still readable | none |
@@ -248,6 +253,17 @@ separate check.
 
 The catalog commands need no key because "does my product need a passport?" is
 asked before anyone runs a node.
+
+### Personal data
+
+A published passport is signed and copied, so nothing can be taken out of it. Data that
+may have to be erased is held outside it, in a record the passport names.
+
+| Command | What it does | Scope |
+|---|---|---|
+| `odal personal-data add <id> --field <field> --basis <basis> --file <file \| ->` | Hold the content for one field of a draft, and state in the draft that it is held and on which basis of GDPR Art. 6(1). The content is JSON, from a file or stdin, never an argument | admin |
+| `odal personal-data list <id> [--json]` | The records held for a passport, present or erased, never their content | admin |
+| `odal personal-data erase <record>` | Erase a record's content for good. The passport keeps naming the record, so a reader learns that it was erased | admin |
 
 ### Access credentials and unsold goods
 

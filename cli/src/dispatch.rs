@@ -2,9 +2,9 @@
 
 use crate::cli_args::{
     Commands, CredentialCommands, FacilityCommands, KeyCommands, OperatorCommands,
-    OperatorIdCommands, PassportCommands, PluginCommands, ProductGroupCommands, ProfileCommands,
-    RegistryCommands, RulesetCommands, SchemaCommands, SealCommands, SnapshotCommands,
-    TransferCommands, UnsoldGoodsCommands, WebhookCommands,
+    OperatorIdCommands, PassportCommands, PersonalDataCommands, PluginCommands,
+    ProductGroupCommands, ProfileCommands, RegistryCommands, RulesetCommands, SchemaCommands,
+    SealCommands, SnapshotCommands, TransferCommands, UnsoldGoodsCommands, WebhookCommands,
 };
 use crate::commands::{
     bootstrap::run_bootstrap,
@@ -13,6 +13,7 @@ use crate::commands::{
         run_template,
     },
     credential::run_credential_issue,
+    document::{run_passport_show, run_passport_update, run_passport_versions},
     down::run_down,
     evidence::run_evidence,
     export::run_export,
@@ -25,11 +26,13 @@ use crate::commands::{
     key::{run_key_create, run_key_list, run_key_revoke, run_key_rotate, run_key_use},
     lifecycle::{run_amend, run_history, run_retire, run_supersede, run_suspend},
     list::run_passport_list,
+    obligations::run_obligations,
     operator::{run_operator_set, run_operator_show},
     operator_id::{
         run_operator_id_add, run_operator_id_list, run_operator_id_remove,
         run_operator_id_set_primary,
     },
+    personal_data::{run_personal_data_add, run_personal_data_erase, run_personal_data_list},
     plugin::run_plugin_install,
     profile::{
         run_profile_create, run_profile_list, run_profile_remove, run_profile_rename,
@@ -357,6 +360,15 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
                 },
         } => run_export(&format, status.as_deref(), output.as_deref()).await,
         Commands::Passport {
+            command: PassportCommands::Show { id, json },
+        } => run_passport_show(&id, json).await,
+        Commands::Passport {
+            command: PassportCommands::Update { id, patch },
+        } => run_passport_update(&id, &patch).await,
+        Commands::Passport {
+            command: PassportCommands::Versions { id, as_of, json },
+        } => run_passport_versions(&id, as_of.as_deref(), json).await,
+        Commands::Passport {
             command: PassportCommands::Lint { id, json },
         } => run_lint(&id, json).await,
         Commands::Passport {
@@ -477,5 +489,21 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
             command: SealCommands::Repair { id, json },
         } => run_seal_repair(&id, json).await,
         Commands::Stats { days, json } => run_operator_stats(days, json).await,
+        Commands::Obligations { from, to, json } => run_obligations(from, to, json).await,
+        Commands::PersonalData {
+            command:
+                PersonalDataCommands::Add {
+                    id,
+                    field,
+                    basis,
+                    file,
+                },
+        } => run_personal_data_add(&id, &field, &basis, &file).await,
+        Commands::PersonalData {
+            command: PersonalDataCommands::List { id, json },
+        } => run_personal_data_list(&id, json).await,
+        Commands::PersonalData {
+            command: PersonalDataCommands::Erase { record },
+        } => run_personal_data_erase(&record).await,
     }
 }
