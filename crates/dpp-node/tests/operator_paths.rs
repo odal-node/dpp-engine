@@ -38,26 +38,21 @@
 //! release. One test over every fixture grew by a node boot per release and went
 //! over the budget at the second. `upgrade_fixture_coverage.rs` fails when a
 //! fixture has no test here.
-//!
-//! # 🚨 `odal` is another package's binary
-//!
-//! Cargo only exposes a package's own binaries to its tests, so the onboarding
-//! test looks for `odal` beside `dpp-node` and fails, saying so, when it is not
-//! there. Build it first: `cargo build -p dpp-cli --bin odal`.
-//! `just test-integration` and CI do.
 
 #![cfg(feature = "integration-tests")]
 
 mod node_process;
+mod odal_cli;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use dpp_dal::test_harness::{empty_database, start_pg, start_pg_raw};
 use node_process::{ADMIN_USER, FixtureIdentity, Node, Settings, migrate, printed};
+use odal_cli::{Odal, bootstrap_args};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -232,101 +227,12 @@ async fn a_node_waiting_for_its_database_at_start_can_still_be_stopped() {
 
 // ── Onboarding a fresh node ─────────────────────────────────────────────────
 
-/// The `odal` binary this workspace builds, beside `dpp-node`.
-fn odal_binary() -> PathBuf {
-    let path = Path::new(env!("CARGO_BIN_EXE_dpp-node"))
-        .with_file_name(format!("odal{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        path.is_file(),
-        "{} is not built. This test drives the real CLI, which is another package's \
-         binary that cargo does not build for this one: run \
-         `cargo build -p dpp-cli --bin odal` first (`just test-integration` and CI do).",
-        path.display()
-    );
-    let version = Command::new(&path)
-        .arg("--version")
-        .output()
-        .expect("run odal --version");
-    assert_eq!(
-        String::from_utf8_lossy(&version.stdout).trim(),
-        format!("odal {}", env!("CARGO_PKG_VERSION")),
-        "{} is from another version of this workspace; rebuild it",
-        path.display()
-    );
-    path
-}
-
-/// `odal`, run as an operator runs it: its own home, the admin password from
-/// the environment, and no terminal.
-struct Odal {
-    bin: PathBuf,
-    home: tempfile::TempDir,
-    admin_password: String,
-}
-
-impl Odal {
-    fn run(&self, args: &[&str]) -> Output {
-        Command::new(&self.bin)
-            .args(args)
-            .current_dir(self.home.path())
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", self.home.path())
-            .env("ADMIN_PASSWORD", &self.admin_password)
-            .stdin(Stdio::null())
-            .output()
-            .expect("run odal")
-    }
-
-    /// Run `args` and return everything it printed; fail unless it succeeded.
-    fn ok(&self, args: &[&str]) -> String {
-        let output = self.run(args);
-        let printed = printed(&output);
-        assert!(output.status.success(), "odal {args:?} failed:\n{printed}");
-        printed
-    }
-
-    /// The API key `odal bootstrap` saved for the default profile.
-    fn saved_key(&self) -> String {
-        let credentials =
-            fs::read_to_string(self.home.path().join(".config/odal/credentials.toml"))
-                .expect("bootstrap saves the key to ~/.config/odal/credentials.toml");
-        credentials
-            .lines()
-            .find_map(|line| line.strip_prefix("default = \""))
-            .and_then(|rest| rest.strip_suffix('"'))
-            .expect("a default key in credentials.toml")
-            .to_owned()
-    }
-}
-
-fn bootstrap_args() -> Vec<&'static str> {
-    vec![
-        "bootstrap",
-        "--legal-name",
-        "Operator Paths GmbH",
-        "--country",
-        "DE",
-        "--address",
-        "Musterstrasse 1, 10115 Berlin",
-        "--contact-email",
-        "ops@example.com",
-        "--admin-user",
-        ADMIN_USER,
-    ]
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_node_is_onboarded_with_odal() {
-    let bin = odal_binary();
     // A node that has never run: the schema comes from its own first boot.
     let pg = start_pg_raw().await;
     let node = Node::start(&pg.app_url, &pg.admin_url).await;
-    let odal = Odal {
-        bin,
-        home: tempfile::tempdir().expect("odal home"),
-        admin_password: node.admin_password.clone(),
-    };
+    let odal = Odal::new(&node.admin_password);
 
     let (_, state) = node
         .admin(Method::GET, "/vault/api/v1/node/state", None)
@@ -336,13 +242,7 @@ async fn a_fresh_node_is_onboarded_with_odal() {
         "a fresh node is not bootstrapped: {state}"
     );
 
-    odal.ok(&[
-        "init",
-        "--node-url",
-        &node.base,
-        "--resolver-url",
-        "http://127.0.0.1:1",
-    ]);
+    odal.init(&node.base);
     let out = odal.ok(&bootstrap_args());
     assert!(
         out.contains("API key minted"),
@@ -449,22 +349,11 @@ async fn a_fresh_node_is_onboarded_with_odal() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_admin_credential_is_named_as_the_thing_to_check() {
-    let bin = odal_binary();
     let pg = start_pg_raw().await;
     let node = Node::start(&pg.app_url, &pg.admin_url).await;
-    let odal = Odal {
-        bin,
-        home: tempfile::tempdir().expect("odal home"),
-        // Not the password the node was started with.
-        admin_password: "not-the-node-password".to_owned(),
-    };
-    odal.ok(&[
-        "init",
-        "--node-url",
-        &node.base,
-        "--resolver-url",
-        "http://127.0.0.1:1",
-    ]);
+    // Not the password the node was started with.
+    let odal = Odal::new("not-the-node-password");
+    odal.init(&node.base);
 
     let refused = odal.run(&bootstrap_args());
     let text = printed(&refused);
@@ -484,19 +373,9 @@ async fn a_refused_admin_credential_is_named_as_the_thing_to_check() {
 
 #[test]
 fn a_node_that_does_not_answer_is_still_reported_as_unreachable() {
-    let odal = Odal {
-        bin: odal_binary(),
-        home: tempfile::tempdir().expect("odal home"),
-        admin_password: "unused".to_owned(),
-    };
+    let odal = Odal::new("unused");
     // Nothing listens on port 1, so the connection is refused rather than answered.
-    odal.ok(&[
-        "init",
-        "--node-url",
-        "http://127.0.0.1:1",
-        "--resolver-url",
-        "http://127.0.0.1:1",
-    ]);
+    odal.init("http://127.0.0.1:1");
 
     let unreachable = odal.run(&bootstrap_args());
     let text = printed(&unreachable);
