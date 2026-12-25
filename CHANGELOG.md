@@ -238,6 +238,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   is, that was the address it could not reach. Trusted lists, webhook deliveries, status
   lists, evidence and component checks failed for such hosts, `ec.europa.eu` among them.
   Every approved address is pinned now, and still no other.
+- **The public page shows the recycled content of electronics, construction products
+  and furniture (#884).** The page listed the field as already shown for these groups,
+  and no section showed it, so it was in the signed data and nowhere on the page. For
+  the same reason, eight product groups showed some fields twice.
 - **An `Idempotency-Key` is bound to the passport it was sent for (#869).** The same
   key with the same body on another passport was answered with the first passport's
   outcome, and nothing was done for the second: any two `POST /dpp/{dppId}/evidence`, and
