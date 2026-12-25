@@ -44,7 +44,7 @@ development and CI only. The shared implementation is `dpp_common::mtls`.
 |---|---|
 | `KEY_STORE_PATH` | Encrypted key store file |
 | `KEY_STORE_PASSPHRASE` | Key store passphrase. Generate it; never reuse a template value |
-| `DID_WEB_BASE_URL` | The origin the `did:web` identifier is derived from |
+| `DID_WEB_BASE_URL` | The origin the `did:web` identifier is derived from, without a path |
 | `PORT` | Listening port of the standalone binary |
 
 ## Modules

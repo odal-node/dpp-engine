@@ -84,34 +84,115 @@ pub fn parse_resolver_base_url(raw: Option<&str>) -> Result<String> {
              cannot be changed afterwards, so there is no default"
             )
         })?;
-    let shown = shown_without_secrets(value);
-    let url = url::Url::parse(value)
-        .with_context(|| format!("{RESOLVER_BASE_URL} is not an absolute URL: {shown}"))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        anyhow::bail!("{RESOLVER_BASE_URL} must be an http or https URL: {shown}");
-    }
-    if url.host_str().is_none_or(str::is_empty) {
-        anyhow::bail!("{RESOLVER_BASE_URL} names no host: {shown}");
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        anyhow::bail!("{RESOLVER_BASE_URL} must not carry credentials: {shown}");
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        anyhow::bail!(
-            "{RESOLVER_BASE_URL} must not carry a query or fragment (not shown): {shown}"
-        );
-    }
+    parse_http_url(RESOLVER_BASE_URL, value)?;
     Ok(value.trim_end_matches('/').to_owned())
 }
 
-/// A rejected value, fit to print: userinfo stripped by
-/// [`redact_url_credentials`], and everything from the first `?` or `#` cut.
-fn shown_without_secrets(value: &str) -> String {
-    let mut shown = redact_url_credentials(value);
-    if let Some(end) = shown.find(['?', '#']) {
-        shown.truncate(end);
+/// The origin this deployment's DID document is served from.
+pub const DID_WEB_BASE_URL: &str = "DID_WEB_BASE_URL";
+
+/// Read [`DID_WEB_BASE_URL`], which the node and a standalone identity service
+/// make their issuer's DID of.
+///
+/// # Errors
+///
+/// When the variable is unset or blank, or is not a URL this value can be (see
+/// [`parse_did_web_base_url`]).
+pub fn did_web_base_url() -> Result<String> {
+    parse_did_web_base_url(std::env::var(DID_WEB_BASE_URL).ok().as_deref())
+}
+
+/// Validate a raw `DID_WEB_BASE_URL` value and return it as `scheme://host[:port]`.
+///
+/// Refuses what [`parse_resolver_base_url`] refuses, a host in another spelling than a
+/// DID has, and a path. The DID is `did:web:<host>`, made of the host and the port
+/// alone. Two nodes under two paths of one host would have the same DID and one DID
+/// document between them, and the signatures of one of them could not be verified.
+///
+/// # Errors
+///
+/// Names [`DID_WEB_BASE_URL`] and says what is wrong with the value, echoed without
+/// its credentials, query and fragment.
+pub fn parse_did_web_base_url(raw: Option<&str>) -> Result<String> {
+    let value = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .with_context(|| {
+            format!(
+                "missing required env var: {DID_WEB_BASE_URL} — the public origin that \
+                 serves this deployment's /.well-known/did.json (e.g. http://localhost:8001 \
+                 on a laptop)"
+            )
+        })?;
+    let url = parse_http_url(DID_WEB_BASE_URL, value)?;
+    // The DID is made of this text and not of the parsed URL, and the parser puts a good
+    // deal right: `/.` is no path to it, and `ex%61mple.com` is `example.com`.
+    let authority = value.split_once("://").map_or("", |(_, rest)| rest);
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    if url.path() != "/" || authority.contains(['/', '\\']) {
+        anyhow::bail!(
+            "{DID_WEB_BASE_URL} must not carry a path: this node's DID is made of the host \
+             and the port alone, and stays the same without the path. A second node on this \
+             host needs a host name or a public port of its own: {}",
+            shown_without_secrets(value)
+        );
     }
-    shown
+    let written = authority.to_ascii_lowercase();
+    let (name, port) = match written.rsplit_once(':') {
+        Some((name, port)) if port.parse::<u16>().is_ok() => (name, format!(":{port}")),
+        _ => (written.as_str(), String::new()),
+    };
+    let host = url.host_str().unwrap_or_default();
+    if name != host {
+        anyhow::bail!(
+            "{DID_WEB_BASE_URL} does not spell its host the way a DID does; write it as \
+             {}://{host}{port}",
+            url.scheme()
+        );
+    }
+    // The host as it was written, because the DID keeps its capitals. The scheme from the
+    // parser, because `did_for` takes only a lower-case one off.
+    Ok(format!("{}://{authority}", url.scheme()))
+}
+
+/// `value` as an absolute `http` or `https` URL with a host, and with no credentials,
+/// query or fragment. A refusal names the variable, `name`.
+fn parse_http_url(name: &str, value: &str) -> Result<url::Url> {
+    let shown = shown_without_secrets(value);
+    let url = url::Url::parse(value).with_context(|| {
+        format!("{name} is not an absolute URL, such as https://example.com: {shown}")
+    })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        anyhow::bail!("{name} must be an http or https URL: {shown}");
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        anyhow::bail!("{name} names no host: {shown}");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        anyhow::bail!("{name} must not carry credentials: {shown}");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        anyhow::bail!("{name} must not carry a query or fragment (not shown): {shown}");
+    }
+    Ok(url)
+}
+
+/// A rejected value, fit to print: without its credentials, query and fragment.
+///
+/// Not at all where a password may be anywhere else: in a value that is no URL with a
+/// host, and in one with an `@` where a parser sees a path, a query or a fragment.
+fn shown_without_secrets(value: &str) -> String {
+    let has_at = |part: &str| part.contains('@') || part.contains("%40");
+    let shown = url::Url::parse(value).ok().and_then(|url| {
+        let after_host = [Some(url.path()), url.query(), url.fragment()];
+        if after_host.into_iter().flatten().any(has_at) {
+            return None;
+        }
+        let host = url.host_str()?;
+        let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+        Some(format!("{}://{host}{port}{}", url.scheme(), url.path()))
+    });
+    shown.unwrap_or_else(|| "(not shown, because it may hold a secret)".to_owned())
 }
 
 #[cfg(test)]
@@ -274,5 +355,138 @@ mod tests {
             parse_resolver_base_url(Some("https://dpp.example.com/resolve/")).unwrap(),
             "https://dpp.example.com/resolve"
         );
+    }
+
+    #[test]
+    fn a_did_web_base_url_with_a_path_is_refused_and_shown() {
+        for raw in [
+            "https://example.com/operators/acme",
+            "https://example.com/operators/acme/",
+            "https://example.com:8443/a",
+            "https://example.com//",
+        ] {
+            let msg = parse_did_web_base_url(Some(raw)).unwrap_err().to_string();
+            assert!(msg.contains(DID_WEB_BASE_URL), "{msg}");
+            assert!(msg.contains("must not carry a path"), "{msg}");
+            assert!(msg.ends_with(&format!(": {raw}")), "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_did_web_base_url_is_an_origin_without_its_trailing_slash() {
+        for (raw, origin) in [
+            ("https://node.example.com", "https://node.example.com"),
+            (" https://node.example.com/ ", "https://node.example.com"),
+            (
+                "https://node.example.com:8443",
+                "https://node.example.com:8443",
+            ),
+            ("http://localhost:8001", "http://localhost:8001"),
+            // The DID keeps the host as it is written, and a port that is the default.
+            ("https://Node.example.com", "https://Node.example.com"),
+            (
+                "https://node.example.com:443",
+                "https://node.example.com:443",
+            ),
+            // `did_for` takes a scheme off only in lower case.
+            ("HTTPS://node.example.com", "https://node.example.com"),
+            // This one resolves, so a node that has it keeps its DID.
+            (
+                "https://node.example.com:08443",
+                "https://node.example.com:08443",
+            ),
+            ("http://[::1]:8001", "http://[::1]:8001"),
+        ] {
+            assert_eq!(parse_did_web_base_url(Some(raw)).unwrap(), origin);
+        }
+    }
+
+    /// A blank value made the DID `did:web:`, which names nobody.
+    #[test]
+    fn an_absent_or_blank_did_web_base_url_is_refused_by_name() {
+        for raw in [None, Some(""), Some("   ")] {
+            let msg = parse_did_web_base_url(raw).unwrap_err().to_string();
+            assert!(
+                msg.starts_with("missing required env var: DID_WEB_BASE_URL"),
+                "{msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_did_web_base_url_is_held_to_the_rules_of_the_resolver_s() {
+        for raw in [
+            "node.example.com",
+            "localhost:8001",
+            "ftp://node.example.com",
+            "https://user:s3cret@node.example.com",
+            "https://node.example.com/?token=s3cret",
+            "https://node.example.com/a#s3cret",
+        ] {
+            let msg = parse_did_web_base_url(Some(raw)).unwrap_err().to_string();
+            assert!(msg.contains(DID_WEB_BASE_URL), "{msg}");
+            assert!(!msg.contains(RESOLVER_BASE_URL), "{msg}");
+            assert!(!msg.contains("s3cret"), "{raw} leaked into: {msg}");
+        }
+    }
+
+    /// A URL parser reads each of these as a plain host, and the DID is made of the text:
+    /// it would name another host than the one the parser sees, or none at all.
+    #[test]
+    fn a_did_web_base_url_a_parser_would_put_right_is_refused() {
+        for raw in [
+            "https://example.com/.",
+            "https://example.com/a/..",
+            "https://example.com\\",
+            "https:example.com",
+            "https:///example.com",
+            "https://example.com:",
+            "https://exa\tmple.com",
+            "https://ex%61mple.com",
+            "https://b\u{fc}cher.example",
+            "https://127.1",
+        ] {
+            assert!(parse_did_web_base_url(Some(raw)).is_err(), "{raw:?}");
+        }
+    }
+
+    /// The way to write it is in the message, where there is one.
+    #[test]
+    fn a_did_web_base_url_with_another_spelling_of_its_host_is_told_the_right_one() {
+        for port in ["", ":443", ":8443"] {
+            let raw = format!("https://b\u{fc}cher.example{port}");
+            let msg = parse_did_web_base_url(Some(&raw)).unwrap_err().to_string();
+            let told = format!("write it as https://xn--bcher-kva.example{port}");
+            assert!(msg.ends_with(&told), "{msg}");
+        }
+    }
+
+    /// Where a password ends cannot always be told, and then nothing is shown.
+    #[test]
+    fn a_refused_address_never_echoes_what_may_be_a_password() {
+        for raw in [
+            "https://example.com/?mail=a@s3cret",
+            "https://example.com/#a@s3cret",
+            "https://user:p?s3cret@example.com",
+            "https://user:s3cret#p@example.com",
+            "user:s3cret@example.com",
+            "s3cret?a@example.com",
+            // The `@` spelled out, a `/` in the password, and no host to be seen.
+            "https://user:s3cret%40example.com",
+            "https://user%3As3cret%40example.com",
+            "https://user/s3cret@example.com",
+            "https://user/s3cret%40example.com/a",
+            "user:s3cret",
+            "s3cret",
+        ] {
+            // The resolver's address may have a path, so not all of these are refused there.
+            let refused = [
+                Some(parse_did_web_base_url(Some(raw)).unwrap_err()),
+                parse_resolver_base_url(Some(raw)).err(),
+            ];
+            for msg in refused.into_iter().flatten().map(|e| e.to_string()) {
+                assert!(!msg.contains("s3cret"), "{raw} leaked into: {msg}");
+            }
+        }
     }
 }

@@ -12,6 +12,20 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **A path in `DID_WEB_BASE_URL` stops the node at start-up (#892).** The node's DID is made
+  of the host and the port, and a path was ignored without a word. Two nodes under two
+  paths of one host had the same DID and one DID document between them, so the signatures
+  of one of them could not be verified. The address is now held to the rules of
+  `RESOLVER_BASE_URL` as well: an `http` or `https` URL, without credentials, a query or a
+  fragment. Its host has to be spelled as in a DID, with `xn--` for letters outside ASCII;
+  `HTTPS://` in capitals made the DID `did:web:HTTPS%3A` and is read as `https://` now. The
+  standalone identity service does the same.
+  **Migration:** remove the path; the DID stays what it was. A second node under the same
+  host needs a host name or a public port of its own. What that node signed before still
+  names the shared DID and cannot be verified. If the node asks for another spelling of the
+  host, the DID changes with it, as it does for `HTTPS://`: what was signed before names the
+  old one, so put that right before the first publish.
+
 - **The evidence dossier of a corrected passport can have format version 2 (#872).** When
   a passport it replaced had been handed over, the dossier carries those handovers in a
   new member, `earlierTransferChains`, and its `formatVersion` is `"2"`. Every other
@@ -226,6 +240,8 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **A refused `RESOLVER_BASE_URL` shows no part of its query or fragment (#892).** With an
+  `@` in one of them, the start-up error printed what followed it.
 - **A compressed Digital Link that lost its last character is refused (#883).** The
   resolver filled the missing bits with zeros, so `…/eh30164596f40c0e5cbe991a8` was read
   as serial `123456789120` and not refused for the missing `3` of serial `123456789123`:
