@@ -42,6 +42,9 @@ jobs:
           - trusted_list_parse
           - public_page_render
           - url_guard
+          - resolver_request
+          - json_body
+          - audit_chain
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

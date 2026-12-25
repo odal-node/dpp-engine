@@ -16,11 +16,14 @@ second property as well, given in the table.
 | `import_rows` | Each importable product group's row validator over the rows `parse_csv` reads, then the repeated-serial check, which keeps or refuses every valid row and never both | The cells of an uploaded spreadsheet |
 | `create_request_validate` | `CreatePassportRequest` from JSON, then `validate_create_request` | A create or dry-run body, and every row an import forwards |
 | `credential_header` | `read_and_verify` on the `X-DPP-Credential` header, raw and as three base64url-encoded parts. Every issuer is trusted and publishes a key nobody can sign for, so a credential that verifies is a failure too | An anonymous caller of `/credential/dpp/{dppId}` |
-| `verify_dossier_json` | `verify::verify_dossier_json`, with the seal inspector the node boots with | An uploaded evidence dossier |
+| `verify_dossier_json` | `verify::verify_dossier_json`, with the seal inspector the node boots with, on raw bytes and on the demo dossiers with a few values changed or a seal added | An uploaded evidence dossier |
 | `cades_seal_inspect` | Every public reader in `dpp_seal::cades`, and every `SealInspector` answer, on raw DER | A seal from a QTSP, a stored one, or the one in a dossier |
 | `trusted_list_parse` | `parse_lotl`, `parse_trusted_list`, `verify_lotl`, and `verify_trusted_list` against each pointer the document names | The EU list of trusted lists and the national lists, fetched over the network |
 | `public_page_render` | `render_page` on any JSON view. Every string reaches the page escaped, checked by rendering the view again with its markup characters masked and comparing the raw `<`, `>`, `"` and `'` counts | A passport's public view, written by the operator and their suppliers |
 | `url_guard` | `validate_webhook_url` and `validate_public_https_url`. Each accepts the normalised URL it returns, unchanged | A webhook target, a lineage reference, a transfer counterparty's DID |
+| `resolver_request` | The public resolver's whole router, with a vault behind it that answers anything. Never a `500`; a `/01/` path is a `400` exactly when `DigitalLink::parse` refuses it; an SGTIN-96 link reads as the link it stands for; a redirect stays on the resolver's host; no JSON-LD body holds a field the public may not see | An anonymous request: the path, the query and the `Accept` header |
+| `json_body` | `extract::Json`, the reader before every handler that takes a JSON body. A body is taken exactly when `serde_json` reads it and none of its strings holds a NUL | A request body |
+| `audit_chain` | `chain_hash` and `verify_audit_chain` on a chain with one thing changed in it. The untouched chain verifies, after a trip through JSON as well; the changed one breaks at the first entry that differs. The request id and entries missing from the end are not covered, as the code says | The audit entries an uploaded dossier carries, and the ones in the database |
 
 Every `[[bin]]` in `Cargo.toml` is also listed in the matrix in
 `.github/workflows/fuzz.yml`, the only place the targets run, and in the table above.
