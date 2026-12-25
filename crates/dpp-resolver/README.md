@@ -19,7 +19,7 @@ With the stack from the
 and a published passport:
 
 ```bash
-curl -si http://localhost:8003/01/09506000134352 | head -n 3      # 307 to /dpp/<id>
+curl -si "<qrCodeUrl from the publish response>" | head -n 3      # 307 to /dpp/<id>
 curl -s -H 'Accept: application/ld+json' http://localhost:8003/dpp/<id>
 curl -s -H 'Accept: application/aas+json' http://localhost:8003/dpp/<id>
 curl -s -o label.png http://localhost:8003/dpp/<id>/qr

@@ -143,15 +143,17 @@ were found and not a baseline for the nightly.
 6. The `415` every JSON route answers for another media type was missing from
    fourteen operations, and the `422` for JSON of the wrong shape from two
    (#744). JSON that does not parse is a `400`, which all of them listed.
+7. A NUL byte in a JSON body answered `500` on the routes that do not check their own
+   text. The JSON extractor that the vault and the identity service share refuses it with
+   a `400` before any handler runs (#747). The table above was measured before this.
 
 Each has a test that fails without it: the first two and the API-key and
 operator ones against a real PostgreSQL in `crates/dpp-node/tests/smoke.rs`, the
-plugin one in the plugin host's own tests.
+plugin one in the plugin host's own tests, and the last in
+`crates/dpp-vault/tests/json_nul_rejection.rs`.
 
 ### Open findings
 
-- **#747.** A NUL byte in a JSON body answers `500` on the routes that do not
-  check their own text. The fix is one check in the vault's `Json` extractor.
 - **#745.** The run cannot reach the routes that take a passport, and three
   findings are not looked into (above).
 - **Schema-valid request rejected.** Mostly rules a schema cannot state: the

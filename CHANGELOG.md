@@ -100,6 +100,61 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   plugin, as the production runbook describes under *Upgrading with plugins installed*.
   It also covers a node that has already refused to start.
 
+- **`PATCH /vault/api/v1/operator` refuses what the database would answer `500`
+  for, and what its response schema calls malformed (#742).** A country that is
+  not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a
+  retention period the column cannot hold, a NUL byte in a text field or in
+  `featureFlags`, an email that is not a dot-string at a host name, a
+  `didWebUrl` that is not an `https` URL on a domain name, as did:web has it (no
+  IP address, user, query or fragment), and a `brandLogoUrl` that is not an
+  `http(s)` URL or names its host in brackets are a `400`. A NUL
+  byte, a country longer than two characters, a retention period the column
+  cannot hold and another `dataResidency` answered `500`. A malformed email, a
+  malformed URL and a country of two characters or fewer that is not two
+  capitals, such as `d!`, were stored and served back, and reached the
+  responsible-operator statement of a passport.
+  **Migration:** send a value the description allows. What an earlier release stored is
+  neither changed nor refused when it is read, so put it right with a `PATCH`.
+
+- **The identity service's key rotation refuses a body it cannot read (#790).**
+  `POST /internal/keys/rotate` read a body with a `null` algorithm as one with no
+  algorithm, read a misspelt member as absent, and read a JSON array member by member,
+  so each of those rotated the key. A rotation cannot be undone, so each is now a `422`
+  that rotates nothing, and the node's own rotate route reads its body the same way.
+  A body that the identity service's sign, verify or rotate route cannot read is now
+  refused as the RFC 9457 problem document the API description promises, as the
+  vault's routes already were, and no longer as plain text.
+  **Migration:** send an object that holds only the members the description names, and leave
+  `algorithm` out to keep the current one. A client that read these refusals as plain text
+  reads a problem document now.
+
+- **`GET /integrator/api/v1/templates/{productGroup}` answers `406` for any format
+  but `csv` (#637).** `?format=xlsx` answered `501`, and any other value was answered with
+  the CSV template. A malformed query on that route, a duplicated `asOf` on `/versions`,
+  and a failed bearer check on `/imports/{job_id}` answer RFC 9457 problem documents, as
+  the rest of the API does.
+  **Migration:** ask for `format=csv`, or leave `format` out.
+
+- **A host name of the local network is refused where an address has to be public (#805).**
+  `localhost` and the names under `.localhost`, `.local`, `.internal`, `.localdomain` and
+  `.home.arpa`, with or without a trailing dot, are refused in the DID of a transfer's
+  counterparty and in the address of a component or `derivedFrom` reference. Only IP
+  addresses were checked before. A name is not resolved for this, so another name that leads into the local network
+  is still refused only when it is fetched. A counterparty's DID of more than 2,048 bytes is
+  refused too (#731).
+  **Migration:** give the host name by which others reach the document. A transfer or a
+  draft that is already stored is not checked again.
+
+- **An `Idempotency-Key` is bound to the passport it was sent for (#869).** The same
+  key with the same body on another passport was answered with the first passport's
+  outcome, and nothing was done for the second: any two `POST /dpp/{dppId}/evidence`, and
+  an amendment sent to several passports. It is refused with `422` now, as a changed body
+  is. A claim left by a request that died goes to its own retry only, no longer to any
+  request with the same key.
+  **Migration:** give each request a key of its own. A key first used on the release before
+  this one is refused the same way when it is retried after the upgrade: look at what the
+  first request did before sending it with a new key.
+
 ### Added
 
 - **`odal` does what only the API could (#876).** `odal passport show` prints one
@@ -213,11 +268,6 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   The PostgreSQL listing selects only record metadata and tombstone state, and
   the handler uses `PersonalDataPort::summaries_for`; present and erased records
   remain listed in storage order, without exposing content.
-- **`GET /integrator/api/v1/templates/{productGroup}` answers `406` for any format
-  but `csv` (#637).** `?format=xlsx` answered `501`. A malformed query on that
-  route, a duplicated `asOf` on `/versions`, and a failed bearer check on
-  `/imports/{job_id}` answer RFC 9457 problem documents, as the rest of the API
-  does.
 - **`odal passport lint` reads the findings as dpp-core states them.** The CLI kept
   its own copy of the finding and dropped core's `code`, and typed the severity as
   a free string. It now reads the node's `lintResult` with core's type, so each
@@ -240,6 +290,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **A trusted list older than 14 days no longer qualifies a seal while its refresh fails
+  (#606, #826).** The limit was applied when the lists were read from the cache, and not to
+  the lists in use. As long as the EU's list of trusted lists could not be fetched, copies
+  past the limit went on qualifying seals until the node was restarted. The age is checked
+  each time a list is asked now, and one that is too old is reported as unchecked.
+- **An import that is not a multipart upload, and a method the resolver does not serve, are
+  answered with a problem document (#769, #822).** The first was plain text and the second
+  had no body. The status codes are what they were.
 - **A refused `RESOLVER_BASE_URL` shows no part of its query or fragment (#892).** With an
   `@` in one of them, the start-up error printed what followed it.
 - **A compressed Digital Link that lost its last character is refused (#883).** The
@@ -263,14 +321,6 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   and furniture (#884).** The page listed the field as already shown for these groups,
   and no section showed it, so it was in the signed data and nowhere on the page. For
   the same reason, eight product groups showed some fields twice.
-- **An `Idempotency-Key` is bound to the passport it was sent for (#869).** The same
-  key with the same body on another passport was answered with the first passport's
-  outcome, and nothing was done for the second: any two `POST /dpp/{dppId}/evidence`, and
-  an amendment sent to several passports. It is refused with `422` now, as a changed body
-  is. A key first used on the release before this one is refused the same way when it is
-  retried after the upgrade, and the answer says to look at what the first request did
-  before sending it with a new key. A claim left by a request that died goes to its own
-  retry only, no longer to any request with the same key.
 - **A repeated refusal no longer says that a secret was delivered (#869).** Creating
   an API key or a webhook with an `Idempotency-Key`, being refused, and trying again
   answered `secretAlreadyDelivered: true`, although nothing had been created. The replay
@@ -385,14 +435,6 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   logged no event code at all. A lock is now logged under `KEYSTORE_LOCKED`, which does
   not page; any other failure to open is logged under `KEYSTORE_INTEGRITY_FAIL` in both
   binaries, the identity service included.
-- **The identity service's key rotation refuses a body it cannot read (#790).**
-  `POST /internal/keys/rotate` read a body with a `null` algorithm as one with no
-  algorithm, read a misspelt member as absent, and read a JSON array member by member,
-  so each of those rotated the key. A rotation cannot be undone, so each is now a `422`
-  that rotates nothing, and the node's own rotate route reads its body the same way.
-  A body that the identity service's sign, verify or rotate route cannot read is now
-  refused as the RFC 9457 problem document the API description promises, as the
-  vault's routes already were, and no longer as plain text.
 - **`odal snapshot verify --key` reads an EC key (#776, #779).** The operator may
   supply a JWK for Ed25519 or an EC key on P-256, P-384 or P-521; a bare
   base64url key still means Ed25519, and one given for an EC-signed snapshot is
@@ -421,27 +463,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   no key it is time-ordered. The name follows the `--force` flag and not the node's
   state, so a retry after a lost response still sends the same body. A bootstrap
   without `--force` still uses `cli-bootstrap`.
-- **`PATCH /vault/api/v1/operator` refuses what the database would answer `500`
-  for, and what its response schema calls malformed (#742).** A country that is
-  not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a
-  retention period the column cannot hold, a NUL byte in a text field or in
-  `featureFlags`, an email that is not a dot-string at a host name, a
-  `didWebUrl` that is not an `https` URL on a domain name, as did:web has it (no
-  IP address, user, query or fragment), and a `brandLogoUrl` that is not an
-  `http(s)` URL or names its host in brackets are a `400`. A NUL
-  byte, a country longer than two characters, a retention period the column
-  cannot hold and another `dataResidency` answered `500`. A malformed email, a
-  malformed URL and a country of two characters or fewer that is not two
-  capitals, such as `d!`, were stored and served back, and reached the
-  responsible-operator statement of a passport.
 - **The shared JSON extractor rejects NULs before they reach PostgreSQL (#747).**
   NULs in JSON string values or object member names are refused with `400` before
   a handler runs. This covers the vault's facilities, API-key, operator-identifier
   and discard-record routes; standalone identity requests use the same extractor.
   Integrator uploads use multipart request bodies.
-- **Transfer counterparty validation refuses hosts reserved for local networks (#805).**
-  It rejects `localhost` and the known internal DNS suffixes, including trailing-dot
-  forms, before accepting a public-HTTPS URL; request validation does not resolve DNS.
 - **`POST /vault/api/v1/plugins` no longer names a path on the node in a refusal
   (#743).** The answer carried the staged copy of the plugin under the plugins
   directory. It now names the file as the product group's, and the log keeps the
@@ -465,7 +491,8 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
     the result. The node holds no RSA private key, so only the first was reachable.
 
   `pin-project-lite` moves 0.2.17 → 0.2.19, since 0.2.15 to 0.2.18 were yanked.
-  Apart from the `async-nats` feature, only the lockfile changes. (#740)
+  Apart from the `async-nats` feature, only the lockfile changes. (#740) `xml-sec` 0.7.0,
+  which this release has, no longer uses `sad-rsa`, and nothing else does. (#835)
 - **`calamine` 0.38.0 → 0.39.0**, clearing RUSTSEC-2026-0628, published 24 November.
   A crafted `.xls`, `.xlsb` or `.ods` file could make calamine's legacy and
   OpenDocument readers panic or allocate without bound. The bulk import constructs
@@ -474,14 +501,16 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   calamine changes reach the XLSX import: a cell error value calamine does not name
   now reads as a blank cell, where it used to fail the whole sheet, and a workbook
   carrying an Excel 4.0 macro sheet now opens, so a data sheet listed before it
-  imports. (#758)
+  imports. (#758) This release has calamine 0.40.0, whose fixes are in the same three
+  readers. (#835)
 - **`wasmtime` and `wasmtime-wasi` 50.0.3 → 50.0.4, `x509-verify` 0.4.8 →
   0.4.10, and `serde_json` 1.0.154 → 1.0.157**, clearing the reported Wasmtime
   advisories, RUSTSEC-2023-0071, and RUSTSEC-2026-0650. `rsa` moves from 0.9.10 to
   the fixed 0.10.0 line. `dpp-seal` converts CMS signature inputs across the
   verifier's updated X.509 types before checking public-key signatures.
   `serde_json` 1.0.157 also clears RUSTSEC-2026-0649, and `crypto-bigint` 0.5
-  leaves the dependency tree, which clears RUSTSEC-2026-0387. (#761)
+  leaves the dependency tree, which clears RUSTSEC-2026-0387. (#761) This release has
+  Wasmtime 51.0.2, as the entry on precompiled plugins under *Breaking* says.
 
 ## [0.17.0] - 2026-11-26
 
