@@ -1,0 +1,220 @@
+//! Unsold goods menu: the discards ESPR Art. 24 asks an operator to report.
+
+use std::path::Path;
+
+use anyhow::{Context as _, Result};
+use chrono::NaiveDate;
+use console::style;
+use dpp_domain::unsold_goods::{EvidenceKind, RECORD_SCHEMA_KEY, document_schemas};
+use inquire::{Text, validator::Validation};
+use serde_json::{Map, Value};
+
+use super::{
+    Attempts, IdRow, MenuItem, ask, choose, client, confirm, file_path, hint, print_err, run,
+    wire_names,
+};
+use crate::{
+    commands::unsold_goods::{run_discard_attach, run_discard_list, run_discard_missing},
+    console::schema_form::fill,
+    core::unsold_goods::{action_discard_list, action_discard_record, stored_record_id},
+    stateless::render::plain,
+};
+
+const UNSOLD_GOODS: &[MenuItem] = &[
+    MenuItem::new("Record", "one discard of unsold products"),
+    MenuItem::new("List", "the discards of a year"),
+    MenuItem::new("Attach", "add a document to a record"),
+    MenuItem::new("Missing", "the evidence a record still lacks"),
+    MenuItem::new("← Back", ""),
+];
+
+/// What a document can show. Core lists the kinds nowhere, so a test holds these to the
+/// ones its evidence rules ask for.
+const EVIDENCE_KINDS: [EvidenceKind; 17] = [
+    EvidenceKind::DeliveryDocumentation,
+    EvidenceKind::TreatmentStatement,
+    EvidenceKind::WasteOperatorSourceDocumentation,
+    EvidenceKind::SafetyAssessment,
+    EvidenceKind::ChemicalsTestReport,
+    EvidenceKind::NonComplianceSelfAssessment,
+    EvidenceKind::InfringementDecision,
+    EvidenceKind::InfringementNotification,
+    EvidenceKind::InternalInvestigation,
+    EvidenceKind::IpLicenceOrContract,
+    EvidenceKind::DestructionJustification,
+    EvidenceKind::ReuseFeasibilityAssessment,
+    EvidenceKind::QualityAssessmentEvidence,
+    EvidenceKind::InspectionRecord,
+    EvidenceKind::DonationOfferEvidence,
+    EvidenceKind::DonationReceiptDeclaration,
+    EvidenceKind::DerogationStatement,
+];
+
+pub(super) async fn unsold_goods() -> Result<()> {
+    while let Some(item) = choose(
+        "Unsold goods — what would you like to do?",
+        UNSOLD_GOODS.to_vec(),
+    )? {
+        match item.label {
+            "Record" => record().await?,
+            "List" => {
+                if let Some((start, end)) = year()? {
+                    run(
+                        &format!("odal unsold-goods list --start {start} --end {end}"),
+                        run_discard_list(&start, &end, false),
+                    )
+                    .await;
+                }
+            }
+            "Attach" => {
+                let Some(record) = pick().await? else {
+                    continue;
+                };
+                let Some(kind) = choose("What does it show?", wire_names(&EVIDENCE_KINDS))? else {
+                    continue;
+                };
+                let Some(file) = file_path("Path to the document:")? else {
+                    continue;
+                };
+                run(
+                    &format!(
+                        "odal unsold-goods attach {} --kind {kind} --file {file}",
+                        record.id
+                    ),
+                    run_discard_attach(&record.id, &kind, Path::new(&file)),
+                )
+                .await;
+            }
+            "Missing" => {
+                if let Some(record) = pick().await? {
+                    run(
+                        &format!("odal unsold-goods missing {}", record.id),
+                        run_discard_missing(&record.id),
+                    )
+                    .await;
+                }
+            }
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+async fn record() -> Result<()> {
+    let schemas = document_schemas();
+    let schema: Value = schemas
+        .latest(RECORD_SCHEMA_KEY)
+        .and_then(|(_, schema)| serde_json::from_str(schema).ok())
+        .context("this build holds no discard-record schema")?;
+    let (client, cfg) = match client() {
+        Ok(c) => c,
+        Err(e) => {
+            print_err(e);
+            return Ok(());
+        }
+    };
+    let mut discard = Map::new();
+    let mut attempts = Attempts::new();
+    loop {
+        if !fill("Discard", "Record it", &schema, &mut discard)? {
+            attempts.left();
+            return Ok(());
+        }
+        println!(
+            "\n  {} A recorded discard cannot be deleted.\n",
+            style("⚠").yellow()
+        );
+        if !confirm("Record this discard?")? {
+            continue;
+        }
+        let record = Value::Object(discard.clone());
+        let key = Some(attempts.key());
+        let stored = action_discard_record(&record, &[], key, &client, &cfg).await;
+        match stored.and_then(|answer| stored_record_id(&answer).map(str::to_owned)) {
+            Ok(id) => {
+                println!("\n  {} Recorded as {id}.", style("✓").green());
+                hint("odal unsold-goods record <file.json>");
+                println!();
+                return Ok(());
+            }
+            Err(e) => attempts.failed(&e),
+        }
+    }
+}
+
+/// The two days a financial year runs between.
+fn year() -> Result<Option<(String, String)>> {
+    let day = |question: &str| {
+        ask(Text::new(question)
+            .with_help_message("As YYYY-MM-DD · Esc to cancel")
+            .with_validator(|typed: &str| {
+                Ok(match typed.trim().parse::<NaiveDate>() {
+                    Ok(_) => Validation::Valid,
+                    Err(_) => Validation::Invalid("Enter a day as YYYY-MM-DD".into()),
+                })
+            })
+            .prompt())
+        .map(|typed| typed.map(|t| t.trim().to_owned()))
+    };
+    let Some(start) = day("First day of the financial year:")? else {
+        return Ok(None);
+    };
+    Ok(day("Last day of the financial year:")?.map(|end| (start, end)))
+}
+
+async fn pick() -> Result<Option<IdRow>> {
+    let Some((start, end)) = year()? else {
+        return Ok(None);
+    };
+    let records = match client() {
+        Ok((client, cfg)) => action_discard_list(&start, &end, &client, &cfg).await,
+        Err(e) => Err(e),
+    };
+    let rows: Vec<IdRow> = match records {
+        Ok(records) => records
+            .iter()
+            .map(|r| {
+                let part = |at: &str| plain(r.pointer(at).and_then(Value::as_str).unwrap_or("—"));
+                IdRow {
+                    id: r["id"].as_str().unwrap_or_default().to_owned(),
+                    label: format!(
+                        "{}  {}",
+                        part("/record/discardedOn"),
+                        part("/record/description")
+                    ),
+                }
+            })
+            .collect(),
+        Err(e) => {
+            print_err(format!("{e:#}"));
+            return Ok(None);
+        }
+    };
+    if rows.is_empty() {
+        println!(
+            "\n  {} No discard was recorded in that year.\n",
+            style("ℹ").cyan()
+        );
+        return Ok(None);
+    }
+    choose("Which record?", rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EVIDENCE_KINDS;
+    use dpp_domain::unsold_goods::{DiscardReason, EvidenceKind, derogation_evidence};
+
+    #[test]
+    fn every_kind_a_derogation_asks_for_is_offered() {
+        for reason in DiscardReason::ALL {
+            for requirement in derogation_evidence(*reason) {
+                let asked = serde_json::to_value(requirement).expect("JSON");
+                for kind in asked["anyOf"].as_array().expect("the kinds that meet it") {
+                    let kind: EvidenceKind = serde_json::from_value(kind.clone()).expect("a kind");
+                    assert!(EVIDENCE_KINDS.contains(&kind), "{kind:?} is not offered");
+                }
+            }
+        }
+    }
+}

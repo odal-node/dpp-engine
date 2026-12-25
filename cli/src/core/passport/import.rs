@@ -125,6 +125,13 @@ async fn import_json_records(
     })
 }
 
+/// Whether `file` says itself which product group its passports are of, or cannot be
+/// read, which the import then says better. A JSON record always states its own.
+pub fn states_product_group(file: &str) -> bool {
+    file.to_ascii_lowercase().ends_with(".json")
+        || std::fs::read(file).map_or(true, |bytes| detect_product_group(&bytes).is_some())
+}
+
 pub fn parse_json_payloads(content: &str) -> Result<Vec<serde_json::Value>> {
     let value: serde_json::Value = serde_json::from_str(content)?;
     match value {

@@ -5,17 +5,23 @@ use console::style;
 use inquire::{Confirm, InquireError, Select, Text};
 
 use crate::core::registry_identity::{
-    FacilityCreateParams, action_facility_add, action_facility_list, action_facility_remove,
-    action_facility_set_default,
+    FacilityCreateParams, action_facility_add, action_facility_list,
 };
 
 use super::super::validators::{Required, valid_optional_country};
-use super::{IdRow, MenuItem, ask, client, hint, print_err, skip_msg};
+use super::{
+    IdRow, MenuItem, ask, choose_or_removed, client, confirm, hint, print_err, run, skip_msg,
+};
+use crate::commands::{
+    facility::{run_facility_remove, run_facility_set_default},
+    registry::run_facility_audit,
+};
 
 const FACILITIES: &[MenuItem] = &[
     MenuItem::new("List", "show configured facilities (default marked *)"),
     MenuItem::new("Add", "add a facility (e.g. a GLN)"),
     MenuItem::new("Set default", "choose which facility new passports use"),
+    MenuItem::new("History", "who added it, changed it or removed it"),
     MenuItem::new("Remove", "delete a facility"),
     MenuItem::new("← Back", ""),
 ];
@@ -60,7 +66,14 @@ pub(super) async fn facilities_menu() -> Result<()> {
                     Err(e) => print_err(e),
                 },
                 "Add" => {
-                    if let Some(params) = prompt_facility()? {
+                    // The first one is what every publish needs: a default.
+                    let first = match client() {
+                        Ok((client, cfg)) => action_facility_list(&client, &cfg)
+                            .await
+                            .is_ok_and(|rows| rows.is_empty()),
+                        Err(_) => false,
+                    };
+                    if let Some(params) = prompt_facility(first)? {
                         match client() {
                             Ok((client, cfg)) => {
                                 match action_facility_add(&params, &client, &cfg).await {
@@ -81,42 +94,31 @@ pub(super) async fn facilities_menu() -> Result<()> {
                 }
                 "Set default" => {
                     if let Some(id) = pick_facility("Make which facility the default?").await? {
-                        match client() {
-                            Ok((client, cfg)) => {
-                                match action_facility_set_default(&id, &client, &cfg).await {
-                                    Ok(()) => {
-                                        println!(
-                                            "\n  {} Default facility set.\n",
-                                            style("✓").green()
-                                        )
-                                    }
-                                    Err(e) => print_err(e),
-                                }
-                            }
-                            Err(e) => print_err(e),
-                        }
+                        run(
+                            &format!("odal facility set-default {id}"),
+                            run_facility_set_default(&id),
+                        )
+                        .await;
+                    }
+                }
+                "History" => {
+                    if let Some(id) = pick_or_removed("Which facility?").await? {
+                        run(
+                            &format!("odal facility audit {id}"),
+                            run_facility_audit(&id),
+                        )
+                        .await;
                     }
                 }
                 "Remove" => {
-                    if let Some(id) = pick_facility("Remove which facility?").await? {
-                        let ok = ask(Confirm::new("Remove this facility?")
-                            .with_default(false)
-                            .prompt())?
-                        .unwrap_or(false);
-                        if ok {
-                            match client() {
-                                Ok((client, cfg)) => {
-                                    match action_facility_remove(&id, &client, &cfg).await {
-                                        Ok(()) => println!(
-                                            "\n  {} Facility removed.\n",
-                                            style("✓").green()
-                                        ),
-                                        Err(e) => print_err(e),
-                                    }
-                                }
-                                Err(e) => print_err(e),
-                            }
-                        }
+                    if let Some(id) = pick_facility("Remove which facility?").await?
+                        && confirm("Remove this facility?")?
+                    {
+                        run(
+                            &format!("odal facility remove {id}"),
+                            run_facility_remove(&id),
+                        )
+                        .await;
                     }
                 }
                 "← Back" => break,
@@ -130,7 +132,7 @@ pub(super) async fn facilities_menu() -> Result<()> {
 }
 
 /// Prompt for the fields of a new facility. `None` if the operator cancels.
-fn prompt_facility() -> Result<Option<FacilityCreateParams>> {
+fn prompt_facility(first: bool) -> Result<Option<FacilityCreateParams>> {
     let name = match ask(Text::new("Facility name:")
         .with_validator(Required("Facility name"))
         .prompt())?
@@ -165,7 +167,8 @@ fn prompt_facility() -> Result<Option<FacilityCreateParams>> {
         None => return Ok(None),
     };
     let default = ask(Confirm::new("Make this the default facility?")
-        .with_default(false)
+        .with_default(first)
+        .with_help_message("New passports name the default one")
         .prompt())?
     .unwrap_or(false);
     Ok(Some(FacilityCreateParams {
@@ -180,6 +183,26 @@ fn prompt_facility() -> Result<Option<FacilityCreateParams>> {
 
 /// List facilities and let the operator pick one — returns the chosen id.
 async fn pick_facility(prompt: &str) -> Result<Option<String>> {
+    let Some(choices) = facilities().await? else {
+        return Ok(None);
+    };
+    if choices.is_empty() {
+        println!("\n  {} No facilities configured.\n", style("ℹ").cyan());
+        return Ok(None);
+    }
+    Ok(ask(Select::new(prompt, choices).prompt())?.map(|r| r.id))
+}
+
+/// As [`pick_facility`], for what goes on after a facility was removed.
+async fn pick_or_removed(prompt: &str) -> Result<Option<String>> {
+    match facilities().await? {
+        Some(choices) => choose_or_removed(prompt, choices),
+        None => Ok(None),
+    }
+}
+
+/// The facilities new passports can use. `None` when the node does not say.
+async fn facilities() -> Result<Option<Vec<IdRow>>> {
     let (client, cfg) = match client() {
         Ok(c) => c,
         Err(e) => {
@@ -194,11 +217,7 @@ async fn pick_facility(prompt: &str) -> Result<Option<String>> {
             return Ok(None);
         }
     };
-    if rows.is_empty() {
-        println!("\n  {} No facilities configured.\n", style("ℹ").cyan());
-        return Ok(None);
-    }
-    let choices: Vec<IdRow> = rows
+    let choices = rows
         .iter()
         .map(|f| IdRow {
             id: f.id.clone(),
@@ -211,5 +230,5 @@ async fn pick_facility(prompt: &str) -> Result<Option<String>> {
             ),
         })
         .collect();
-    Ok(ask(Select::new(prompt, choices).prompt())?.map(|r| r.id))
+    Ok(Some(choices))
 }

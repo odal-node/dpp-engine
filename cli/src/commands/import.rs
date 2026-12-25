@@ -4,15 +4,31 @@ use anyhow::Result;
 use indicatif::{ProgressBar, ProgressStyle};
 
 use crate::{
+    config::Config,
     core::{
         passport::action_import,
-        types::{ImportParams, ProgressEvent},
+        types::{ImportParams, ImportSummary, ProgressEvent},
     },
+    http::OdalClient,
     stateless::render::render_import_result,
 };
 
 pub async fn run_import(file: &str, product_group: Option<String>) -> Result<()> {
     let (client, cfg) = crate::http::load_client()?;
+    let result = import_file(file, product_group, &client, &cfg).await?;
+    if result.failed > 0 {
+        anyhow::bail!("{} records failed to import", result.failed);
+    }
+    Ok(())
+}
+
+/// Import `file` with a progress bar and print what became of each row.
+pub async fn import_file(
+    file: &str,
+    product_group: Option<String>,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<ImportSummary> {
     let params = ImportParams {
         file: file.to_owned(),
         product_group,
@@ -37,11 +53,7 @@ pub async fn run_import(file: &str, product_group: Option<String>) -> Result<()>
         ProgressEvent::Done => pb2.finish_and_clear(),
     };
 
-    let result = action_import(&params, &client, &cfg, Some(&progress)).await?;
+    let result = action_import(&params, client, cfg, Some(&progress)).await?;
     render_import_result(&result, file);
-
-    if result.failed > 0 {
-        anyhow::bail!("{} records failed to import", result.failed);
-    }
-    Ok(())
+    Ok(result)
 }

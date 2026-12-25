@@ -45,6 +45,30 @@ fn indexed_idempotency_key(index: usize) -> Option<String> {
     idempotency_key().map(|k| format!("{k}#{index}"))
 }
 
+/// The node's definite no to a write. It stored nothing, so whoever sends something
+/// else next starts afresh. Any other failure leaves that open.
+#[derive(Debug)]
+pub struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The error for a write the node answered with `status`, which is no success.
+pub fn write_failed(what: &str, status: StatusCode, body: &str) -> anyhow::Error {
+    let said = format!("{what}: {}", describe_error(status, body));
+    // A conflict can be the same request, still running.
+    if status.is_client_error() && status != StatusCode::CONFLICT {
+        Refused(said).into()
+    } else {
+        anyhow::anyhow!(said)
+    }
+}
+
 /// A request that got no answer: nothing is listening, the name did not
 /// resolve, or the node took too long.
 ///
@@ -273,6 +297,18 @@ impl OdalClient {
         payload: &serde_json::Value,
     ) -> Result<(StatusCode, String)> {
         self.post_json_keyed(url, payload, idempotency_key().map(str::to_owned))
+            .await
+    }
+
+    /// As [`Self::post_json_creating`], under a key of the caller's own: the console
+    /// makes many things in one invocation.
+    pub async fn post_json_creating_as(
+        &self,
+        url: &str,
+        payload: &serde_json::Value,
+        key: &str,
+    ) -> Result<(StatusCode, String)> {
+        self.post_json_keyed(url, payload, Some(key.to_owned()))
             .await
     }
 

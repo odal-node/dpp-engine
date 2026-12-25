@@ -95,6 +95,18 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   data outside a draft and states it in the draft in one step, `list` shows what is
   held, and `erase` removes it. `odal verify` finds a dossier written with `-o` under a
   bare name.
+- **The console takes a passport through its whole life (#879).** The menu could not
+  state who is responsible, so it could not publish a battery, and a published passport
+  could only be suspended or retired there. It now makes, edits, corrects, hands over,
+  replaces and ends passports, in forms made from the product group's schema, and offers
+  each passport what its state allows. An import asks for the product group when the file
+  does not state it. Unsold goods, obligations, access credentials, webhooks, personal
+  data, seals, the registry and key rotation have menus. Enter alone no longer publishes
+  every draft: the question is answered no unless you say yes. The first facility and the
+  first operator identifier become the default ones: a product group whose passport
+  obligation is in force is not published without them. `odal key use` keeps the saved
+  key unless the node confirms the new one, and sends none over plain HTTP to another
+  machine.
 - **A node says whether its trusted-list anchor is still up to date (#346).**
   `GET /vault/api/v1/seal` gains `trustedListAnchor`: the publication this build's
   certificates were taken from, whether the EU list of trusted lists names anything newer

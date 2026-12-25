@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use console::style;
+use dpp_domain::OperatorRole;
 use inquire::{InquireError, Select, Text};
 
 use crate::{
@@ -15,13 +16,20 @@ use crate::{
 use super::super::validators::{
     valid_optional_country, valid_optional_days, valid_optional_email, valid_optional_url,
 };
-use super::{MenuItem, ask, client, hint, print_err, skip_msg};
+use super::{
+    MenuItem, ask, choose, client, confirm, hint, print_err, run, skip_msg, text, wire_names,
+};
+use crate::commands::operator::run_operator_set;
 
 const OPERATOR: &[MenuItem] = &[
     MenuItem::new("View configuration", "show current operator details"),
     MenuItem::new(
         "Edit configuration",
         "update legal name, country, contact, etc.",
+    ),
+    MenuItem::new(
+        "Who is responsible",
+        "state your role for the products, and under which law",
     ),
     MenuItem::new("← Back", ""),
 ];
@@ -128,9 +136,9 @@ pub(super) async fn operator() -> Result<()> {
                         contact_email,
                         did_web_url,
                         retention_policy_days,
-                        // Stated with `odal operator set --responsible-role …`: it
-                        // is two facts that belong together, and a menu field
-                        // blank by default is how one gets guessed.
+                        // Asked for on its own under "Who is responsible": it is two
+                        // facts that belong together, and a field that is blank by
+                        // default is how one gets guessed.
                         responsibility: None,
                     };
                     if params.is_empty() {
@@ -145,14 +153,7 @@ pub(super) async fn operator() -> Result<()> {
                             match action_operator_set(&params, &client, &cfg).await {
                                 Ok(_) => {
                                     println!("\n  {} Operator updated.", style("✓").green());
-                                    hint("odal operator set ...");
-                                    // The one thing this menu does not ask, because it
-                                    // is two facts the node must never guess. Publishing
-                                    // a battery is refused without it.
-                                    hint(
-                                        "odal operator set --responsible-role … \
-                                         --responsible-basis …   (who is answerable for a product)",
-                                    );
+                                    hint("odal operator set …");
                                     println!();
                                 }
                                 Err(e) => print_err(e),
@@ -161,12 +162,70 @@ pub(super) async fn operator() -> Result<()> {
                         Err(e) => print_err(e),
                     }
                 }
+                "Who is responsible" => state_responsibility().await?,
                 "← Back" => break,
                 _ => {}
             },
             Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => break,
             Err(e) => return Err(e.into()),
         }
+    }
+    Ok(())
+}
+
+/// Who answers for a product under Union law. The node never guesses it, and refuses
+/// to publish a product group that has to state it until the operator did.
+async fn state_responsibility() -> Result<()> {
+    println!(
+        "\n  {} This goes into every passport you publish from now on. Nothing is chosen for you.\n",
+        style("ℹ").cyan()
+    );
+    let Some(role) = choose(
+        "What are you for these products?",
+        wire_names(OperatorRole::ALL),
+    )?
+    else {
+        return Ok(());
+    };
+    const OTHER: &str = "another law";
+    let laws = vec![
+        MenuItem::new(
+            "marketSurveillanceArt4",
+            "Regulation (EU) 2019/1020: batteries, toys, construction products and others",
+        ),
+        MenuItem::new(
+            "generalProductSafety",
+            "Regulation (EU) 2023/988: other consumer products",
+        ),
+        MenuItem::new(OTHER, "one you name"),
+    ];
+    let Some(law) = choose("Under which law?", laws)? else {
+        return Ok(());
+    };
+    let (basis, cited) = if law.label == OTHER {
+        let example = "For example Article 7 of Regulation (EU) 2017/745";
+        let Some(cited) = text("Which law, and which article:", example)? else {
+            return Ok(());
+        };
+        (None, Some(cited))
+    } else {
+        (Some(law.label.to_owned()), None)
+    };
+    if confirm(&format!("State that you are the {role}?"))? {
+        run(
+            &format!("odal operator set --responsible-role {role} …"),
+            run_operator_set(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                (Some(role.clone()), basis, cited),
+            ),
+        )
+        .await;
     }
     Ok(())
 }

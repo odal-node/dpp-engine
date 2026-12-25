@@ -39,6 +39,16 @@ pub fn valid_import_file(input: &str) -> Check {
     }
 }
 
+/// The path of a file that exists, whatever it holds.
+pub fn valid_file(input: &str) -> Check {
+    let t = input.trim();
+    if std::path::Path::new(t).is_file() {
+        Ok(Validation::Valid)
+    } else {
+        Ok(Validation::Invalid(format!("File not found: {t}").into()))
+    }
+}
+
 /// An existing evidence dossier `.json` file path.
 pub fn valid_dossier_file(input: &str) -> Check {
     let t = input.trim();

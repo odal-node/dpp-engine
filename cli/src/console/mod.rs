@@ -3,6 +3,7 @@
 mod file_picker;
 pub(crate) mod forms;
 mod menu;
+mod schema_form;
 pub(crate) mod setup;
 mod validators;
 

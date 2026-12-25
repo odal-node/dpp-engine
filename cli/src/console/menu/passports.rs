@@ -1,350 +1,183 @@
-//! Passports menu: browse/search, import, validate, publish, export, and the
-//! per-passport action menu reached from Browse.
+//! Passports menu: make, import, check, publish, find and export them. What is done
+//! with one passport is in `passport.rs`, reached from the list.
 
 use anyhow::Result;
 use console::style;
-use indicatif::{ProgressBar, ProgressStyle};
-use inquire::{Confirm, InquireError, Select, Text};
-
-use crate::{
-    core::{
-        passport::{
-            action_export, action_get, action_history, action_import, action_list,
-            action_operator_stats, action_passport_stats, action_publish, action_retire,
-            action_suspend, action_validate,
-        },
-        types::{
-            ExportParams, HistoryParams, ImportParams, ListParams, PassportSummary, ProgressEvent,
-            PublishParams, RetireParams, SuspendParams,
-        },
-    },
-    http::OdalClient,
-    stateless::render::plain,
-    stateless::render::{
-        render_export, render_history, render_import_result, render_operator_stats,
-        render_passport_details, render_passport_stats, render_publish_summary,
-        render_validation_report,
-    },
-};
+use inquire::{Select, Text};
 
 use super::super::validators::valid_import_file;
-use super::{MenuItem, ask, client, hint, print_err, skip_msg};
-
-// ── Passports ─────────────────────────────────────────────────────────────────
+use super::{
+    MenuItem, ask, choose, client, confirm, document, file_path, hint, passport, print_err, rules,
+    run, skip_msg, text,
+};
+use crate::{
+    commands::{
+        export::run_export, import::import_file, publish::run_publish, stats::run_operator_stats,
+        validate::run_validate,
+    },
+    config::Config,
+    core::{
+        catalog::action_schema_list,
+        passport::{action_find_by_identity, action_list, action_validate, states_product_group},
+        types::{ListParams, PassportSummary},
+    },
+    http::OdalClient,
+    stateless::render::{plain, render_validation_report},
+};
 
 const PASSPORTS: &[MenuItem] = &[
     MenuItem::new("Browse / search", "list passports and act on one"),
+    MenuItem::new("Find by identifier", "a GTIN, a link or a DID"),
+    MenuItem::new("Create one", "fill in a new passport in a form"),
     MenuItem::new("Import", "create draft passports from a file"),
+    MenuItem::new("Import template", "a CSV file to fill in and import"),
+    MenuItem::new("Check a file", "try a JSON passport without creating it"),
     MenuItem::new("Validate", "check drafts for missing fields"),
     MenuItem::new("Publish all drafts", "sign and publish every draft"),
-    // Per-passport lifecycle is now done via Browse → select → act (no UUID
-    // typing). These standalone, ID-prompt items are kept (commented) in case we
-    // want a future bulk multi-select flow; the stateless `odal passport
-    // suspend|retire|history <id>` commands remain available for scripting.
-    // MenuItem::new("Suspend", "serve 410 Gone for a passport"),
-    // MenuItem::new("Retire", "permanently retire a passport"),
-    // MenuItem::new("History", "show a passport's audit trail"),
     MenuItem::new("Scan telemetry", "resolution counts across your passports"),
     MenuItem::new("Export", "export passports to JSON or CSV"),
     MenuItem::new("← Back", ""),
 ];
 
+/// Every state a passport can be in, as the node spells it.
+const STATES: [&str; 6] = [
+    "draft",
+    "active",
+    "suspended",
+    "superseded",
+    "retired",
+    "deactivated",
+];
+
 pub(super) async fn passports() -> Result<()> {
-    loop {
-        match Select::new("Passports — what would you like to do?", PASSPORTS.to_vec())
-            .with_help_message("↑↓ to move · ⏎ select · Esc to go back")
-            .prompt()
-        {
-            Ok(item) => match item.label {
-                "Browse / search" => browse_passports().await?,
-                "Import" => {
-                    let (client, cfg) = match client() {
-                        Ok(c) => c,
-                        Err(e) => {
-                            print_err(e);
-                            continue;
-                        }
-                    };
-                    let file = match prompt_import_file(cfg.is_localhost()).await? {
-                        Some(f) => f,
-                        None => continue,
-                    };
-                    let params = ImportParams {
-                        file: file.clone(),
-                        product_group: None,
-                    };
-                    let pb = ProgressBar::new(0);
-                    pb.set_style(
-                        ProgressStyle::with_template(
-                            "{spinner:.green} [{bar:40.cyan/blue}] {pos}/{len}",
-                        )
-                        .map_err(|e| anyhow::anyhow!("progress style template error: {e}"))?
-                        .progress_chars("=>-"),
-                    );
-                    let pb2 = pb.clone();
-                    let progress = move |evt: ProgressEvent| match evt {
-                        ProgressEvent::Started { total } => {
-                            if let Some(t) = total {
-                                pb2.set_length(t);
-                            }
-                        }
-                        ProgressEvent::Tick { current } => pb2.set_position(current),
-                        ProgressEvent::Done => pb2.finish_and_clear(),
-                    };
-                    println!();
-                    match action_import(&params, &client, &cfg, Some(&progress)).await {
-                        Ok(summary) => {
-                            render_import_result(&summary, &file);
-                            hint(&format!("odal passport import {file}"));
-                            if summary.created > 0 {
-                                println!();
-                                let plural = if summary.created == 1 { "" } else { "s" };
-                                let validate_now = ask(Confirm::new(&format!(
-                                    "Validate your {} new draft{plural} now?",
-                                    summary.created
-                                ))
-                                .with_default(true)
-                                .prompt())?
-                                .unwrap_or(false);
-                                if validate_now {
-                                    run_validate_inline(&client, &cfg).await?;
-                                }
-                            }
-                            println!();
-                        }
-                        Err(e) => print_err(e),
-                    }
+    while let Some(item) = choose("Passports — what would you like to do?", PASSPORTS.to_vec())? {
+        if item.label == "← Back" {
+            break;
+        }
+        let (client, cfg) = match client() {
+            Ok(c) => c,
+            Err(e) => {
+                print_err(e);
+                continue;
+            }
+        };
+        match item.label {
+            "Browse / search" => browse(&client, &cfg).await?,
+            "Find by identifier" => find(&client, &cfg).await?,
+            "Create one" => {
+                if let Some(id) = document::create(&client, &cfg).await? {
+                    passport::passport(&id, &client, &cfg).await?;
                 }
-                "Validate" => match client() {
-                    Ok((client, cfg)) => {
-                        run_validate_inline(&client, &cfg).await?;
-                        println!();
-                    }
-                    Err(e) => print_err(e),
-                },
-                "Scan telemetry" => match client() {
-                    Ok((client, cfg)) => match action_operator_stats(30, &client, &cfg).await {
-                        Ok(stats) => {
-                            println!();
-                            render_operator_stats(&stats);
-                            hint("odal stats");
-                            println!();
-                        }
-                        Err(e) => print_err(e),
-                    },
-                    Err(e) => print_err(e),
-                },
-                "Publish all drafts" => {
-                    println!(
-                        "\n  {} This signs and publishes {} draft passports with your Ed25519 key,\n  making them publicly verifiable. Retention periods (e.g. 10 years for\n  batteries) are locked at publish time.\n  {} To publish just one, use Browse / search → select it → Publish.",
-                        style("ℹ").cyan(),
-                        style("all").bold(),
-                        style("→").dim()
-                    );
-                    let confirmed = match ask(Confirm::new("Publish all draft passports?")
-                        .with_default(true)
-                        .prompt())?
-                    {
-                        Some(b) => b,
-                        None => continue,
-                    };
-                    if !confirmed {
-                        continue;
-                    }
-                    match client() {
-                        Ok((client, cfg)) => {
-                            println!("\n  Publishing all draft passports...");
-                            match action_publish(&PublishParams { id: None }, &client, &cfg).await {
-                                Ok(summary) => {
-                                    println!();
-                                    render_publish_summary(&summary, false);
-                                    hint("odal passport publish");
-                                    println!();
-                                }
-                                Err(e) => print_err(e),
-                            }
-                        }
-                        Err(e) => print_err(e),
-                    }
+            }
+            "Import" => import(&client, &cfg).await?,
+            "Import template" => rules::template().await?,
+            "Check a file" => {
+                if let Some(file) = file_path("Path to the JSON file:")? {
+                    run(
+                        &format!("odal passport validate {file}"),
+                        run_validate(Some(file.clone())),
+                    )
+                    .await;
                 }
-                /* Per-passport lifecycle is handled by Browse → select → act (no UUID
-                   typing). Kept here, commented, in case we want a future bulk
-                   multi-select flow; the stateless `odal passport suspend|retire|
-                   history <id>` commands remain available for scripting.
-                "Suspend" => {
-                    let id = match ask(Text::new("Passport ID to suspend:")
-                        .with_help_message("Esc to cancel")
-                        .with_validator(Required("Passport ID"))
-                        .prompt())?
-                    {
-                        Some(s) => s.trim().to_owned(),
-                        None => continue,
-                    };
-                    println!(
-                        "\n  {} Suspending causes public QR scans to return 410 Gone immediately.\n  The passport stays in your system and can be re-published.",
-                        style("⚠").yellow()
-                    );
-                    let confirmed = match ask(Confirm::new(&format!("Suspend passport {id}?"))
-                        .with_default(false)
-                        .prompt())?
-                    {
-                        Some(b) => b,
-                        None => continue,
-                    };
-                    if !confirmed {
-                        continue;
-                    }
-                    match client() {
-                        Ok((client, cfg)) => {
-                            match action_suspend(&SuspendParams { id: id.clone() }, &client, &cfg)
-                                .await
-                            {
-                                Ok(_) => {
-                                    println!("\n  {} Passport {id} suspended.", style("✓").green());
-                                    hint(&format!("odal passport suspend {id}"));
-                                    println!();
-                                }
-                                Err(e) => print_err(e),
-                            }
-                        }
-                        Err(e) => print_err(e),
-                    }
+            }
+            "Validate" => {
+                validate(&client, &cfg).await?;
+                println!();
+            }
+            "Publish all drafts" => {
+                println!(
+                    "\n  {} This signs {} draft and makes it public. The period a passport has to be kept\n  \
+                     starts now.\n  {} To publish just one, use Browse / search → select it → Publish.\n",
+                    style("ℹ").cyan(),
+                    style("every").bold(),
+                    style("→").dim()
+                );
+                if confirm("Publish all draft passports?")? {
+                    run("odal passport publish", run_publish(None)).await;
                 }
-                "Retire" => {
-                    let id = match ask(Text::new("Passport ID to retire:")
-                        .with_help_message("Esc to cancel")
-                        .with_validator(Required("Passport ID"))
-                        .prompt())?
-                    {
-                        Some(s) => s.trim().to_owned(),
-                        None => continue,
-                    };
-                    println!(
-                        "\n  {} Retiring is permanent and cannot be undone.\n  The passport stops changing for good; its public page keeps serving.",
-                        style("⚠").red()
-                    );
-                    let confirmed =
-                        match ask(Confirm::new(&format!("Retire passport {id} permanently?"))
-                            .with_default(false)
-                            .prompt())?
-                        {
-                            Some(b) => b,
-                            None => continue,
-                        };
-                    if !confirmed {
-                        continue;
-                    }
-                    match client() {
-                        Ok((client, cfg)) => {
-                            match action_retire(&RetireParams { id: id.clone() }, &client, &cfg)
-                                .await
-                            {
-                                Ok(_) => {
-                                    println!("\n  {} Passport {id} retired.", style("✓").green());
-                                    hint(&format!("odal passport retire {id}"));
-                                    println!();
-                                }
-                                Err(e) => print_err(e),
-                            }
-                        }
-                        Err(e) => print_err(e),
-                    }
-                }
-                "History" => {
-                    let id = match ask(Text::new("Passport ID:")
-                        .with_help_message("Esc to cancel")
-                        .with_validator(Required("Passport ID"))
-                        .prompt())?
-                    {
-                        Some(s) => s.trim().to_owned(),
-                        None => continue,
-                    };
-                    match client() {
-                        Ok((client, cfg)) => {
-                            match action_history(&HistoryParams { id: id.clone() }, &client, &cfg)
-                                .await
-                            {
-                                Ok(entries) => {
-                                    println!();
-                                    render_history(&entries, &id);
-                                    hint(&format!("odal passport history {id}"));
-                                    println!();
-                                }
-                                Err(e) => print_err(e),
-                            }
-                        }
-                        Err(e) => print_err(e),
-                    }
-                }
-                */
-                "Export" => {
-                    let fmt_choice = match ask(Select::new("Format?", vec!["JSON", "CSV"]).prompt())?
-                    {
-                        Some(f) => f.to_lowercase(),
-                        None => continue,
-                    };
-                    let status_input = match ask(Text::new("Filter by status (blank = all):")
-                        .with_help_message(skip_msg())
-                        .prompt())?
-                    {
-                        Some(s) => s,
-                        None => continue,
-                    };
-                    let output_input = match ask(Text::new("Output file (blank = print here):")
-                        .with_help_message(skip_msg())
-                        .prompt())?
-                    {
-                        Some(s) => s,
-                        None => continue,
-                    };
-                    let status_filter = if status_input.trim().is_empty() {
-                        None
-                    } else {
-                        Some(status_input.trim().to_owned())
-                    };
-                    let output_path = if output_input.trim().is_empty() {
-                        None
-                    } else {
-                        Some(output_input.trim().to_owned())
-                    };
-                    match client() {
-                        Ok((client, cfg)) => {
-                            let params = ExportParams {
-                                format: fmt_choice.clone(),
-                                status_filter,
-                            };
-                            match action_export(&params, &client, &cfg).await {
-                                Ok(result) => {
-                                    println!();
-                                    if let Err(e) = render_export(&result, output_path.as_deref()) {
-                                        print_err(e);
-                                    } else {
-                                        let cmd = match &output_path {
-                                            Some(p) => format!(
-                                                "odal passport export --format {fmt_choice} -o {p}"
-                                            ),
-                                            None => format!(
-                                                "odal passport export --format {fmt_choice}"
-                                            ),
-                                        };
-                                        hint(&cmd);
-                                        println!();
-                                    }
-                                }
-                                Err(e) => print_err(e),
-                            }
-                        }
-                        Err(e) => print_err(e),
-                    }
-                }
-                "← Back" => break,
-                _ => {}
-            },
-            Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => break,
-            Err(e) => return Err(e.into()),
+            }
+            "Scan telemetry" => {
+                run("odal stats", run_operator_stats(30, false)).await;
+            }
+            "Export" => export().await?,
+            _ => {}
         }
     }
     Ok(())
+}
+
+async fn import(client: &OdalClient, cfg: &Config) -> Result<()> {
+    let Some(file) = prompt_import_file(cfg.is_localhost()).await? else {
+        return Ok(());
+    };
+    let mut command = format!("odal passport import {file}");
+    let mut group = None;
+    if !states_product_group(&file) {
+        println!(
+            "\n  {} The file does not say what kind of product its rows are.\n",
+            style("ℹ").cyan()
+        );
+        let groups = match action_schema_list(client, cfg).await {
+            Ok(rows) => rows.into_iter().map(|row| row.product_group).collect(),
+            Err(e) => {
+                print_err(format!("{e:#}"));
+                return Ok(());
+            }
+        };
+        let Some(chosen) = choose("What kind of product is it?", groups)? else {
+            return Ok(());
+        };
+        command.push_str(&format!(" --product-group {chosen}"));
+        group = Some(chosen);
+    }
+    println!();
+    let imported = import_file(&file, group, client, cfg).await;
+    hint(&command);
+    println!();
+    match imported {
+        Ok(summary) if summary.created > 0 => {
+            if confirm(&format!("Check your drafts now ({} new)?", summary.created))? {
+                validate(client, cfg).await?;
+                println!();
+            }
+        }
+        Ok(_) => {}
+        Err(e) => print_err(format!("{e:#}")),
+    }
+    Ok(())
+}
+
+async fn export() -> Result<()> {
+    let Some(format) = choose("Format?", vec!["json", "csv"])? else {
+        return Ok(());
+    };
+    let Some(status) = ask_state("Which passports?")? else {
+        return Ok(());
+    };
+    let Some(output) = ask(Text::new("Output file (blank = print here):")
+        .with_help_message(skip_msg())
+        .prompt())?
+    else {
+        return Ok(());
+    };
+    let output = Some(output.trim()).filter(|o| !o.is_empty());
+    let mut command = format!("odal passport export --format {format}");
+    if let Some(status) = status {
+        command.push_str(&format!(" --status {status}"));
+    }
+    if let Some(file) = output {
+        command.push_str(&format!(" -o {file}"));
+    }
+    run(&command, run_export(format, status, output)).await;
+    Ok(())
+}
+
+/// One state, or all of them, which is the inner `None`.
+fn ask_state(question: &str) -> Result<Option<Option<&'static str>>> {
+    const ALL: &str = "all";
+    let mut states = vec![ALL];
+    states.extend(STATES);
+    Ok(choose(question, states)?.map(|state| (state != ALL).then_some(state)))
 }
 
 /// Choose an import file. On a local node we open the native OS file picker so
@@ -375,10 +208,11 @@ async fn prompt_import_file(self_hosted: bool) -> Result<Option<String>> {
 
 /// The classic typed-path prompt, validated to an existing csv/tsv/json file.
 fn prompt_import_path_text() -> Result<Option<String>> {
-    ask(Text::new("Path to CSV, TSV, or JSON file:")
+    Ok(ask(Text::new("Path to CSV, TSV, or JSON file:")
         .with_help_message("Esc to cancel")
         .with_validator(valid_import_file)
-        .prompt())
+        .prompt())?
+    .map(|typed| typed.trim().to_owned()))
 }
 
 // ── Browse / search ───────────────────────────────────────────────────────────
@@ -398,7 +232,7 @@ impl std::fmt::Display for BrowseChoice {
             // passes through the terminal-safe filter before it reaches the menu.
             BrowseChoice::Passport(p) => write!(
                 f,
-                "{} {:<9} {:<30} {:<9} {}",
+                "{} {:<11} {:<30} {:<9} {}",
                 status_dot(&p.status),
                 plain(&p.status),
                 truncate_label(&plain(&p.product_name), 30),
@@ -417,7 +251,7 @@ fn status_dot(status: &str) -> String {
         "draft" => style("●").dim(),
         "active" => style("●").green(),
         "suspended" => style("●").yellow(),
-        "retired" => style("●").red(),
+        "retired" | "deactivated" => style("●").red(),
         _ => style("●").white(),
     };
     dot.to_string()
@@ -433,7 +267,7 @@ fn truncate_label(s: &str, max: usize) -> String {
 }
 
 /// Equivalent stateless command for the current filter/search, shown as a hint.
-fn browse_hint(status: &Option<String>, q: &Option<String>) -> String {
+fn browse_hint(status: Option<&str>, q: Option<&str>) -> String {
     let mut cmd = String::from("odal passport list");
     if let Some(s) = status {
         cmd.push_str(&format!(" --status {s}"));
@@ -446,47 +280,26 @@ fn browse_hint(status: &Option<String>, q: &Option<String>) -> String {
 
 /// Browse / search passports, then act on a selected one — the operator never
 /// types or copies a UUID.
-async fn browse_passports() -> Result<()> {
-    let (client, cfg) = match client() {
-        Ok(c) => c,
-        Err(e) => {
-            print_err(e);
-            return Ok(());
-        }
+async fn browse(client: &OdalClient, cfg: &Config) -> Result<()> {
+    let Some(status) = ask_state("Filter by status:")? else {
+        return Ok(());
     };
-
-    let status = match ask(Select::new(
-        "Filter by status:",
-        vec!["All", "Draft", "Active", "Suspended", "Retired"],
-    )
-    .with_help_message("↑↓ · ⏎ select · Esc to go back")
-    .prompt())?
-    {
-        Some("All") => None,
-        Some(s) => Some(s.to_lowercase()),
-        None => return Ok(()),
+    let Some(q) = super::optional("Search (product · batch · manufacturer):")? else {
+        return Ok(());
     };
-
-    let q = match ask(Text::new("Search (product · batch · manufacturer):")
-        .with_help_message(skip_msg())
-        .prompt())?
-    {
-        Some(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-        Some(_) => None,
-        None => return Ok(()),
-    };
+    hint(&browse_hint(status, q.as_deref()));
 
     const PAGE: u32 = 50;
     let mut skip = 0u32;
     loop {
         let params = ListParams {
-            status: status.clone(),
+            status: status.map(str::to_owned),
             q: q.clone(),
             facility_id: None,
             limit: PAGE,
             skip,
         };
-        let page = match action_list(&params, &client, &cfg).await {
+        let page = match action_list(&params, client, cfg).await {
             Ok(p) => p,
             Err(e) => {
                 print_err(e);
@@ -496,8 +309,6 @@ async fn browse_passports() -> Result<()> {
 
         if page.rows.is_empty() {
             println!("\n  {} No passports match.\n", style("ℹ").cyan());
-            hint(&browse_hint(&status, &q));
-            println!();
             return Ok(());
         }
 
@@ -519,195 +330,68 @@ async fn browse_passports() -> Result<()> {
         } else {
             format!("{}–{} of {}", skip + 1, shown, page.total)
         };
-        let header = format!("Passports {counted}  (⏎ to act on one)");
-        match ask(Select::new(&header, choices)
-            .with_help_message("↑↓ · ⏎ select · Esc to go back")
-            .prompt())?
-        {
-            Some(BrowseChoice::Passport(p)) => passport_actions(&client, &cfg, &p).await?,
+        match choose(&format!("Passports {counted}  (⏎ to act on one)"), choices)? {
+            Some(BrowseChoice::Passport(p)) => passport::passport(&p.id, client, cfg).await?,
             Some(BrowseChoice::NextPage) => skip += PAGE,
             Some(BrowseChoice::Back) | None => return Ok(()),
         }
     }
 }
 
-/// Per-passport action menu, gated by status. Reuses the core lifecycle actions
-/// against the selected passport's id, so no id is ever typed.
-async fn passport_actions(
-    client: &OdalClient,
-    cfg: &crate::config::Config,
-    p: &PassportSummary,
-) -> Result<()> {
-    loop {
-        let mut items = vec!["View details", "History", "Scan telemetry"];
-        match p.status.as_str() {
-            "draft" => items.push("Publish"),
-            "active" => {
-                items.push("Suspend");
-                items.push("Retire");
-            }
-            "suspended" => items.push("Retire"),
-            _ => {} // retired, superseded, deactivated: terminal
+/// From what is printed on a product to its passport.
+async fn find(client: &OdalClient, cfg: &Config) -> Result<()> {
+    let groups = match action_schema_list(client, cfg).await {
+        Ok(rows) => rows.into_iter().map(|row| row.product_group).collect(),
+        Err(e) => {
+            print_err(format!("{e:#}"));
+            return Ok(());
         }
-        items.push("← Back");
-
-        let header = format!("{}  [{}]", p.product_name, p.status);
-        let choice = match ask(Select::new(&header, items)
-            .with_help_message("↑↓ · ⏎ select · Esc to go back")
-            .prompt())?
-        {
-            Some(c) => c,
-            None => return Ok(()),
-        };
-
-        match choice {
-            "View details" => match action_get(&p.id, client, cfg).await {
-                Ok(doc) => {
-                    println!();
-                    render_passport_details(&doc);
-                    println!();
-                }
-                Err(e) => print_err(e),
-            },
-            "History" => {
-                match action_history(&HistoryParams { id: p.id.clone() }, client, cfg).await {
-                    Ok(entries) => {
-                        println!();
-                        render_history(&entries, &p.id);
-                        hint(&format!("odal passport history {}", p.id));
-                        println!();
-                    }
-                    Err(e) => print_err(e),
-                }
-            }
-            "Scan telemetry" => match action_passport_stats(&p.id, 30, client, cfg).await {
-                Ok(stats) => {
-                    println!();
-                    render_passport_stats(&stats, &p.id);
-                    hint(&format!("odal passport stats {}", p.id));
-                    println!();
-                }
-                Err(e) => print_err(e),
-            },
-            "Publish" => {
-                println!(
-                    "\n  {} Publishing signs this draft with your Ed25519 key and makes it publicly verifiable.",
-                    style("ℹ").cyan()
-                );
-                let ok = ask(Confirm::new(&format!("Publish \"{}\"?", p.product_name))
-                    .with_default(true)
-                    .prompt())?
-                .unwrap_or(false);
-                if ok {
-                    match action_publish(
-                        &PublishParams {
-                            id: Some(p.id.clone()),
-                        },
-                        client,
-                        cfg,
-                    )
-                    .await
-                    {
-                        Ok(summary) => {
-                            println!();
-                            render_publish_summary(&summary, true);
-                            hint(&format!("odal passport publish {}", p.id));
-                            println!();
-                        }
-                        Err(e) => print_err(e),
-                    }
-                    return Ok(()); // status changed — return to the refreshed list
-                }
-            }
-            "Suspend" => {
-                println!(
-                    "\n  {} Suspending makes public QR scans return 410 Gone. It can be re-published later.",
-                    style("⚠").yellow()
-                );
-                let ok = ask(Confirm::new(&format!("Suspend \"{}\"?", p.product_name))
-                    .with_default(false)
-                    .prompt())?
-                .unwrap_or(false);
-                if ok {
-                    match action_suspend(&SuspendParams { id: p.id.clone() }, client, cfg).await {
-                        Ok(_) => {
-                            println!("\n  {} Suspended.", style("✓").green());
-                            hint(&format!("odal passport suspend {}", p.id));
-                            println!();
-                        }
-                        Err(e) => print_err(e),
-                    }
-                    return Ok(());
-                }
-            }
-            "Retire" => {
-                println!(
-                    "\n  {} Retiring is permanent. The passport stops changing for good; its public page keeps serving.",
-                    style("⚠").red()
-                );
-                let ok = ask(
-                    Confirm::new(&format!("Retire \"{}\" permanently?", p.product_name))
-                        .with_default(false)
-                        .prompt(),
-                )?
-                .unwrap_or(false);
-                if ok {
-                    match action_retire(&RetireParams { id: p.id.clone() }, client, cfg).await {
-                        Ok(_) => {
-                            println!("\n  {} Retired.", style("✓").green());
-                            hint(&format!("odal passport retire {}", p.id));
-                            println!();
-                        }
-                        Err(e) => print_err(e),
-                    }
-                    return Ok(());
-                }
-            }
-            "← Back" => return Ok(()),
-            _ => {}
-        }
+    };
+    let Some(group) = choose("What kind of product is it?", groups)? else {
+        return Ok(());
+    };
+    let Some(identifier) = text("Its GTIN (14 digits), link or DID:", "")? else {
+        return Ok(());
+    };
+    let Some(batch) = super::optional("Batch:")? else {
+        return Ok(());
+    };
+    hint(&format!(
+        "odal passport find --product-group {group} --identifier {identifier}"
+    ));
+    match action_find_by_identity(&group, &identifier, batch.as_deref(), client, cfg).await {
+        Ok(Some(found)) => passport::passport(&found.id, client, cfg).await?,
+        Ok(None) => println!("\n  {} No passport carries it.\n", style("ℹ").cyan()),
+        Err(e) => print_err(format!("{e:#}")),
     }
+    Ok(())
 }
 
-/// Shared validate + "publish now?" suggestion, used by both the Validate menu item
-/// and the post-Import suggestion.
-async fn run_validate_inline(client: &OdalClient, cfg: &crate::config::Config) -> Result<()> {
-    match action_validate(client, cfg).await {
-        Ok(report) => {
-            println!();
-            render_validation_report(&report);
-            let has_issues = report.records.iter().any(|r| !r.issues.is_empty());
-            if has_issues {
-                println!(
-                    "\n  {} Some DPPs have validation issues.",
-                    style("⚠").yellow()
-                );
-            }
-            hint("odal passport validate");
-            if !has_issues && !report.records.is_empty() {
-                println!();
-                let publish_now = ask(Confirm::new("All drafts pass — publish them now?")
-                    .with_default(false)
-                    .prompt())?
-                .unwrap_or(false);
-                if publish_now {
-                    println!(
-                        "\n  {} Publishing signs your drafts with your Ed25519 key and locks retention periods.",
-                        style("ℹ").cyan()
-                    );
-                    let params = PublishParams { id: None };
-                    match action_publish(&params, client, cfg).await {
-                        Ok(summary) => {
-                            println!();
-                            render_publish_summary(&summary, false);
-                            hint("odal passport publish");
-                        }
-                        Err(e) => print_err(e),
-                    }
-                }
-            }
+/// Check the drafts and, when they all pass, offer to publish them.
+async fn validate(client: &OdalClient, cfg: &Config) -> Result<()> {
+    let report = match action_validate(client, cfg).await {
+        Ok(report) => report,
+        Err(e) => {
+            print_err(e);
+            return Ok(());
         }
-        Err(e) => print_err(e),
+    };
+    println!();
+    render_validation_report(&report);
+    let has_issues = report.records.iter().any(|r| !r.issues.is_empty());
+    if has_issues {
+        println!(
+            "\n  {} Some drafts have to be completed first: Browse / search → select it → Edit.",
+            style("⚠").yellow()
+        );
+    }
+    hint("odal passport validate");
+    println!();
+    if !has_issues
+        && !report.records.is_empty()
+        && confirm("All drafts pass. Publish them all now?")?
+    {
+        run("odal passport publish", run_publish(None)).await;
     }
     Ok(())
 }

@@ -240,9 +240,12 @@ shows the active profile on every screen. See the [CLI reference](../../cli/READ
 
 ## Day-to-day operation
 
-`odal` with no arguments opens the console: infrastructure, passports, operator,
-registry identity, dossiers, API keys, environments and schema. Every console action
-prints the equivalent command, and every command works non-interactively for CI.
+`odal` with no arguments opens the console, where a passport can be taken from a new
+draft to its end of life and the node looked after without typing a command. Before the
+first publish, state who is responsible for your products under Operator › Who is
+responsible, and add a facility and an operator identifier under Registry identity: some
+product groups cannot be published without them. Every console action prints the
+equivalent command, and every command works non-interactively for CI.
 
 ```bash
 odal passport export --format json --status active -o export.json

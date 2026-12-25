@@ -20,7 +20,7 @@ pub async fn run_discard_record(file: &Path, passports: &[String]) -> Result<()>
     let record: Value =
         serde_json::from_str(&text).with_context(|| format!("{} is not JSON", file.display()))?;
     let (client, cfg) = crate::http::load_client()?;
-    let stored = action_discard_record(&record, passports, &client, &cfg).await?;
+    let stored = action_discard_record(&record, passports, None, &client, &cfg).await?;
 
     let id = stored_record_id(&stored)?;
     println!("Recorded discard {id}.");

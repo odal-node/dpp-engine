@@ -9,13 +9,16 @@ use crate::{
     stateless::render::render_profile_banner,
 };
 
-use super::{MenuItem, ask, hint, print_err};
+use super::{MenuItem, ask, choose, confirm, hint, print_err, run, text};
+use crate::commands::profile::{run_profile_remove, run_profile_rename};
 
 const ENVIRONMENT: &[MenuItem] = &[
     MenuItem::new("List", "show all profiles"),
     MenuItem::new("Switch", "change the active profile"),
     MenuItem::new("Create", "add a new profile (dev/prod)"),
     MenuItem::new("Show", "view the active profile"),
+    MenuItem::new("Rename", "give a profile another name"),
+    MenuItem::new("Remove", "forget a node and its key"),
     MenuItem::new("← Back", ""),
 ];
 
@@ -59,6 +62,8 @@ pub(super) async fn environment() -> Result<()> {
                         {
                             match config::use_profile(&name) {
                                 Ok(()) => {
+                                    // `--profile` or `ODAL_PROFILE` would keep the old one.
+                                    config::set_active_profile_override(Some(name.clone()));
                                     println!(
                                         "\n  {} Active profile is now '{name}'.\n",
                                         style("✓").green()
@@ -134,6 +139,34 @@ pub(super) async fn environment() -> Result<()> {
                     }
                     Err(e) => print_err(e),
                 },
+                "Rename" => {
+                    if let Some(old) = pick_profile("Rename which profile?")?
+                        && let Some(new) = text("Its new name:", "")?
+                    {
+                        let worked_with = is_worked_with(&old);
+                        let done = run(&format!("odal profile rename {old} {new}"), async {
+                            run_profile_rename(&old, &new)
+                        })
+                        .await;
+                        if done && worked_with {
+                            config::set_active_profile_override(Some(new));
+                        }
+                    }
+                }
+                "Remove" => {
+                    if let Some(name) = pick_profile("Remove which profile?")?
+                        && confirm(&format!("Forget '{name}' and its API key?"))?
+                    {
+                        let worked_with = is_worked_with(&name);
+                        let done = run(&format!("odal profile remove {name}"), async {
+                            run_profile_remove(&name)
+                        })
+                        .await;
+                        if done && worked_with {
+                            go_on_without(&name);
+                        }
+                    }
+                }
                 "← Back" => break,
                 _ => {}
             },
@@ -142,4 +175,38 @@ pub(super) async fn environment() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn is_worked_with(name: &str) -> bool {
+    config::active_profile_name().is_ok_and(|active| active == name)
+}
+
+/// Go on with another profile, now that the one the console worked with is gone.
+fn go_on_without(name: &str) {
+    config::set_active_profile_override(None);
+    // `ODAL_PROFILE` can still name it.
+    if is_worked_with(name)
+        && let Some(other) = config::list_profiles()
+            .ok()
+            .and_then(|entries| entries.into_iter().next())
+    {
+        config::set_active_profile_override(Some(other.name));
+    }
+    if let Ok(now) = config::active_profile_name() {
+        println!("  The console works with '{now}' now.\n");
+    }
+}
+
+fn pick_profile(question: &str) -> Result<Option<String>> {
+    match config::list_profiles() {
+        Ok(entries) if entries.is_empty() => {
+            println!("\n  No profiles yet — choose Create.\n");
+            Ok(None)
+        }
+        Ok(entries) => choose(question, entries.into_iter().map(|e| e.name).collect()),
+        Err(e) => {
+            print_err(e);
+            Ok(None)
+        }
+    }
 }
