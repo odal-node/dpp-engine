@@ -472,7 +472,12 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
             ..
         } => run_registry_abandon(&id, &reason, json).await,
         Commands::Registry { id, json, .. } => run_registry(id.as_deref(), json).await,
-        Commands::Verify { target, offline } => run_verify(&target, offline).await,
+        Commands::Verify {
+            target,
+            offline,
+            did_file,
+            did_url,
+        } => run_verify(&target, offline, did_file.as_deref(), did_url.as_deref()).await,
         Commands::Snapshot {
             command:
                 SnapshotCommands::Verify {

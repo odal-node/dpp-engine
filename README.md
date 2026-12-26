@@ -180,6 +180,7 @@ odal verify <dossier-id>
   [PASS] audit_chain
   [N/A ] transfer_chain — no transfer chain on this passport
   ...
+  [PASS] issuer_key
 VERIFIED — every check passed.
 ```
 

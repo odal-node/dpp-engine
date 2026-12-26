@@ -47,6 +47,10 @@
         "status": "absent"
       },
       {
+        "name": "issuer_key",
+        "status": "pass"
+      },
+      {
         "name": "input_fidelity",
         "status": "pass"
       }
@@ -98,6 +102,10 @@
         "detail": "this passport carries no qualified seal",
         "name": "qualified_seal",
         "status": "absent"
+      },
+      {
+        "name": "issuer_key",
+        "status": "pass"
       },
       {
         "name": "input_fidelity",
@@ -154,6 +162,10 @@
         "status": "absent"
       },
       {
+        "name": "issuer_key",
+        "status": "pass"
+      },
+      {
         "name": "input_fidelity",
         "status": "pass"
       }
@@ -205,6 +217,10 @@
         "detail": "this passport carries no qualified seal",
         "name": "qualified_seal",
         "status": "absent"
+      },
+      {
+        "name": "issuer_key",
+        "status": "pass"
       },
       {
         "name": "input_fidelity",
@@ -259,6 +275,10 @@
         "detail": "this passport carries no qualified seal",
         "name": "qualified_seal",
         "status": "absent"
+      },
+      {
+        "name": "issuer_key",
+        "status": "pass"
       },
       {
         "name": "input_fidelity",
@@ -316,6 +336,10 @@
         "status": "absent"
       },
       {
+        "name": "issuer_key",
+        "status": "pass"
+      },
+      {
         "name": "input_fidelity",
         "status": "pass"
       }
@@ -371,6 +395,10 @@
         "status": "absent"
       },
       {
+        "name": "issuer_key",
+        "status": "pass"
+      },
+      {
         "name": "input_fidelity",
         "status": "pass"
       }
@@ -422,6 +450,10 @@
         "detail": "this passport carries no qualified seal",
         "name": "qualified_seal",
         "status": "absent"
+      },
+      {
+        "name": "issuer_key",
+        "status": "pass"
       },
       {
         "detail": "dossier content changed after parsing — a field was likely dropped silently (e.g. an unknown field nested inside a tolerant type such as a transfer record)",
@@ -487,10 +519,73 @@
         "status": "absent"
       },
       {
+        "name": "issuer_key",
+        "status": "pass"
+      },
+      {
         "name": "input_fidelity",
         "status": "pass"
       }
     ],
     "exit": 0
+  },
+  "12-signed-by-somebody-else.json": {
+    "checks": [
+      {
+        "name": "manifest_signature",
+        "status": "pass"
+      },
+      {
+        "name": "content_integrity",
+        "status": "pass"
+      },
+      {
+        "name": "full_view_signature",
+        "status": "pass"
+      },
+      {
+        "name": "public_view_signature",
+        "status": "pass"
+      },
+      {
+        "name": "audit_chain",
+        "status": "pass"
+      },
+      {
+        "detail": "no transfer chain on this passport",
+        "name": "transfer_chain",
+        "status": "absent"
+      },
+      {
+        "detail": "checkpoint layer not yet implemented — audit chain integrity is checked, but nothing pins the chain head against third-party re-hash",
+        "name": "checkpoint",
+        "status": "absent"
+      },
+      {
+        "detail": "no calculation receipts — dpp-calc invocation is not yet wired (licensed factor data pending)",
+        "name": "calc_receipts",
+        "status": "absent"
+      },
+      {
+        "detail": "no component graph on this passport",
+        "name": "component_graph",
+        "status": "absent"
+      },
+      {
+        "detail": "this passport carries no qualified seal",
+        "name": "qualified_seal",
+        "status": "absent"
+      },
+      {
+        "detail": "the key that signed the manifest is not one did:web:node.acme.example publishes, by issuer-did.json: somebody else signed it, or the key was revoked",
+        "name": "issuer_key",
+        "status": "fail"
+      },
+      {
+        "name": "input_fidelity",
+        "status": "pass"
+      }
+    ],
+    "exit": 1
   }
 }

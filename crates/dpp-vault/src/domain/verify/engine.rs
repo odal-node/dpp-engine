@@ -5,7 +5,8 @@
 use dpp_domain::transfer::{ChainReadError, TransferChain, TransferError};
 use dpp_types::audit::verify_audit_chain;
 use dpp_types::evidence::{
-    CheckResult, CheckStatus, DossierV1, VerificationReport, compute_content_hashes, content_hash,
+    CheckResult, CheckStatus, DossierV1, ISSUER_KEY_CHECK, VerificationReport,
+    compute_content_hashes, content_hash,
 };
 use serde::Deserialize;
 
@@ -24,6 +25,22 @@ pub enum DossierParseError {
     Json(#[from] serde_json::Error),
 }
 
+/// The issuer's DID document, obtained without the dossier.
+///
+/// A dossier carries the documents its signatures are checked with, so whoever
+/// changes a dossier can put a key of their own there and sign everything again.
+/// Only a document from somewhere else tells that apart from the real one.
+#[derive(Debug, Clone, Copy)]
+pub enum IssuerDocument<'a> {
+    Known {
+        document: &'a serde_json::Value,
+        /// Where it came from, for the report.
+        source: &'a str,
+    },
+    /// None to be had, and why.
+    Unknown(&'a str),
+}
+
 /// Run every check against `dossier` and produce a full report.
 ///
 /// For typed callers that already hold a `DossierV1`. Byte-level consumers
@@ -32,9 +49,10 @@ pub enum DossierParseError {
 /// raw bytes.
 pub fn verify_dossier(
     dossier: &DossierV1,
+    issuer: IssuerDocument<'_>,
     seals: Option<&dyn dpp_types::SealInspector>,
 ) -> VerificationReport {
-    verify_members(dossier, None, seals)
+    verify_members(dossier, None, issuer, seals)
 }
 
 /// The members of a dossier that hold transfer chains.
@@ -58,6 +76,7 @@ struct RefusedChains {
 fn verify_members(
     dossier: &DossierV1,
     refused: Option<&RefusedChains>,
+    issuer: IssuerDocument<'_>,
     seals: Option<&dyn dpp_types::SealInspector>,
 ) -> VerificationReport {
     let mut checks = Vec::new();
@@ -222,13 +241,61 @@ fn verify_members(
         status: qualified_seal_status(dossier, seals),
     });
 
+    // The signing key is the issuer's. Every check above reads the key from the
+    // dossier, so together they show one consistent file and not who made it.
+    checks.push(CheckResult {
+        name: ISSUER_KEY_CHECK.into(),
+        status: issuer_key_status(dossier, issuer),
+    });
+
     VerificationReport {
-        trust_anchor_note: format!(
-            "trust anchored to the dossier's embedded DID-document snapshot dated {}",
-            dossier.manifest.created_at
-        ),
+        trust_anchor_note: match issuer {
+            IssuerDocument::Known { source, .. } => {
+                format!("the issuer's key was compared with {source}")
+            }
+            IssuerDocument::Unknown(_) => format!(
+                "none outside the dossier; its own DID-document snapshot is dated {}",
+                dossier.manifest.created_at
+            ),
+        },
         checks,
     }
+}
+
+/// Whether the keys this dossier's signatures were checked with are keys its
+/// issuer publishes, by a document that does not come from the dossier.
+///
+/// The three signatures cover the whole dossier: the manifest commits to every
+/// other member, and the views are signed on their own.
+fn issuer_key_status(dossier: &DossierV1, issuer: IssuerDocument<'_>) -> CheckStatus {
+    let did = &dossier.manifest.issuer_did;
+    let (document, source) = match issuer {
+        IssuerDocument::Known { document, source } => (document, source),
+        IssuerDocument::Unknown(reason) => {
+            return CheckStatus::Unconfirmed(format!(
+                "nothing outside this dossier says that {did} signed it: {reason}"
+            ));
+        }
+    };
+    if document.get("id").and_then(serde_json::Value::as_str) != Some(did) {
+        return CheckStatus::Fail(format!("{source} is not the DID document of {did}"));
+    }
+    let embedded = dossier.did_documents.get(did);
+    for (part, jws) in [
+        ("manifest", &dossier.manifest_jws),
+        ("full view", &dossier.full_view.jws),
+        ("public view", &dossier.public_view.jws),
+    ] {
+        let published = resolve_public_key(jws, document);
+        let used = embedded.and_then(|doc| resolve_public_key(jws, doc));
+        if published.is_none() || published != used {
+            return CheckStatus::Fail(format!(
+                "the key that signed the {part} is not one {did} publishes, by {source}: \
+                 somebody else signed it, or the key was revoked"
+            ));
+        }
+    }
+    CheckStatus::Pass
 }
 
 /// Grade an embedded component-tree report. A real integrity violation
@@ -390,34 +457,74 @@ fn component_graph_status(report: &serde_json::Value) -> CheckStatus {
 /// [`DossierParseError`] — see above.
 pub fn verify_dossier_json(
     bytes: &[u8],
+    issuer: IssuerDocument<'_>,
     seals: Option<&dyn dpp_types::SealInspector>,
 ) -> Result<VerificationReport, DossierParseError> {
-    let mut raw: serde_json::Value = serde_json::from_slice(bytes)?;
-    if let Some(report) = verify_with_refused_chain(bytes, &mut raw, seals)? {
-        return Ok(report);
-    }
-    // Parsed a second time directly from `bytes` rather than `raw.clone()` —
-    // cheaper than deep-cloning an already-parsed `Value` tree, and this
-    // function runs on every dossier verify (both stored and uploaded).
-    let dossier: DossierV1 = serde_json::from_slice(bytes)?;
-
-    let mut report = verify_dossier(&dossier, seals);
-    report.checks.push(input_fidelity_check(&raw, &dossier));
-    Ok(report)
+    Ok(UploadedDossier::read(bytes)?.verify(issuer, seals))
 }
 
-/// Verify a dossier in which only transfer chains are refused by dpp-core.
+/// A document that reads as a dossier, before any check of it.
+///
+/// [`verify_dossier_json`] in two steps, for a caller that has to look the issuer
+/// up in between: a document that is not a dossier is refused before anybody is
+/// asked about it.
+pub struct UploadedDossier {
+    /// The document as received, without the members in `refused`.
+    raw: serde_json::Value,
+    dossier: DossierV1,
+    refused: Option<RefusedChains>,
+}
+
+impl UploadedDossier {
+    /// # Errors
+    /// [`DossierParseError`], as [`verify_dossier_json`] says.
+    pub fn read(bytes: &[u8]) -> Result<Self, DossierParseError> {
+        let mut raw: serde_json::Value = serde_json::from_slice(bytes)?;
+        let (dossier, refused) = match read_with_refused_chain(bytes, &mut raw)? {
+            Some((dossier, refused)) => (dossier, Some(refused)),
+            // Parsed a second time directly from `bytes` rather than `raw.clone()` —
+            // cheaper than deep-cloning an already-parsed `Value` tree, and this
+            // function runs on every dossier verify (both stored and uploaded).
+            None => (serde_json::from_slice(bytes)?, None),
+        };
+        Ok(Self {
+            raw,
+            dossier,
+            refused,
+        })
+    }
+
+    /// The DID the dossier says signed it.
+    #[must_use]
+    pub fn issuer_did(&self) -> &str {
+        &self.dossier.manifest.issuer_did
+    }
+
+    #[must_use]
+    pub fn verify(
+        &self,
+        issuer: IssuerDocument<'_>,
+        seals: Option<&dyn dpp_types::SealInspector>,
+    ) -> VerificationReport {
+        let mut report = verify_members(&self.dossier, self.refused.as_ref(), issuer, seals);
+        report
+            .checks
+            .push(input_fidelity_check(&self.raw, &self.dossier));
+        report
+    }
+}
+
+/// Read a dossier in which only transfer chains are refused by dpp-core.
 ///
 /// The chains are read before the whole dossier is deserialized, so no
 /// `serde_json::Error` from `DossierV1` needs to be classified. The document is
 /// still refused if any object in `bytes` holds a key twice, if a chain is malformed
 /// and not refused, or if the dossier without the refused members is malformed. `raw`
 /// is taken apart rather than copied.
-fn verify_with_refused_chain(
+fn read_with_refused_chain(
     bytes: &[u8],
     raw: &mut serde_json::Value,
-    seals: Option<&dyn dpp_types::SealInspector>,
-) -> Result<Option<VerificationReport>, DossierParseError> {
+) -> Result<Option<(DossierV1, RefusedChains)>, DossierParseError> {
     let mut names = Vec::new();
     let mut refusals = Vec::new();
     for name in CHAIN_MEMBERS {
@@ -456,10 +563,7 @@ fn verify_with_refused_chain(
     }
     let dossier = DossierV1::deserialize(&*raw)?;
 
-    let refused = RefusedChains { members, refusals };
-    let mut report = verify_members(&dossier, Some(&refused), seals);
-    report.checks.push(input_fidelity_check(raw, &dossier));
-    Ok(Some(report))
+    Ok(Some((dossier, RefusedChains { members, refusals })))
 }
 
 /// A JSON document in which no object holds the same key twice, at any depth.
@@ -726,6 +830,17 @@ mod tests {
         dossier
     }
 
+    /// For a test about another check: the issuer's document says what the
+    /// dossier's own copy says, so `issuer_key` has nothing to object to.
+    fn own_document(dossier: &DossierV1) -> IssuerDocument<'_> {
+        IssuerDocument::Known {
+            document: &dossier.did_documents[&dossier.manifest.issuer_did],
+            source: "the test",
+        }
+    }
+
+    const NOT_ASKED: IssuerDocument<'static> = IssuerDocument::Unknown("not asked");
+
     fn by_name<'a>(report: &'a VerificationReport, n: &str) -> &'a CheckStatus {
         &report.checks.iter().find(|c| c.name == n).unwrap().status
     }
@@ -734,9 +849,72 @@ mod tests {
     fn clean_dossier_verifies_fully() {
         let signing_key = SigningKey::from_bytes(&[9u8; 32]);
         let dossier = valid_dossier(&signing_key);
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
         assert!(report.all_verified(), "{report:?}");
         assert_eq!(report.exit_code(), 0);
+    }
+
+    /// The forgery nothing inside a dossier gives away: another key in the
+    /// issuer's place, and every signature made again with it.
+    #[test]
+    fn a_dossier_signed_again_with_another_key_fails_on_the_issuers_key_alone() {
+        const DID: &str = "did:web:node.example";
+        let forged = valid_dossier(&SigningKey::from_bytes(&[66u8; 32]));
+        let published = did_doc_for(DID, &SigningKey::from_bytes(&[9u8; 32]));
+        let issuer = IssuerDocument::Known {
+            document: &published,
+            source: "the test",
+        };
+        let report = verify_dossier(&forged, issuer, None);
+        let failed: Vec<&str> = report
+            .checks
+            .iter()
+            .filter(|c| c.status.is_failure())
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(failed, ["issuer_key"], "{report:?}");
+        assert_eq!(report.exit_code(), 1);
+    }
+
+    /// Without the issuer's document the same forgery cannot be told apart from
+    /// a genuine dossier, so neither is called verified.
+    #[test]
+    fn without_the_issuers_document_no_dossier_is_verified() {
+        for key in [9u8, 66] {
+            let dossier = valid_dossier(&SigningKey::from_bytes(&[key; 32]));
+            let report = verify_dossier(&dossier, NOT_ASKED, None);
+            assert!(by_name(&report, "issuer_key").is_unconfirmed());
+            assert!(!report.any_failed(), "{report:?}");
+            assert!(!report.all_verified(), "{report:?}");
+            assert_eq!(report.exit_code(), 3);
+        }
+    }
+
+    #[test]
+    fn the_document_of_another_issuer_confirms_nothing() {
+        let key = SigningKey::from_bytes(&[9u8; 32]);
+        let other = did_doc_for("did:web:other.example", &key);
+        let issuer = IssuerDocument::Known {
+            document: &other,
+            source: "the test",
+        };
+        let report = verify_dossier(&valid_dossier(&key), issuer, None);
+        assert!(by_name(&report, "issuer_key").is_failure(), "{report:?}");
+    }
+
+    /// The manifest is signed with a published key and a view is not: a dossier
+    /// exported before `old` was revoked, checked afterwards.
+    #[test]
+    fn a_view_signed_with_a_key_revoked_since_the_export_fails() {
+        let old = SigningKey::from_bytes(&[9u8; 32]);
+        let new = SigningKey::from_bytes(&[10u8; 32]);
+        let exported = dossier_across_a_rotation(&old, &new, &[("next", &new), ("root", &old)]);
+        let now = dossier_across_a_rotation(&old, &new, &[("next", &new)]);
+        let report = verify_dossier(&exported, own_document(&now), None);
+        let CheckStatus::Fail(reason) = by_name(&report, "issuer_key") else {
+            panic!("{report:?}");
+        };
+        assert!(reason.contains("full view"), "{reason}");
     }
 
     /// A dossier of a passport published under `old` and exported under `new`,
@@ -780,7 +958,7 @@ mod tests {
         let old = SigningKey::from_bytes(&[9u8; 32]);
         let new = SigningKey::from_bytes(&[10u8; 32]);
         let dossier = dossier_across_a_rotation(&old, &new, &[("next", &new), ("root", &old)]);
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
         assert!(report.all_verified(), "{report:?}");
         assert_eq!(
             *by_name(&report, "full_view_signature"),
@@ -801,7 +979,7 @@ mod tests {
         let old = SigningKey::from_bytes(&[9u8; 32]);
         let new = SigningKey::from_bytes(&[10u8; 32]);
         let dossier = dossier_across_a_rotation(&old, &new, &[("next", &new)]);
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
         assert_eq!(*by_name(&report, "manifest_signature"), CheckStatus::Pass);
         for view in ["full_view_signature", "public_view_signature"] {
             let CheckStatus::Fail(reason) = by_name(&report, view) else {
@@ -830,7 +1008,7 @@ mod tests {
             &signing_key,
             serde_json::json!({ "verified": true, "nodes": [] }),
         );
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
         assert_eq!(*by_name(&report, "component_graph"), CheckStatus::Pass);
         assert_eq!(*by_name(&report, "content_integrity"), CheckStatus::Pass);
         assert!(report.all_verified());
@@ -846,7 +1024,7 @@ mod tests {
                 "nodes": [{ "path": ["u://leaf"], "verified": false, "reason": "hashMismatch" }]
             }),
         );
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
         assert!(matches!(
             by_name(&report, "component_graph"),
             CheckStatus::Fail(_)
@@ -865,7 +1043,7 @@ mod tests {
                 "nodes": [{ "path": ["u://remote"], "verified": false, "reason": "unreachable" }]
             }),
         );
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
         // Unreachable-at-snapshot is incomplete, not tampered.
         assert!(matches!(
             by_name(&report, "component_graph"),
@@ -884,7 +1062,7 @@ mod tests {
         );
         // Alter the attested report without re-signing the manifest.
         dossier.component_graph = Some(serde_json::json!({ "verified": false, "nodes": [] }));
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
         assert!(matches!(
             by_name(&report, "content_integrity"),
             CheckStatus::Fail(_)
@@ -908,7 +1086,10 @@ mod tests {
         let manifest_value = serde_json::to_value(&dossier.manifest).unwrap();
         dossier.manifest_jws = sign("did:web:node.example", &signing_key, &manifest_value);
         assert_eq!(
-            *by_name(&verify_dossier(&dossier, None), "content_integrity"),
+            *by_name(
+                &verify_dossier(&dossier, own_document(&dossier), None),
+                "content_integrity"
+            ),
             CheckStatus::Pass
         );
 
@@ -919,7 +1100,10 @@ mod tests {
             "payloadHash": "ab".repeat(32),
         }));
         assert!(matches!(
-            by_name(&verify_dossier(&dossier, None), "content_integrity"),
+            by_name(
+                &verify_dossier(&dossier, own_document(&dossier), None),
+                "content_integrity"
+            ),
             CheckStatus::Fail(_)
         ));
     }
@@ -989,7 +1173,7 @@ mod tests {
             "payloadHash": "ab".repeat(32),
         }));
         assert_ne!(dossier.full_view.jws, "another.signature.entirely");
-        let report = verify_dossier(&dossier, Some(&AcceptingInspector));
+        let report = verify_dossier(&dossier, own_document(&dossier), Some(&AcceptingInspector));
         assert!(
             matches!(
                 by_name(&report, "qualified_seal"),
@@ -1005,7 +1189,7 @@ mod tests {
         let signing_key = SigningKey::from_bytes(&[9u8; 32]);
         let mut dossier = valid_dossier(&signing_key);
         dossier.full_view.payload["status"] = serde_json::json!("draft"); // tamper, jws not re-signed
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
 
         assert!(matches!(
             by_name(&report, "full_view_signature"),
@@ -1028,7 +1212,7 @@ mod tests {
         let signing_key = SigningKey::from_bytes(&[9u8; 32]);
         let mut dossier = valid_dossier(&signing_key);
         dossier.public_view.jws = format!("{}x", dossier.public_view.jws);
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
 
         assert!(matches!(
             by_name(&report, "public_view_signature"),
@@ -1050,7 +1234,7 @@ mod tests {
         let manifest_value = serde_json::to_value(&dossier.manifest).unwrap();
         dossier.manifest_jws = sign("did:web:node.example", &signing_key, &manifest_value);
 
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
         assert!(matches!(
             by_name(&report, "audit_chain"),
             CheckStatus::Fail(_)
@@ -1063,7 +1247,7 @@ mod tests {
     fn absent_checkpoint_and_receipts_are_informational_not_failures() {
         let signing_key = SigningKey::from_bytes(&[9u8; 32]);
         let dossier = valid_dossier(&signing_key);
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
         assert!(matches!(
             by_name(&report, "checkpoint"),
             CheckStatus::Absent(_)
@@ -1134,7 +1318,7 @@ mod tests {
         dossier.manifest_jws = sign("did:web:node.example", &signing_key, &manifest_value);
 
         // Sanity: clean chain verifies before we tamper it.
-        let clean_report = verify_dossier(&dossier, None);
+        let clean_report = verify_dossier(&dossier, own_document(&dossier), None);
         assert!(clean_report.all_verified(), "{clean_report:?}");
 
         // Tamper the authorisation, then re-sign the manifest so only the
@@ -1153,7 +1337,7 @@ mod tests {
         let manifest_value = serde_json::to_value(&dossier.manifest).unwrap();
         dossier.manifest_jws = sign("did:web:node.example", &signing_key, &manifest_value);
 
-        let report = verify_dossier(&dossier, None);
+        let report = verify_dossier(&dossier, own_document(&dossier), None);
         assert!(matches!(
             by_name(&report, "transfer_chain"),
             CheckStatus::Fail(_)
@@ -1166,7 +1350,10 @@ mod tests {
         let earlier = dossier.transfer_chain.take().unwrap();
         let replaced = earlier.passport_id();
         dossier.earlier_transfer_chains = vec![earlier];
-        match by_name(&verify_dossier(&dossier, None), "transfer_chain") {
+        match by_name(
+            &verify_dossier(&dossier, own_document(&dossier), None),
+            "transfer_chain",
+        ) {
             CheckStatus::Fail(reason) => assert!(reason.contains(&replaced.to_string())),
             other => panic!("a broken earlier chain passed: {other:?}"),
         }
@@ -1183,7 +1370,8 @@ mod tests {
     #[test]
     fn clean_json_round_trips_through_verify_dossier_json() {
         let bytes = valid_dossier_bytes();
-        let report = verify_dossier_json(&bytes, None).expect("parses");
+        let dossier: DossierV1 = serde_json::from_slice(&bytes).unwrap();
+        let report = verify_dossier_json(&bytes, own_document(&dossier), None).expect("parses");
         assert!(report.all_verified(), "{report:?}");
         assert_eq!(*by_name(&report, "input_fidelity"), CheckStatus::Pass);
     }
@@ -1195,7 +1383,7 @@ mod tests {
         value["notARealField"] = serde_json::json!("sneaky");
         let bytes = serde_json::to_vec(&value).unwrap();
 
-        let err = verify_dossier_json(&bytes, None)
+        let err = verify_dossier_json(&bytes, NOT_ASKED, None)
             .expect_err("unknown field must be a hard parse error, not a report");
         assert!(matches!(err, DossierParseError::Json(_)));
     }
@@ -1253,13 +1441,13 @@ mod tests {
             serde_json::json!("approved");
         let bytes = serde_json::to_vec(&value).unwrap();
 
-        let report = verify_dossier_json(&bytes, None)
+        let report = verify_dossier_json(&bytes, NOT_ASKED, None)
             .expect("TransferRecord tolerates unknown fields, so this must parse");
         assert!(matches!(
             by_name(&report, "input_fidelity"),
             CheckStatus::Fail(_)
         ));
-        assert!(!report.all_verified());
+        assert!(report.any_failed());
     }
 
     /// A chain that dpp-core refuses to read: a record that says it completed and
@@ -1337,7 +1525,7 @@ mod tests {
             (vec![earlier, current], vec![1, 2, 3]),
         ] {
             let mut value = dossier_with(&members);
-            let report = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), None)
+            let report = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), NOT_ASKED, None)
                 .expect("a refused chain is a failed check, not an unreadable dossier");
             let CheckStatus::Fail(detail) = by_name(&report, "transfer_chain") else {
                 panic!("the transfer-chain check must fail: {report:?}");
@@ -1353,7 +1541,7 @@ mod tests {
 
             value["earlierTransferChains"][1]["transfers"][0]["notes"] =
                 serde_json::json!("changed after signing");
-            let report = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), None)
+            let report = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), NOT_ASKED, None)
                 .expect("still a dossier");
             assert!(
                 matches!(by_name(&report, "content_integrity"), CheckStatus::Fail(d) if d.contains("earlierTransferChains")),
@@ -1369,7 +1557,7 @@ mod tests {
             "01990000-0000-7000-8000-0000000000aa",
         );
         let value = dossier_with(&[("earlierTransferChains", serde_json::json!([refused, {}]))]);
-        let err = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), None)
+        let err = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), NOT_ASKED, None)
             .expect_err("a chain with no members is malformed");
         assert!(matches!(err, DossierParseError::Json(_)));
     }
@@ -1378,7 +1566,7 @@ mod tests {
     fn a_dossier_of_a_version_this_build_does_not_know_is_refused() {
         let mut value = dossier_with(&[]);
         value["manifest"]["formatVersion"] = serde_json::json!("3");
-        let err = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), None)
+        let err = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), NOT_ASKED, None)
             .expect_err("an unknown version is not checked in part");
         assert!(err.to_string().contains("format version \"3\""), "{err}");
     }
@@ -1387,7 +1575,7 @@ mod tests {
     fn a_chain_core_refuses_fails_only_the_transfer_chain_check() {
         let (bytes, _) = dossier_bytes_with_a_refused_chain(false);
 
-        let report = verify_dossier_json(&bytes, None)
+        let report = verify_dossier_json(&bytes, NOT_ASKED, None)
             .expect("a chain core refuses is a failed check, not an unreadable dossier");
 
         match by_name(&report, "transfer_chain") {
@@ -1415,7 +1603,7 @@ mod tests {
     fn the_member_core_refuses_is_still_attested_by_the_manifest() {
         let (bytes, _) = dossier_bytes_with_a_refused_chain(true);
 
-        let report = verify_dossier_json(&bytes, None).expect("parses");
+        let report = verify_dossier_json(&bytes, NOT_ASKED, None).expect("parses");
 
         assert!(
             matches!(by_name(&report, "content_integrity"), CheckStatus::Fail(d) if d.contains("transferChain")),
@@ -1457,7 +1645,7 @@ mod tests {
             "the member is in the document"
         );
 
-        let report = verify_dossier_json(text.as_bytes(), None).expect("parses");
+        let report = verify_dossier_json(text.as_bytes(), NOT_ASKED, None).expect("parses");
 
         assert_eq!(*by_name(&report, "content_integrity"), CheckStatus::Pass);
         assert!(matches!(
@@ -1472,7 +1660,7 @@ mod tests {
         let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         value["transferChain"]["notARealField"] = serde_json::json!(1);
 
-        let report = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), None)
+        let report = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), NOT_ASKED, None)
             .expect("core's chain tolerates an unknown field, so this is still a refused chain");
 
         assert!(
@@ -1489,7 +1677,7 @@ mod tests {
         // last of two keys would verify a document whose first value it never saw.
         let text = text.replacen('{', "{\"manifestJws\":\"first\",", 1);
 
-        let err = verify_dossier_json(text.as_bytes(), None)
+        let err = verify_dossier_json(text.as_bytes(), NOT_ASKED, None)
             .expect_err("a duplicated key is a parse error, whatever the chain is");
         assert!(matches!(err, DossierParseError::Json(_)));
     }
@@ -1508,7 +1696,7 @@ mod tests {
         assert!(chain_at < end);
         let text = format!("{},\"manifestJws\":\"last\"}}", &text[..end]);
 
-        let err = verify_dossier_json(text.as_bytes(), None)
+        let err = verify_dossier_json(text.as_bytes(), NOT_ASKED, None)
             .expect_err("a duplicated key is a parse error, wherever it sits");
         assert!(
             matches!(&err, DossierParseError::Json(e) if e.to_string().contains("duplicate key `manifestJws`")),
@@ -1525,7 +1713,7 @@ mod tests {
             .unwrap()
             .remove("transfers");
 
-        let err = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), None)
+        let err = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), NOT_ASKED, None)
             .expect_err("a chain with no transfers member is malformed");
         assert!(matches!(err, DossierParseError::Json(_)));
     }
@@ -1536,14 +1724,14 @@ mod tests {
         let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         value["notARealField"] = serde_json::json!("sneaky");
 
-        let err = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), None)
+        let err = verify_dossier_json(&serde_json::to_vec(&value).unwrap(), NOT_ASKED, None)
             .expect_err("an unrecognised field is still a parse error");
         assert!(matches!(err, DossierParseError::Json(_)));
     }
 
     #[test]
     fn malformed_json_is_a_parse_error() {
-        let err = verify_dossier_json(b"not json", None).unwrap_err();
+        let err = verify_dossier_json(b"not json", NOT_ASKED, None).unwrap_err();
         assert!(matches!(err, DossierParseError::Json(_)));
     }
 
@@ -1556,7 +1744,7 @@ mod tests {
         fn verify_dossier_json_never_panics(
             bytes in proptest::collection::vec(any::<u8>(), 0..1024)
         ) {
-            let _ = verify_dossier_json(&bytes, None);
+            let _ = verify_dossier_json(&bytes, NOT_ASKED, None);
         }
     }
 }

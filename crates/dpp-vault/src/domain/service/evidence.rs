@@ -16,6 +16,7 @@ use dpp_types::transfer::{ChainError, RefusedChain};
 use uuid::Uuid;
 
 use super::PassportService;
+use crate::domain::verify::{DossierParseError, IssuerDocument, UploadedDossier};
 
 impl PassportService {
     /// Generate an evidence dossier for a passport and persist it. Returns
@@ -95,10 +96,64 @@ impl PassportService {
         // rather than serialising to bytes and re-parsing through
         // `verify_dossier_json`, which exists for the *uploaded-document* path
         // where the input genuinely starts as untyped bytes.
+        let issuer = self
+            .issuer_document(&record.dossier.manifest.issuer_did)
+            .await;
         Ok(crate::domain::verify::verify_dossier(
             &record.dossier,
+            issuer.as_ref().into(),
             self.seal_inspector.as_deref(),
         ))
+    }
+
+    /// Verify a dossier document from outside this node.
+    ///
+    /// The document names the issuer that is looked up, so it is read first: one
+    /// that is not a dossier starts no request.
+    ///
+    /// # Errors
+    /// [`DossierParseError`] when the document is not a dossier.
+    pub async fn verify_uploaded_evidence(
+        &self,
+        document: &[u8],
+    ) -> Result<VerificationReport, DossierParseError> {
+        let dossier = UploadedDossier::read(document)?;
+        let issuer = self.issuer_document(dossier.issuer_did()).await;
+        Ok(dossier.verify(issuer.as_ref().into(), self.seal_inspector.as_deref()))
+    }
+
+    /// The DID document `did` publishes, and where it was read: this node's own
+    /// from its key store, any other from the address the DID names.
+    ///
+    /// When the node cannot read its own, it cannot tell whether `did` is its own
+    /// either, so nobody else is asked: a cached copy of the published document may
+    /// still hold a key that this node has revoked.
+    ///
+    /// The reason when there is none. It goes into the report, where it says why
+    /// the signer could not be confirmed.
+    async fn issuer_document(&self, did: &str) -> Result<PublishedDocument, String> {
+        let document = self.identity.own_did_document().await.map_err(|e| {
+            tracing::warn!(error = %e, "could not read this node's DID document to check a dossier");
+            "this node could not read its own DID document".to_owned()
+        })?;
+        if document.get("id").and_then(serde_json::Value::as_str) == Some(did) {
+            return Ok(PublishedDocument {
+                document,
+                source: "this node's own DID document".into(),
+            });
+        }
+        match fetch_remote_did_document(did).await {
+            Ok(document) => Ok(PublishedDocument {
+                document,
+                source: format!("the DID document {did} publishes"),
+            }),
+            Err(e) => {
+                // The error names the address asked, which an operator needs to find
+                // the cause. It comes from the dossier, and `did_web_url` bounds it.
+                tracing::warn!(error = %e, "could not read a dossier issuer's DID document");
+                Err("its published DID document could not be read".into())
+            }
+        }
     }
 
     /// Verify one stored dossier from its document as stored, reading it the
@@ -123,7 +178,8 @@ impl PassportService {
             .ok_or_else(|| DppError::NotFound(dossier_id.to_string()))?;
         let bytes =
             serde_json::to_vec(&document).map_err(|e| DppError::Serialisation(e.to_string()))?;
-        crate::domain::verify::verify_dossier_json(&bytes, self.seal_inspector.as_deref())
+        self.verify_uploaded_evidence(&bytes)
+            .await
             .map_err(|_| ChainError::Refused(refused))
     }
 
@@ -420,12 +476,31 @@ pub fn declared_eol(audit: &[PassportAuditEntry]) -> Option<serde_json::Value> {
         .and_then(|e| e.metadata.clone())
 }
 
-/// Fetch a transfer counterparty's `did:web` document.
+/// A DID document read where its owner publishes it.
+struct PublishedDocument {
+    document: serde_json::Value,
+    source: String,
+}
+
+impl<'a> From<Result<&'a PublishedDocument, &'a String>> for IssuerDocument<'a> {
+    fn from(read: Result<&'a PublishedDocument, &'a String>) -> Self {
+        match read {
+            Ok(published) => Self::Known {
+                document: &published.document,
+                source: &published.source,
+            },
+            Err(reason) => Self::Unknown(reason),
+        }
+    }
+}
+
+/// Fetch the `did:web` document of a transfer's other party, or of the issuer an
+/// uploaded dossier names.
 ///
-/// The DID comes from a `TransferRecord`, which a caller supplied verbatim on
-/// `POST /dpp/{id}/transfer/initiate` — so the fetch target is chosen by an API
-/// client, not by this operator, and the response is embedded in the dossier
-/// this call returns. That combination is a read primitive, not a blind fetch,
+/// Both DIDs come from a caller, on `POST /dpp/{id}/transfer/initiate` or in the
+/// uploaded file — so the fetch target is chosen by an API
+/// client, not by this operator, and a transfer party's document is embedded in the
+/// dossier the call returns. That combination is a read primitive, not a blind fetch,
 /// which is why it goes through the shared guarded path
 /// ([`dpp_common::outbound`]) rather than a bare client: the guard refuses
 /// internal targets, redirects are not followed so a public host cannot bounce

@@ -176,7 +176,7 @@ fn require_authenticated_transport(url: &url::Url) -> Result<()> {
     Err(anyhow!(
         "refusing to take a trust anchor from {url} over {}: the DID document supplies the key \
          this check relies on, so anyone able to rewrite that response can forge a passing \
-         verdict. Use https, or pass the key directly with --key.",
+         verdict. Use https, or give the key yourself (--key, or --did-file for a dossier).",
         url.scheme()
     ))
 }
@@ -272,28 +272,7 @@ async fn resolve_key(
             .map_err(|e| anyhow!("--key is not an Ed25519 public key: {e}"));
     }
     let did_url = did_url.ok_or_else(|| anyhow!("no key source given: pass --key or --did-url"))?;
-    let parsed = url::Url::parse(did_url).with_context(|| format!("{did_url} is not a URL"))?;
-    require_authenticated_transport(&parsed)?;
-
-    let response = did_client()?
-        .get(parsed.clone())
-        .send()
-        .await
-        .with_context(|| format!("fetching DID document from {did_url}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(anyhow!(
-            "fetching DID document from {did_url}: HTTP {status}"
-        ));
-    }
-    let body = bounded_body(
-        response,
-        MAX_DID_DOCUMENT_BYTES,
-        &format!("the DID document from {did_url}"),
-    )
-    .await?;
-    let did_document: serde_json::Value = serde_json::from_slice(&body)
-        .with_context(|| format!("{did_url} did not return a JSON DID document"))?;
+    let did_document = fetch_did_document(did_url).await?;
 
     // The key the proof's `kid` names in the document. A proof that names none is
     // not checked against a key chosen for it.
@@ -313,6 +292,44 @@ async fn resolve_key(
              keys were named by thumbprint, or by a key since removed, names none)"
         )
     })
+}
+
+/// `did_url` as an address a trust anchor may come from.
+///
+/// # Errors
+/// It is not a URL, or not one that [`require_authenticated_transport`] takes.
+pub(crate) fn did_document_address(did_url: &str) -> Result<url::Url> {
+    let address = url::Url::parse(did_url).with_context(|| format!("{did_url} is not a URL"))?;
+    require_authenticated_transport(&address)?;
+    Ok(address)
+}
+
+/// Fetch the DID document a check takes its keys from.
+///
+/// # Errors
+/// As [`did_document_address`], or the address does not answer with JSON.
+pub(crate) async fn fetch_did_document(did_url: &str) -> Result<serde_json::Value> {
+    let address = did_document_address(did_url)?;
+
+    let response = did_client()?
+        .get(address)
+        .send()
+        .await
+        .with_context(|| format!("fetching DID document from {did_url}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(anyhow!(
+            "fetching DID document from {did_url}: HTTP {status}"
+        ));
+    }
+    let body = bounded_body(
+        response,
+        MAX_DID_DOCUMENT_BYTES,
+        &format!("the DID document from {did_url}"),
+    )
+    .await?;
+    serde_json::from_slice(&body)
+        .with_context(|| format!("{did_url} did not return a JSON DID document"))
 }
 
 /// True for a target this command should fetch rather than open.

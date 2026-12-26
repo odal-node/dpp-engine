@@ -13,6 +13,11 @@ properties:
       - pass
       - fail
       - absent
+      - unconfirmed
   detail:
     type: string
-    description: Present when status is `fail` or `absent`.
+    description: |
+      Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check
+      that does not apply to this dossier. `unconfirmed` is one that applies and
+      could not be made, and the dossier is not verified without it: `issuer_key`,
+      when the issuer's published DID document could not be read.

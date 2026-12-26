@@ -450,6 +450,66 @@ async fn a_replace_is_not_refused_for_a_lint_result_written_since_the_read() {
         .expect("the content is the one that was read");
 }
 
+/// An entry's time and its place in the trail are one decision, made when it is
+/// appended, whenever it was built.
+#[tokio::test]
+async fn an_entry_built_first_and_appended_second_keeps_the_trail_whole() {
+    let pg = start_pg().await;
+    let audit = PgAuditRepo::new(pg.dal.clone());
+    let id = PassportId::new().to_string();
+    let entry =
+        |action: &str| PassportAuditEntry::new(&id, action, "state-change-test", None, None);
+    audit.append(entry("created")).await.expect("genesis");
+    let built_first = entry("transferred");
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let built_second = entry("updated");
+    audit.append(built_second).await.expect("appended first");
+    audit.append(built_first).await.expect("appended second");
+    // And one after them, which links to whichever entry is read as the newest.
+    audit.append(entry("suspended")).await.expect("the next");
+
+    assert_eq!(audit.verify_chain(&id).await.expect("verify"), None);
+    let order: Vec<String> = audit
+        .list_by_passport(&id)
+        .await
+        .expect("audit")
+        .into_iter()
+        .map(|e| e.action)
+        .collect();
+    assert_eq!(order, ["created", "updated", "transferred", "suspended"]);
+}
+
+/// The same without arranging the order: as many requests as a busy passport may
+/// see at once, each with an entry of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn many_appends_at_once_keep_the_trail_whole() {
+    let pg = start_pg().await;
+    let id = PassportId::new().to_string();
+    let appends: Vec<_> = (0..40)
+        .map(|_| {
+            let (audit, id) = (PgAuditRepo::new(pg.dal.clone()), id.clone());
+            tokio::spawn(async move {
+                audit
+                    .append(PassportAuditEntry::new(
+                        &id,
+                        "updated",
+                        "state-change-test",
+                        None,
+                        None,
+                    ))
+                    .await
+            })
+        })
+        .collect();
+    for append in appends {
+        append.await.expect("join").expect("append");
+    }
+
+    let audit = PgAuditRepo::new(pg.dal.clone());
+    assert_eq!(audit.list_by_passport(&id).await.expect("audit").len(), 40);
+    assert_eq!(audit.verify_chain(&id).await.expect("verify"), None);
+}
+
 /// A failure after the passport write rolls the whole change back.
 ///
 /// A transfer notice with no chain to accept it is refused after the passport

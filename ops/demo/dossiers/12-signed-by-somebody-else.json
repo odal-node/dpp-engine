@@ -1,0 +1,670 @@
+{
+  "auditEntries": [
+    {
+      "action": "created",
+      "actor": "api-key",
+      "entryHash": "14ed4927896e84128e26e35d46e66cd3cf6ad1fc624766ae2f672c2447948f70",
+      "id": "0199a3c2-7b10-7e4a-9c3d-000000000001",
+      "metadata": null,
+      "newStatus": "draft",
+      "passportId": "0199a3c2-7b10-7e4a-9c3d-2f1e8b6a5d40",
+      "prevHash": "",
+      "previousStatus": null,
+      "requestId": "0199a3c2-7b10-7e4a-8d2e-000000000001",
+      "timestamp": "2026-09-01T09:00:00Z"
+    },
+    {
+      "action": "published",
+      "actor": "api-key",
+      "entryHash": "5282b058ec77b5c13373effa83e8d39508693bb28e8a81328f202f59548ca1f8",
+      "id": "0199a3c2-7b10-7e4a-9c3d-000000000002",
+      "metadata": {
+        "fullViewPayload": {
+          "batchId": "ACME-LMT-2026-09",
+          "co2ePerUnit": null,
+          "commodityCode": "85076000",
+          "createdAt": "2026-09-01T09:00:00Z",
+          "id": "0199a3c2-7b10-7e4a-9c3d-2f1e8b6a5d40",
+          "jwsSignature": null,
+          "manufacturer": {
+            "address": "Musterstrasse 1, 80331 München, DE",
+            "country": null,
+            "didWebUrl": "https://node.acme.example/.well-known/did.json",
+            "name": "Acme Zellen GmbH"
+          },
+          "materials": [
+            {
+              "countryOfOrigin": "DE",
+              "name": "NMC 811 cathode active material",
+              "recycledPct": 8.0,
+              "weightKg": 3.1
+            },
+            {
+              "countryOfOrigin": "DE",
+              "name": "Graphite anode active material",
+              "recycledPct": 4.0,
+              "weightKg": 1.9
+            },
+            {
+              "countryOfOrigin": "DE",
+              "name": "Aluminium pack housing",
+              "recycledPct": 60.0,
+              "weightKg": 2.2
+            }
+          ],
+          "placedOnMarketDate": "2026-09-01",
+          "productGroup": "battery",
+          "productGroupData": {
+            "anodeMaterial": [
+              {
+                "casNumber": "7782-42-5",
+                "name": "Graphite",
+                "weightPct": 96.0
+              },
+              {
+                "casNumber": "9003-55-8",
+                "name": "SBR/CMC binder",
+                "weightPct": 4.0
+              }
+            ],
+            "batteryChemistry": "NMC",
+            "batteryModelId": "ACME-LMT-48V",
+            "batteryPassportNumber": "URN:ODL:BATT:09506000134352:ACME-LMT-2026-09",
+            "batteryStatus": "original",
+            "batteryType": "lmt",
+            "batteryWeightKg": 12.4,
+            "cathodeMaterial": [
+              {
+                "casNumber": "346417-97-8",
+                "name": "LiNi0.8Mn0.1Co0.1O2",
+                "weightPct": 96.0
+              },
+              {
+                "casNumber": "24937-79-9",
+                "name": "PVDF binder",
+                "weightPct": 2.0
+              },
+              {
+                "casNumber": "1333-86-4",
+                "name": "Conductive carbon black",
+                "weightPct": 2.0
+              }
+            ],
+            "componentPartNumbers": [
+              "ACME-CELL-21700-NMC",
+              "ACME-BMS-13S-V1",
+              "ACME-LMT-ENCL-48"
+            ],
+            "criticalRawMaterials": [
+              {
+                "casNumber": "7440-48-4",
+                "name": "Cobalt",
+                "weightGrams": 310.0
+              },
+              {
+                "casNumber": "7439-93-2",
+                "name": "Lithium",
+                "weightGrams": 420.0
+              },
+              {
+                "casNumber": "7782-42-5",
+                "name": "Natural graphite",
+                "weightGrams": 1800.0
+              }
+            ],
+            "cycleLifeTestCRate": 1.0,
+            "disassemblyInstructionsUrl": "https://acme.example/service/lmt-48/disassembly",
+            "dynamicPerformance": {
+              "capacityFadePct": 0.5,
+              "expectedLifetimeCycles": 1195,
+              "internalResistanceMohm": 110.4,
+              "ratedCapacityAh": 39.9,
+              "roundTripEfficiencyPct": 94.8
+            },
+            "electrolyteMaterial": [
+              {
+                "casNumber": "96-49-1",
+                "name": "Ethylene carbonate",
+                "weightPct": 38.0
+              },
+              {
+                "casNumber": "616-38-6",
+                "name": "Dimethyl carbonate",
+                "weightPct": 49.0
+              },
+              {
+                "casNumber": "21324-40-3",
+                "name": "Lithium hexafluorophosphate",
+                "weightPct": 13.0
+              }
+            ],
+            "euDeclarationOfConformity": "EU-DoC ACME-2026-LMT-0901, per Regulation (EU) 2023/1542 Art. 18",
+            "expectedLifetimeCycles": 1200,
+            "expectedLifetimeReferenceTest": "EN 50604-1:2016, 25 degC, 100% DoD",
+            "hazardousSubstances": [
+              {
+                "casNumber": "21324-40-3",
+                "concentrationPct": 0.8,
+                "name": "Lithium hexafluorophosphate"
+              }
+            ],
+            "initialRoundTripEfficiencyPct": 95.0,
+            "internalCellResistanceMohm": 14.0,
+            "internalPackResistanceMohm": 110.0,
+            "manufacturingDate": "2026-08-18T00:00:00Z",
+            "manufacturingPlace": "München, DE",
+            "markingInformation": "Separate-collection symbol per Art. 13(4); capacity 40 Ah / 1920 Wh; 48 V LMT",
+            "maximumVoltageV": 54.6,
+            "minimalVoltageV": 39.0,
+            "nominalCapacityAh": 40.0,
+            "nominalVoltageV": 48.0,
+            "notInUseTemperatureRange": {
+              "maxC": 45.0,
+              "minC": -10.0
+            },
+            "notInUseTemperatureReferenceTest": "EN 50604-1:2016 storage clause",
+            "originalPowerCapabilityW": 960.0,
+            "powerLimitMaxW": 1500.0,
+            "powerLimitMinW": 20.0,
+            "productGroup": "battery",
+            "productIdentifier": {
+              "gtin": "09506000134352",
+              "scheme": "gs1"
+            },
+            "ratedCapacityKwh": null,
+            "recycledContentCobaltPct": null,
+            "recycledContentLithiumPct": null,
+            "recycledContentNickelPct": null,
+            "renewableContentPct": 14.0,
+            "roundTripEfficiencyAtHalfCycleLifePct": 91.0,
+            "safetyMeasures": "Do not open the pack. Replace it through an authorised dealer. Keep it away from heat above 60 degC.",
+            "sparePartsContacts": "spares@acme.example",
+            "stateOfHealth": {
+              "parameterSet": "stationaryOrLmt",
+              "remainingCapacityPct": 99.5,
+              "remainingPowerCapabilityPct": 99.1,
+              "selfDischargeRatePctPerMonth": 2.0
+            },
+            "stateOfHealthPct": null,
+            "testReportResults": "EN 50604-1:2016 pass; UN 38.3 pass; report ACME-TR-2026-0815",
+            "usableExtinguishingAgent": "Water; cool a burning pack with large volumes of water",
+            "usageHistory": {
+              "chargeDischargeCycles": 4
+            },
+            "wasteBatteryInformation": "Return the battery to a bicycle retailer or a municipal collection point. Do not place it in household waste."
+          },
+          "productName": "Acme LMT 48V 40Ah battery pack",
+          "publishedAt": "2026-09-01T09:05:00Z",
+          "qrCodeUrl": "https://dpp.acme.example/01/09506000134352/21/7e4a9c3d2f1e8b6a5d40",
+          "repairabilityScore": null,
+          "retentionLocked": true,
+          "retentionUntil": "2036-09-01T09:05:00Z",
+          "schemaVersion": "2.8.0",
+          "status": "active",
+          "updatedAt": "2026-09-01T09:05:00Z",
+          "version": 1
+        },
+        "publicViewPayload": {
+          "batchId": "ACME-LMT-2026-09",
+          "co2ePerUnit": null,
+          "commodityCode": "85076000",
+          "createdAt": "2026-09-01T09:00:00Z",
+          "id": "0199a3c2-7b10-7e4a-9c3d-2f1e8b6a5d40",
+          "manufacturer": {
+            "address": "Musterstrasse 1, 80331 München, DE",
+            "country": null,
+            "didWebUrl": "https://node.acme.example/.well-known/did.json",
+            "name": "Acme Zellen GmbH"
+          },
+          "materials": [
+            {
+              "countryOfOrigin": "DE",
+              "name": "NMC 811 cathode active material",
+              "recycledPct": 8.0,
+              "weightKg": 3.1
+            },
+            {
+              "countryOfOrigin": "DE",
+              "name": "Graphite anode active material",
+              "recycledPct": 4.0,
+              "weightKg": 1.9
+            },
+            {
+              "countryOfOrigin": "DE",
+              "name": "Aluminium pack housing",
+              "recycledPct": 60.0,
+              "weightKg": 2.2
+            }
+          ],
+          "placedOnMarketDate": "2026-09-01",
+          "productGroup": "battery",
+          "productGroupData": {
+            "batteryChemistry": "NMC",
+            "batteryModelId": "ACME-LMT-48V",
+            "batteryPassportNumber": "URN:ODL:BATT:09506000134352:ACME-LMT-2026-09",
+            "batteryType": "lmt",
+            "batteryWeightKg": 12.4,
+            "criticalRawMaterials": [
+              {
+                "casNumber": "7440-48-4",
+                "name": "Cobalt",
+                "weightGrams": 310.0
+              },
+              {
+                "casNumber": "7439-93-2",
+                "name": "Lithium",
+                "weightGrams": 420.0
+              },
+              {
+                "casNumber": "7782-42-5",
+                "name": "Natural graphite",
+                "weightGrams": 1800.0
+              }
+            ],
+            "cycleLifeTestCRate": 1.0,
+            "euDeclarationOfConformity": "EU-DoC ACME-2026-LMT-0901, per Regulation (EU) 2023/1542 Art. 18",
+            "expectedLifetimeCycles": 1200,
+            "expectedLifetimeReferenceTest": "EN 50604-1:2016, 25 degC, 100% DoD",
+            "hazardousSubstances": [
+              {
+                "casNumber": "21324-40-3",
+                "concentrationPct": 0.8,
+                "name": "Lithium hexafluorophosphate"
+              }
+            ],
+            "initialRoundTripEfficiencyPct": 95.0,
+            "internalCellResistanceMohm": 14.0,
+            "internalPackResistanceMohm": 110.0,
+            "manufacturingDate": "2026-08-18T00:00:00Z",
+            "manufacturingPlace": "München, DE",
+            "markingInformation": "Separate-collection symbol per Art. 13(4); capacity 40 Ah / 1920 Wh; 48 V LMT",
+            "maximumVoltageV": 54.6,
+            "minimalVoltageV": 39.0,
+            "nominalCapacityAh": 40.0,
+            "nominalVoltageV": 48.0,
+            "notInUseTemperatureRange": {
+              "maxC": 45.0,
+              "minC": -10.0
+            },
+            "notInUseTemperatureReferenceTest": "EN 50604-1:2016 storage clause",
+            "originalPowerCapabilityW": 960.0,
+            "powerLimitMaxW": 1500.0,
+            "powerLimitMinW": 20.0,
+            "productGroup": "battery",
+            "productIdentifier": {
+              "gtin": "09506000134352",
+              "scheme": "gs1"
+            },
+            "ratedCapacityKwh": null,
+            "recycledContentCobaltPct": null,
+            "recycledContentLithiumPct": null,
+            "recycledContentNickelPct": null,
+            "renewableContentPct": 14.0,
+            "roundTripEfficiencyAtHalfCycleLifePct": 91.0,
+            "usableExtinguishingAgent": "Water; cool a burning pack with large volumes of water",
+            "wasteBatteryInformation": "Return the battery to a bicycle retailer or a municipal collection point. Do not place it in household waste."
+          },
+          "productName": "Acme LMT 48V 40Ah battery pack",
+          "publishedAt": "2026-09-01T09:05:00Z",
+          "qrCodeUrl": "https://dpp.acme.example/01/09506000134352/21/7e4a9c3d2f1e8b6a5d40",
+          "repairabilityScore": null,
+          "retentionUntil": "2036-09-01T09:05:00Z",
+          "schemaVersion": "2.8.0",
+          "status": "active",
+          "updatedAt": "2026-09-01T09:05:00Z",
+          "version": 1
+        }
+      },
+      "newStatus": "active",
+      "passportId": "0199a3c2-7b10-7e4a-9c3d-2f1e8b6a5d40",
+      "prevHash": "14ed4927896e84128e26e35d46e66cd3cf6ad1fc624766ae2f672c2447948f70",
+      "previousStatus": null,
+      "requestId": "0199a3c2-7b10-7e4a-8d2e-000000000002",
+      "timestamp": "2026-09-01T09:05:00.250Z"
+    }
+  ],
+  "didDocuments": {
+    "did:web:node.acme.example": {
+      "@context": [
+        "https://www.w3.org/ns/did/v1",
+        "https://www.w3.org/ns/cid/v1"
+      ],
+      "assertionMethod": [
+        "did:web:node.acme.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:nEArpjG3kYMcxbdzInyGlBEYQUw7RfAfe3Tw1fZvAA0"
+      ],
+      "authentication": [
+        "did:web:node.acme.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:nEArpjG3kYMcxbdzInyGlBEYQUw7RfAfe3Tw1fZvAA0"
+      ],
+      "id": "did:web:node.acme.example",
+      "verificationMethod": [
+        {
+          "controller": "did:web:node.acme.example",
+          "id": "did:web:node.acme.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:nEArpjG3kYMcxbdzInyGlBEYQUw7RfAfe3Tw1fZvAA0",
+          "publicKeyJwk": {
+            "alg": "EdDSA",
+            "crv": "Ed25519",
+            "kid": "urn:ietf:params:oauth:jwk-thumbprint:sha-256:nEArpjG3kYMcxbdzInyGlBEYQUw7RfAfe3Tw1fZvAA0",
+            "kty": "OKP",
+            "x": "IVL40Zt5HSRFMkLhXy6rbLfP-ntqXtMAl5YOBpiB2xI"
+          },
+          "type": "JsonWebKey"
+        }
+      ]
+    }
+  },
+  "fullView": {
+    "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6ImRpZDp3ZWI6bm9kZS5hY21lLmV4YW1wbGUjdXJuOmlldGY6cGFyYW1zOm9hdXRoOmp3ay10aHVtYnByaW50OnNoYS0yNTY6bkVBcnBqRzNrWU1jeGJkeklueUdsQkVZUVV3N1JmQWZlM1R3MWZadkFBMCJ9.eyJiYXRjaElkIjoiQUNNRS1MTVQtMjAyNi0wOSIsImNvMmVQZXJVbml0IjpudWxsLCJjb21tb2RpdHlDb2RlIjoiODUwNzYwMDAiLCJjcmVhdGVkQXQiOiIyMDI2LTA5LTAxVDA5OjAwOjAwWiIsImlkIjoiMDE5OWEzYzItN2IxMC03ZTRhLTljM2QtMmYxZThiNmE1ZDQwIiwiandzU2lnbmF0dXJlIjpudWxsLCJtYW51ZmFjdHVyZXIiOnsiYWRkcmVzcyI6Ik11c3RlcnN0cmFzc2UgMSwgODAzMzEgTcO8bmNoZW4sIERFIiwiY291bnRyeSI6bnVsbCwiZGlkV2ViVXJsIjoiaHR0cHM6Ly9ub2RlLmFjbWUuZXhhbXBsZS8ud2VsbC1rbm93bi9kaWQuanNvbiIsIm5hbWUiOiJBY21lIFplbGxlbiBHbWJIIn0sIm1hdGVyaWFscyI6W3siY291bnRyeU9mT3JpZ2luIjoiREUiLCJuYW1lIjoiTk1DIDgxMSBjYXRob2RlIGFjdGl2ZSBtYXRlcmlhbCIsInJlY3ljbGVkUGN0Ijo4LCJ3ZWlnaHRLZyI6My4xfSx7ImNvdW50cnlPZk9yaWdpbiI6IkRFIiwibmFtZSI6IkdyYXBoaXRlIGFub2RlIGFjdGl2ZSBtYXRlcmlhbCIsInJlY3ljbGVkUGN0Ijo0LCJ3ZWlnaHRLZyI6MS45fSx7ImNvdW50cnlPZk9yaWdpbiI6IkRFIiwibmFtZSI6IkFsdW1pbml1bSBwYWNrIGhvdXNpbmciLCJyZWN5Y2xlZFBjdCI6NjAsIndlaWdodEtnIjoyLjJ9XSwicGxhY2VkT25NYXJrZXREYXRlIjoiMjAyNi0wOS0wMSIsInByb2R1Y3RHcm91cCI6ImJhdHRlcnkiLCJwcm9kdWN0R3JvdXBEYXRhIjp7ImFub2RlTWF0ZXJpYWwiOlt7ImNhc051bWJlciI6Ijc3ODItNDItNSIsIm5hbWUiOiJHcmFwaGl0ZSIsIndlaWdodFBjdCI6OTZ9LHsiY2FzTnVtYmVyIjoiOTAwMy01NS04IiwibmFtZSI6IlNCUi9DTUMgYmluZGVyIiwid2VpZ2h0UGN0Ijo0fV0sImJhdHRlcnlDaGVtaXN0cnkiOiJOTUMiLCJiYXR0ZXJ5TW9kZWxJZCI6IkFDTUUtTE1ULTQ4ViIsImJhdHRlcnlQYXNzcG9ydE51bWJlciI6IlVSTjpPREw6QkFUVDowOTUwNjAwMDEzNDM1MjpBQ01FLUxNVC0yMDI2LTA5IiwiYmF0dGVyeVN0YXR1cyI6Im9yaWdpbmFsIiwiYmF0dGVyeVR5cGUiOiJsbXQiLCJiYXR0ZXJ5V2VpZ2h0S2ciOjEyLjQsImNhdGhvZGVNYXRlcmlhbCI6W3siY2FzTnVtYmVyIjoiMzQ2NDE3LTk3LTgiLCJuYW1lIjoiTGlOaTAuOE1uMC4xQ28wLjFPMiIsIndlaWdodFBjdCI6OTZ9LHsiY2FzTnVtYmVyIjoiMjQ5MzctNzktOSIsIm5hbWUiOiJQVkRGIGJpbmRlciIsIndlaWdodFBjdCI6Mn0seyJjYXNOdW1iZXIiOiIxMzMzLTg2LTQiLCJuYW1lIjoiQ29uZHVjdGl2ZSBjYXJib24gYmxhY2siLCJ3ZWlnaHRQY3QiOjJ9XSwiY29tcG9uZW50UGFydE51bWJlcnMiOlsiQUNNRS1DRUxMLTIxNzAwLU5NQyIsIkFDTUUtQk1TLTEzUy1WMSIsIkFDTUUtTE1ULUVOQ0wtNDgiXSwiY3JpdGljYWxSYXdNYXRlcmlhbHMiOlt7ImNhc051bWJlciI6Ijc0NDAtNDgtNCIsIm5hbWUiOiJDb2JhbHQiLCJ3ZWlnaHRHcmFtcyI6MzEwfSx7ImNhc051bWJlciI6Ijc0MzktOTMtMiIsIm5hbWUiOiJMaXRoaXVtIiwid2VpZ2h0R3JhbXMiOjQyMH0seyJjYXNOdW1iZXIiOiI3NzgyLTQyLTUiLCJuYW1lIjoiTmF0dXJhbCBncmFwaGl0ZSIsIndlaWdodEdyYW1zIjoxODAwfV0sImN5Y2xlTGlmZVRlc3RDUmF0ZSI6MSwiZGlzYXNzZW1ibHlJbnN0cnVjdGlvbnNVcmwiOiJodHRwczovL2FjbWUuZXhhbXBsZS9zZXJ2aWNlL2xtdC00OC9kaXNhc3NlbWJseSIsImR5bmFtaWNQZXJmb3JtYW5jZSI6eyJjYXBhY2l0eUZhZGVQY3QiOjAuNSwiZXhwZWN0ZWRMaWZldGltZUN5Y2xlcyI6MTE5NSwiaW50ZXJuYWxSZXNpc3RhbmNlTW9obSI6MTEwLjQsInJhdGVkQ2FwYWNpdHlBaCI6MzkuOSwicm91bmRUcmlwRWZmaWNpZW5jeVBjdCI6OTQuOH0sImVsZWN0cm9seXRlTWF0ZXJpYWwiOlt7ImNhc051bWJlciI6Ijk2LTQ5LTEiLCJuYW1lIjoiRXRoeWxlbmUgY2FyYm9uYXRlIiwid2VpZ2h0UGN0IjozOH0seyJjYXNOdW1iZXIiOiI2MTYtMzgtNiIsIm5hbWUiOiJEaW1ldGh5bCBjYXJib25hdGUiLCJ3ZWlnaHRQY3QiOjQ5fSx7ImNhc051bWJlciI6IjIxMzI0LTQwLTMiLCJuYW1lIjoiTGl0aGl1bSBoZXhhZmx1b3JvcGhvc3BoYXRlIiwid2VpZ2h0UGN0IjoxM31dLCJldURlY2xhcmF0aW9uT2ZDb25mb3JtaXR5IjoiRVUtRG9DIEFDTUUtMjAyNi1MTVQtMDkwMSwgcGVyIFJlZ3VsYXRpb24gKEVVKSAyMDIzLzE1NDIgQXJ0LiAxOCIsImV4cGVjdGVkTGlmZXRpbWVDeWNsZXMiOjEyMDAsImV4cGVjdGVkTGlmZXRpbWVSZWZlcmVuY2VUZXN0IjoiRU4gNTA2MDQtMToyMDE2LCAyNSBkZWdDLCAxMDAlIERvRCIsImhhemFyZG91c1N1YnN0YW5jZXMiOlt7ImNhc051bWJlciI6IjIxMzI0LTQwLTMiLCJjb25jZW50cmF0aW9uUGN0IjowLjgsIm5hbWUiOiJMaXRoaXVtIGhleGFmbHVvcm9waG9zcGhhdGUifV0sImluaXRpYWxSb3VuZFRyaXBFZmZpY2llbmN5UGN0Ijo5NSwiaW50ZXJuYWxDZWxsUmVzaXN0YW5jZU1vaG0iOjE0LCJpbnRlcm5hbFBhY2tSZXNpc3RhbmNlTW9obSI6MTEwLCJtYW51ZmFjdHVyaW5nRGF0ZSI6IjIwMjYtMDgtMThUMDA6MDA6MDBaIiwibWFudWZhY3R1cmluZ1BsYWNlIjoiTcO8bmNoZW4sIERFIiwibWFya2luZ0luZm9ybWF0aW9uIjoiU2VwYXJhdGUtY29sbGVjdGlvbiBzeW1ib2wgcGVyIEFydC4gMTMoNCk7IGNhcGFjaXR5IDQwIEFoIC8gMTkyMCBXaDsgNDggViBMTVQiLCJtYXhpbXVtVm9sdGFnZVYiOjU0LjYsIm1pbmltYWxWb2x0YWdlViI6MzksIm5vbWluYWxDYXBhY2l0eUFoIjo0MCwibm9taW5hbFZvbHRhZ2VWIjo0OCwibm90SW5Vc2VUZW1wZXJhdHVyZVJhbmdlIjp7Im1heEMiOjQ1LCJtaW5DIjotMTB9LCJub3RJblVzZVRlbXBlcmF0dXJlUmVmZXJlbmNlVGVzdCI6IkVOIDUwNjA0LTE6MjAxNiBzdG9yYWdlIGNsYXVzZSIsIm9yaWdpbmFsUG93ZXJDYXBhYmlsaXR5VyI6OTYwLCJwb3dlckxpbWl0TWF4VyI6MTUwMCwicG93ZXJMaW1pdE1pblciOjIwLCJwcm9kdWN0R3JvdXAiOiJiYXR0ZXJ5IiwicHJvZHVjdElkZW50aWZpZXIiOnsiZ3RpbiI6IjA5NTA2MDAwMTM0MzUyIiwic2NoZW1lIjoiZ3MxIn0sInJhdGVkQ2FwYWNpdHlLd2giOm51bGwsInJlY3ljbGVkQ29udGVudENvYmFsdFBjdCI6bnVsbCwicmVjeWNsZWRDb250ZW50TGl0aGl1bVBjdCI6bnVsbCwicmVjeWNsZWRDb250ZW50Tmlja2VsUGN0IjpudWxsLCJyZW5ld2FibGVDb250ZW50UGN0IjoxNCwicm91bmRUcmlwRWZmaWNpZW5jeUF0SGFsZkN5Y2xlTGlmZVBjdCI6OTEsInNhZmV0eU1lYXN1cmVzIjoiRG8gbm90IG9wZW4gdGhlIHBhY2suIFJlcGxhY2UgaXQgdGhyb3VnaCBhbiBhdXRob3Jpc2VkIGRlYWxlci4gS2VlcCBpdCBhd2F5IGZyb20gaGVhdCBhYm92ZSA2MCBkZWdDLiIsInNwYXJlUGFydHNDb250YWN0cyI6InNwYXJlc0BhY21lLmV4YW1wbGUiLCJzdGF0ZU9mSGVhbHRoIjp7InBhcmFtZXRlclNldCI6InN0YXRpb25hcnlPckxtdCIsInJlbWFpbmluZ0NhcGFjaXR5UGN0Ijo5OS41LCJyZW1haW5pbmdQb3dlckNhcGFiaWxpdHlQY3QiOjk5LjEsInNlbGZEaXNjaGFyZ2VSYXRlUGN0UGVyTW9udGgiOjJ9LCJzdGF0ZU9mSGVhbHRoUGN0IjpudWxsLCJ0ZXN0UmVwb3J0UmVzdWx0cyI6IkVOIDUwNjA0LTE6MjAxNiBwYXNzOyBVTiAzOC4zIHBhc3M7IHJlcG9ydCBBQ01FLVRSLTIwMjYtMDgxNSIsInVzYWJsZUV4dGluZ3Vpc2hpbmdBZ2VudCI6IldhdGVyOyBjb29sIGEgYnVybmluZyBwYWNrIHdpdGggbGFyZ2Ugdm9sdW1lcyBvZiB3YXRlciIsInVzYWdlSGlzdG9yeSI6eyJjaGFyZ2VEaXNjaGFyZ2VDeWNsZXMiOjR9LCJ3YXN0ZUJhdHRlcnlJbmZvcm1hdGlvbiI6IlJldHVybiB0aGUgYmF0dGVyeSB0byBhIGJpY3ljbGUgcmV0YWlsZXIgb3IgYSBtdW5pY2lwYWwgY29sbGVjdGlvbiBwb2ludC4gRG8gbm90IHBsYWNlIGl0IGluIGhvdXNlaG9sZCB3YXN0ZS4ifSwicHJvZHVjdE5hbWUiOiJBY21lIExNVCA0OFYgNDBBaCBiYXR0ZXJ5IHBhY2siLCJwdWJsaXNoZWRBdCI6IjIwMjYtMDktMDFUMDk6MDU6MDBaIiwicXJDb2RlVXJsIjoiaHR0cHM6Ly9kcHAuYWNtZS5leGFtcGxlLzAxLzA5NTA2MDAwMTM0MzUyLzIxLzdlNGE5YzNkMmYxZThiNmE1ZDQwIiwicmVwYWlyYWJpbGl0eVNjb3JlIjpudWxsLCJyZXRlbnRpb25Mb2NrZWQiOnRydWUsInJldGVudGlvblVudGlsIjoiMjAzNi0wOS0wMVQwOTowNTowMFoiLCJzY2hlbWFWZXJzaW9uIjoiMi44LjAiLCJzdGF0dXMiOiJhY3RpdmUiLCJ1cGRhdGVkQXQiOiIyMDI2LTA5LTAxVDA5OjA1OjAwWiIsInZlcnNpb24iOjF9.QA0ZxSxIJBttAvK_T5WNUl6QzsxIyigqg5ywtXOTQeXjaPEo6jUXw6AP9MIaz6MoXAdHiMV5cSgzFzgL4xZ2Aw",
+    "payload": {
+      "batchId": "ACME-LMT-2026-09",
+      "co2ePerUnit": null,
+      "commodityCode": "85076000",
+      "createdAt": "2026-09-01T09:00:00Z",
+      "id": "0199a3c2-7b10-7e4a-9c3d-2f1e8b6a5d40",
+      "jwsSignature": null,
+      "manufacturer": {
+        "address": "Musterstrasse 1, 80331 München, DE",
+        "country": null,
+        "didWebUrl": "https://node.acme.example/.well-known/did.json",
+        "name": "Acme Zellen GmbH"
+      },
+      "materials": [
+        {
+          "countryOfOrigin": "DE",
+          "name": "NMC 811 cathode active material",
+          "recycledPct": 8.0,
+          "weightKg": 3.1
+        },
+        {
+          "countryOfOrigin": "DE",
+          "name": "Graphite anode active material",
+          "recycledPct": 4.0,
+          "weightKg": 1.9
+        },
+        {
+          "countryOfOrigin": "DE",
+          "name": "Aluminium pack housing",
+          "recycledPct": 60.0,
+          "weightKg": 2.2
+        }
+      ],
+      "placedOnMarketDate": "2026-09-01",
+      "productGroup": "battery",
+      "productGroupData": {
+        "anodeMaterial": [
+          {
+            "casNumber": "7782-42-5",
+            "name": "Graphite",
+            "weightPct": 96.0
+          },
+          {
+            "casNumber": "9003-55-8",
+            "name": "SBR/CMC binder",
+            "weightPct": 4.0
+          }
+        ],
+        "batteryChemistry": "NMC",
+        "batteryModelId": "ACME-LMT-48V",
+        "batteryPassportNumber": "URN:ODL:BATT:09506000134352:ACME-LMT-2026-09",
+        "batteryStatus": "original",
+        "batteryType": "lmt",
+        "batteryWeightKg": 12.4,
+        "cathodeMaterial": [
+          {
+            "casNumber": "346417-97-8",
+            "name": "LiNi0.8Mn0.1Co0.1O2",
+            "weightPct": 96.0
+          },
+          {
+            "casNumber": "24937-79-9",
+            "name": "PVDF binder",
+            "weightPct": 2.0
+          },
+          {
+            "casNumber": "1333-86-4",
+            "name": "Conductive carbon black",
+            "weightPct": 2.0
+          }
+        ],
+        "componentPartNumbers": [
+          "ACME-CELL-21700-NMC",
+          "ACME-BMS-13S-V1",
+          "ACME-LMT-ENCL-48"
+        ],
+        "criticalRawMaterials": [
+          {
+            "casNumber": "7440-48-4",
+            "name": "Cobalt",
+            "weightGrams": 310.0
+          },
+          {
+            "casNumber": "7439-93-2",
+            "name": "Lithium",
+            "weightGrams": 420.0
+          },
+          {
+            "casNumber": "7782-42-5",
+            "name": "Natural graphite",
+            "weightGrams": 1800.0
+          }
+        ],
+        "cycleLifeTestCRate": 1.0,
+        "disassemblyInstructionsUrl": "https://acme.example/service/lmt-48/disassembly",
+        "dynamicPerformance": {
+          "capacityFadePct": 0.5,
+          "expectedLifetimeCycles": 1195,
+          "internalResistanceMohm": 110.4,
+          "ratedCapacityAh": 39.9,
+          "roundTripEfficiencyPct": 94.8
+        },
+        "electrolyteMaterial": [
+          {
+            "casNumber": "96-49-1",
+            "name": "Ethylene carbonate",
+            "weightPct": 38.0
+          },
+          {
+            "casNumber": "616-38-6",
+            "name": "Dimethyl carbonate",
+            "weightPct": 49.0
+          },
+          {
+            "casNumber": "21324-40-3",
+            "name": "Lithium hexafluorophosphate",
+            "weightPct": 13.0
+          }
+        ],
+        "euDeclarationOfConformity": "EU-DoC ACME-2026-LMT-0901, per Regulation (EU) 2023/1542 Art. 18",
+        "expectedLifetimeCycles": 1200,
+        "expectedLifetimeReferenceTest": "EN 50604-1:2016, 25 degC, 100% DoD",
+        "hazardousSubstances": [
+          {
+            "casNumber": "21324-40-3",
+            "concentrationPct": 0.8,
+            "name": "Lithium hexafluorophosphate"
+          }
+        ],
+        "initialRoundTripEfficiencyPct": 95.0,
+        "internalCellResistanceMohm": 14.0,
+        "internalPackResistanceMohm": 110.0,
+        "manufacturingDate": "2026-08-18T00:00:00Z",
+        "manufacturingPlace": "München, DE",
+        "markingInformation": "Separate-collection symbol per Art. 13(4); capacity 40 Ah / 1920 Wh; 48 V LMT",
+        "maximumVoltageV": 54.6,
+        "minimalVoltageV": 39.0,
+        "nominalCapacityAh": 40.0,
+        "nominalVoltageV": 48.0,
+        "notInUseTemperatureRange": {
+          "maxC": 45.0,
+          "minC": -10.0
+        },
+        "notInUseTemperatureReferenceTest": "EN 50604-1:2016 storage clause",
+        "originalPowerCapabilityW": 960.0,
+        "powerLimitMaxW": 1500.0,
+        "powerLimitMinW": 20.0,
+        "productGroup": "battery",
+        "productIdentifier": {
+          "gtin": "09506000134352",
+          "scheme": "gs1"
+        },
+        "ratedCapacityKwh": null,
+        "recycledContentCobaltPct": null,
+        "recycledContentLithiumPct": null,
+        "recycledContentNickelPct": null,
+        "renewableContentPct": 14.0,
+        "roundTripEfficiencyAtHalfCycleLifePct": 91.0,
+        "safetyMeasures": "Do not open the pack. Replace it through an authorised dealer. Keep it away from heat above 60 degC.",
+        "sparePartsContacts": "spares@acme.example",
+        "stateOfHealth": {
+          "parameterSet": "stationaryOrLmt",
+          "remainingCapacityPct": 99.5,
+          "remainingPowerCapabilityPct": 99.1,
+          "selfDischargeRatePctPerMonth": 2.0
+        },
+        "stateOfHealthPct": null,
+        "testReportResults": "EN 50604-1:2016 pass; UN 38.3 pass; report ACME-TR-2026-0815",
+        "usableExtinguishingAgent": "Water; cool a burning pack with large volumes of water",
+        "usageHistory": {
+          "chargeDischargeCycles": 4
+        },
+        "wasteBatteryInformation": "Return the battery to a bicycle retailer or a municipal collection point. Do not place it in household waste."
+      },
+      "productName": "Acme LMT 48V 40Ah battery pack",
+      "publishedAt": "2026-09-01T09:05:00Z",
+      "qrCodeUrl": "https://dpp.acme.example/01/09506000134352/21/7e4a9c3d2f1e8b6a5d40",
+      "repairabilityScore": null,
+      "retentionLocked": true,
+      "retentionUntil": "2036-09-01T09:05:00Z",
+      "schemaVersion": "2.8.0",
+      "status": "active",
+      "updatedAt": "2026-09-01T09:05:00Z",
+      "version": 1
+    }
+  },
+  "manifest": {
+    "contentHashes": {
+      "auditEntries": "b6e7ce563291f2cdd88801971ffacbdb2f9b992efc96a882badba0008afc2147",
+      "fullView": "8281c38362abb7860436ebc825750f1774f2b27254b7bc6090bd31f27fbe3443",
+      "publicView": "e5bfb20f3a85aca1f280b4979cb3dd87b01513939bddb0a93f084263e6c1c05d"
+    },
+    "coreVersion": "0.25.0",
+    "createdAt": "2026-09-25T12:00:00Z",
+    "formatVersion": "1",
+    "issuerDid": "did:web:node.acme.example",
+    "nodeVersion": "0.17.0",
+    "passportId": "0199a3c2-7b10-7e4a-9c3d-2f1e8b6a5d40"
+  },
+  "manifestJws": "eyJhbGciOiJFZERTQSIsImtpZCI6ImRpZDp3ZWI6bm9kZS5hY21lLmV4YW1wbGUjdXJuOmlldGY6cGFyYW1zOm9hdXRoOmp3ay10aHVtYnByaW50OnNoYS0yNTY6bkVBcnBqRzNrWU1jeGJkeklueUdsQkVZUVV3N1JmQWZlM1R3MWZadkFBMCJ9.eyJjb250ZW50SGFzaGVzIjp7ImF1ZGl0RW50cmllcyI6ImI2ZTdjZTU2MzI5MWYyY2RkODg4MDE5NzFmZmFjYmRiMmY5Yjk5MmVmYzk2YTg4MmJhZGJhMDAwOGFmYzIxNDciLCJmdWxsVmlldyI6IjgyODFjMzgzNjJhYmI3ODYwNDM2ZWJjODI1NzUwZjE3NzRmMmIyNzI1NGI3YmM2MDkwYmQzMWYyN2ZiZTM0NDMiLCJwdWJsaWNWaWV3IjoiZTViZmIyMGYzYTg1YWNhMWYyODBiNDk3OWNiM2RkODdiMDE1MTM5MzliZGRiMGE5M2YwODQyNjNlNmMxYzA1ZCJ9LCJjb3JlVmVyc2lvbiI6IjAuMjUuMCIsImNyZWF0ZWRBdCI6IjIwMjYtMDktMjVUMTI6MDA6MDBaIiwiZm9ybWF0VmVyc2lvbiI6IjEiLCJpc3N1ZXJEaWQiOiJkaWQ6d2ViOm5vZGUuYWNtZS5leGFtcGxlIiwibm9kZVZlcnNpb24iOiIwLjE3LjAiLCJwYXNzcG9ydElkIjoiMDE5OWEzYzItN2IxMC03ZTRhLTljM2QtMmYxZThiNmE1ZDQwIn0.1Y9F1lTsYerNKK5TxFeCHmbFQ2CouApEFUOeCzmt1M-ZJVCh4FBeHAkiY3ZwOJhWCkohr0-TbBa71JqPvG_iBw",
+  "publicView": {
+    "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6ImRpZDp3ZWI6bm9kZS5hY21lLmV4YW1wbGUjdXJuOmlldGY6cGFyYW1zOm9hdXRoOmp3ay10aHVtYnByaW50OnNoYS0yNTY6bkVBcnBqRzNrWU1jeGJkeklueUdsQkVZUVV3N1JmQWZlM1R3MWZadkFBMCJ9.eyJiYXRjaElkIjoiQUNNRS1MTVQtMjAyNi0wOSIsImNvMmVQZXJVbml0IjpudWxsLCJjb21tb2RpdHlDb2RlIjoiODUwNzYwMDAiLCJjcmVhdGVkQXQiOiIyMDI2LTA5LTAxVDA5OjAwOjAwWiIsImlkIjoiMDE5OWEzYzItN2IxMC03ZTRhLTljM2QtMmYxZThiNmE1ZDQwIiwibWFudWZhY3R1cmVyIjp7ImFkZHJlc3MiOiJNdXN0ZXJzdHJhc3NlIDEsIDgwMzMxIE3DvG5jaGVuLCBERSIsImNvdW50cnkiOm51bGwsImRpZFdlYlVybCI6Imh0dHBzOi8vbm9kZS5hY21lLmV4YW1wbGUvLndlbGwta25vd24vZGlkLmpzb24iLCJuYW1lIjoiQWNtZSBaZWxsZW4gR21iSCJ9LCJtYXRlcmlhbHMiOlt7ImNvdW50cnlPZk9yaWdpbiI6IkRFIiwibmFtZSI6Ik5NQyA4MTEgY2F0aG9kZSBhY3RpdmUgbWF0ZXJpYWwiLCJyZWN5Y2xlZFBjdCI6OCwid2VpZ2h0S2ciOjMuMX0seyJjb3VudHJ5T2ZPcmlnaW4iOiJERSIsIm5hbWUiOiJHcmFwaGl0ZSBhbm9kZSBhY3RpdmUgbWF0ZXJpYWwiLCJyZWN5Y2xlZFBjdCI6NCwid2VpZ2h0S2ciOjEuOX0seyJjb3VudHJ5T2ZPcmlnaW4iOiJERSIsIm5hbWUiOiJBbHVtaW5pdW0gcGFjayBob3VzaW5nIiwicmVjeWNsZWRQY3QiOjYwLCJ3ZWlnaHRLZyI6Mi4yfV0sInBsYWNlZE9uTWFya2V0RGF0ZSI6IjIwMjYtMDktMDEiLCJwcm9kdWN0R3JvdXAiOiJiYXR0ZXJ5IiwicHJvZHVjdEdyb3VwRGF0YSI6eyJiYXR0ZXJ5Q2hlbWlzdHJ5IjoiTk1DIiwiYmF0dGVyeU1vZGVsSWQiOiJBQ01FLUxNVC00OFYiLCJiYXR0ZXJ5UGFzc3BvcnROdW1iZXIiOiJVUk46T0RMOkJBVFQ6MDk1MDYwMDAxMzQzNTI6QUNNRS1MTVQtMjAyNi0wOSIsImJhdHRlcnlUeXBlIjoibG10IiwiYmF0dGVyeVdlaWdodEtnIjoxMi40LCJjcml0aWNhbFJhd01hdGVyaWFscyI6W3siY2FzTnVtYmVyIjoiNzQ0MC00OC00IiwibmFtZSI6IkNvYmFsdCIsIndlaWdodEdyYW1zIjozMTB9LHsiY2FzTnVtYmVyIjoiNzQzOS05My0yIiwibmFtZSI6IkxpdGhpdW0iLCJ3ZWlnaHRHcmFtcyI6NDIwfSx7ImNhc051bWJlciI6Ijc3ODItNDItNSIsIm5hbWUiOiJOYXR1cmFsIGdyYXBoaXRlIiwid2VpZ2h0R3JhbXMiOjE4MDB9XSwiY3ljbGVMaWZlVGVzdENSYXRlIjoxLCJldURlY2xhcmF0aW9uT2ZDb25mb3JtaXR5IjoiRVUtRG9DIEFDTUUtMjAyNi1MTVQtMDkwMSwgcGVyIFJlZ3VsYXRpb24gKEVVKSAyMDIzLzE1NDIgQXJ0LiAxOCIsImV4cGVjdGVkTGlmZXRpbWVDeWNsZXMiOjEyMDAsImV4cGVjdGVkTGlmZXRpbWVSZWZlcmVuY2VUZXN0IjoiRU4gNTA2MDQtMToyMDE2LCAyNSBkZWdDLCAxMDAlIERvRCIsImhhemFyZG91c1N1YnN0YW5jZXMiOlt7ImNhc051bWJlciI6IjIxMzI0LTQwLTMiLCJjb25jZW50cmF0aW9uUGN0IjowLjgsIm5hbWUiOiJMaXRoaXVtIGhleGFmbHVvcm9waG9zcGhhdGUifV0sImluaXRpYWxSb3VuZFRyaXBFZmZpY2llbmN5UGN0Ijo5NSwiaW50ZXJuYWxDZWxsUmVzaXN0YW5jZU1vaG0iOjE0LCJpbnRlcm5hbFBhY2tSZXNpc3RhbmNlTW9obSI6MTEwLCJtYW51ZmFjdHVyaW5nRGF0ZSI6IjIwMjYtMDgtMThUMDA6MDA6MDBaIiwibWFudWZhY3R1cmluZ1BsYWNlIjoiTcO8bmNoZW4sIERFIiwibWFya2luZ0luZm9ybWF0aW9uIjoiU2VwYXJhdGUtY29sbGVjdGlvbiBzeW1ib2wgcGVyIEFydC4gMTMoNCk7IGNhcGFjaXR5IDQwIEFoIC8gMTkyMCBXaDsgNDggViBMTVQiLCJtYXhpbXVtVm9sdGFnZVYiOjU0LjYsIm1pbmltYWxWb2x0YWdlViI6MzksIm5vbWluYWxDYXBhY2l0eUFoIjo0MCwibm9taW5hbFZvbHRhZ2VWIjo0OCwibm90SW5Vc2VUZW1wZXJhdHVyZVJhbmdlIjp7Im1heEMiOjQ1LCJtaW5DIjotMTB9LCJub3RJblVzZVRlbXBlcmF0dXJlUmVmZXJlbmNlVGVzdCI6IkVOIDUwNjA0LTE6MjAxNiBzdG9yYWdlIGNsYXVzZSIsIm9yaWdpbmFsUG93ZXJDYXBhYmlsaXR5VyI6OTYwLCJwb3dlckxpbWl0TWF4VyI6MTUwMCwicG93ZXJMaW1pdE1pblciOjIwLCJwcm9kdWN0R3JvdXAiOiJiYXR0ZXJ5IiwicHJvZHVjdElkZW50aWZpZXIiOnsiZ3RpbiI6IjA5NTA2MDAwMTM0MzUyIiwic2NoZW1lIjoiZ3MxIn0sInJhdGVkQ2FwYWNpdHlLd2giOm51bGwsInJlY3ljbGVkQ29udGVudENvYmFsdFBjdCI6bnVsbCwicmVjeWNsZWRDb250ZW50TGl0aGl1bVBjdCI6bnVsbCwicmVjeWNsZWRDb250ZW50Tmlja2VsUGN0IjpudWxsLCJyZW5ld2FibGVDb250ZW50UGN0IjoxNCwicm91bmRUcmlwRWZmaWNpZW5jeUF0SGFsZkN5Y2xlTGlmZVBjdCI6OTEsInVzYWJsZUV4dGluZ3Vpc2hpbmdBZ2VudCI6IldhdGVyOyBjb29sIGEgYnVybmluZyBwYWNrIHdpdGggbGFyZ2Ugdm9sdW1lcyBvZiB3YXRlciIsIndhc3RlQmF0dGVyeUluZm9ybWF0aW9uIjoiUmV0dXJuIHRoZSBiYXR0ZXJ5IHRvIGEgYmljeWNsZSByZXRhaWxlciBvciBhIG11bmljaXBhbCBjb2xsZWN0aW9uIHBvaW50LiBEbyBub3QgcGxhY2UgaXQgaW4gaG91c2Vob2xkIHdhc3RlLiJ9LCJwcm9kdWN0TmFtZSI6IkFjbWUgTE1UIDQ4ViA0MEFoIGJhdHRlcnkgcGFjayIsInB1Ymxpc2hlZEF0IjoiMjAyNi0wOS0wMVQwOTowNTowMFoiLCJxckNvZGVVcmwiOiJodHRwczovL2RwcC5hY21lLmV4YW1wbGUvMDEvMDk1MDYwMDAxMzQzNTIvMjEvN2U0YTljM2QyZjFlOGI2YTVkNDAiLCJyZXBhaXJhYmlsaXR5U2NvcmUiOm51bGwsInJldGVudGlvblVudGlsIjoiMjAzNi0wOS0wMVQwOTowNTowMFoiLCJzY2hlbWFWZXJzaW9uIjoiMi44LjAiLCJzdGF0dXMiOiJhY3RpdmUiLCJ1cGRhdGVkQXQiOiIyMDI2LTA5LTAxVDA5OjA1OjAwWiIsInZlcnNpb24iOjF9.EtUO7RA7TsQD3U7DCJvNAfQnJObtL6DO09S7bVPln4zFtRSmVheiDfX2EeVP41H0xLYrRDdMuMELD0qPJ213CA",
+    "payload": {
+      "batchId": "ACME-LMT-2026-09",
+      "co2ePerUnit": null,
+      "commodityCode": "85076000",
+      "createdAt": "2026-09-01T09:00:00Z",
+      "id": "0199a3c2-7b10-7e4a-9c3d-2f1e8b6a5d40",
+      "manufacturer": {
+        "address": "Musterstrasse 1, 80331 München, DE",
+        "country": null,
+        "didWebUrl": "https://node.acme.example/.well-known/did.json",
+        "name": "Acme Zellen GmbH"
+      },
+      "materials": [
+        {
+          "countryOfOrigin": "DE",
+          "name": "NMC 811 cathode active material",
+          "recycledPct": 8.0,
+          "weightKg": 3.1
+        },
+        {
+          "countryOfOrigin": "DE",
+          "name": "Graphite anode active material",
+          "recycledPct": 4.0,
+          "weightKg": 1.9
+        },
+        {
+          "countryOfOrigin": "DE",
+          "name": "Aluminium pack housing",
+          "recycledPct": 60.0,
+          "weightKg": 2.2
+        }
+      ],
+      "placedOnMarketDate": "2026-09-01",
+      "productGroup": "battery",
+      "productGroupData": {
+        "batteryChemistry": "NMC",
+        "batteryModelId": "ACME-LMT-48V",
+        "batteryPassportNumber": "URN:ODL:BATT:09506000134352:ACME-LMT-2026-09",
+        "batteryType": "lmt",
+        "batteryWeightKg": 12.4,
+        "criticalRawMaterials": [
+          {
+            "casNumber": "7440-48-4",
+            "name": "Cobalt",
+            "weightGrams": 310.0
+          },
+          {
+            "casNumber": "7439-93-2",
+            "name": "Lithium",
+            "weightGrams": 420.0
+          },
+          {
+            "casNumber": "7782-42-5",
+            "name": "Natural graphite",
+            "weightGrams": 1800.0
+          }
+        ],
+        "cycleLifeTestCRate": 1.0,
+        "euDeclarationOfConformity": "EU-DoC ACME-2026-LMT-0901, per Regulation (EU) 2023/1542 Art. 18",
+        "expectedLifetimeCycles": 1200,
+        "expectedLifetimeReferenceTest": "EN 50604-1:2016, 25 degC, 100% DoD",
+        "hazardousSubstances": [
+          {
+            "casNumber": "21324-40-3",
+            "concentrationPct": 0.8,
+            "name": "Lithium hexafluorophosphate"
+          }
+        ],
+        "initialRoundTripEfficiencyPct": 95.0,
+        "internalCellResistanceMohm": 14.0,
+        "internalPackResistanceMohm": 110.0,
+        "manufacturingDate": "2026-08-18T00:00:00Z",
+        "manufacturingPlace": "München, DE",
+        "markingInformation": "Separate-collection symbol per Art. 13(4); capacity 40 Ah / 1920 Wh; 48 V LMT",
+        "maximumVoltageV": 54.6,
+        "minimalVoltageV": 39.0,
+        "nominalCapacityAh": 40.0,
+        "nominalVoltageV": 48.0,
+        "notInUseTemperatureRange": {
+          "maxC": 45.0,
+          "minC": -10.0
+        },
+        "notInUseTemperatureReferenceTest": "EN 50604-1:2016 storage clause",
+        "originalPowerCapabilityW": 960.0,
+        "powerLimitMaxW": 1500.0,
+        "powerLimitMinW": 20.0,
+        "productGroup": "battery",
+        "productIdentifier": {
+          "gtin": "09506000134352",
+          "scheme": "gs1"
+        },
+        "ratedCapacityKwh": null,
+        "recycledContentCobaltPct": null,
+        "recycledContentLithiumPct": null,
+        "recycledContentNickelPct": null,
+        "renewableContentPct": 14.0,
+        "roundTripEfficiencyAtHalfCycleLifePct": 91.0,
+        "usableExtinguishingAgent": "Water; cool a burning pack with large volumes of water",
+        "wasteBatteryInformation": "Return the battery to a bicycle retailer or a municipal collection point. Do not place it in household waste."
+      },
+      "productName": "Acme LMT 48V 40Ah battery pack",
+      "publishedAt": "2026-09-01T09:05:00Z",
+      "qrCodeUrl": "https://dpp.acme.example/01/09506000134352/21/7e4a9c3d2f1e8b6a5d40",
+      "repairabilityScore": null,
+      "retentionUntil": "2036-09-01T09:05:00Z",
+      "schemaVersion": "2.8.0",
+      "status": "active",
+      "updatedAt": "2026-09-01T09:05:00Z",
+      "version": 1
+    }
+  }
+}

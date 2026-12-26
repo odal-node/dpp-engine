@@ -36,6 +36,8 @@ pub struct PassportAuditEntry {
     /// see `dpp-vault`'s `publish.rs`/`evidence.rs`).
     pub metadata: Option<serde_json::Value>,
     /// Wall-clock timestamp of the operation (UUIDv7 source; sub-millisecond ordered).
+    /// The store sets it when it appends the entry, always later than the one before
+    /// it, so that the order of the trail is the order of its links.
     pub timestamp: DateTime<Utc>,
     /// The `x-request-id` of the HTTP request that produced this entry, when
     /// there was one. Stamped by the storage layer on append, like the two

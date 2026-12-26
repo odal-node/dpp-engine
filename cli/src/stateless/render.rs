@@ -373,11 +373,17 @@ pub fn render_verification_report(report: &VerificationReport, target: &str) {
             CheckStatus::Pass => println!("  [PASS] {name}"),
             CheckStatus::Fail(reason) => println!("  [FAIL] {name} — {}", plain(reason)),
             CheckStatus::Absent(reason) => println!("  [N/A ] {name} — {}", plain(reason)),
+            CheckStatus::Unconfirmed(reason) => println!("  [ ?? ] {name} — {}", plain(reason)),
         }
     }
     println!();
     if report.all_verified() {
         println!("VERIFIED — every check passed.");
+    } else if !report.any_failed() {
+        println!(
+            "INTACT, SIGNER NOT CONFIRMED — nothing changed since it was signed, and nobody \
+             confirms who signed it. See the ?? line above."
+        );
     } else {
         println!("TAMPER DETECTED — one or more checks failed. See FAIL lines above.");
     }
@@ -735,8 +741,8 @@ pub fn render_signing_key_rotated(rotated: &SigningKeyRotation) {
     if rotated.compromised {
         println!(
             "The replaced key was revoked and removed from the current DID document. Its \
-             signatures fail against that document; older evidence files may still verify \
-             against the old DID snapshot they embed."
+             signatures fail against that document, and so do evidence files signed with it. \
+             Whoever checks them offline needs the current document."
         );
     } else {
         println!(

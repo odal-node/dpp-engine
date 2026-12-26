@@ -15,24 +15,23 @@ pub const REDACTED: &str = "[redacted]";
 /// they look like configuration rather than credentials, so they end up in
 /// tracing fields, `anyhow` contexts and derived `Debug` output. Keeping the
 /// host, port and path preserves everything needed to diagnose a connection
-/// problem; only the userinfo goes.
+/// problem. The userinfo goes, and so do the query and the fragment: `sqlx` reads a `password` from the query of a
+/// PostgreSQL URL.
 ///
-/// Splits on the **last** `@` so a password containing `@` cannot smuggle part
-/// of itself into the output.
+/// The user information ends at the **last** `@` of the authority, so a password containing
+/// one cannot smuggle part of itself into the output. An `@` further on may close a password
+/// that holds a `/` or a `?`, or belong to a value of the query, and either reading would
+/// show part of the other, so nothing after the scheme is shown.
 #[must_use]
-#[allow(
-    clippy::string_slice,
-    reason = "each cut is beside a `@` or a `://` that was found, one byte per character"
-)]
 pub fn redact_url_credentials(url: &str) -> String {
-    if let Some(at_pos) = url.rfind('@') {
-        let scheme_end = url.find("://").map(|i| i + 3).unwrap_or(0);
-        // A `@` before the scheme separator is not userinfo — leave it alone.
-        if at_pos > scheme_end {
-            return format!("{}{}", &url[..scheme_end], &url[at_pos + 1..]);
-        }
+    let (scheme, rest) = url.split_at(url.find("://").map_or(0, |i| i + 3));
+    let (authority, after) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    if after.contains('@') {
+        return format!("{scheme}{REDACTED}");
     }
-    url.to_owned()
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let path = after.split(['?', '#']).next().unwrap_or_default();
+    format!("{scheme}{host}{path}")
 }
 
 /// The public origin every printed data carrier resolves at.
@@ -230,6 +229,40 @@ mod tests {
             redact_url_credentials("nats://localhost:4222"),
             "nats://localhost:4222"
         );
+    }
+
+    /// PostgreSQL URLs may name the user and the password in the query, and `sqlx` reads
+    /// them there.
+    #[test]
+    fn a_password_in_the_query_does_not_leak() {
+        for url in [
+            "postgres://db.internal:5432/odal?user=odal_app&password=s3cr3t",
+            "postgres://db.internal:5432/odal?password=s3%40cr3t&sslmode=require",
+            "postgres://odal_app:s3cr3t@db.internal:5432/odal?password=s3cr3t#s3cr3t",
+        ] {
+            assert_eq!(
+                redact_url_credentials(url),
+                "postgres://db.internal:5432/odal",
+                "{url}"
+            );
+        }
+    }
+
+    /// Which of the two an `@` after the authority belongs to cannot be told, so neither
+    /// is shown.
+    #[test]
+    fn an_at_sign_after_the_authority_hides_the_rest() {
+        for url in [
+            "postgres://db.internal:5432/odal?password=s3@cr3t",
+            "postgres://odal_app:12?s3cr3t@db.internal:5432/odal",
+            "postgres://odal_app:s3/cr3t@db.internal:5432/odal",
+        ] {
+            assert_eq!(
+                redact_url_credentials(url),
+                "postgres://[redacted]",
+                "{url}"
+            );
+        }
     }
 
     /// A value with no `@` at all is returned untouched, whether or not it

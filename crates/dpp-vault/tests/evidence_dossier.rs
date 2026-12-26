@@ -10,7 +10,10 @@
 //! fake JWS that would never round-trip through the verifier).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -20,10 +23,11 @@ use dpp_dal::in_memory_repo::InMemoryPassportRepo;
 use dpp_dal::test_harness::temp_keystore_passphrase;
 use dpp_domain::{
     DppError, GhostBackup, GhostRegistrySync, PassthroughRegistry,
+    credential::SignedCredential,
     eol::{DeactivationReason, EolEvent},
     operator::{OperatorRole, ResponsibleOperator},
     passport::{FacilitySnapshot, ManufacturerInfo, Passport, PassportId},
-    ports::passport_repo::MAX_SUCCESSION_HOPS,
+    ports::{identity::IdentityPort, passport_repo::MAX_SUCCESSION_HOPS},
     product_group::ProductGroup,
     status::PassportStatus,
     transfer::{TransferChain, TransferReason},
@@ -33,7 +37,8 @@ use dpp_types::{
     audit::{AuditRepository, GENESIS_PREV_HASH, PassportAuditEntry},
     auth::AuthContext,
     evidence::{
-        EvidenceDossierRecord, EvidenceDossierRepository, EvidenceDossierSummary, content_hash,
+        CheckStatus, DossierV1, EvidenceDossierRecord, EvidenceDossierRepository,
+        EvidenceDossierSummary, content_hash,
     },
     transfer::{ChainError, TransferStore, VersionedChain},
 };
@@ -222,8 +227,16 @@ async fn build_service() -> (
     ));
 
     let evidence_store = Arc::new(InMemoryEvidenceRepo::default());
+    let service = service_over(identity, evidence_store.clone());
 
-    let service = PassportService::new(
+    (service, evidence_store, issuer_did, key_dir)
+}
+
+fn service_over(
+    identity: Arc<dyn IdentityPort>,
+    evidence_store: Arc<InMemoryEvidenceRepo>,
+) -> PassportService {
+    PassportService::new(
         Arc::new(InMemoryPassportRepo::default()),
         identity,
         Arc::new(PassthroughRegistry::new()),
@@ -238,9 +251,37 @@ async fn build_service() -> (
         "https://resolver.example.com".to_owned(),
     )
     .with_transfer_store(Arc::new(InMemoryTransferStore::default()))
-    .with_evidence_store(evidence_store.clone());
+    .with_evidence_store(evidence_store)
+}
 
-    (service, evidence_store, issuer_did, key_dir)
+/// A node that cannot read its own keys, and counts how often it was asked.
+#[derive(Default)]
+struct UnreadableIdentity {
+    asked: AtomicUsize,
+}
+
+#[async_trait]
+impl IdentityPort for UnreadableIdentity {
+    async fn sign_passport(
+        &self,
+        _passport_id: PassportId,
+        _payload: &serde_json::Value,
+    ) -> Result<SignedCredential, DppError> {
+        Err(DppError::Signing("unreadable".into()))
+    }
+
+    async fn verify_signature(
+        &self,
+        _jws: &str,
+        _payload: &serde_json::Value,
+    ) -> Result<bool, DppError> {
+        Err(DppError::Signing("unreadable".into()))
+    }
+
+    async fn own_did_document(&self) -> Result<serde_json::Value, DppError> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        Err(DppError::Signing("unreadable".into()))
+    }
 }
 
 fn draft_passport() -> Passport {
@@ -406,14 +447,100 @@ async fn the_dossier_of_a_correction_carries_the_handovers_before_it() {
     let report = service.verify_evidence(record.id).await.expect("verify");
     assert!(report.all_verified(), "{report:#?}");
     let document = serde_json::to_vec(&record.dossier).expect("serialises");
-    let report = dpp_vault::domain::verify::verify_dossier_json(&document, None).expect("reads");
+    let report = service
+        .verify_uploaded_evidence(&document)
+        .await
+        .expect("reads");
     assert!(report.all_verified(), "{report:#?}");
 
     // Left out, it is missed: the manifest commits to it.
     let mut shortened = record.dossier.clone();
     shortened.earlier_transfer_chains.clear();
-    let report = dpp_vault::domain::verify::verify_dossier(&shortened, None);
-    assert!(!report.all_verified(), "{report:#?}");
+    let shortened = serde_json::to_vec(&shortened).expect("serialises");
+    let report = service
+        .verify_uploaded_evidence(&shortened)
+        .await
+        .expect("reads");
+    assert!(report.any_failed(), "{report:#?}");
+}
+
+/// The verdict of `service` on who signed `dossier`, uploaded as a file.
+async fn issuer_key(service: &PassportService, dossier: &DossierV1) -> CheckStatus {
+    let document = serde_json::to_vec(dossier).expect("serialises");
+    let report = service
+        .verify_uploaded_evidence(&document)
+        .await
+        .expect("reads");
+    let check = report.checks.into_iter().find(|c| c.name == "issuer_key");
+    check.expect("the report says who signed").status
+}
+
+/// Two services under one DID, each with a key of its own: the second one is
+/// somebody who signs in the first one's name. Its dossier is sound in itself,
+/// and only the first one's own document tells.
+#[tokio::test]
+async fn a_dossier_somebody_else_signed_in_this_nodes_name_is_refused() {
+    let (node, _evidence, _issuer_did, _key_dir) = build_service().await;
+    let (somebody, _evidence, _issuer_did, _key_dir) = build_service().await;
+    let auth = auth();
+    let mut dossiers = Vec::new();
+    for service in [&node, &somebody] {
+        let draft = service
+            .create(draft_passport(), &auth)
+            .await
+            .expect("create");
+        service.publish(draft.id, &auth).await.expect("publish");
+        let record = service.generate_evidence(draft.id, &auth).await;
+        dossiers.push(record.expect("generate evidence").dossier);
+    }
+    let [own, forged] = dossiers.try_into().expect("two dossiers");
+
+    assert_eq!(issuer_key(&node, &own).await, CheckStatus::Pass);
+    assert!(issuer_key(&node, &forged).await.is_failure());
+
+    // An issuer nobody can ask is not a forgery, and not confirmed either.
+    let mut unreachable = own;
+    unreachable.manifest.issuer_did = "did:web:nobody.invalid".into();
+    assert!(issuer_key(&node, &unreachable).await.is_unconfirmed());
+}
+
+/// A node that cannot read its own document cannot tell its own dossier from anybody
+/// else's. It says so, and does not take the published copy instead: a cache may still
+/// serve one with a key that was revoked here.
+#[tokio::test]
+async fn a_node_that_cannot_read_its_own_document_asks_nobody_else() {
+    let (node, _evidence, _issuer_did, _key_dir) = build_service().await;
+    let auth = auth();
+    let draft = node.create(draft_passport(), &auth).await.expect("create");
+    node.publish(draft.id, &auth).await.expect("publish");
+    let record = node.generate_evidence(draft.id, &auth).await;
+    let own = record.expect("generate evidence").dossier;
+
+    let identity = Arc::new(UnreadableIdentity::default());
+    let node = service_over(identity.clone(), Arc::default());
+    let CheckStatus::Unconfirmed(reason) = issuer_key(&node, &own).await else {
+        panic!("the signer cannot be confirmed");
+    };
+
+    assert!(
+        reason.contains("this node could not read its own DID document"),
+        "{reason}"
+    );
+    assert_eq!(identity.asked.load(Ordering::Relaxed), 1);
+}
+
+/// A document names the issuer whose address is asked, so one that is not a dossier is
+/// refused before that.
+#[tokio::test]
+async fn a_document_that_is_not_a_dossier_starts_no_lookup() {
+    let identity = Arc::new(UnreadableIdentity::default());
+    let node = service_over(identity.clone(), Arc::default());
+
+    let document = br#"{"manifest":{"issuerDid":"did:web:issuer.example"}}"#;
+    let read = node.verify_uploaded_evidence(document).await;
+
+    assert!(read.is_err(), "{read:?}");
+    assert_eq!(identity.asked.load(Ordering::Relaxed), 0);
 }
 
 /// Nothing limits how often a passport is corrected, so nothing may be lost when it was
@@ -555,7 +682,7 @@ async fn publish_transfer_eol_then_generate_verifies_and_persists() {
         .await
         .expect("a tampered-but-structurally-valid dossier must still parse");
     assert!(
-        !tampered_report.all_verified(),
+        tampered_report.any_failed(),
         "tampered audit row must be detected"
     );
     let audit_check = tampered_report

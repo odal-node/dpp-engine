@@ -3,8 +3,10 @@ post:
   summary: Verify a stored dossier
   description: |
     An integrity check against the stored dossier's own signatures and
-    hash chains. A tamper is still a `200` response: the report's
-    `checks` name which check failed.
+    hash chains, and a comparison of the signing keys with the issuer's DID
+    document (`issuer_key`). A tamper is still a `200` response: the report's
+    `checks` name which check failed. A dossier signed with a key that was
+    revoked since fails `issuer_key`.
 
     A dossier whose transfer chain dpp-core refuses to read is reported the
     same way: the `transfer_chain` check fails, naming the passport and the

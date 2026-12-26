@@ -1,7 +1,7 @@
 //! The shipped demo dossiers must still get the verdict their README promises.
 //!
 //! `ops/demo/dossiers/` exists to demonstrate the verifier: four dossiers that
-//! verify, four tampered in different ways, two that are not dossiers at all.
+//! verify, five forged in different ways, two that are not dossiers at all.
 //! Nothing checked them, and when the format moved on (`manifest.coreVersion`
 //! became required, the transfer acceptance got its own signed payload) every
 //! one of them was refused as malformed — including the four meant to verify —
@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use dpp_types::evidence::{DossierV1, SignedKeyOrder};
 use dpp_vault::domain::service::{declared_eol, published_views};
-use dpp_vault::domain::verify::verify_dossier_json;
+use dpp_vault::domain::verify::{IssuerDocument, verify_dossier_json};
 use serde_json::{Value, json};
 
 const REGENERATE: &str = "regenerate with `cargo run -p dpp-vault --example \
@@ -39,8 +39,11 @@ fn dossier_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/demo/dossiers")
 }
 
-/// Every demo input in the directory: all of it but the README and the
-/// verdicts file.
+/// The demo issuer's DID document, as it would be fetched from the issuer.
+const ISSUER: &str = "issuer-did.json";
+
+/// Every demo input in the directory: all of it but the README, the verdicts
+/// file and the issuer's document.
 fn dossier_files() -> BTreeSet<String> {
     let dir = dossier_dir();
     let files: BTreeSet<String> = fs::read_dir(&dir)
@@ -48,7 +51,7 @@ fn dossier_files() -> BTreeSet<String> {
         .filter_map(Result::ok)
         .filter(|e| e.path().is_file())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|name| name != "README.md" && name != "expected.json")
+        .filter(|name| !["README.md", "expected.json", ISSUER].contains(&name.as_str()))
         .collect();
     // A loop over an empty directory passes.
     assert!(
@@ -113,7 +116,13 @@ fn readme_rows() -> BTreeMap<String, ReadmeRow> {
 fn verdict(file: &str) -> Value {
     let path = dossier_dir().join(file);
     let bytes = fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    match verify_dossier_json(&bytes, None) {
+    let published = fs::read(dossier_dir().join(ISSUER)).expect("read the issuer's document");
+    let published = serde_json::from_slice(&published).expect("the issuer's document is JSON");
+    let issuer = IssuerDocument::Known {
+        document: &published,
+        source: ISSUER,
+    };
+    match verify_dossier_json(&bytes, issuer, None) {
         Ok(report) => json!({ "exit": report.exit_code(), "checks": report.checks }),
         Err(e) => json!({ "exit": 2, "error": e.to_string() }),
     }

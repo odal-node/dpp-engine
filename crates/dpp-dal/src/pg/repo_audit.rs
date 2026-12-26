@@ -1,6 +1,7 @@
 //! `AuditRepository` on PostgreSQL — append-only by trigger, not convention.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use sqlx::Row;
 
 use dpp_domain::{DppError, FieldError, ValidationErrors};
@@ -33,14 +34,7 @@ pub(crate) async fn append_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     entry: PassportAuditEntry,
 ) -> Result<(), DppError> {
-    // Normalise the timestamp to microsecond precision *before* hashing:
-    // Postgres `timestamptz` is microsecond-resolution, so the value we hash
-    // must equal the value it stores, or the chain won't verify after a
-    // round-trip (the sub-microsecond part of `Utc::now()` is dropped on read).
     let mut entry = entry;
-    if let Some(ts) = chrono::DateTime::from_timestamp_micros(entry.timestamp.timestamp_micros()) {
-        entry.timestamp = ts;
-    }
     // One appender per passport at a time. A status change holds the passport
     // row, but a change that writes no passport does not, and under READ
     // COMMITTED two appenders would read the same head and each link to it.
@@ -54,8 +48,8 @@ pub(crate) async fn append_in_tx(
     // Chain link: read this passport's current head under the same tx,
     // then hash this entry's content folded with the head's hash. The
     // append-only trigger guarantees the head cannot have been rewritten.
-    let prev_hash: String = sqlx::query_scalar(
-        r#"SELECT entry_hash FROM odal.passport_audit
+    let head: Option<(DateTime<Utc>, Option<String>)> = sqlx::query_as(
+        r#"SELECT ts, entry_hash FROM odal.passport_audit
            WHERE passport_id = $1
            ORDER BY ts DESC, id DESC
            LIMIT 1"#,
@@ -63,9 +57,23 @@ pub(crate) async fn append_in_tx(
     .bind(&entry.passport_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(db_err)?
-    .flatten()
-    .unwrap_or_else(|| GENESIS_PREV_HASH.to_owned());
+    .map_err(db_err)?;
+    // The time is taken here, under the lock, and not when the entry was built: the
+    // trail is read in the order of its timestamps, so that order has to be the one
+    // the entries link to each other in. A clock that was set back, or two entries
+    // within a microsecond, would still part the two, so an entry is always later
+    // than the head it links to.
+    //
+    // To the microsecond *before* hashing: Postgres `timestamptz` holds no more, and
+    // the value hashed must be the value read back, or the chain won't verify.
+    let now = Utc::now().trunc_subsecs(6);
+    entry.timestamp = match &head {
+        Some((head_ts, _)) => now.max(*head_ts + Duration::microseconds(1)),
+        None => now,
+    };
+    let prev_hash = head
+        .and_then(|(_, hash)| hash)
+        .unwrap_or_else(|| GENESIS_PREV_HASH.to_owned());
     // `metadata` is free JSON a caller chose, and the hasher refuses some
     // values that parse (an integer beyond 2^53 − 1). That is a refusal of
     // what the caller sent, not a fault of this node: `Validation` answers

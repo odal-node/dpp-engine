@@ -480,7 +480,12 @@ async fn prove(walk: &Walk, id: &str) {
     let odal = &walk.odal;
     odal.ok(&["passport", "evidence", id, "-o", "./dossier.json"]);
     odal.ok(&["verify", "./dossier.json"]);
-    odal.ok(&["verify", "./dossier.json", "--offline"]);
+    // Without the node somebody has to say what its key is.
+    let did_url = walk.node.url("/.well-known/did.json");
+    let offline = ["verify", "./dossier.json", "--offline"];
+    odal.ok(&[&offline[..], &["--did-url", &did_url]].concat());
+    let said = odal.run(&offline);
+    assert_eq!(said.status.code(), Some(3), "{}", printed(&said));
     // Under a bare name it goes where exports go, and is found there again.
     odal.ok(&["passport", "evidence", id, "-o", "bare.json"]);
     odal.ok(&["verify", "bare.json"]);
