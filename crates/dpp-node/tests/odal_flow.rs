@@ -166,6 +166,14 @@ impl Walk {
 }
 
 #[test]
+fn a_port_is_claimed_by_one_test_at_a_time() {
+    let (port, _claim) = (10_000..20_000)
+        .find_map(|port| Some((port, node_process::claim(port)?)))
+        .expect("a free port");
+    assert!(node_process::claim(port).is_none(), "{port} claimed twice");
+}
+
+#[test]
 fn a_subcommand_is_not_a_run_of_the_command_above_it() {
     let every = ["registry", "registry handle", "key"].map(str::to_owned);
     let command = |line| odal_cli::command_of(&every, line).map(String::as_str);
