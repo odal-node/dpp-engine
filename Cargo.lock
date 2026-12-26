@@ -6093,6 +6093,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
+dependencies = [
+ "digest 0.11.3",
+ "keccak",
+ "sponge-cursor",
+]
+
+[[package]]
 name = "shake"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6505,9 +6516,9 @@ dependencies = [
 
 [[package]]
 name = "structured-asn1"
-version = "0.30.4"
+version = "0.34.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02faf98df27ac09b733290f48b76661afc1265e65727b8da7f236495c02afe06"
+checksum = "cd6d91bd7076ac4c1184bab923ef24f6e3666b52a3e439be522c39aed58953f9"
 dependencies = [
  "allocator-api2 0.2.22",
  "allocator-api2 0.4.0",
@@ -6523,15 +6534,15 @@ dependencies = [
 
 [[package]]
 name = "structured-base64"
-version = "0.30.4"
+version = "0.34.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70a887c6e8b27d627e5bbbe9838f3c0be31d6bb1463bd857ab37ed3e4277a8f0"
+checksum = "136cfcf6d9546e0e140fd38bb51cc0f229645fd46d23e930d4e8ffe8b4ecb82c"
 
 [[package]]
 name = "structured-cms"
-version = "0.30.4"
+version = "0.34.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39b521e3d58fc2df1d9b81edc9b583fce8b812723d243cdca7d34bd35fa1006b"
+checksum = "31816d555e17066a222766c6bcf257818fb8789acced45d73b0c7c16d40d10e8"
 dependencies = [
  "structured-asn1",
  "structured-pkix",
@@ -6551,12 +6562,18 @@ dependencies = [
 
 [[package]]
 name = "structured-pkix"
-version = "0.30.4"
+version = "0.34.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da160cf0d4e8966f76040effd456fbd63f5c48316383917fa62d2ab24bfc1c2b"
+checksum = "23e4f02e9c6f53b990d124b7d0eaf8462b7221c22fb340c80721a8879acc930d"
 dependencies = [
+ "crypto-bigint",
+ "hmac",
+ "sha1",
+ "sha2 0.11.3",
+ "sha3",
  "structured-asn1",
  "structured-email-address",
+ "subtle",
  "unicode-bidi",
  "unicode-normalization",
  "zeroize",
@@ -8275,9 +8292,9 @@ dependencies = [
 
 [[package]]
 name = "xml-sec"
-version = "0.7.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "325e4ef25743b11d6302b425886e3791a625e9ea7b64a36237252aa488512a3e"
+checksum = "12c1eadde219dd76906ecebb85f4b5a4c3acce902bdae8d6532a438c34e0fb8d"
 dependencies = [
  "crypto-bigint",
  "curve25519-dalek",
