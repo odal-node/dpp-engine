@@ -10,6 +10,8 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-27
+
 ### Breaking
 
 - **A JSON body nested deeper than 64 levels is refused with `400` (#901).** Up to 127 were
