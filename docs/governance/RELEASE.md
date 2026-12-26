@@ -60,6 +60,10 @@ no fixed schedule, and a security fix is released as soon as it is verified.
    against what it asked for. The changelog check proves an entry was written; only this
    step proves it is still true at release. [`v0.15.0.md`](releases/v0.15.0.md) is the
    shape to copy.
+9. **Documents.** Read the READMEs, `CLAUDE.md`, `SECURITY.md`, `CONTRIBUTING.md` and
+   `docs/` against what the release changes, and correct them with the record or in a
+   pull request beside it, before the release pull request. The gates hold the API
+   description, the standards register and the grants to the code; nothing holds the prose.
 
 ## Bumping the version
 

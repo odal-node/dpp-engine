@@ -4968,17 +4968,19 @@ paths:
                 description: Consumer-facing withdrawal page.
         '500':
           description: |
-            The HTML view could not be rendered. Only the HTML door produces this;
-            the data doors have no rendering step to fail.
+            The Asset Administration Shell environment could not be built from this
+            passport. Only that representation produces this; the others need no
+            projection.
           content:
-            text/html:
+            application/problem+json:
               schema:
-                type: string
+                $ref: '#/components/schemas/Problem'
         '502':
           description: |
-            The vault this resolver fronts could not be read. Deliberately not
-            `404`: the identifier may be perfectly good, so a consumer should
-            retry rather than conclude the product has no passport.
+            The vault this resolver fronts could not be reached, failed, or gave an
+            answer that could not be read. Deliberately not `404`: the identifier
+            may be perfectly good, so a consumer should retry rather than conclude
+            the product has no passport.
           content:
             application/problem+json:
               schema:
@@ -11775,7 +11777,8 @@ components:
         The request is malformed, and never reaches the resource. The most common case
         is a path parameter that is not a UUID (a `{dppId}` or `{id}`); the others are
         a query value the node cannot read or refuses (text with a NUL byte), a body
-        that is not valid JSON, and an `Idempotency-Key` header that is empty, too
+        that is not valid JSON, holds a NUL in a string or is nested deeper than 64
+        levels, and an `Idempotency-Key` header that is empty, too
         long, or not accepted on the route. This is distinct from `404`, which means
         the request was well-formed and nothing matched it, and from `422`, which means
         it was well-formed and broke a rule.

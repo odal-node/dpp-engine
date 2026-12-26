@@ -95,7 +95,8 @@ share one PostgreSQL connection pool.
 4. The compliance check runs through ComplianceRegistry (Wasm plugin or passthrough)
 5. The draft is stored in PostgreSQL through PgPassportRepo, with an audit entry
 6. On publish (POST /vault/api/v1/dpp/{id}/publish):
-   a. The passport is signed with the operator's Ed25519 key (compact JWS)
+   a. The passport is signed with the node's key as a compact JWS: Ed25519, or ES256,
+      ES384 or ES512 where the operator chose one of them
    b. retention_locked = true, status = active, the carrier URL (qrCodeUrl) is minted
    c. The passport update and the EU registry outbox row commit in one transaction
    d. An event is published to NATS after the commit

@@ -40,7 +40,7 @@ column. For a battery placed before that date, neither column is asked for.
 
 | Route | Auth | What it does |
 |---|---|---|
-| `GET /api/v1/templates/{productGroup}` | none | The CSV header row the importer expects |
+| `GET /api/v1/templates/{productGroup}` | none | The CSV header row the importer expects. Any `format` but `csv` is a `406` |
 | `GET /api/v1/product-groups`, `/product-groups/{productGroup}` | none | Product groups and their passport obligations |
 | `GET /api/v1/schemas`, `/schemas/{productGroup}[/{version}]` | none | JSON Schemas, current or pinned to a version |
 | `POST /api/v1/import/{productGroup}` | Bearer, write | Upload a file (5 MiB limit) |
@@ -54,7 +54,7 @@ on each row it posts to the vault, so the vault's scope checks apply.
 An upload of up to 100 valid rows is processed in the request and the per-row report
 is returned directly. A larger upload returns a job id at once and runs in the
 background; poll `GET /api/v1/imports/{job_id}` for `queued`, `processing`,
-`completed` or `failed` and the per-row results. Rows are submitted with bounded
+`completed` or `failed` and the per-row results, the rows validation refused among them. Rows are submitted with bounded
 concurrency (`BATCH_CONCURRENCY`, default 20).
 
 In the node, jobs are stored in PostgreSQL (`PgJobStore` in `dpp-node`), so they

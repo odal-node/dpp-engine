@@ -22,7 +22,7 @@ second property as well, given in the table.
 | `public_page_render` | `render_page` on any JSON view. Every string reaches the page escaped, checked by rendering the view again with its markup characters masked and comparing the raw `<`, `>`, `"` and `'` counts | A passport's public view, written by the operator and their suppliers |
 | `url_guard` | `validate_webhook_url` and `validate_public_https_url`. Each accepts the normalised URL it returns, unchanged | A webhook target, a lineage reference, a transfer counterparty's DID |
 | `resolver_request` | The public resolver's whole router, with a vault behind it that answers anything. Never a `500`; a `/01/` path is a `400` exactly when `DigitalLink::parse` refuses it; an SGTIN-96 link reads as the link it stands for; a redirect stays on the resolver's host; no JSON-LD body holds a field the public may not see | An anonymous request: the path, the query and the `Accept` header |
-| `json_body` | `extract::Json`, the reader before every handler that takes a JSON body. A body is taken exactly when `serde_json` reads it and none of its strings holds a NUL | A request body |
+| `json_body` | `extract::Json`, the reader before every handler that takes a JSON body. A body is taken exactly when `serde_json` reads it, none of its strings holds a NUL and it is not nested deeper than 64 levels | A request body |
 | `audit_chain` | `chain_hash` and `verify_audit_chain` on a chain with one thing changed in it. The untouched chain verifies, after a trip through JSON as well; the changed one breaks at the first entry that differs. The request id and entries missing from the end are not covered, as the code says | The audit entries an uploaded dossier carries, and the ones in the database |
 
 Every `[[bin]]` in `Cargo.toml` is also listed in the matrix in
@@ -63,6 +63,24 @@ input limit. To seed a corpus locally:
 mkdir -p fuzz/corpus/parse_csv
 cp crates/dpp-integrator/templates/*.csv ops/demo/datasets/*.csv fuzz/corpus/parse_csv/
 ```
+
+## Read what a nightly run found
+
+This repository's workflow logs are public, and a crash report names the exact input that
+broke something. So the nightly fuzz and Schemathesis runs say only that they failed.
+What they printed, and the input or the reports, is in an artifact of the run
+(`fuzz-findings-…` or `schemathesis-findings-…`), encrypted by `scripts/findings.sh` for
+the key in `.github/findings-key.asc`. The maintainer holds the other half:
+
+```bash
+gh run download <run id> --name fuzz-findings-parse_xlsx
+gpg --decrypt findings.tar.gz.gpg | tar -xz --one-top-level=findings
+```
+
+Anyone else can run the same target locally. Report what it finds as
+[`SECURITY.md`](../SECURITY.md) says.
+
+## Keep a crash as a test
 
 When cargo-fuzz finds a crash, it writes a reproducer to `artifacts/`. Minimise it
 (`cargo +nightly fuzz tmin`) and commit the input as a named regression **unit test** in

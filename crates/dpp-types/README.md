@@ -29,6 +29,8 @@ single-tenant, so none of these types carries a tenant scope.
 | `node_signal` | Outcomes of the node's own work that leave no other trace, such as a publish refused at signing, and their port |
 | `state_change` | One passport state change and everything that commits with it in one transaction: the archived prior version, the transfer chain, the registry rows, the audit entry and the webhook deliveries |
 | `passport_request` | `CreatePassportRequest`, the body of `POST /vault/api/v1/dpp` |
+| `passport_scope` | What `passportScope.status` says on the wire, in core's words |
+| `text` | Rules about free text that more than one crate applies |
 
 `dpp-dal` implements the repository ports against PostgreSQL; `dpp-vault` and
 `dpp-node` consume them.

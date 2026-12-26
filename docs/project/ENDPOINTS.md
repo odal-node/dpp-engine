@@ -36,6 +36,9 @@ The node mounts `build_public()` instead and signs in-process through
 `LocalIdentityService`, so it has no network-reachable signing endpoint. The test
 `public_router_has_no_internal_endpoints` in `dpp-identity` keeps it that way.
 
+`POST /vault/api/v1/signing-key/rotate` replaces the node's key and signs nothing. It needs
+an `admin` key and rotates in the node's own process.
+
 ## The resolver (`dpp-resolver`, port 8003)
 
 A separate process with its own router (`crates/dpp-resolver/src/router.rs`): the GS1

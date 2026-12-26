@@ -43,7 +43,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    domain::epc::{self, EpcError},
+    domain::{
+        epc::{self, EpcError},
+        is_valid_dpp_id,
+    },
     infra::did,
     router::acceptable_ranges,
     state::AppState,
@@ -357,11 +360,22 @@ async fn resolve_link(
 
 /// Redirect to `location`, handing the request's query string on to the target
 /// (GS1-CRSV1, 2.12). The target may read what the resolver does not.
+///
+/// A client may send a character outside ASCII as it is. A URI holds none, and a header
+/// value made from one is refused, so it goes on percent-encoded. The rest goes on as it
+/// came.
 fn redirect(location: &str, query: Option<&str>) -> Response {
-    let location = match query.filter(|q| !q.is_empty()) {
-        Some(query) => format!("{location}?{query}"),
-        None => location.to_owned(),
-    };
+    let mut location = location.to_owned();
+    if let Some(query) = query.filter(|q| !q.is_empty()) {
+        location.push('?');
+        for byte in query.bytes() {
+            if byte.is_ascii() {
+                location.push(char::from(byte));
+            } else {
+                location.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
     (
         StatusCode::TEMPORARY_REDIRECT,
         [(header::LOCATION, location)],
@@ -399,8 +413,9 @@ async fn fetch_verified_id(
     passport
         .get("id")
         .and_then(Value::as_str)
+        .filter(|id| is_valid_dpp_id(id))
         .map(str::to_owned)
-        .ok_or((StatusCode::BAD_GATEWAY, "The passport carries no id."))
+        .ok_or((StatusCode::BAD_GATEWAY, "The passport carries no valid id."))
 }
 
 /// The ids of the passports on record at the levels *above* the one the label
@@ -655,6 +670,42 @@ mod tests {
         assert_eq!(
             response.headers()[header::LOCATION],
             "https://id.odal-node.io/dpp/x"
+        );
+    }
+
+    /// Sent as bytes over a connection: a client library would encode the query first.
+    #[tokio::test]
+    async fn a_query_sent_with_a_character_outside_ascii_is_redirected() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let app = axum::Router::new().fallback(|uri: Uri| async move {
+            redirect("https://id.odal-node.io/dpp/x", uri.query())
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("the address");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let mut client = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("connect");
+        client
+            .write_all(
+                "GET /01/09506000134352?name=Müller&a=b%20c' HTTP/1.1\r\n\
+                 host: id.odal-node.io\r\nconnection: close\r\n\r\n"
+                    .as_bytes(),
+            )
+            .await
+            .expect("send");
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).await.expect("an answer");
+
+        assert!(answer.starts_with("HTTP/1.1 307 "), "{answer}");
+        assert!(
+            answer
+                .contains("location: https://id.odal-node.io/dpp/x?name=M%C3%BCller&a=b%20c'\r\n"),
+            "{answer}"
         );
     }
 

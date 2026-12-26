@@ -12,6 +12,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **A JSON body nested deeper than 64 levels is refused with `400` (#901).** Up to 127 were
+  taken, and any number in a member the node does not know. What a body holds is stored
+  inside more JSON, so the evidence dossier of a passport whose `materialRecovery` was
+  nested about 124 levels was one that a JSON reader refuses.
+  **Migration:** none for a body as the API describes it: none comes near 64 levels.
 - **A path in `DID_WEB_BASE_URL` stops the node at start-up (#892).** The node's DID is made
   of the host and the port, and a path was ignored without a word. Two nodes under two
   paths of one host had the same DID and one DID document between them, so the signatures
@@ -290,6 +295,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **The redirect of a GS1 Digital Link writes a character such as `ü` in the query
+  percent-encoded (#898).** v0.17.0 wrote it as it came, and an address holds no such
+  character. A browser encodes it before it asks and saw no difference.
 - **A trusted list older than 14 days no longer qualifies a seal while its refresh fails
   (#606, #826).** The limit was applied when the lists were read from the cache, and not to
   the lists in use. As long as the EU's list of trusted lists could not be fetched, copies
@@ -300,6 +308,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   had no body. The status codes are what they were.
 - **A refused `RESOLVER_BASE_URL` shows no part of its query or fragment (#892).** With an
   `@` in one of them, the start-up error printed what followed it.
+- **The passport page answers `502` when the vault's answer cannot be read (#900).** It
+  answered `500`, and the other views of the same passport `502`. The redirect of a GS1
+  Digital Link answers `502` too when the passport's id is not a UUID.
 - **A compressed Digital Link that lost its last character is refused (#883).** The
   resolver filled the missing bits with zeros, so `…/eh30164596f40c0e5cbe991a8` was read
   as serial `123456789120` and not refused for the missing `3` of serial `123456789123`:
