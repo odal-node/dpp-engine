@@ -240,6 +240,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **The redirect of a GS1 Digital Link writes a character such as `ü` in the query
+  percent-encoded (#898).** v0.17.0 wrote it as it came, and an address holds no such
+  character. A browser encodes it before it asks and saw no difference.
 - **A refused `RESOLVER_BASE_URL` shows no part of its query or fragment (#892).** With an
   `@` in one of them, the start-up error printed what followed it.
 - **The passport page answers `502` when the vault's answer cannot be read (#900).** It
