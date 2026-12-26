@@ -148,7 +148,8 @@ impl PassportService {
                 source: format!("the DID document {did} publishes"),
             }),
             Err(e) => {
-                // Without the DID: it is text from an uploaded file.
+                // The error names the address asked, which an operator needs to find
+                // the cause. It comes from the dossier, and `did_web_url` bounds it.
                 tracing::warn!(error = %e, "could not read a dossier issuer's DID document");
                 Err("its published DID document could not be read".into())
             }

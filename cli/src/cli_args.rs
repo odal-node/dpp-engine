@@ -176,8 +176,8 @@ pub enum Commands {
     /// Without either the answer is INTACT, SIGNER NOT CONFIRMED: anybody can put
     /// a key of their own into a dossier and sign it again.
     ///
-    /// Exit 0 verified, 1 a check failed, 2 not readable as a dossier, 3 intact
-    /// and the signer not confirmed.
+    /// Exit 0 verified, 1 a check failed, 2 the dossier or the file given with
+    /// --did-file could not be read, 3 intact and the signer not confirmed.
     Verify {
         /// Stored dossier id, or path to a file holding a dossier or the record
         /// `odal passport evidence -o` wrote
