@@ -32,7 +32,7 @@ migration.
 | Audit trails and version history are append-only | Triggers refusing `UPDATE` and `DELETE` on `passport_audit`, `registry_identity_audit` and `passport_version` | `0005`, `0013`, `0040` |
 | The audit trail is tamper-evident | Each entry stores a SHA-256 hash over its canonical (JCS) content and the previous entry's hash | `0015` |
 | Facilities and operator identifiers are retired, never deleted | `retired_at` column, partial unique index on live rows, `DELETE` revoked | `0013`, `0014` |
-| Every past version of a live passport is kept | `passport_version` rows written on every change, readable with `GET /dpp/{id}/versions?asOf=` | `0040` |
+| Every past version of a live passport is kept | `passport_version` rows written on every change, readable with `GET /vault/api/v1/dpp/{id}/versions?asOf=` | `0040` |
 
 ## Tables
 
@@ -63,7 +63,7 @@ migration.
 | `snapshot_outbox` | Outbox for the static continuity tier | `0023`, `0033` |
 | `webhook_subscription`, `webhook_delivery` | Webhook receivers and the delivery outbox | `0022` |
 | `trusted_list_cache` | EU Trusted Lists the node has verified | `0039` |
-| `node_signal` | Outcomes of the node's own work that leave no other trace (a publish refused at signing, a ruleset load), kept across restarts and served on `GET /node/health` | `0048` |
+| `node_signal` | Outcomes of the node's own work that leave no other trace (a publish refused at signing, a ruleset load), kept across restarts and served on `GET /vault/api/v1/node/health` | `0048` |
 | `obligation_notice`, `obligation_notice_state` | The dated-obligation notices the node has announced, each once across instances, and the first day its notice pass covers. Append-only | `0050` |
 | `identity.did_document`, `identity.key_pair` | The node's DID document and key metadata (snake_case `doc` keys, unlike the rest) | `0009` |
 

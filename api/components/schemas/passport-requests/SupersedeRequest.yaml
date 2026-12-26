@@ -8,7 +8,7 @@ description: |
   publish routes and is only then named here.
 
   For the other direction (correcting a published passport, where the successor
-  is derived from the record it replaces) use `POST /dpp/{dppId}/amend`, which
+  is derived from the record it replaces) use `POST /vault/api/v1/dpp/{dppId}/amend`, which
   mints the successor itself and cannot name one that already exists.
 required:
   - supersededBy

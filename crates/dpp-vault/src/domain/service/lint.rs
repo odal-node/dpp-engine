@@ -81,7 +81,7 @@ fn responsible_operator_finding(passport: &Passport) -> Option<LintFinding> {
         field: "responsibleOperator".to_owned(),
         severity: LintSeverity::Notice,
         message: "no responsible operator is stated on this passport. It is stated at publish \
-                  from the role and legal basis set on this node (`PATCH /operator`, \
+                  from the role and legal basis set on this node (`PATCH /vault/api/v1/operator`, \
                   `responsibility`) or sent with the passport; a product group whose passport \
                   obligation is live is refused at publish when neither exists"
             .to_owned(),

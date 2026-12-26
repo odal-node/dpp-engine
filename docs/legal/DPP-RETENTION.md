@@ -22,7 +22,7 @@ obligation.
 |---|---|
 | **Retention lock** | Publish sets `retentionLocked`, and nothing clears it. A database trigger then refuses any change to the passport document except an allow-list of fields (status, signatures, carrier URL, lint result, seal) |
 | **Sealed deadline** | First publish stores `retentionUntil` = publish time + the product group's period |
-| **Retire guard** | `POST /dpp/{id}/retire` (`odal passport retire`) is refused until the period has passed: *"retention policy forbids retiring before 2036-08-18"* |
+| **Retire guard** | `POST /vault/api/v1/dpp/{id}/retire` (`odal passport retire`) is refused until the period has passed: *"retention policy forbids retiring before 2036-08-18"* |
 | **No delete path** | `dpp-domain`'s `PassportRepository` port has no delete method, and the application database role has no `DELETE` grant on passport, audit, evidence or seal tables |
 | **Version history** | Every past version of a live passport stays in `passport_version`, append-only |
 

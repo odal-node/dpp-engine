@@ -69,7 +69,7 @@ pub struct AbandonRegistrationResponse {
 }
 
 const NOTE: &str = "the registration is abandoned and the node will no longer try it. The \
-     passport stays published and is counted as abandoned on GET /api/v1/registry. Publishing it \
+     passport stays published and is counted as abandoned on GET /vault/api/v1/registry. Publishing it \
      again queues it afresh.";
 
 /// Why the registration was not abandoned, as the HTTP answer to it.
@@ -142,7 +142,7 @@ fn held(lookup: &SubmissionLookup) -> String {
         "The registry holds a submission for this passport's unique product identifier, {what}. \
          It was accepted, so this registration is not abandoned. The node's drain finds it on \
          its next attempt; if the registration is waiting for a person, record the handle with \
-         POST /api/v1/dpp/{{dppId}}/registry/handle."
+         POST /vault/api/v1/dpp/{{dppId}}/registry/handle."
     )
 }
 

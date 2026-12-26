@@ -68,11 +68,11 @@ tags:
   - name: Signing key
     description: The key the node signs passports with, not an API key. Routine rotation keeps the old key published; compromise rotation revokes it and removes it from the DID document (admin-only).
   - name: Node
-    description: Node setup state, and what credential the caller presented. `/whoami` reports only what the request already carried; it is not a lookup.
+    description: Node setup state, and what credential the caller presented. `/vault/api/v1/whoami` reports only what the request already carried; it is not a lookup.
   - name: Public (Vault)
     description: Unauthenticated vault endpoints for inter-service communication.
   - name: Credentialed Access
-    description: 'Audience-scoped passport reads authenticated by a verifiable credential rather than an API key: repairers, market surveillance authorities. Deliberately outside both `/public` (a public URL whose body varies by caller breaks caching and the meaning of `publicJwsSignature`) and `/api/v1` (API keys are the operator''s own machine access; a repairer or authority holds a credential and no key).'
+    description: 'Audience-scoped passport reads authenticated by a verifiable credential rather than an API key: repairers, market surveillance authorities. Deliberately outside both `/vault/public` (a public URL whose body varies by caller breaks caching and the meaning of `publicJwsSignature`) and `/vault/api/v1` (API keys are the operator''s own machine access; a repairer or authority holds a credential and no key).'
   - name: Vault (internal)
     description: mTLS service-to-service telemetry ingestion (resolver → vault only).
   - name: Integrator
@@ -287,7 +287,7 @@ paths:
           schema:
             type: string
             pattern: ^[^\u0000]*$
-          description: Exact match on the facility identifier stamped on the passport (see GET /facilities).
+          description: Exact match on the facility identifier stamped on the passport (see `GET /vault/api/v1/facilities`).
         - name: limit
           in: query
           description: Maximum results to return (default 20, capped at 100).
@@ -324,7 +324,7 @@ paths:
       description: |
         Look up a passport by exact (product group, product identifier, batch)
         match, across `draft` and `active` statuses. Backs the import
-        delta-matcher, not intended as a general-purpose search (use `GET /dpps`
+        delta-matcher, not intended as a general-purpose search (use `GET /vault/api/v1/dpps`
         for that). `batchId` omitted matches only passports with no batch set.
       tags:
         - DPP Management
@@ -514,7 +514,7 @@ paths:
         ✅ EN 18221:2026 clause 4.2: an authenticated, authorised reader can
         retrieve the passport as it stood at any given moment.
 
-        **Not `POST /dpp/{dppId}/retire`.** That moves a passport to the terminal
+        **Not `POST /vault/api/v1/dpp/{dppId}/retire`.** That moves a passport to the terminal
         `retired` lifecycle status after its retention period has elapsed. This is
         the standard's sense of the word (historical versions of a passport that is
         still live) and the two are unrelated.
@@ -555,7 +555,7 @@ paths:
 
             - the passport had not changed by then, or the moment is after its most
               recent change. The **live** record is the state at that time, which
-              `GET /dpp/{dppId}` already serves; this route does not return it, so
+              `GET /vault/api/v1/dpp/{dppId}` already serves; this route does not return it, so
               that "which version is this" stays answerable.
             - the moment is **before the passport was created**, where nothing was
               its state, not an archived version, and not the live record either.
@@ -1252,7 +1252,7 @@ paths:
 
         **Not archiving.** EN 18221 clause 4.2 archiving is the retention of
         historical versions of a passport that is still live, and it is served by
-        `GET /dpp/{dppId}/versions`. This route ends a record's publication life.
+        `GET /vault/api/v1/dpp/{dppId}/versions`. This route ends a record's publication life.
       tags:
         - DPP Lifecycle
       security:
@@ -1719,7 +1719,7 @@ paths:
         Summaries only: each row carries the dossier's id, when it was generated
         and what it covers, but not the document itself. Dossiers embed full-view
         passport data and both signature chains, so they are large and are fetched
-        one at a time through `GET /api/v1/evidence/{id}`.
+        one at a time through `GET /vault/api/v1/evidence/{id}`.
 
         A passport can have several: a dossier is a snapshot of the proof chain at
         the moment it was generated, so one taken before a transfer and one taken
@@ -1772,7 +1772,7 @@ paths:
         `{"held": "nothing"}` for the field, or leaving it out while the field is
         empty), stores the record here, then patches the statement in with
         `{"held": "outside", "lawfulBasis": …, "record": "<id>"}`
-        (`PUT /api/v1/dpp/{dppId}`).
+        (`PUT /vault/api/v1/dpp/{dppId}`).
 
         **Only a draft.** A passport that is no longer a draft has a statement that
         can no longer be changed to name a new record, so it is refused with `409`.
@@ -1792,7 +1792,7 @@ paths:
         request body, which here is the personal data, and nothing could erase that
         hash once the record is erased. A caller that lost the answer lists the
         passport's records (`GET`, below), finds the first and erases it with
-        `DELETE /api/v1/personal-data/{record}`.
+        `DELETE /vault/api/v1/personal-data/{record}`.
 
         **The content is never returned.** The answer carries the record's
         identifier, the field and when it was stored, and no route of this node
@@ -1871,7 +1871,7 @@ paths:
 
         This is how an operator learns the identifier of a record whose statement was
         never written (an orphan), or of one whose answer was lost, and erases it
-        with `DELETE /api/v1/personal-data/{record}`.
+        with `DELETE /vault/api/v1/personal-data/{record}`.
 
         **A passport that has no records is a `200` with none.** A passport this node
         does not hold is `404`, so an operator can tell a mistyped identifier from a
@@ -3094,7 +3094,7 @@ paths:
         the archive of past versions or of the back-up copy. Serving one is a
         disclosure that needs a basis of its own, which only the controller can
         establish for each purpose. A record is stored with
-        `POST /api/v1/dpp/{dppId}/personal-data` and found, to be erased, with
+        `POST /vault/api/v1/dpp/{dppId}/personal-data` and found, to be erased, with
         `GET` on the same path, which lists identifiers and instants and no content.
 
         Admin-scoped, like every other route that removes something: the write scope
@@ -3697,7 +3697,7 @@ paths:
       summary: Rotate the node's signing key
       description: |
         Replaces the key this node signs passports and access credentials with.
-        **This is the node's signing key, not an API key.** API keys (`/api-keys`)
+        **This is the node's signing key, not an API key.** API keys (`/vault/api/v1/api-keys`)
         are untouched and keep working.
 
         By default this is a routine rotation: the current key is archived, not
@@ -4037,7 +4037,7 @@ paths:
       description: |
         Reads a published passport filtered to the caller's audience. No
         `X-DPP-Credential` header returns the same signed public view as
-        `/public/dpp/{dppId}`. A verified credential returns the passport
+        `/vault/public/dpp/{dppId}`. A verified credential returns the passport
         filtered to that audience's disclosure classes (ESPR Art. 77(2)),
         carrying the proof computed over that view. Credentialed reads are
         recorded to the passport's audit trail; anonymous reads are not.
@@ -4049,7 +4049,7 @@ paths:
         data states, such as a battery's `batteryType`. A credential naming
         categories does not cover a passport whose group states none. Out of scope,
         a valid credential gets a `200` with the public view, byte-identical to
-        `/public/dpp/{dppId}`, so the body carries no `disclosureSet`; only an
+        `/vault/public/dpp/{dppId}`, so the body carries no `disclosureSet`; only an
         elevated view names one. Denying instead would make this route a probe for
         which group or category a passport is in. The read is still recorded to
         the audit trail, with the public classes it was reduced to. `401` is for a
@@ -4069,7 +4069,7 @@ paths:
         version of a passport at a past moment to be retrievable by authenticated,
         authorised actors. With `asOf` this route returns the version that was
         current at that instant, to the readers who hold a credential and no API
-        key, which `GET /dpp/{dppId}/versions?asOf=` is not for. It is the same body
+        key, which `GET /vault/api/v1/dpp/{dppId}/versions?asOf=` is not for. It is the same body
         a live read gives the same credential: the payload that audience's
         publish-time proof covers, with that proof attached and `disclosureSet`
         naming the classes. A published passport's views are frozen when it is
@@ -6180,7 +6180,7 @@ components:
             - $ref: '#/components/schemas/ResponsibleOperatorSnapshot'
           description: |-
             Who is answerable for this product and under which law (Regulation (EU) 2024/1781 Annex III(k)). Frozen at publish for the same reason as `operatorIdentifier`: published content is covered by the signature over it, so a later transfer mints a new version rather than rewriting this one.
-            The role and legal basis are what the operator stated, for the node (`PATCH /operator`, `responsibility`) or with the passport when it was created, and are never defaulted. At publish, an existing statement that names another node is retained as stated. If it names this node, its role and legal basis are retained while the other operator details are read from this node's configuration. **Absent** when none was stated: a product group whose passport obligation is live is refused at publish without one, and any other publishes without it.
+            The role and legal basis are what the operator stated, for the node (`PATCH /vault/api/v1/operator`, `responsibility`) or with the passport when it was created, and are never defaulted. At publish, an existing statement that names another node is retained as stated. If it names this node, its role and legal basis are retained while the other operator details are read from this node's configuration. **Absent** when none was stated: a product group whose passport obligation is live is refused at publish without one, and any other publishes without it.
         facility:
           allOf:
             - $ref: '#/components/schemas/FacilitySnapshot'
@@ -6281,7 +6281,7 @@ components:
         - `active`: published and signed; publicly resolvable via QR
         - `suspended`: temporarily hidden (recall, dispute); JWS preserved
         - `retired`: post-retention; immutable; retained for regulatory record-keeping.
-          Not archiving: see `GET /dpp/{dppId}/versions` for EN 18221 clause 4.2
+          Not archiving: see `GET /vault/api/v1/dpp/{dppId}/versions` for EN 18221 clause 4.2
         - `superseded`: replaced by a newer passport version; terminal
         - `deactivated`: end-of-life declared (recycled, destroyed under a
           derogation, exported, or lost); terminal. The typed reason is carried by
@@ -6778,7 +6778,7 @@ components:
           type: string
     LintResult:
       type: object
-      description: 'Non-binding plausibility findings: arithmetic and physical-plausibility checks, distinct from binding compliance rules. Never gates publish, and may be recomputed at any time after publish via `POST /dpp/{dppId}/lint` (unlike `complianceResult`, which is frozen into the signed payload).'
+      description: 'Non-binding plausibility findings: arithmetic and physical-plausibility checks, distinct from binding compliance rules. Never gates publish, and may be recomputed at any time after publish via `POST /vault/api/v1/dpp/{dppId}/lint` (unlike `complianceResult`, which is frozen into the signed payload).'
       required:
         - packVersion
         - assessedAt
@@ -7019,7 +7019,7 @@ components:
           allOf:
             - $ref: '#/components/schemas/OperatorResponsibility'
           description: |-
-            The role the operator answers in for **this** product and the law that makes it answerable (ESPR Annex III point (k)). Optional: the node's own statement (`PATCH /operator`, `responsibility`) applies when this is omitted. It can be sent here because the basis belongs to the pairing of operator and product, so one value for the whole node would make an operator whose products fall under different laws sign one of them wrongly.
+            The role the operator answers in for **this** product and the law that makes it answerable (ESPR Annex III point (k)). Optional: the node's own statement (`PATCH /vault/api/v1/operator`, `responsibility`) applies when this is omitted. It can be sent here because the basis belongs to the pairing of operator and product, so one value for the whole node would make an operator whose products fall under different laws sign one of them wrongly.
 
             Only these two facts travel with the request. The name, contact details, identifier and DID in the passport's `responsibleOperator` are the operator's own and come from the node, and are read again at publish.
 
@@ -7050,10 +7050,10 @@ components:
             Declared here because `supersedesId` is protected: it is set by the write
             that creates the whole record, never by a field patch. Recording the link
             retires nothing: the predecessor is retired by
-            `POST /dpp/{dppId}/supersede` once this successor is published, and that
+            `POST /vault/api/v1/dpp/{dppId}/supersede` once this successor is published, and that
             route checks the two agree.
 
-            Only for a successor created independently. `POST /dpp/{dppId}/amend`
+            Only for a successor created independently. `POST /vault/api/v1/dpp/{dppId}/amend`
             mints its own successor and sets this field itself; it is not settable
             through that route and does not need to be.
         carrierSerial:
@@ -7621,7 +7621,7 @@ components:
             case.
 
             Checked against the assigned ISO 3166-1 list on
-            `POST /dpp/{dppId}/transfer/initiate`, not merely shaped: `de` and `XX`
+            `POST /vault/api/v1/dpp/{dppId}/transfer/initiate`, not merely shaped: `de` and `XX`
             are both refused with `422`. Canonical form is required rather than
             normalised because both operators are inside the payload this node signs,
             and upper-casing a caller's value before signing would sign something they
@@ -7784,7 +7784,7 @@ components:
 
             Null means **not read**: a placeholder seal, a format this node does not parse, unreadable bytes, or a deployment with no inspector wired. Never read null as "not self-issued": that is a finding, and it only comes from a certificate that was actually examined.
 
-            For what the *currently configured* backend produces, which is a different question, see `trustMode` on `GET /api/v1/seal`.
+            For what the *currently configured* backend produces, which is a different question, see `trustMode` on `GET /vault/api/v1/seal`.
         qualification:
           oneOf:
             - $ref: '#/components/schemas/SealQualification'
@@ -7952,7 +7952,7 @@ components:
       description: |
         A self-contained, signed snapshot of a passport's full proof chain,
         persisted by the node at generation time. Verification
-        (`POST /evidence/{id}/verify`) is an integrity check of the stored
+        (`POST /vault/api/v1/evidence/{id}/verify`) is an integrity check of the stored
         dossier against its own signatures and hash chains. See
         `docs/architecture/EVIDENCE-DOSSIER.md` for the full specification,
         including why `calcReceipts`/`checkpoint` are always empty/`null` in
@@ -8645,7 +8645,7 @@ components:
             How often the sending resolver flushes, in seconds.
 
             Declared rather than assumed. The node reports `ingesting` on
-            `GET /stats` by asking whether the last flush is recent, and "recent" is
+            `GET /vault/api/v1/stats` by asking whether the last flush is recent, and "recent" is
             only meaningful relative to how often the sender promised to call:
             `SCAN_FLUSH_INTERVAL_SECS` belongs to the resolver, a separate deployable
             whose environment the node cannot read.
@@ -10549,7 +10549,7 @@ components:
       description: |-
         The subset of `LifeStatus` a passport may be **created** in: Regulation (EU) 2023/1542, Annex XIII point 4(c), less `waste`.
 
-        A separate schema rather than a note on the full one, because a generated client must not be able to offer a value `POST /dpp` always refuses: `waste` is a transition of an existing record and is rejected here with `422`. The field's own description says why; the full vocabulary a passport can be *read* in is `LifeStatus`.
+        A separate schema rather than a note on the full one, because a generated client must not be able to offer a value `POST /vault/api/v1/dpp` always refuses: `waste` is a transition of an existing record and is rejected here with `422`. The field's own description says why; the full vocabulary a passport can be *read* in is `LifeStatus`.
       enum:
         - original
         - repurposed
@@ -11290,11 +11290,11 @@ components:
           description: |-
             Seals covering their passport's current signature.
 
-            In EN 319 102-1's terms this is `indeterminate`, **not** `totalPassed`: nothing about these seals has failed, and their certificates have not been validated by this node. See `validation` on `GET /api/v1/dpp/{dppId}/seal`.
+            In EN 319 102-1's terms this is `indeterminate`, **not** `totalPassed`: nothing about these seals has failed, and their certificates have not been validated by this node. See `validation` on `GET /vault/api/v1/dpp/{dppId}/seal`.
         superseded:
           type: integer
           description: |-
-            Seals over a different digest. Ordinarily a passport re-published after sealing, which is **not** a defect: the seal remains a valid attestation of the signature it covers, and `GET /api/v1/dpp/{dppId}/seal` reports it per passport as `coverage`.
+            Seals over a different digest. Ordinarily a passport re-published after sealing, which is **not** a defect: the seal remains a valid attestation of the signature it covers, and `GET /vault/api/v1/dpp/{dppId}/seal` reports it per passport as `coverage`.
 
             `totalFailed` / `hashFailure` when the question asked is about the passport's *current* signature, which is the question this walk asks.
         broken:
@@ -11302,13 +11302,13 @@ components:
           description: |-
             Seals whose own signature does not verify. **The finding.** Those passports are published and, in substance, unsealed, and invisible to `unsealedPublished`, which asks only whether a seal is present.
 
-            `totalFailed` / `sigCryptoFailure`, and EN 319 102-1 makes that verdict stable: no additional validation data can lift it. That is what makes a replacement seal worth buying for these and for nothing else here: `POST /api/v1/dpp/{dppId}/seal/repair`.
+            `totalFailed` / `sigCryptoFailure`, and EN 319 102-1 makes that verdict stable: no additional validation data can lift it. That is what makes a replacement seal worth buying for these and for nothing else here: `POST /vault/api/v1/dpp/{dppId}/seal/repair`.
         certificateFailed:
           type: integer
           description: |-
             Seals whose signature is sound and whose **certificate** was not, at the moment they were made: revoked before sealing, or outside its validity window, with an attested time to prove the order. `totalFailed` with a certificate sub-indication.
 
-            Counted apart from `broken` because the two need opposite responses. A broken seal is worth replacing; a seal made under a revoked certificate would only be replaced by another from the same certificate, so `POST /api/v1/dpp/{dppId}/seal/repair` refuses it and says why.
+            Counted apart from `broken` because the two need opposite responses. A broken seal is worth replacing; a seal made under a revoked certificate would only be replaced by another from the same certificate, so `POST /vault/api/v1/dpp/{dppId}/seal/repair` refuses it and says why.
 
             Where nothing attests when the seal was made, the same observation is *indeterminate* rather than a failure and the seal stays in `sound`: a certificate that has expired since is the ordinary state of an old seal.
         unreadable:
@@ -11465,7 +11465,7 @@ components:
         publish routes and is only then named here.
 
         For the other direction (correcting a published passport, where the successor
-        is derived from the record it replaces) use `POST /dpp/{dppId}/amend`, which
+        is derived from the record it replaces) use `POST /vault/api/v1/dpp/{dppId}/amend`, which
         mints the successor itself and cannot name one that already exists.
       required:
         - supersededBy
@@ -11658,7 +11658,7 @@ components:
           example: true
     RotateSigningKeyRequest:
       type: object
-      description: 'What to rotate the node''s signing key to. Not an API key: those are under `/api-keys`.'
+      description: 'What to rotate the node''s signing key to. Not an API key: those are under `/vault/api/v1/api-keys`.'
       additionalProperties: false
       properties:
         algorithm:

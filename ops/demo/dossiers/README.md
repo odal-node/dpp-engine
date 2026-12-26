@@ -33,7 +33,7 @@ build, not the demo.
 
 Try each with `odal verify <file>`, or the console's **Dossiers** menu item, in
 `dpp-engine`. Both upload the file to the node `odal` is connected to
-(`POST /api/v1/evidence/verify`), so a node has to be running; the verdict is
+(`POST /vault/api/v1/evidence/verify`), so a node has to be running; the verdict is
 the node's. `odal verify` exits 0 when every check passes, 1 when one fails, and
 2 when the node refuses the file as not a dossier.
 

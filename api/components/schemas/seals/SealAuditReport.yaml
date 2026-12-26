@@ -49,13 +49,13 @@ properties:
       In EN 319 102-1's terms this is `indeterminate`, **not** `totalPassed`:
       nothing about these seals has failed, and their certificates have not been
       validated by this node. See `validation` on
-      `GET /api/v1/dpp/{dppId}/seal`.
+      `GET /vault/api/v1/dpp/{dppId}/seal`.
   superseded:
     type: integer
     description: >-
       Seals over a different digest. Ordinarily a passport re-published after
       sealing, which is **not** a defect: the seal remains a valid attestation
-      of the signature it covers, and `GET /api/v1/dpp/{dppId}/seal` reports it
+      of the signature it covers, and `GET /vault/api/v1/dpp/{dppId}/seal` reports it
       per passport as `coverage`.
 
 
@@ -72,7 +72,7 @@ properties:
       `totalFailed` / `sigCryptoFailure`, and EN 319 102-1 makes that verdict
       stable: no additional validation data can lift it. That is what makes a
       replacement seal worth buying for these and for nothing else here:
-      `POST /api/v1/dpp/{dppId}/seal/repair`.
+      `POST /vault/api/v1/dpp/{dppId}/seal/repair`.
   certificateFailed:
     type: integer
     description: >-
@@ -85,7 +85,7 @@ properties:
       Counted apart from `broken` because the two need opposite responses. A
       broken seal is worth replacing; a seal made under a revoked certificate
       would only be replaced by another from the same certificate, so
-      `POST /api/v1/dpp/{dppId}/seal/repair` refuses it and says why.
+      `POST /vault/api/v1/dpp/{dppId}/seal/repair` refuses it and says why.
 
 
       Where nothing attests when the seal was made, the same observation is

@@ -107,7 +107,7 @@ command and one seed, before and after the fixes below.
 | Schema-valid request rejected | 25 | 25 | Rules a schema cannot state (below). They stay. |
 | Schema-violating request accepted | 4 | 3 | `credentials`, `discard-records` and `evidence/verify` accept a body outside what their schema declares. Not triaged (#745). |
 | Deleted resource still available | 2 | 2 | A retired operator identifier's audit trail is still readable. By design: the trail is append-only. |
-| Created resource not found | 1 | 0 | `DELETE /facilities/{id}` answered `404` for a facility the same scenario had just created, in one run. Not triaged (#745). |
+| Created resource not found | 1 | 0 | `DELETE /vault/api/v1/facilities/{id}` answered `404` for a facility the same scenario had just created, in one run. Not triaged (#745). |
 | **Unique failures** | **48** | **36** | |
 
 The total falls less than the causes do, because a run finds what it reaches in

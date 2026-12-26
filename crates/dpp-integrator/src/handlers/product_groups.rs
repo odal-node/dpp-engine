@@ -213,7 +213,7 @@ pub async fn get_product_group(Path(product_group): Path<String>) -> Response {
 
     if !known_keys(&catalog, &instruments).contains(product_group.as_str()) {
         return http_problem::not_found(format!(
-            "No product group '{product_group}'. GET /api/v1/product-groups lists the ones this node knows of."
+            "No product group '{product_group}'. GET /integrator/api/v1/product-groups lists the ones this node knows of."
         ))
         .into_response();
     }
