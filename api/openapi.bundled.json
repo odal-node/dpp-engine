@@ -2138,7 +2138,7 @@
       "post": {
         "operationId": "verifyUploadedEvidenceDossier",
         "summary": "Verify an uploaded dossier document",
-        "description": "Same checks as the stored-dossier verify endpoint, run against an uploaded\ndocument instead.\n\n`issuer_key` compares the keys that signed the document with the issuer's DID\ndocument: this node's own when the dossier is in its name, otherwise the one\nat the address the issuer's DID names. When that cannot be read the check is\n`unconfirmed` and the dossier is not verified, though no check failed.\n\nA `transferChain` member that dpp-core refuses to read is a failed\n`transfer_chain` check in a `200` report, naming the passport and the\nrecord dpp-core cited, with every other check reported as usual. A\n`transferChain` that is malformed in any other way is a `422`, like any\nother malformed dossier.\n",
+        "description": "Same checks as the stored-dossier verify endpoint, run against an uploaded\ndocument instead.\n\n`issuer_key` compares the keys that signed the document with the issuer's DID\ndocument: this node's own when the dossier is in its name, otherwise the one\nat the address the issuer's DID names. When that cannot be read the check is\n`unconfirmed` and the dossier is not verified, though no check failed. The\naddress is asked only once the document has been read as a dossier.\n\nA `transferChain` member that dpp-core refuses to read is a failed\n`transfer_chain` check in a `200` report, naming the passport and the\nrecord dpp-core cited, with every other check reported as usual. A\n`transferChain` that is malformed in any other way is a `422`, like any\nother malformed dossier.\n",
         "tags": [
           "Evidence Dossiers"
         ],

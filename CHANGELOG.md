@@ -27,7 +27,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   `--did-file` or `--did-url`. A dossier signed with a key revoked since then now fails.
   **Migration:** give `odal verify --offline` the issuer's DID document, fetched from the
   issuer. A script that reads the exit code has to expect 3, and a client of the verify
-  routes the status `unconfirmed`.
+  routes the status `unconfirmed`. Update `odal` together with the node: an earlier `odal`
+  cannot read that status and exits 2, and this one exits 3 for a node of an earlier
+  release, which does not check who signed.
 - **A path in `DID_WEB_BASE_URL` stops the node at start-up (#892).** The node's DID is made
   of the host and the port, and a path was ignored without a word. Two nodes under two
   paths of one host had the same DID and one DID document between them, so the signatures

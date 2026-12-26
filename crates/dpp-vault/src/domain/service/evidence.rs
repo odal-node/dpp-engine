@@ -16,7 +16,7 @@ use dpp_types::transfer::{ChainError, RefusedChain};
 use uuid::Uuid;
 
 use super::PassportService;
-use crate::domain::verify::{DossierParseError, IssuerDocument};
+use crate::domain::verify::{DossierParseError, IssuerDocument, UploadedDossier};
 
 impl PassportService {
     /// Generate an evidence dossier for a passport and persist it. Returns
@@ -108,37 +108,35 @@ impl PassportService {
 
     /// Verify a dossier document from outside this node.
     ///
+    /// The document names the issuer that is looked up, so it is read first: one
+    /// that is not a dossier starts no request.
+    ///
     /// # Errors
     /// [`DossierParseError`] when the document is not a dossier.
     pub async fn verify_uploaded_evidence(
         &self,
         document: &[u8],
     ) -> Result<VerificationReport, DossierParseError> {
-        let claimed = serde_json::from_slice::<serde_json::Value>(document)?;
-        let issuer = match claimed
-            .pointer("/manifest/issuerDid")
-            .and_then(serde_json::Value::as_str)
-        {
-            Some(did) => self.issuer_document(did).await,
-            None => Err("the dossier names no issuer".to_owned()),
-        };
-        crate::domain::verify::verify_dossier_json(
-            document,
-            issuer.as_ref().into(),
-            self.seal_inspector.as_deref(),
-        )
+        let dossier = UploadedDossier::read(document)?;
+        let issuer = self.issuer_document(dossier.issuer_did()).await;
+        Ok(dossier.verify(issuer.as_ref().into(), self.seal_inspector.as_deref()))
     }
 
     /// The DID document `did` publishes, and where it was read: this node's own
     /// from its key store, any other from the address the DID names.
     ///
+    /// When the node cannot read its own, it cannot tell whether `did` is its own
+    /// either, so nobody else is asked: a cached copy of the published document may
+    /// still hold a key that this node has revoked.
+    ///
     /// The reason when there is none. It goes into the report, where it says why
     /// the signer could not be confirmed.
     async fn issuer_document(&self, did: &str) -> Result<PublishedDocument, String> {
-        let own = self.identity.own_did_document().await;
-        if let Ok(document) = own
-            && document.get("id").and_then(serde_json::Value::as_str) == Some(did)
-        {
+        let document = self.identity.own_did_document().await.map_err(|e| {
+            tracing::warn!(error = %e, "could not read this node's DID document to check a dossier");
+            "this node could not read its own DID document".to_owned()
+        })?;
+        if document.get("id").and_then(serde_json::Value::as_str) == Some(did) {
             return Ok(PublishedDocument {
                 document,
                 source: "this node's own DID document".into(),
@@ -150,7 +148,8 @@ impl PassportService {
                 source: format!("the DID document {did} publishes"),
             }),
             Err(e) => {
-                tracing::warn!(%did, error = %e, "could not read a dossier issuer's DID document");
+                // Without the DID: it is text from an uploaded file.
+                tracing::warn!(error = %e, "could not read a dossier issuer's DID document");
                 Err("its published DID document could not be read".into())
             }
         }

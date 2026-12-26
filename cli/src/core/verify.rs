@@ -4,12 +4,12 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use dpp_types::evidence::VerificationReport;
+use dpp_types::evidence::{CheckResult, CheckStatus, ISSUER_KEY_CHECK, VerificationReport};
 use dpp_vault::domain::verify::{IssuerDocument, verify_dossier_json};
 
 use crate::{
     config::{Config, existing_file},
-    core::snapshot::fetch_did_document,
+    core::snapshot::{did_document_address, fetch_did_document},
     http::{OdalClient, describe_error},
 };
 
@@ -17,6 +17,9 @@ use crate::{
 /// dossier's id — whichever resolves is used. A bare name is looked for where
 /// `odal passport evidence -o` puts one, too, unless it is an id: that means the
 /// stored dossier, and nobody would see that a file was checked in its place.
+///
+/// A node from before 0.18.0 does not check who signed, and says nothing about it.
+/// Its report is completed with that, so it does not read as verified.
 pub async fn action_verify(
     target: &str,
     client: &OdalClient,
@@ -55,49 +58,65 @@ pub async fn action_verify(
     if !status.is_success() {
         bail!("Verification failed: {}", describe_error(status, &body));
     }
-    serde_json::from_str(&body).context("Failed to parse verification report as JSON")
+    let mut report: VerificationReport =
+        serde_json::from_str(&body).context("Failed to parse verification report as JSON")?;
+    if !report.checks.iter().any(|c| c.name == ISSUER_KEY_CHECK) {
+        report.checks.push(CheckResult {
+            name: ISSUER_KEY_CHECK.into(),
+            status: CheckStatus::Unconfirmed(
+                "this node's release does not check who signed a dossier; update the node, or \
+                 check the file with --offline and the issuer's DID document"
+                    .into(),
+            ),
+        });
+    }
+    Ok(report)
 }
+
+/// The issuer's DID document and where it came from, or why there is none.
+pub type Issuer = Result<(serde_json::Value, String), String>;
 
 /// Verify an evidence dossier file without a node.
 ///
-/// `issuer` is the issuer's DID document and where it came from. Without one the
-/// report says that nobody confirms who signed: the dossier's own copy of the
-/// document proves nothing, because whoever changed the dossier changed that too.
-pub fn action_verify_offline(
-    target: &str,
-    issuer: Option<&(serde_json::Value, String)>,
-) -> Result<VerificationReport> {
+/// Without the issuer's DID document the report says that nobody confirms who
+/// signed: the dossier's own copy of the document proves nothing, because whoever
+/// changed the dossier changed that too.
+pub fn action_verify_offline(target: &str, issuer: &Issuer) -> Result<VerificationReport> {
     let file = existing_file(target)
         .with_context(|| format!("`{target}` is not a file; --offline requires a dossier file"))?;
     let bytes = std::fs::read(file).with_context(|| format!("Cannot read file: {target}"))?;
     let issuer = match issuer {
-        Some((document, source)) => IssuerDocument::Known { document, source },
-        None => IssuerDocument::Unknown(
-            "pass the issuer's DID document with --did-file or --did-url to find out",
-        ),
+        Ok((document, source)) => IssuerDocument::Known { document, source },
+        Err(reason) => IssuerDocument::Unknown(reason),
     };
     verify_dossier_json(&dossier_body(bytes), issuer, None)
         .with_context(|| format!("Cannot verify dossier file: {target}"))
 }
 
 /// The issuer's DID document from a file or an address the operator names.
-pub async fn load_issuer(
-    did_file: Option<&str>,
-    did_url: Option<&str>,
-) -> Result<Option<(serde_json::Value, String)>> {
+///
+/// An address that does not answer is a reason in [`Issuer`] and not an error: the
+/// dossier can still be checked for changes, and that must not wait for the issuer.
+///
+/// # Errors
+/// The file cannot be read as JSON, or the address is not one to take a key from.
+pub async fn load_issuer(did_file: Option<&str>, did_url: Option<&str>) -> Result<Issuer> {
     if let Some(file) = did_file {
         let bytes = std::fs::read(file).with_context(|| format!("Cannot read file: {file}"))?;
         let document = serde_json::from_slice(&bytes)
             .with_context(|| format!("{file} is not a JSON DID document"))?;
-        return Ok(Some((document, format!("the DID document in {file}"))));
+        return Ok(Ok((document, format!("the DID document in {file}"))));
     }
-    match did_url {
-        Some(url) => Ok(Some((
-            fetch_did_document(url).await?,
-            format!("the DID document at {url}"),
-        ))),
-        None => Ok(None),
-    }
+    let Some(url) = did_url else {
+        return Ok(Err(
+            "pass the issuer's DID document with --did-file or --did-url to find out".into(),
+        ));
+    };
+    did_document_address(url)?;
+    Ok(match fetch_did_document(url).await {
+        Ok(document) => Ok((document, format!("the DID document at {url}"))),
+        Err(e) => Err(format!("{e:#}")),
+    })
 }
 
 /// The dossier a file holds, as the node's verify route wants it.

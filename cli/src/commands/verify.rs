@@ -4,7 +4,8 @@
 //! Exit codes match `VerificationReport::exit_code`'s documented convention:
 //! 0 verified, 1 tamper detected, 3 intact but nobody confirms who signed. A
 //! target that couldn't be reached, read, or parsed as a dossier is exit 2 —
-//! `action_verify` returns `Err` for that, never a report.
+//! `action_verify` returns `Err` for that, never a report. So is a `--did-file` or
+//! `--did-url` that names nothing usable. An issuer that does not answer is 3.
 
 use anyhow::Result;
 
@@ -21,7 +22,7 @@ pub async fn run_verify(
 ) -> Result<()> {
     let result = if offline {
         match load_issuer(did_file, did_url).await {
-            Ok(issuer) => action_verify_offline(target, issuer.as_ref()),
+            Ok(issuer) => action_verify_offline(target, &issuer),
             Err(e) => Err(e),
         }
     } else {

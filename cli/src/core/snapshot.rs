@@ -294,17 +294,25 @@ async fn resolve_key(
     })
 }
 
+/// `did_url` as an address a trust anchor may come from.
+///
+/// # Errors
+/// It is not a URL, or not one that [`require_authenticated_transport`] takes.
+pub(crate) fn did_document_address(did_url: &str) -> Result<url::Url> {
+    let address = url::Url::parse(did_url).with_context(|| format!("{did_url} is not a URL"))?;
+    require_authenticated_transport(&address)?;
+    Ok(address)
+}
+
 /// Fetch the DID document a check takes its keys from.
 ///
 /// # Errors
-/// The address is not one a trust anchor may come from
-/// ([`require_authenticated_transport`]), or does not answer with JSON.
+/// As [`did_document_address`], or the address does not answer with JSON.
 pub(crate) async fn fetch_did_document(did_url: &str) -> Result<serde_json::Value> {
-    let parsed = url::Url::parse(did_url).with_context(|| format!("{did_url} is not a URL"))?;
-    require_authenticated_transport(&parsed)?;
+    let address = did_document_address(did_url)?;
 
     let response = did_client()?
-        .get(parsed.clone())
+        .get(address)
         .send()
         .await
         .with_context(|| format!("fetching DID document from {did_url}"))?;

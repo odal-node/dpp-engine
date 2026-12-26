@@ -2020,7 +2020,8 @@ paths:
         `issuer_key` compares the keys that signed the document with the issuer's DID
         document: this node's own when the dossier is in its name, otherwise the one
         at the address the issuer's DID names. When that cannot be read the check is
-        `unconfirmed` and the dossier is not verified, though no check failed.
+        `unconfirmed` and the dossier is not verified, though no check failed. The
+        address is asked only once the document has been read as a dossier.
 
         A `transferChain` member that dpp-core refuses to read is a failed
         `transfer_chain` check in a `200` report, naming the passport and the

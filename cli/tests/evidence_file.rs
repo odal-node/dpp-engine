@@ -11,7 +11,8 @@ use helpers::{home_with_node, odal_env, recording_server};
 
 use std::time::Duration;
 
-const REPORT: &str = r#"{"trustAnchorNote":"test","checks":[]}"#;
+const REPORT: &str =
+    r#"{"trustAnchorNote":"test","checks":[{"name":"issuer_key","status":"pass"}]}"#;
 
 const DOSSIER: &str = r#"{"version":1,"passportId":"0198f000-0000-7000-8000-000000000001","generatedAt":"2026-11-12T20:00:00Z"}"#;
 
@@ -97,6 +98,27 @@ fn a_file_holding_the_dossier_itself_goes_up_as_it_is() {
     assert_eq!(sent.body, DOSSIER.as_bytes());
 }
 
+/// A node from before `issuer_key` finds a dossier sound that anybody may have signed
+/// again, because it takes the key from the dossier. Its report must not read as more.
+#[test]
+fn a_node_that_does_not_check_the_signer_does_not_make_a_dossier_verified() {
+    let earlier =
+        r#"{"trustAnchorNote":"test","checks":[{"name":"manifest_signature","status":"pass"}]}"#;
+    let (origin, _received) = recording_server("200 OK", earlier);
+    let home = home_with_node(&origin);
+    std::fs::write(home.path().join("d.json"), DOSSIER).unwrap();
+
+    let run = odal_env(
+        home.path(),
+        &["verify", "d.json"],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+
+    assert_eq!(run.code, 3, "{}", run.output());
+    assert!(run.output().contains("[ ?? ] issuer_key"));
+    assert!(!run.output().contains("VERIFIED"), "{}", run.output());
+}
+
 /// A file of the demo corpus, by its absolute path.
 fn demo(file: &str) -> String {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ops/demo/dossiers");
@@ -139,6 +161,35 @@ fn offline_verification_does_not_vouch_for_a_signer_it_cannot_check() {
     );
     assert_eq!(run.code, 1, "{}", run.output());
     assert!(run.output().contains("[FAIL] issuer_key"));
+}
+
+/// An issuer that does not answer leaves the signer open. What was changed in the
+/// dossier is found all the same.
+#[test]
+fn an_issuer_that_does_not_answer_hides_no_result() {
+    let home = tempfile::tempdir().unwrap();
+    // A port nobody listens on: bound for a moment, and free again.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/did.json", free.local_addr().unwrap());
+    drop(free);
+
+    let verify = |did_url: &str, file: &str| {
+        let dossier = demo(file);
+        helpers::odal(
+            home.path(),
+            &["verify", "--offline", "--did-url", did_url, &dossier],
+        )
+    };
+    let intact = verify(&url, "01-valid-simple.json");
+    assert_eq!(intact.code, 3, "{}", intact.output());
+    assert!(intact.output().contains(&url), "{}", intact.output());
+
+    let changed = verify(&url, "05-tampered-signature.json");
+    assert_eq!(changed.code, 1, "{}", changed.output());
+
+    // An address no key may come from is a wrong argument, not a silent issuer.
+    let refused = verify("http://issuer.example/did.json", "01-valid-simple.json");
+    assert_eq!(refused.code, 2, "{}", refused.output());
 }
 
 #[test]

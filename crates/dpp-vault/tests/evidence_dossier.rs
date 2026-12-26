@@ -10,7 +10,10 @@
 //! fake JWS that would never round-trip through the verifier).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -20,10 +23,11 @@ use dpp_dal::in_memory_repo::InMemoryPassportRepo;
 use dpp_dal::test_harness::temp_keystore_passphrase;
 use dpp_domain::{
     DppError, GhostBackup, GhostRegistrySync, PassthroughRegistry,
+    credential::SignedCredential,
     eol::{DeactivationReason, EolEvent},
     operator::{OperatorRole, ResponsibleOperator},
     passport::{FacilitySnapshot, ManufacturerInfo, Passport, PassportId},
-    ports::passport_repo::MAX_SUCCESSION_HOPS,
+    ports::{identity::IdentityPort, passport_repo::MAX_SUCCESSION_HOPS},
     product_group::ProductGroup,
     status::PassportStatus,
     transfer::{TransferChain, TransferReason},
@@ -223,8 +227,16 @@ async fn build_service() -> (
     ));
 
     let evidence_store = Arc::new(InMemoryEvidenceRepo::default());
+    let service = service_over(identity, evidence_store.clone());
 
-    let service = PassportService::new(
+    (service, evidence_store, issuer_did, key_dir)
+}
+
+fn service_over(
+    identity: Arc<dyn IdentityPort>,
+    evidence_store: Arc<InMemoryEvidenceRepo>,
+) -> PassportService {
+    PassportService::new(
         Arc::new(InMemoryPassportRepo::default()),
         identity,
         Arc::new(PassthroughRegistry::new()),
@@ -239,9 +251,37 @@ async fn build_service() -> (
         "https://resolver.example.com".to_owned(),
     )
     .with_transfer_store(Arc::new(InMemoryTransferStore::default()))
-    .with_evidence_store(evidence_store.clone());
+    .with_evidence_store(evidence_store)
+}
 
-    (service, evidence_store, issuer_did, key_dir)
+/// A node that cannot read its own keys, and counts how often it was asked.
+#[derive(Default)]
+struct UnreadableIdentity {
+    asked: AtomicUsize,
+}
+
+#[async_trait]
+impl IdentityPort for UnreadableIdentity {
+    async fn sign_passport(
+        &self,
+        _passport_id: PassportId,
+        _payload: &serde_json::Value,
+    ) -> Result<SignedCredential, DppError> {
+        Err(DppError::Signing("unreadable".into()))
+    }
+
+    async fn verify_signature(
+        &self,
+        _jws: &str,
+        _payload: &serde_json::Value,
+    ) -> Result<bool, DppError> {
+        Err(DppError::Signing("unreadable".into()))
+    }
+
+    async fn own_did_document(&self) -> Result<serde_json::Value, DppError> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        Err(DppError::Signing("unreadable".into()))
+    }
 }
 
 fn draft_passport() -> Passport {
@@ -462,6 +502,45 @@ async fn a_dossier_somebody_else_signed_in_this_nodes_name_is_refused() {
     let mut unreachable = own;
     unreachable.manifest.issuer_did = "did:web:nobody.invalid".into();
     assert!(issuer_key(&node, &unreachable).await.is_unconfirmed());
+}
+
+/// A node that cannot read its own document cannot tell its own dossier from anybody
+/// else's. It says so, and does not take the published copy instead: a cache may still
+/// serve one with a key that was revoked here.
+#[tokio::test]
+async fn a_node_that_cannot_read_its_own_document_asks_nobody_else() {
+    let (node, _evidence, _issuer_did, _key_dir) = build_service().await;
+    let auth = auth();
+    let draft = node.create(draft_passport(), &auth).await.expect("create");
+    node.publish(draft.id, &auth).await.expect("publish");
+    let record = node.generate_evidence(draft.id, &auth).await;
+    let own = record.expect("generate evidence").dossier;
+
+    let identity = Arc::new(UnreadableIdentity::default());
+    let node = service_over(identity.clone(), Arc::default());
+    let CheckStatus::Unconfirmed(reason) = issuer_key(&node, &own).await else {
+        panic!("the signer cannot be confirmed");
+    };
+
+    assert!(
+        reason.contains("this node could not read its own DID document"),
+        "{reason}"
+    );
+    assert_eq!(identity.asked.load(Ordering::Relaxed), 1);
+}
+
+/// A document names the issuer whose address is asked, so one that is not a dossier is
+/// refused before that.
+#[tokio::test]
+async fn a_document_that_is_not_a_dossier_starts_no_lookup() {
+    let identity = Arc::new(UnreadableIdentity::default());
+    let node = service_over(identity.clone(), Arc::default());
+
+    let document = br#"{"manifest":{"issuerDid":"did:web:issuer.example"}}"#;
+    let read = node.verify_uploaded_evidence(document).await;
+
+    assert!(read.is_err(), "{read:?}");
+    assert_eq!(identity.asked.load(Ordering::Relaxed), 0);
 }
 
 /// Nothing limits how often a passport is corrected, so nothing may be lost when it was

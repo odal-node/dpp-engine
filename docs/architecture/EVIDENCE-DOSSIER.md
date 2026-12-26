@@ -82,15 +82,23 @@ signed payload means the verifier only checks that the signature covers this pay
 | `calc_receipts` | Not applicable in v1 |
 | `component_graph` | The embedded tree report shows no integrity violation. A component that was unreachable when the dossier was built is reported as incomplete, not failed |
 | `qualified_seal` | The seal covers the JWS it is served with, recomputed from `signedOverJws` rather than read from the dossier's own `payloadHash`. Not applicable without a seal |
-| `issuer_key` | The keys that signed the manifest and both views are keys the issuer publishes, by a DID document that does not come from the dossier. `unconfirmed` when there is no such document |
+| `issuer_key` | The keys that signed the manifest and both views are keys the issuer publishes, by a DID document that does not come from the dossier. `unconfirmed` when there is no such document, and when a node cannot read its own: it then asks nobody else, because a copy of the published one may be older than a revocation |
 | `input_fidelity` | The canonical bytes of the input equal the canonical bytes of the parsed dossier (below) |
 
 Exit codes: `0` every check passed or was not applicable, `1` a check failed, `2` the
-input could not be read or parsed, `3` no check failed and `issuer_key` is unconfirmed. The uploaded-dossier verify route answers `422`
-when its document cannot be parsed. Other malformed data in a stored dossier is an
-internal error on fetch or stored verification. During stored verification, a
-refused transfer chain takes precedence over another malformed field and returns
-`409`.
+input could not be read or parsed, `3` no check failed and `issuer_key` is unconfirmed.
+An issuer that does not answer is `3` or `1`, never `2`: every other check still runs. A
+report from a node of an earlier release has no `issuer_key`, and `odal` counts that as
+unconfirmed.
+
+The uploaded-dossier verify route answers `422` when its document cannot be parsed, and
+asks nobody about it. Any API key may use the route, a read-only one too. The issuer's
+document is then fetched from the address its DID names, over the guarded path every
+outbound request takes, and is never part of the answer.
+
+Other malformed data in a stored dossier is an internal error on fetch or stored
+verification. During stored verification, a refused transfer chain takes precedence
+over another malformed field and returns `409`.
 
 ### Why the manifest hashes every member
 

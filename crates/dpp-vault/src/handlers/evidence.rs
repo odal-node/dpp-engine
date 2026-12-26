@@ -32,8 +32,13 @@ fn parse_dossier_id(s: &str) -> Result<Uuid, axum::response::Response> {
 /// DID fetches, which reach out to hosts named on the passport's transfer
 /// records. Neither is something a read-only credential should be able to start.
 ///
-/// The three read endpoints below stay unscoped: they serve or check what is
-/// already stored.
+/// The endpoints below stay unscoped: they store nothing. Verifying a dossier of
+/// another issuer does fetch that issuer's DID document, and an uploaded file names
+/// the issuer. That is left to a read-only credential on purpose, because a check
+/// without it says nothing about the signer, and whoever checks dossiers often holds
+/// no more than that. It is one guarded request to a public address, the document it
+/// brings is never returned, and the credentialed read sends the same kind for a
+/// caller who has not authenticated at all.
 pub async fn generate_evidence_handler(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,

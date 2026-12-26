@@ -5,7 +5,8 @@
 use dpp_domain::transfer::{ChainReadError, TransferChain, TransferError};
 use dpp_types::audit::verify_audit_chain;
 use dpp_types::evidence::{
-    CheckResult, CheckStatus, DossierV1, VerificationReport, compute_content_hashes, content_hash,
+    CheckResult, CheckStatus, DossierV1, ISSUER_KEY_CHECK, VerificationReport,
+    compute_content_hashes, content_hash,
 };
 use serde::Deserialize;
 
@@ -243,7 +244,7 @@ fn verify_members(
     // The signing key is the issuer's. Every check above reads the key from the
     // dossier, so together they show one consistent file and not who made it.
     checks.push(CheckResult {
-        name: "issuer_key".into(),
+        name: ISSUER_KEY_CHECK.into(),
         status: issuer_key_status(dossier, issuer),
     });
 
@@ -459,33 +460,71 @@ pub fn verify_dossier_json(
     issuer: IssuerDocument<'_>,
     seals: Option<&dyn dpp_types::SealInspector>,
 ) -> Result<VerificationReport, DossierParseError> {
-    let mut raw: serde_json::Value = serde_json::from_slice(bytes)?;
-    if let Some(report) = verify_with_refused_chain(bytes, &mut raw, issuer, seals)? {
-        return Ok(report);
-    }
-    // Parsed a second time directly from `bytes` rather than `raw.clone()` —
-    // cheaper than deep-cloning an already-parsed `Value` tree, and this
-    // function runs on every dossier verify (both stored and uploaded).
-    let dossier: DossierV1 = serde_json::from_slice(bytes)?;
-
-    let mut report = verify_dossier(&dossier, issuer, seals);
-    report.checks.push(input_fidelity_check(&raw, &dossier));
-    Ok(report)
+    Ok(UploadedDossier::read(bytes)?.verify(issuer, seals))
 }
 
-/// Verify a dossier in which only transfer chains are refused by dpp-core.
+/// A document that reads as a dossier, before any check of it.
+///
+/// [`verify_dossier_json`] in two steps, for a caller that has to look the issuer
+/// up in between: a document that is not a dossier is refused before anybody is
+/// asked about it.
+pub struct UploadedDossier {
+    /// The document as received, without the members in `refused`.
+    raw: serde_json::Value,
+    dossier: DossierV1,
+    refused: Option<RefusedChains>,
+}
+
+impl UploadedDossier {
+    /// # Errors
+    /// [`DossierParseError`], as [`verify_dossier_json`] says.
+    pub fn read(bytes: &[u8]) -> Result<Self, DossierParseError> {
+        let mut raw: serde_json::Value = serde_json::from_slice(bytes)?;
+        let (dossier, refused) = match read_with_refused_chain(bytes, &mut raw)? {
+            Some((dossier, refused)) => (dossier, Some(refused)),
+            // Parsed a second time directly from `bytes` rather than `raw.clone()` —
+            // cheaper than deep-cloning an already-parsed `Value` tree, and this
+            // function runs on every dossier verify (both stored and uploaded).
+            None => (serde_json::from_slice(bytes)?, None),
+        };
+        Ok(Self {
+            raw,
+            dossier,
+            refused,
+        })
+    }
+
+    /// The DID the dossier says signed it.
+    #[must_use]
+    pub fn issuer_did(&self) -> &str {
+        &self.dossier.manifest.issuer_did
+    }
+
+    #[must_use]
+    pub fn verify(
+        &self,
+        issuer: IssuerDocument<'_>,
+        seals: Option<&dyn dpp_types::SealInspector>,
+    ) -> VerificationReport {
+        let mut report = verify_members(&self.dossier, self.refused.as_ref(), issuer, seals);
+        report
+            .checks
+            .push(input_fidelity_check(&self.raw, &self.dossier));
+        report
+    }
+}
+
+/// Read a dossier in which only transfer chains are refused by dpp-core.
 ///
 /// The chains are read before the whole dossier is deserialized, so no
 /// `serde_json::Error` from `DossierV1` needs to be classified. The document is
 /// still refused if any object in `bytes` holds a key twice, if a chain is malformed
 /// and not refused, or if the dossier without the refused members is malformed. `raw`
 /// is taken apart rather than copied.
-fn verify_with_refused_chain(
+fn read_with_refused_chain(
     bytes: &[u8],
     raw: &mut serde_json::Value,
-    issuer: IssuerDocument<'_>,
-    seals: Option<&dyn dpp_types::SealInspector>,
-) -> Result<Option<VerificationReport>, DossierParseError> {
+) -> Result<Option<(DossierV1, RefusedChains)>, DossierParseError> {
     let mut names = Vec::new();
     let mut refusals = Vec::new();
     for name in CHAIN_MEMBERS {
@@ -524,10 +563,7 @@ fn verify_with_refused_chain(
     }
     let dossier = DossierV1::deserialize(&*raw)?;
 
-    let refused = RefusedChains { members, refusals };
-    let mut report = verify_members(&dossier, Some(&refused), issuer, seals);
-    report.checks.push(input_fidelity_check(raw, &dossier));
-    Ok(Some(report))
+    Ok(Some((dossier, RefusedChains { members, refusals })))
 }
 
 /// A JSON document in which no object holds the same key twice, at any depth.

@@ -349,6 +349,10 @@ impl CheckResult {
     }
 }
 
+/// The check that says who signed a dossier. A report without it comes from a
+/// release that did not ask, so nothing in it speaks for the signer.
+pub const ISSUER_KEY_CHECK: &str = "issuer_key";
+
 /// The full result of verifying a dossier.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
