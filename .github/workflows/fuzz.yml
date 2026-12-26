@@ -107,17 +107,30 @@ jobs:
               done ;;
           esac
           find "$corpus" -mindepth 1 -maxdepth 1 | wc -l
+      # On its own, so that a target that does not compile says so in the log.
+      - name: Build ${{ matrix.target }}
+        working-directory: dpp-engine
+        run: cargo +nightly fuzz build ${{ matrix.target }}
       # `-timeout=10` reports any single input that takes ten seconds as a
       # finding, rather than libFuzzer's default of twenty minutes: the import
       # parsers' bomb guards exist to bound exactly that.
       - name: Fuzz ${{ matrix.target }} (60s smoke)
+        id: fuzz
         working-directory: dpp-engine
         run: >-
+          bash scripts/findings.sh run "$RUNNER_TEMP/findings"
           cargo +nightly fuzz run ${{ matrix.target }} --
           -max_total_time=60 -max_len=${{ env.MAX_LEN }} -timeout=10 -print_final_stats=1
-      - name: Upload crash artifacts
-        if: failure()
+      - name: Encrypt what it found
+        if: failure() && steps.fuzz.outcome == 'failure'
+        working-directory: dpp-engine
+        run: |
+          if [ -d fuzz/artifacts ]; then cp -r fuzz/artifacts "$RUNNER_TEMP/findings/"; fi
+          bash scripts/findings.sh seal "$RUNNER_TEMP/findings" "$RUNNER_TEMP/findings.tar.gz.gpg"
+      - name: Upload it
+        if: failure() && steps.fuzz.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-artifacts-${{ matrix.target }}
-          path: dpp-engine/fuzz/artifacts/
+          name: fuzz-findings-${{ matrix.target }}
+          path: ${{ runner.temp }}/findings.tar.gz.gpg
+          if-no-files-found: error
