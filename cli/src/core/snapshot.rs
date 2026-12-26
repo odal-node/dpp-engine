@@ -176,7 +176,7 @@ fn require_authenticated_transport(url: &url::Url) -> Result<()> {
     Err(anyhow!(
         "refusing to take a trust anchor from {url} over {}: the DID document supplies the key \
          this check relies on, so anyone able to rewrite that response can forge a passing \
-         verdict. Use https, or pass the key directly with --key.",
+         verdict. Use https, or give the key yourself (--key, or --did-file for a dossier).",
         url.scheme()
     ))
 }
@@ -272,6 +272,34 @@ async fn resolve_key(
             .map_err(|e| anyhow!("--key is not an Ed25519 public key: {e}"));
     }
     let did_url = did_url.ok_or_else(|| anyhow!("no key source given: pass --key or --did-url"))?;
+    let did_document = fetch_did_document(did_url).await?;
+
+    // The key the proof's `kid` names in the document. A proof that names none is
+    // not checked against a key chosen for it.
+    let resolved = document
+        .get("snapshotJwsSignature")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|proof| dpp_crypto::jws::resolve_verification_key(&did_document, proof));
+
+    // Said as what it is: the document is fine, and it is the proof's `kid` that
+    // names no method in it. A proof signed before keys were named by thumbprint,
+    // or by a key since removed, names none, and sending the operator to inspect
+    // a healthy DID document would hide that.
+    resolved.ok_or_else(|| {
+        anyhow!(
+            "no verification method in the DID document at {did_url} is named by the \
+             snapshot's proof, so there is no key to check it under (a proof signed before \
+             keys were named by thumbprint, or by a key since removed, names none)"
+        )
+    })
+}
+
+/// Fetch the DID document a check takes its keys from.
+///
+/// # Errors
+/// The address is not one a trust anchor may come from
+/// ([`require_authenticated_transport`]), or does not answer with JSON.
+pub(crate) async fn fetch_did_document(did_url: &str) -> Result<serde_json::Value> {
     let parsed = url::Url::parse(did_url).with_context(|| format!("{did_url} is not a URL"))?;
     require_authenticated_transport(&parsed)?;
 
@@ -292,27 +320,8 @@ async fn resolve_key(
         &format!("the DID document from {did_url}"),
     )
     .await?;
-    let did_document: serde_json::Value = serde_json::from_slice(&body)
-        .with_context(|| format!("{did_url} did not return a JSON DID document"))?;
-
-    // The key the proof's `kid` names in the document. A proof that names none is
-    // not checked against a key chosen for it.
-    let resolved = document
-        .get("snapshotJwsSignature")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|proof| dpp_crypto::jws::resolve_verification_key(&did_document, proof));
-
-    // Said as what it is: the document is fine, and it is the proof's `kid` that
-    // names no method in it. A proof signed before keys were named by thumbprint,
-    // or by a key since removed, names none, and sending the operator to inspect
-    // a healthy DID document would hide that.
-    resolved.ok_or_else(|| {
-        anyhow!(
-            "no verification method in the DID document at {did_url} is named by the \
-             snapshot's proof, so there is no key to check it under (a proof signed before \
-             keys were named by thumbprint, or by a key since removed, names none)"
-        )
-    })
+    serde_json::from_slice(&body)
+        .with_context(|| format!("{did_url} did not return a JSON DID document"))
 }
 
 /// True for a target this command should fetch rather than open.

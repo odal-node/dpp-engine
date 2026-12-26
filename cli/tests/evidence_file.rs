@@ -97,26 +97,55 @@ fn a_file_holding_the_dossier_itself_goes_up_as_it_is() {
     assert_eq!(sent.body, DOSSIER.as_bytes());
 }
 
+/// A file of the demo corpus, by its absolute path.
+fn demo(file: &str) -> String {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ops/demo/dossiers");
+    dir.join(file).to_str().unwrap().to_owned()
+}
+
 #[test]
 fn offline_verification_checks_a_dossier_without_a_node_or_profile() {
     let home = tempfile::tempdir().unwrap();
-    let dossier = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../ops/demo/dossiers/01-valid-simple.json");
-    let dossier = dossier.to_str().unwrap();
+    let (dossier, issuer) = (demo("01-valid-simple.json"), demo("issuer-did.json"));
 
-    let run = helpers::odal(home.path(), &["verify", "--offline", dossier]);
+    let run = helpers::odal(
+        home.path(),
+        &["verify", "--offline", "--did-file", &issuer, &dossier],
+    );
 
     assert_eq!(run.code, 0, "{}", run.output());
     assert!(run.output().contains("VERIFIED — every check passed."));
 }
 
+/// A genuine dossier and one signed again by somebody else look the same from
+/// the inside. Without the issuer's key neither is called verified, and with it
+/// the second one is found.
+#[test]
+fn offline_verification_does_not_vouch_for_a_signer_it_cannot_check() {
+    let home = tempfile::tempdir().unwrap();
+    let forged = demo("12-signed-by-somebody-else.json");
+
+    for dossier in [&demo("01-valid-simple.json"), &forged] {
+        let run = helpers::odal(home.path(), &["verify", "--offline", dossier]);
+        assert_eq!(run.code, 3, "{}", run.output());
+        assert!(run.output().contains("SIGNER NOT CONFIRMED"));
+        assert!(!run.output().contains("VERIFIED"), "{}", run.output());
+    }
+
+    let issuer = demo("issuer-did.json");
+    let run = helpers::odal(
+        home.path(),
+        &["verify", "--offline", "--did-file", &issuer, &forged],
+    );
+    assert_eq!(run.code, 1, "{}", run.output());
+    assert!(run.output().contains("[FAIL] issuer_key"));
+}
+
 #[test]
 fn offline_verification_unwraps_a_stored_evidence_record_without_a_node_or_profile() {
     let home = tempfile::tempdir().unwrap();
-    let dossier_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../ops/demo/dossiers/01-valid-simple.json");
     let dossier: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dossier_path).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(demo("01-valid-simple.json")).unwrap()).unwrap();
     let record = serde_json::json!({
         "id": "0198f000-0000-7000-8000-0000000000aa",
         "passportId": dossier["passportId"],
@@ -129,7 +158,11 @@ fn offline_verification_unwraps_a_stored_evidence_record_without_a_node_or_profi
     std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
     let record_path = record_path.to_str().unwrap();
 
-    let run = helpers::odal(home.path(), &["verify", "--offline", record_path]);
+    let issuer = demo("issuer-did.json");
+    let run = helpers::odal(
+        home.path(),
+        &["verify", "--offline", "--did-file", &issuer, record_path],
+    );
 
     assert_eq!(run.code, 0, "{}", run.output());
     assert!(run.output().contains("VERIFIED — every check passed."));

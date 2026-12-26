@@ -1961,8 +1961,10 @@ paths:
       summary: Verify a stored dossier
       description: |
         An integrity check against the stored dossier's own signatures and
-        hash chains. A tamper is still a `200` response: the report's
-        `checks` name which check failed.
+        hash chains, and a comparison of the signing keys with the issuer's DID
+        document (`issuer_key`). A tamper is still a `200` response: the report's
+        `checks` name which check failed. A dossier signed with a key that was
+        revoked since fails `issuer_key`.
 
         A dossier whose transfer chain dpp-core refuses to read is reported the
         same way: the `transfer_chain` check fails, naming the passport and the
@@ -2014,6 +2016,11 @@ paths:
       description: |
         Same checks as the stored-dossier verify endpoint, run against an uploaded
         document instead.
+
+        `issuer_key` compares the keys that signed the document with the issuer's DID
+        document: this node's own when the dossier is in its name, otherwise the one
+        at the address the issuer's DID names. When that cannot be read the check is
+        `unconfirmed` and the dossier is not verified, though no check failed.
 
         A `transferChain` member that dpp-core refuses to read is a failed
         `transfer_chain` check in a `200` report, naming the passport and the
@@ -8208,7 +8215,7 @@ components:
       properties:
         trustAnchorNote:
           type: string
-          example: trust anchored to the dossier's embedded DID-document snapshot dated 2026-07-10T00:00:00Z
+          example: the issuer's key was compared with this node's own DID document
         checks:
           type: array
           items:
@@ -8229,9 +8236,14 @@ components:
             - pass
             - fail
             - absent
+            - unconfirmed
         detail:
           type: string
-          description: Present when status is `fail` or `absent`.
+          description: |
+            Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check
+            that does not apply to this dossier. `unconfirmed` is one that applies and
+            could not be made, and the dossier is not verified without it: `issuer_key`,
+            when the issuer's published DID document could not be read.
     PassportRegistryView:
       type: object
       description: 'EU-registry state for one passport. `configured: false` means this deployment has no registry queues at all: reported instead of a row of zeros, which would read as "everything is registered".'

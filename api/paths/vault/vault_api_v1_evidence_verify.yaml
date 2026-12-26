@@ -5,6 +5,11 @@ post:
     Same checks as the stored-dossier verify endpoint, run against an uploaded
     document instead.
 
+    `issuer_key` compares the keys that signed the document with the issuer's DID
+    document: this node's own when the dossier is in its name, otherwise the one
+    at the address the issuer's DID names. When that cannot be read the check is
+    `unconfirmed` and the dossier is not verified, though no check failed.
+
     A `transferChain` member that dpp-core refuses to read is a failed
     `transfer_chain` check in a `200` report, naming the passport and the
     record dpp-core cited, with every other check reported as usual. A

@@ -17,6 +17,17 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   inside more JSON, so the evidence dossier of a passport whose `materialRecovery` was
   nested about 124 levels was one that a JSON reader refuses.
   **Migration:** none for a body as the API describes it: none comes near 64 levels.
+- **A dossier is verified only when the issuer's key was confirmed outside it
+  (GHSA-qfp4-f2wc-r3g9, #903).** A dossier brings the key its signatures are checked with. A
+  changed dossier, signed again with somebody else's key under the issuer's name, passed
+  every check. A new check, `issuer_key`, compares the keys with the issuer's own DID
+  document: the node's own for its own dossiers, the published one for any other issuer.
+  When that document cannot be read the check is `unconfirmed`, a new status in the
+  report, and `odal verify` exits 3. `odal verify --offline` takes the document from
+  `--did-file` or `--did-url`. A dossier signed with a key revoked since then now fails.
+  **Migration:** give `odal verify --offline` the issuer's DID document, fetched from the
+  issuer. A script that reads the exit code has to expect 3, and a client of the verify
+  routes the status `unconfirmed`.
 - **A path in `DID_WEB_BASE_URL` stops the node at start-up (#892).** The node's DID is made
   of the host and the port, and a path was ignored without a word. Two nodes under two
   paths of one host had the same DID and one DID document between them, so the signatures
@@ -202,10 +213,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 - **Compromise rotation revokes the signing key and supersedes affected passports (#681).**
   `odal key rotate --compromised` atomically revokes the current key and installs a
   replacement; the revoked key is absent from the DID document, so its existing
-  proofs fail against the current document. Existing proof files can still verify
-  against their embedded historical DID snapshot. The production runbook records the
-  ordered inventory, verification and successor steps; the node integration test
-  pins the public read, node/offline dossier checks, DID document and successor.
+  proofs fail against the current document, and so do evidence files signed with it. The
+  production runbook records the ordered inventory, verification and successor steps; the
+  node integration test pins the public read, node/offline dossier checks, DID document
+  and successor.
 - **ES256, ES384 and ES512 are opt-in signing algorithms, at key generation and at
   rotation (#610, #768).** `SIGNING_KEY_ALGORITHM` accepts any of those JOSE names and
   makes the key a node generates the first time its key store has none a P-256,
@@ -306,6 +317,22 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 - **An import that is not a multipart upload, and a method the resolver does not serve, are
   answered with a problem document (#769, #822).** The first was plain text and the second
   had no body. The status codes are what they were.
+- **Entries stored at the same moment keep a passport's audit trail whole
+  (GHSA-j8qj-7c56-7gxj, #903).** An entry got its time when it was made and its link when it
+  was stored. Two requests at once, such as two reads with a credential, could store
+  theirs in the other order, and the trail then read as changed though nobody had
+  changed it. The time is now given as the entry is stored, always later than the one
+  before it. A trail that already broke this way stays as it is: entries are never
+  rewritten.
+- **The component check reads the list a passport signed (GHSA-5qjh-f3vj-2766, #903).**
+  `verify-tree`, and the component report in a dossier, took a component's own
+  components from the text around its signature, which nothing covers. Whoever served
+  that page could leave one out or exchange it, and the tree still read `verified`. The
+  list now comes from the signed view, and one that is not a list is refused.
+- **A password in the query of a database address stays out of the log (#903).** The node,
+  the vault and the resolver print the address they connect to, without the login before
+  the `@`. A login written as `?user=…&password=…` was printed with it. The query is cut
+  now. If you wrote yours that way, change the password.
 - **A refused `RESOLVER_BASE_URL` shows no part of its query or fragment (#892).** With an
   `@` in one of them, the start-up error printed what followed it.
 - **The passport page answers `502` when the vault's answer cannot be read (#900).** It

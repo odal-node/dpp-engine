@@ -10,7 +10,7 @@ use axum::{
 use dpp_types::transfer::ChainError;
 use uuid::Uuid;
 
-use crate::{domain::verify::verify_dossier_json, middleware::auth::AuthContext, state::AppState};
+use crate::{middleware::auth::AuthContext, state::AppState};
 
 use super::error::{
     api_error, field_conflict_error, internal_error, not_found_error, parse_passport_id,
@@ -125,11 +125,11 @@ pub async fn verify_document_handler(
     Extension(_auth): Extension<AuthContext>,
     body: Bytes,
 ) -> impl IntoResponse {
-    // The uploaded file is self-contained — it carries the seal and the
-    // signature that seal should cover — so this check needs nothing from the
-    // node but the ability to read CAdES. A deployment without a seal reader
-    // reports the check absent rather than failing it.
-    match verify_dossier_json(&body, state.service.seal_inspector.as_deref()) {
+    // The uploaded file carries the seal and the signature that seal should
+    // cover, so that check needs nothing from the node but the ability to read
+    // CAdES. A deployment without a seal reader reports the check absent rather
+    // than failing it. Who signed the file is asked outside it.
+    match state.service.verify_uploaded_evidence(&body).await {
         Ok(report) => (StatusCode::OK, Json(report)).into_response(),
         Err(e) => api_error(
             StatusCode::UNPROCESSABLE_ENTITY,

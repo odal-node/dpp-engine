@@ -50,7 +50,7 @@ use dpp_types::evidence::{
     DossierManifest, DossierV1, SignedKeyOrder, SignedLayer, compute_content_hashes,
 };
 use dpp_vault::domain::service::{declared_eol, published_views, stamp_publish_obligations};
-use dpp_vault::domain::verify::{acceptance_payload, verify_dossier_json};
+use dpp_vault::domain::verify::{IssuerDocument, acceptance_payload, verify_dossier_json};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 
@@ -243,6 +243,8 @@ const RESOLVER_BASE: &str = "https://dpp.acme.example";
 enum Payload {
     /// A battery passport, published the way the node publishes one.
     Passport,
+    /// The same passport, claiming twice the capacity.
+    Improved,
     /// Keys and numbers that catch a verifier which canonicalises wrongly. No
     /// node issues a passport like this; see [`vectors_payload`].
     Vectors,
@@ -264,11 +266,11 @@ enum Payload {
 /// (Annex XIII point 2), the test report results are for authorities only
 /// (point 3), and the battery's own performance, state of health, status and
 /// use are for persons with a legitimate interest only (point 4).
-fn demo_passport() -> Passport {
+fn demo_passport(capacity_ah: f64) -> Passport {
     let mut p: Passport = serde_json::from_value(json!({
         "id": PID,
         "batchId": "ACME-LMT-2026-09",
-        "productName": "Acme LMT 48V 20Ah battery pack",
+        "productName": format!("Acme LMT 48V {capacity_ah}Ah battery pack"),
         "productGroup": "battery",
         "manufacturer": {
             "name": "Acme Zellen GmbH",
@@ -294,7 +296,7 @@ fn demo_passport() -> Passport {
             "nominalVoltageV": 48.0,
             "minimalVoltageV": 39.0,
             "maximumVoltageV": 54.6,
-            "nominalCapacityAh": 20.0,
+            "nominalCapacityAh": capacity_ah,
             "originalPowerCapabilityW": 960.0,
             "powerLimitMinW": 20.0,
             "powerLimitMaxW": 1500.0,
@@ -317,7 +319,10 @@ fn demo_passport() -> Passport {
                 { "name": "Lithium", "casNumber": "7439-93-2", "weightGrams": 420.0 },
                 { "name": "Natural graphite", "casNumber": "7782-42-5", "weightGrams": 1800.0 }
             ],
-            "markingInformation": "Separate-collection symbol per Art. 13(4); capacity 20 Ah / 960 Wh; 48 V LMT",
+            "markingInformation": format!(
+                "Separate-collection symbol per Art. 13(4); capacity {capacity_ah} Ah / {} Wh; 48 V LMT",
+                capacity_ah * 48.0
+            ),
             "euDeclarationOfConformity": "EU-DoC ACME-2026-LMT-0901, per Regulation (EU) 2023/1542 Art. 18",
             "wasteBatteryInformation": "Return the battery to a bicycle retailer or a municipal collection point. Do not place it in household waste.",
             "cathodeMaterial": [
@@ -341,7 +346,7 @@ fn demo_passport() -> Passport {
             "testReportResults": "EN 50604-1:2016 pass; UN 38.3 pass; report ACME-TR-2026-0815",
             "batteryStatus": "original",
             "dynamicPerformance": {
-                "ratedCapacityAh": 19.9,
+                "ratedCapacityAh": capacity_ah - 0.1,
                 "capacityFadePct": 0.5,
                 "internalResistanceMohm": 110.4,
                 "roundTripEfficiencyPct": 94.8,
@@ -410,8 +415,11 @@ fn vectors_payload() -> Value {
 /// writes it, and the public view core's redaction makes of it.
 fn views(payload: &Payload) -> (Value, Value) {
     match payload {
-        Payload::Passport => {
-            let p = demo_passport();
+        Payload::Passport | Payload::Improved => {
+            let p = demo_passport(match payload {
+                Payload::Improved => 40.0,
+                _ => 20.0,
+            });
             (
                 serde_json::to_value(&p).expect("serialise passport"),
                 dpp_vault::public_view::public_view(&p),
@@ -601,13 +609,41 @@ fn main() {
         ),
     ));
 
+    // What a careful forger does with 01: a better battery, a key of their own
+    // under the issuer's name, and everything signed again.
+    let forger = party(&node.did, 66);
+    let improved = Opts {
+        transfer: false,
+        eol: false,
+        payload: Payload::Improved,
+    };
+    files.push((
+        "12-signed-by-somebody-else.json",
+        pretty(
+            &serde_json::to_value(dossier(&forger, &partner, improved)).expect("serialise dossier"),
+        ),
+    ));
+
+    // The issuer's document as it would be fetched from the issuer. Without it
+    // 12 cannot be told apart from 01.
+    let published = did_doc(&node);
+    let issuer = IssuerDocument::Known {
+        document: &published,
+        source: "issuer-did.json",
+    };
+    std::fs::write(
+        out.join("issuer-did.json"),
+        serde_json::to_string_pretty(&published).expect("serialise DID document") + "\n",
+    )
+    .expect("write issuer-did.json");
+
     let mut expected = serde_json::Map::new();
     for (name, body) in &files {
         std::fs::write(out.join(name), body).expect("write dossier");
         // The same shape the node's verify route returns, plus the exit code
         // `odal verify` turns it into: 0 verified, 1 a check failed, 2 not a
         // dossier at all.
-        let verdict = match verify_dossier_json(body.as_bytes(), None) {
+        let verdict = match verify_dossier_json(body.as_bytes(), issuer, None) {
             Ok(report) => json!({
                 "exit": report.exit_code(),
                 "checks": serde_json::to_value(&report.checks).expect("serialise checks"),

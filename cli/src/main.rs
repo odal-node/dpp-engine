@@ -246,8 +246,8 @@ mod tests {
         assert!(remove.contains("inactive"), "{remove}");
 
         let verify = long_help(&["verify"]);
-        assert!(verify.contains("embedded"), "{verify}");
-        assert!(verify.contains("current DID document"), "{verify}");
+        assert!(verify.contains("SIGNER NOT CONFIRMED"), "{verify}");
+        assert!(verify.contains("--did-file"), "{verify}");
     }
 
     /// A field's `///` doc comment is its help text, so a 🚨 note written for
@@ -654,7 +654,10 @@ mod tests {
     #[test]
     fn parse_verify() {
         let cli = Cli::parse_from(["odal", "verify", "dossier.json"]);
-        if let Some(Commands::Verify { target, offline }) = cli.command {
+        if let Some(Commands::Verify {
+            target, offline, ..
+        }) = cli.command
+        {
             assert_eq!(target, "dossier.json");
             assert!(!offline);
         } else {
@@ -669,7 +672,9 @@ mod tests {
             cli.command,
             Some(Commands::Verify {
                 target,
-                offline: true
+                offline: true,
+                did_file: None,
+                did_url: None,
             }) if target == "dossier.json"
         ));
     }

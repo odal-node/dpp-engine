@@ -607,30 +607,30 @@ pass `--algorithm`.
    active passport, a public read still returns its frozen signed view and old proof;
    it does not add a `revoked` marker, and the authenticated read still says `active`.
    A bare old JWS checked against the current DID cannot resolve its revoked `kid`,
-   so it fails. A pre-compromise evidence file can report `VERIFIED` both through the
-   node and offline because it carries the old DID snapshot. That means its signature
-   is consistent with that historical snapshot, not that the key is trusted now.
-   `odal verify <file>` sends the file to the node; `odal verify --offline <file>`
-   uses the same dossier verifier locally. Both check the embedded snapshot, not its
-   freshness or the current DID.
+   so it fails. A pre-compromise evidence file fails its `issuer_key` check: it
+   brings the old key along and every signature in it fits, and the current DID
+   document does not list that key any more. The node compares with its own document.
+   Offline, give the current document yourself. An offline check against a DID
+   document saved before the incident still says `VERIFIED`, so tell everyone who
+   keeps a copy to fetch it again.
 
    ```bash
+   curl -fsS https://<node-host>/.well-known/did.json -o did-current.json
    odal verify ./<passport-id>-before-compromise.json
-   odal verify --offline ./<passport-id>-before-compromise.json
+   odal verify --offline --did-file did-current.json ./<passport-id>-before-compromise.json
    ```
 
 6. For each affected active passport, generate a fresh dossier and verify it in the
    node. The fresh dossier includes the current DID document, which omits the old key,
-   so its old passport proofs must fail the `full_view_signature` and
-   `public_view_signature` checks. Run the same file through the offline dossier
-   verifier; those checks must fail there too because the fresh dossier's DID snapshot
-   is the current one. Keep both reports and the file. Do not interpret a passing
-   pre-compromise dossier as contradicting this result.
+   so its old passport proofs must fail the `full_view_signature`,
+   `public_view_signature` and `issuer_key` checks. Run the same file through the
+   offline dossier verifier; those checks must fail there too. Keep both reports and
+   the file.
 
    ```bash
    odal passport evidence <passport-id> --output ./<passport-id>-after-revocation.json
    odal verify ./<passport-id>-after-revocation.json
-   odal verify --offline ./<passport-id>-after-revocation.json
+   odal verify --offline --did-file did-current.json ./<passport-id>-after-revocation.json
    ```
 
 7. Publish a successor for every affected active passport. Before issuing them, use
@@ -671,7 +671,7 @@ pass `--algorithm`.
    ```bash
    odal passport evidence <successor-id> --output ./<successor-id>-evidence.json
    odal verify ./<successor-id>-evidence.json
-   odal verify --offline ./<successor-id>-evidence.json
+   odal verify --offline --did-file did-current.json ./<successor-id>-evidence.json
    ```
 
    The new proof must verify against the current DID document, both in the node and

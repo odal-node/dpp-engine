@@ -170,17 +170,33 @@ pub enum Commands {
     /// Verify an evidence dossier against the node, or locally with --offline
     /// (see `odal passport evidence` to generate one)
     ///
-    /// VERIFIED means the dossier is consistent with the DID document snapshot
-    /// embedded in it. It does not show that snapshot is the issuer's current DID
-    /// document.
+    /// VERIFIED means that nothing changed since the dossier was signed, and that
+    /// the issuer publishes the key that signed it. The node looks the issuer up.
+    /// With --offline, --did-file or --did-url says where the issuer's key is.
+    /// Without either the answer is INTACT, SIGNER NOT CONFIRMED: anybody can put
+    /// a key of their own into a dossier and sign it again.
+    ///
+    /// Exit 0 verified, 1 a check failed, 2 not readable as a dossier, 3 intact
+    /// and the signer not confirmed.
     Verify {
         /// Stored dossier id, or path to a file holding a dossier or the record
         /// `odal passport evidence -o` wrote
         target: String,
-        /// Verify a dossier file without contacting the node; uses its embedded
-        /// DID snapshot and does not establish current key trust
+        /// Verify a dossier file without contacting the node
         #[arg(long)]
         offline: bool,
+        /// The issuer's DID document in a file, got from the issuer and not
+        /// together with the dossier
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "offline",
+            conflicts_with = "did_url"
+        )]
+        did_file: Option<String>,
+        /// Fetch the issuer's DID document from this address
+        #[arg(long, value_name = "URL", requires = "offline")]
+        did_url: Option<String>,
     },
     // ── Continuity snapshots ─────────────────────────────────────────────────
     /// Continuity-snapshot inspection — the static tier a passport is served

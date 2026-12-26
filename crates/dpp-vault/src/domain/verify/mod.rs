@@ -10,7 +10,7 @@ mod transfer_chain;
 mod tree;
 
 pub use did_web::{MAX_DID_WEB_IDENTIFIER_LENGTH, did_web_url};
-pub use engine::{DossierParseError, verify_dossier, verify_dossier_json};
+pub use engine::{DossierParseError, IssuerDocument, verify_dossier, verify_dossier_json};
 pub use reference::{RefUnverifiable, RefVerification, fetch_public_json, verify_ref};
 pub use transfer_chain::{
     TransferChainBreak, TransferSignatureIssue, acceptance_payload, verify_transfer_chain,

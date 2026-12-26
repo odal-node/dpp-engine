@@ -16,7 +16,7 @@ use std::sync::LazyLock;
 
 use arbitrary::Arbitrary;
 use base64::Engine as _;
-use dpp_vault::domain::verify::verify_dossier_json;
+use dpp_vault::domain::verify::{IssuerDocument, verify_dossier_json};
 use libfuzzer_sys::fuzz_target;
 use serde_json::{Value, json};
 
@@ -66,6 +66,12 @@ static DEMOS: LazyLock<Vec<(Value, Vec<String>)>> = LazyLock::new(|| {
         (dossier, places)
     })
     .collect()
+});
+
+/// The document the demo issuer publishes, which no change to a dossier reaches.
+static ISSUER: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_slice(include_bytes!("../../ops/demo/dossiers/issuer-did.json"))
+        .expect("the demo issuer's document")
 });
 
 /// The JSON pointer of every value below `at`.
@@ -124,8 +130,8 @@ fuzz_target!(|input: Input| {
     static INSPECTOR: LazyLock<dpp_seal::CadesInspector> =
         LazyLock::new(dpp_seal::CadesInspector::new);
 
-    let bytes = match input {
-        Input::Raw(bytes) => bytes,
+    let (bytes, issuer) = match input {
+        Input::Raw(bytes) => (bytes, IssuerDocument::Unknown("not asked")),
         Input::Demo {
             which,
             changes,
@@ -146,8 +152,12 @@ fuzz_target!(|input: Input| {
                     "signedOverJws": jws,
                 });
             }
-            serde_json::to_vec(&dossier).expect("JSON")
+            let issuer = IssuerDocument::Known {
+                document: &ISSUER,
+                source: "the demo issuer's document",
+            };
+            (serde_json::to_vec(&dossier).expect("JSON"), issuer)
         }
     };
-    let _ = verify_dossier_json(&bytes, Some(&*INSPECTOR));
+    let _ = verify_dossier_json(&bytes, issuer, Some(&*INSPECTOR));
 });

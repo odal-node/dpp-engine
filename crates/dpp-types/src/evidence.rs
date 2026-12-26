@@ -317,12 +317,20 @@ pub enum CheckStatus {
     /// Not a failure — the layer is legitimately absent in v1 (checkpoint,
     /// calc receipts) or not applicable to this passport (no transfer chain).
     Absent(String),
+    /// Not a failure and not a pass — the check could not be made, and the
+    /// verdict depends on it. The dossier is not verified without it.
+    Unconfirmed(String),
 }
 
 impl CheckStatus {
     #[must_use]
     pub fn is_failure(&self) -> bool {
         matches!(self, CheckStatus::Fail(_))
+    }
+
+    #[must_use]
+    pub fn is_unconfirmed(&self) -> bool {
+        matches!(self, CheckStatus::Unconfirmed(_))
     }
 }
 
@@ -351,19 +359,32 @@ pub struct VerificationReport {
 
 impl VerificationReport {
     /// `true` iff every check passed (informational `Absent` checks don't
-    /// count against this).
+    /// count against this, an `Unconfirmed` one does).
     #[must_use]
     pub fn all_verified(&self) -> bool {
-        !self.checks.iter().any(CheckResult::is_failure)
+        !self.any_failed() && !self.checks.iter().any(|c| c.status.is_unconfirmed())
+    }
+
+    /// `true` iff a check failed, as opposed to one that could not be made.
+    #[must_use]
+    pub fn any_failed(&self) -> bool {
+        self.checks.iter().any(CheckResult::is_failure)
     }
 
     /// Exit-code convention: `0` verified, `1` any tamper, `2` never
     /// returned from here — malformed/incomplete input (including an
     /// unrecognised field) is a hard parse error before a report can even be
-    /// built; see `dpp-vault`'s `verify_dossier_json`.
+    /// built; see `dpp-vault`'s `verify_dossier_json`. `3`: nothing failed, and
+    /// a check the verdict depends on could not be made.
     #[must_use]
     pub fn exit_code(&self) -> i32 {
-        if self.all_verified() { 0 } else { 1 }
+        if self.any_failed() {
+            1
+        } else if self.all_verified() {
+            0
+        } else {
+            3
+        }
     }
 }
 
