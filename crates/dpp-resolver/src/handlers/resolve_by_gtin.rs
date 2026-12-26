@@ -43,7 +43,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    domain::epc::{self, EpcError},
+    domain::{
+        epc::{self, EpcError},
+        is_valid_dpp_id,
+    },
     infra::did,
     router::acceptable_ranges,
     state::AppState,
@@ -410,8 +413,9 @@ async fn fetch_verified_id(
     passport
         .get("id")
         .and_then(Value::as_str)
+        .filter(|id| is_valid_dpp_id(id))
         .map(str::to_owned)
-        .ok_or((StatusCode::BAD_GATEWAY, "The passport carries no id."))
+        .ok_or((StatusCode::BAD_GATEWAY, "The passport carries no valid id."))
 }
 
 /// The ids of the passports on record at the levels *above* the one the label

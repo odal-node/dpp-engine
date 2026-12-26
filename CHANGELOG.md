@@ -245,6 +245,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   character. A browser encodes it before it asks and saw no difference.
 - **A refused `RESOLVER_BASE_URL` shows no part of its query or fragment (#892).** With an
   `@` in one of them, the start-up error printed what followed it.
+- **The passport page answers `502` when the vault's answer cannot be read (#900).** It
+  answered `500`, and the other views of the same passport `502`. The redirect of a GS1
+  Digital Link answers `502` too when the passport's id is not a UUID.
 - **A compressed Digital Link that lost its last character is refused (#883).** The
   resolver filled the missing bits with zeros, so `…/eh30164596f40c0e5cbe991a8` was read
   as serial `123456789120` and not refused for the missing `3` of serial `123456789123`:

@@ -5510,17 +5510,17 @@
             }
           },
           "500": {
-            "description": "The HTML view could not be rendered. Only the HTML door produces this;\nthe data doors have no rendering step to fail.\n",
+            "description": "The Asset Administration Shell environment could not be built from this\npassport. Only that representation produces this; the others need no\nprojection.\n",
             "content": {
-              "text/html": {
+              "application/problem+json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
           },
           "502": {
-            "description": "The vault this resolver fronts could not be read. Deliberately not\n`404`: the identifier may be perfectly good, so a consumer should\nretry rather than conclude the product has no passport.\n",
+            "description": "The vault this resolver fronts could not be reached, failed, or gave an\nanswer that could not be read. Deliberately not `404`: the identifier\nmay be perfectly good, so a consumer should retry rather than conclude\nthe product has no passport.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
