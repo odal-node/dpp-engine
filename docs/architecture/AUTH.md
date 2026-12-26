@@ -161,7 +161,7 @@ provider instead of relying on one that ships.
 | `/identity/*` | None | The node mounts only the public identity routes (health, DID document) |
 | `/integrator/api/v1/import/*` | Bearer | The token is validated against the vault and forwarded |
 | `/integrator/api/v1/imports/*` | Bearer | Job status, validated against the vault |
-| `/integrator/api/v1/templates/*` | None | CSV templates |
+| `/integrator/api/v1/templates/*`, `/product-groups`, `/schemas` | None | CSV templates, product groups and JSON Schemas |
 
 The OpenAPI description in [`api/`](../../api/) is the authoritative list of routes and the
 scheme each one accepts.

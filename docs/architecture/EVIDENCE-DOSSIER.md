@@ -29,7 +29,7 @@ verifier is `crates/dpp-vault/src/domain/verify/engine.rs`; the wire types are i
 | Field | Type | Contents |
 |---|---|---|
 | `manifest` | `DossierManifest` | Signed metadata that binds every other member (below) |
-| `manifestJws` | string | Compact EdDSA JWS over the JCS-canonical bytes of `manifest` |
+| `manifestJws` | string | Compact JWS over the JCS-canonical bytes of `manifest`, under the node's signing key: `EdDSA`, or `ES256`, `ES384` or `ES512` |
 | `fullView` | `SignedLayer` | The full passport payload exactly as signed, and its JWS |
 | `publicView` | `SignedLayer` | The public (redacted) payload exactly as signed, and its JWS |
 | `didDocuments` | map of DID to DID document | The issuer's, which every signature here is checked against, and those of transfer counterparties that could be fetched, which no check needs |

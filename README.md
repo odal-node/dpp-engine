@@ -200,7 +200,7 @@ sequenceDiagram
     N->>N: validate against the product group schema and rules (dpp-core)
     N->>P: insert draft, append audit entry
     C->>N: POST /vault/api/v1/dpp/{id}/publish
-    N->>N: sign JWS with the operator's Ed25519 key
+    N->>N: sign JWS with the node's signing key
     N->>P: one transaction: passport row + EU registry outbox row
     N-->>C: active passport, jwsSignature, qrCodeUrl
     Note over N,P: background drainer submits outbox rows with retry and backoff
@@ -220,7 +220,7 @@ Two binaries, both compiled with `dpp-core`:
 |---|---|---|
 | `dpp-node` | 8001 | One Axum process with three route groups: `/vault/*` (passport write engine and lifecycle), `/identity/*` (`did:web` document and signing), `/integrator/*` (CSV/XLSX bulk import). Hosts the Wasm plugin sandbox and the outbox drainers. |
 | `dpp-resolver` | 8003 | Public, read-only. Resolves each passport's digital link (GS1 Digital Link routes for a product with a GTIN, `/dpp/{id}` for every passport) and serves the content-negotiated public view, verifying the signature before it answers. Deployed separately. |
-| `odal` | none | The operator CLI: stack lifecycle, onboarding, passports, keys, webhooks, plugins, dossiers. Calls the node's HTTP API. |
+| `odal` | none | The operator CLI, with a guided console: stack lifecycle, onboarding, passports, personal data, obligations, keys, webhooks, plugins, dossiers. Calls the node's HTTP API. |
 
 | Infrastructure | Port | Role |
 |---|---|---|

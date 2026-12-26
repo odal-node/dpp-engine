@@ -13,7 +13,9 @@ odal webhook add https://hooks.example.com/odal \
 ```
 
 The response contains the signing secret (`whsec_…`). It is shown once and cannot be
-retrieved later; store it with the receiver.
+retrieved later; store it with the receiver. A retry with the same `Idempotency-Key` says
+`secretAlreadyDelivered` in its place: if the first answer never reached you, remove the
+subscription and create it again under a new key.
 
 ```bash
 odal webhook list
