@@ -64,6 +64,24 @@ mkdir -p fuzz/corpus/parse_csv
 cp crates/dpp-integrator/templates/*.csv ops/demo/datasets/*.csv fuzz/corpus/parse_csv/
 ```
 
+## Read what a nightly run found
+
+This repository's workflow logs are public, and a crash report names the exact input that
+broke something. So the nightly fuzz and Schemathesis runs say only that they failed.
+What they printed, and the input or the reports, is in an artifact of the run
+(`fuzz-findings-…` or `schemathesis-findings-…`), encrypted by `scripts/findings.sh` for
+the key in `.github/findings-key.asc`. The maintainer holds the other half:
+
+```bash
+gh run download <run id> --name fuzz-findings-parse_xlsx
+gpg --decrypt findings.tar.gz.gpg | tar -xz --one-top-level=findings
+```
+
+Anyone else can run the same target locally. Report what it finds as
+[`SECURITY.md`](../SECURITY.md) says.
+
+## Keep a crash as a test
+
 When cargo-fuzz finds a crash, it writes a reproducer to `artifacts/`. Minimise it
 (`cargo +nightly fuzz tmin`) and commit the input as a named regression **unit test** in
 the crate it broke, so the ordinary test suite keeps checking it.

@@ -551,6 +551,10 @@ api-breaking-report-self-test:
 release-tag-check-self-test:
     bash scripts/release-tag-check.test.sh
 
+# Prove findings.sh still keeps what a nightly run finds out of the public log. Needs gpg.
+findings-self-test:
+    bash scripts/findings.test.sh
+
 # Every fuzz target is built by fuzz/Cargo.toml, run by the nightly fuzz job, and
 # named in fuzz/README.md. The reasoning lives in the script.
 fuzz-targets-check:
@@ -611,7 +615,7 @@ doc:
 # Fast gate (no Docker): fmt, clippy over every target (the Docker-gated suites
 # included — see `lint`), the repository's guard scripts, unit tests and the audit
 # `check-tree` runs last so it only records the tree when every other gate passed.
-check: fmt-check lint debug-check no-rsa-private-key no-hardcoded-keystore-passphrases no-hardcoded-keystore-passphrases-self-test no-xml-entity-resolution no-xml-entity-resolution-self-test subjects-check vocabulary-check vocabulary-check-self-test mod-rs-check harness-check contract-fixture-check contract-fixture-check-self-test spec-version-check outbound-check grants-check migrations-check migrations-check-self-test ci-guard-check ci-guard-check-self-test toolchain-pin-check toolchain-pin-check-self-test changelog-check-self-test release-tag-check-self-test lotl-anchor-self-test api-breaking-report-self-test fuzz-targets-check fuzz-targets-check-self-test core-shadows core-shadows-self-test check-plugins test audit check-tree-self-test check-tree
+check: fmt-check lint debug-check no-rsa-private-key no-hardcoded-keystore-passphrases no-hardcoded-keystore-passphrases-self-test no-xml-entity-resolution no-xml-entity-resolution-self-test subjects-check vocabulary-check vocabulary-check-self-test mod-rs-check harness-check contract-fixture-check contract-fixture-check-self-test spec-version-check outbound-check grants-check migrations-check migrations-check-self-test ci-guard-check ci-guard-check-self-test toolchain-pin-check toolchain-pin-check-self-test changelog-check-self-test release-tag-check-self-test findings-self-test lotl-anchor-self-test api-breaking-report-self-test fuzz-targets-check fuzz-targets-check-self-test core-shadows core-shadows-self-test check-plugins test audit check-tree-self-test check-tree
 
 # Full local CI mirror — adds the Docker tiers (needs Docker running)
 ci: check test-integration test-pg
