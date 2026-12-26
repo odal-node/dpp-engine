@@ -2,9 +2,11 @@
 //! Fuzz how the services read a JSON request body: `dpp_common::extract::Json`, which stands
 //! before every handler that takes one.
 //!
-//! Property: a body is taken exactly when `serde_json` reads it and none of its strings holds
-//! a NUL, member names and members a later duplicate overwrites included. PostgreSQL stores
-//! no NUL, so one that got through would be a server error at the insert. What is refused is
+//! Property: a body is taken exactly when `serde_json` reads it, none of its strings holds
+//! a NUL and it is not nested deeper than `MAX_JSON_DEPTH`, member names and members a later
+//! duplicate overwrites included. PostgreSQL stores no NUL, so one that got through would be a
+//! server error at the insert, and a deeper body could not be read back from what is made of
+//! it. What is refused is
 //! refused with a problem document that repeats its status, and what is taken is the value
 //! `serde_json` reads.
 //!
@@ -17,7 +19,7 @@ use arbitrary::Arbitrary;
 use axum::body::{Body, to_bytes};
 use axum::extract::FromRequest;
 use axum::http::{Request, StatusCode, header};
-use dpp_common::extract::Json;
+use dpp_common::extract::{Json, MAX_JSON_DEPTH};
 use libfuzzer_sys::fuzz_target;
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
@@ -112,51 +114,72 @@ fn bytes(input: Input) -> Vec<u8> {
     bytes
 }
 
-/// Whether any string of a document holds a NUL. Read by serde member by member, so a name
-/// that comes twice is seen twice.
-struct HoldsNul(bool);
+/// Whether any string of a document holds a NUL, and how deep it is nested. Read by serde
+/// member by member, so a name that comes twice is seen twice.
+#[derive(Default)]
+struct Seen {
+    nul: bool,
+    depth: usize,
+}
 
-impl<'de> Deserialize<'de> for HoldsNul {
+impl Seen {
+    fn add(&mut self, inner: Seen) {
+        self.nul |= inner.nul;
+        self.depth = self.depth.max(inner.depth + 1);
+    }
+}
+
+impl<'de> Deserialize<'de> for Seen {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Strings;
 
         impl<'de> Visitor<'de> for Strings {
-            type Value = HoldsNul;
+            type Value = Seen;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a JSON value")
             }
-            fn visit_bool<E: Error>(self, _: bool) -> Result<HoldsNul, E> {
-                Ok(HoldsNul(false))
+            fn visit_bool<E: Error>(self, _: bool) -> Result<Seen, E> {
+                Ok(Seen::default())
             }
-            fn visit_i64<E: Error>(self, _: i64) -> Result<HoldsNul, E> {
-                Ok(HoldsNul(false))
+            fn visit_i64<E: Error>(self, _: i64) -> Result<Seen, E> {
+                Ok(Seen::default())
             }
-            fn visit_u64<E: Error>(self, _: u64) -> Result<HoldsNul, E> {
-                Ok(HoldsNul(false))
+            fn visit_u64<E: Error>(self, _: u64) -> Result<Seen, E> {
+                Ok(Seen::default())
             }
-            fn visit_f64<E: Error>(self, _: f64) -> Result<HoldsNul, E> {
-                Ok(HoldsNul(false))
+            fn visit_f64<E: Error>(self, _: f64) -> Result<Seen, E> {
+                Ok(Seen::default())
             }
-            fn visit_unit<E: Error>(self) -> Result<HoldsNul, E> {
-                Ok(HoldsNul(false))
+            fn visit_unit<E: Error>(self) -> Result<Seen, E> {
+                Ok(Seen::default())
             }
-            fn visit_str<E: Error>(self, text: &str) -> Result<HoldsNul, E> {
-                Ok(HoldsNul(text.contains('\0')))
+            fn visit_str<E: Error>(self, text: &str) -> Result<Seen, E> {
+                Ok(Seen {
+                    nul: text.contains('\0'),
+                    depth: 0,
+                })
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<HoldsNul, A::Error> {
-                let mut any = false;
-                while let Some(HoldsNul(one)) = items.next_element()? {
-                    any |= one;
+            fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Seen, A::Error> {
+                let mut seen = Seen {
+                    nul: false,
+                    depth: 1,
+                };
+                while let Some(item) = items.next_element()? {
+                    seen.add(item);
                 }
-                Ok(HoldsNul(any))
+                Ok(seen)
             }
-            fn visit_map<A: MapAccess<'de>>(self, mut members: A) -> Result<HoldsNul, A::Error> {
-                let mut any = false;
-                while let Some((HoldsNul(name), HoldsNul(value))) = members.next_entry()? {
-                    any |= name | value;
+            fn visit_map<A: MapAccess<'de>>(self, mut members: A) -> Result<Seen, A::Error> {
+                let mut seen = Seen {
+                    nul: false,
+                    depth: 1,
+                };
+                while let Some((name, value)) = members.next_entry()? {
+                    seen.add(name);
+                    seen.add(value);
                 }
-                Ok(HoldsNul(any))
+                Ok(seen)
             }
         }
 
@@ -177,14 +200,15 @@ fuzz_target!(|input: Input| {
     let read = runtime.block_on(Json::<Value>::from_request(request, &()));
 
     let value = serde_json::from_slice::<Value>(data).ok();
-    let holds_nul = serde_json::from_slice::<HoldsNul>(data).is_ok_and(|HoldsNul(any)| any);
+    let seen = serde_json::from_slice::<Seen>(data).unwrap_or_default();
+    let refused = seen.nul || seen.depth > MAX_JSON_DEPTH;
     match read {
         Ok(Json(taken)) => {
-            assert!(!holds_nul, "a NUL was let through");
+            assert!(!refused, "a NUL or too deep a body was let through");
             assert_eq!(Some(taken), value);
         }
         Err(refusal) => {
-            assert!(value.is_none() || holds_nul, "a good body was refused");
+            assert!(value.is_none() || refused, "a good body was refused");
             let status = refusal.status();
             assert!(
                 matches!(
@@ -193,7 +217,7 @@ fuzz_target!(|input: Input| {
                 ),
                 "{status}"
             );
-            assert!(!holds_nul || status == StatusCode::BAD_REQUEST, "{status}");
+            assert!(!refused || status == StatusCode::BAD_REQUEST, "{status}");
             let body = runtime
                 .block_on(to_bytes(refusal.into_body(), usize::MAX))
                 .expect("a body");

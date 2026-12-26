@@ -12,6 +12,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **A JSON body nested deeper than 64 levels is refused with `400` (#901).** Up to 127 were
+  taken, and any number in a member the node does not know. What a body holds is stored
+  inside more JSON, so the evidence dossier of a passport whose `materialRecovery` was
+  nested about 124 levels was one that a JSON reader refuses.
+  **Migration:** none for a body as the API describes it: none comes near 64 levels.
 - **A path in `DID_WEB_BASE_URL` stops the node at start-up (#892).** The node's DID is made
   of the host and the port, and a path was ignored without a word. Two nodes under two
   paths of one host had the same DID and one DID document between them, so the signatures

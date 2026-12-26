@@ -9,6 +9,7 @@
 
 use arbitrary::Arbitrary;
 use chrono::DateTime;
+use dpp_common::extract::MAX_JSON_DEPTH;
 use dpp_types::{GENESIS_PREV_HASH, PassportAuditEntry, verify_audit_chain};
 use libfuzzer_sys::{Corpus, fuzz_target};
 use serde_json::{Value, json};
@@ -80,6 +81,15 @@ fn json(value: Json) -> Value {
     }
 }
 
+/// How many arrays and objects of a value stand inside each other.
+fn depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+        Value::Object(members) => 1 + members.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// A value with every number read as a double, which is what the hash sees: `1` is `1.0`.
 fn as_hashed(value: &Value) -> Value {
     match value {
@@ -131,6 +141,10 @@ fuzz_target!(|input: Input| -> Corpus {
         .with_request_id(e.request);
         entry.id = Uuid::from_bytes(e.id);
         entry.metadata = e.metadata.map(json);
+        // A request holds nothing deeper, so no entry does.
+        if entry.metadata.as_ref().map_or(0, depth) > MAX_JSON_DEPTH {
+            continue;
+        }
         entry.timestamp = time(e.seconds, e.micros);
         let head = chain
             .last()
