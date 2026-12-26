@@ -23,8 +23,9 @@
 //! # What these change, and what they deliberately do not
 //!
 //! The status is unchanged: syntax errors stay `400`, shape mismatches stay
-//! `422`, and JSON strings containing NUL are refused as `400`. These refusals
-//! use the same problem document as errors raised by a handler.
+//! `422`, and JSON strings containing NUL are refused as `400`, as is a body
+//! nested deeper than [`MAX_JSON_DEPTH`]. These refusals use the same problem
+//! document as errors raised by a handler.
 //!
 //! # Who uses these
 //!
@@ -47,6 +48,15 @@ use axum::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
+
+/// How many arrays and objects of a request body may stand inside each other, the
+/// outermost one included.
+///
+/// `serde_json` reads 128, and what a request holds is stored inside more JSON: an
+/// audit entry, and that in an evidence dossier. A body it only just read made a dossier
+/// it could not. Half of it leaves room for what is put around a body, and no body the
+/// API describes comes near it.
+pub const MAX_JSON_DEPTH: usize = 64;
 
 /// `axum::Json`, refusing in RFC 9457.
 ///
@@ -98,17 +108,13 @@ fn json_problem(rejection: &JsonRejection) -> Response {
 }
 
 fn deserialize_json<T: DeserializeOwned>(raw: &RawValue) -> Result<T, Response> {
-    let contains_nul = contains_nul(raw.get()).map_err(|error| {
+    if let Some(reason) = unstorable(raw.get()).map_err(|error| {
         problem_from(
             StatusCode::BAD_REQUEST,
             format!("Failed to read the JSON body: {error}"),
         )
-    })?;
-    if contains_nul {
-        return Err(problem_from(
-            StatusCode::BAD_REQUEST,
-            "JSON strings must not contain NUL characters".to_owned(),
-        ));
+    })? {
+        return Err(problem_from(StatusCode::BAD_REQUEST, reason));
     }
 
     serde_json::from_str(raw.get()).map_err(|error| {
@@ -119,12 +125,24 @@ fn deserialize_json<T: DeserializeOwned>(raw: &RawValue) -> Result<T, Response> 
     })
 }
 
-fn contains_nul(raw: &str) -> Result<bool, serde_json::Error> {
+/// Why a body that is valid JSON could not be stored and read back, if it could not.
+fn unstorable(raw: &str) -> Result<Option<String>, serde_json::Error> {
     let bytes = raw.as_bytes();
     let mut cursor = 0;
+    let mut depth = 0;
 
     while cursor < bytes.len() {
         if bytes[cursor] != b'"' {
+            match bytes[cursor] {
+                b'[' | b'{' => depth += 1,
+                b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+            if depth > MAX_JSON_DEPTH {
+                return Ok(Some(format!(
+                    "The JSON body is nested deeper than {MAX_JSON_DEPTH} levels"
+                )));
+            }
             cursor += 1;
             continue;
         }
@@ -138,7 +156,9 @@ fn contains_nul(raw: &str) -> Result<bool, serde_json::Error> {
                     cursor += 1;
                     let value: String = serde_json::from_slice(&bytes[start..cursor])?;
                     if value.contains('\0') {
-                        return Ok(true);
+                        return Ok(Some(
+                            "JSON strings must not contain NUL characters".to_owned(),
+                        ));
                     }
                     break;
                 }
@@ -147,7 +167,7 @@ fn contains_nul(raw: &str) -> Result<bool, serde_json::Error> {
         }
     }
 
-    Ok(false)
+    Ok(None)
 }
 
 /// `Option<Json<T>>` — a body that may legitimately be absent.
@@ -288,6 +308,29 @@ mod tests {
         );
     }
 
+    /// `extra` is a member the handler does not know. The limit holds there too, because the
+    /// extractor cannot tell what a handler will store. A bracket in a string is text, and
+    /// arrays beside each other are no deeper than one.
+    #[tokio::test]
+    async fn a_body_nested_deeper_than_the_limit_is_refused() {
+        let nested = |levels: usize| {
+            // The body is one level itself.
+            let (open, close) = ("[".repeat(levels - 1), "]".repeat(levels - 1));
+            format!(r#"{{"name":"[[{{","before":[[]],"extra":{open}{close}}}"#)
+        };
+        let (status, _, body) = refuse(&nested(MAX_JSON_DEPTH), "application/json").await;
+        assert_eq!(status, axum::http::StatusCode::OK, "got {body}");
+
+        let (status, content_type, body) =
+            refuse(&nested(MAX_JSON_DEPTH + 1), "application/json").await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert!(
+            content_type.starts_with("application/problem+json"),
+            "got {content_type}"
+        );
+        assert!(body.contains("deeper than 64 levels"), "got {body}");
+    }
+
     /// An escaped quote does not end a string, and an escaped backslash before a quote does.
     #[tokio::test]
     async fn a_string_with_escapes_is_read_to_its_end() {
@@ -321,17 +364,6 @@ mod tests {
             "application/json",
         )
         .await;
-
-        assert_eq!(status, axum::http::StatusCode::OK, "got {response_body}");
-        assert_eq!(response_body, "ok");
-    }
-
-    #[tokio::test]
-    async fn deeply_nested_unknown_non_nul_members_remain_accepted() {
-        let nested = format!("{}0{}", "[".repeat(130), "]".repeat(130));
-        let body = format!(r#"{{"name":"ok","extra":{nested}}}"#);
-
-        let (status, _, response_body) = refuse(&body, "application/json").await;
 
         assert_eq!(status, axum::http::StatusCode::OK, "got {response_body}");
         assert_eq!(response_body, "ok");
