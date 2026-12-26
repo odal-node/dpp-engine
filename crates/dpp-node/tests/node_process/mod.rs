@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 use std::fs;
+use std::net::{TcpListener, UdpSocket};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -24,8 +25,10 @@ pub const ADMIN_USER: &str = "node-process-admin";
 /// Not one the system hands out. A node opens its port about a second after it is
 /// started, and until then the system gives the same number to any connection a test
 /// opens. These are below the numbers it uses for that. Each test process begins the
-/// search at a place of its own, and tries a number once.
-fn free_port() -> u16 {
+/// search at a place of its own, and tries a number once. Two processes can still come
+/// to the same number, so it is given out with a claim on it, held for as long as the
+/// node may listen there.
+fn free_port() -> (u16, UdpSocket) {
     const PORTS: std::ops::Range<u32> = 10_000..20_000;
     static TRIED: AtomicU32 = AtomicU32::new(0);
     let from = std::process::id().wrapping_mul(16);
@@ -33,8 +36,20 @@ fn free_port() -> u16 {
     std::iter::repeat_with(|| TRIED.fetch_add(1, Ordering::Relaxed))
         .take(count as usize)
         .map(|nth| (PORTS.start + from.wrapping_add(nth) % count) as u16)
-        .find(|port| std::net::TcpListener::bind(("0.0.0.0", *port)).is_ok())
+        .find_map(|port| Some((port, claim(port)?)))
         .expect("a free port")
+}
+
+/// Claim `port` against every other test process, if nothing listens on it.
+///
+/// The claim is the UDP port of the same number. A node uses only the TCP one, one
+/// process at a time can hold it, and the system takes it back when that process ends.
+/// Without it, two tests that both found the port free started a node each, and the one
+/// whose node could not listen talked to the other's.
+pub fn claim(port: u16) -> Option<UdpSocket> {
+    let claim = UdpSocket::bind(("0.0.0.0", port)).ok()?;
+    TcpListener::bind(("0.0.0.0", port)).ok()?;
+    Some(claim)
 }
 
 /// The key store a release left beside its dump, and the DID its signatures name.
@@ -64,6 +79,7 @@ pub struct Node {
     pub child: Child,
     pub base: String,
     pub admin_password: String,
+    _port: UdpSocket,
     dir: tempfile::TempDir,
     pub http: reqwest::Client,
 }
@@ -91,7 +107,7 @@ impl Node {
     /// rewrite the committed file.
     pub fn spawn(app_url: &str, settings: Settings<'_>) -> Node {
         let dir = tempfile::tempdir().expect("node dir");
-        let port = free_port();
+        let (port, claim) = free_port();
         let base = format!("http://127.0.0.1:{port}");
         let admin_password = uuid::Uuid::new_v4().to_string();
         fs::create_dir(dir.path().join("plugins")).expect("plugins dir");
@@ -132,6 +148,7 @@ impl Node {
             child,
             base,
             admin_password,
+            _port: claim,
             dir,
             http: reqwest::Client::new(),
         }
