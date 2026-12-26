@@ -537,6 +537,11 @@ async fn v0_17_0_upgrades_to_this_build() {
     upgrade_from(&fixture("v0.17.0")).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn v0_18_0_upgrades_to_this_build() {
+    upgrade_from(&fixture("v0.18.0")).await;
+}
+
 async fn upgrade_from(fixture: &Path) {
     let release = fixture
         .file_name()
