@@ -7,8 +7,8 @@ use inquire::{Select, Text};
 
 use super::super::validators::valid_import_file;
 use super::{
-    MenuItem, ask, choose, client, confirm, document, file_path, hint, passport, print_err, rules,
-    run, skip_msg, text,
+    MenuItem, argument, ask, choose, client, confirm, document, file_path, hint, passport,
+    print_err, rules, run, skip_msg, text,
 };
 use crate::{
     commands::{
@@ -74,7 +74,7 @@ pub(super) async fn passports() -> Result<()> {
             "Check a file" => {
                 if let Some(file) = file_path("Path to the JSON file:")? {
                     run(
-                        &format!("odal passport validate {file}"),
+                        &format!("odal passport validate {}", argument(&file)),
                         run_validate(Some(file.clone())),
                     )
                     .await;
@@ -110,7 +110,7 @@ async fn import(client: &OdalClient, cfg: &Config) -> Result<()> {
     let Some(file) = prompt_import_file(cfg.is_localhost()).await? else {
         return Ok(());
     };
-    let mut command = format!("odal passport import {file}");
+    let mut command = format!("odal passport import {}", argument(&file));
     let mut group = None;
     if !states_product_group(&file) {
         println!(

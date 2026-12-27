@@ -149,6 +149,15 @@ pub(super) fn hint(cmd: &str) {
     println!("  {}", style(format!("≡ {cmd}")).dim());
 }
 
+/// `word` as one argument of a command that `hint` prints, for a shell to read back.
+fn argument(word: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "-_./:=@%+,".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
 pub(super) fn skip_msg() -> &'static str {
     "Press Enter to skip · Esc to cancel"
 }
@@ -398,8 +407,23 @@ pub async fn event_loop() -> Result<()> {
 mod tests {
     use reqwest::StatusCode;
 
-    use super::Attempts;
+    use super::{Attempts, argument};
     use crate::http::write_failed;
+
+    /// A printed command does what the menu did, so a shell has to read the same words.
+    #[test]
+    fn an_argument_is_one_word_to_a_shell() {
+        for (typed, printed) in [
+            ("records/2026.zip", "records/2026.zip"),
+            ("dépôt.json", "dépôt.json"),
+            ("authority request.zip", "'authority request.zip'"),
+            ("it's $HOME.zip", r"'it'\''s $HOME.zip'"),
+            ("~/a.zip", "'~/a.zip'"),
+            ("", "''"),
+        ] {
+            assert_eq!(argument(typed), printed);
+        }
+    }
 
     #[test]
     fn what_may_be_stored_is_sent_again_as_the_same() {
