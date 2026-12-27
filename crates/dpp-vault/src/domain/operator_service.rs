@@ -31,6 +31,15 @@ impl OperatorService {
         }
     }
 
+    /// Return the operator config for `operator_id`, or `None` before the first
+    /// [`Self::update`].
+    ///
+    /// For a write that refers to the operator's row, which the empty config of
+    /// [`Self::get`] cannot stand in for.
+    pub async fn find(&self, operator_id: &str) -> Result<Option<OperatorConfig>, DppError> {
+        self.repo.get(operator_id).await
+    }
+
     /// Merge-patch the operator config and persist; creates the row if absent.
     ///
     /// The repository runs the read, the patch and the write as one atomic

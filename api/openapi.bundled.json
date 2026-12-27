@@ -2791,7 +2791,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "$ref": "#/components/responses/IdempotentRequestInFlight"
+            "$ref": "#/components/responses/OperatorNotSetUp"
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
@@ -3039,7 +3039,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "$ref": "#/components/responses/IdempotentRequestInFlight"
+            "$ref": "#/components/responses/OperatorNotSetUp"
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
@@ -5491,7 +5491,7 @@
       "get": {
         "operationId": "resolveDpp",
         "summary": "Resolve a public DPP",
-        "description": "Resolve a published Digital Product Passport by ID. This endpoint\nis the target of QR code scans. No authentication required.\n\nEvery representation is built from the **signed** public payload, not\nthe live database row, so the body and the proof it carries agree by\nconstruction.\n\nContent negotiation via `Accept` header:\n- `application/json` / `application/ld+json` (default): JSON-LD\n  passport data\n- `text/html`: the consumer-facing HTML passport page with operator\n  branding (logo, colours)\n- `application/aas+json`: an IDTA Asset Administration Shell\n  Environment (see below)\n\nAn absent, empty, `*/*`, `application/*`, `application/json` or\n`application/ld+json` header all reach the JSON-LD default. Only a\nheader naming something this route cannot produce gets `406`.\n\nResponses carry `Vary: Accept`.\n\n**Errors follow the door.** A request that reached the HTML view gets an\nHTML error page carrying the same status; every other view answers\n`application/problem+json`. So each error below has two representations,\nand which one arrives depends on the same `Accept` header that chose the\nsuccess representation.\n\n**Serving is conditional on verification, so verification failures are\nstatuses of this route.** The resolver holds no passport data: it fetches\nfrom the vault's public tier and verifies the public signature against the\noperator's DID before building any representation. A passport it cannot\nverify is never served unmarked: `409` when the signature does not check\nout, `503` when the DID document could not be reached to try.\n",
+        "description": "Resolve a published Digital Product Passport by ID. This endpoint\nis the target of QR code scans. No authentication required.\n\nEvery representation is built from the **signed** public payload, not\nthe live database row, so the body and the proof it carries agree by\nconstruction.\n\nContent negotiation via `Accept` header:\n- `application/json` (default): the signed public payload itself, byte\n  for byte\n- `application/ld+json`: the same payload as JSON-LD, with its\n  `@context` and, in `publicJwsSignature`, its proof\n- `application/jose`: the proof, a compact JWS whose payload is the\n  `application/json` representation\n- `text/html`: the consumer-facing HTML passport page with operator\n  branding (logo, colours)\n- `application/aas+json`: an IDTA Asset Administration Shell\n  Environment (see below)\n\nAn absent, empty, `*/*` or `application/*` header reaches the\n`application/json` default. Between the first three the highest `q`\nwins. At equal `q` a type given by name goes before a wildcard, and\nthen the one written first. Only a header naming nothing this route\ncan produce gets `406`.\n\nResponses carry `Vary: Accept`.\n\n**Errors follow the door.** A request that reached the HTML view gets an\nHTML error page carrying the same status; every other view answers\n`application/problem+json`. So each error below has two representations,\nand which one arrives depends on the same `Accept` header that chose the\nsuccess representation.\n\n**Serving is conditional on verification, so verification failures are\nstatuses of this route.** The resolver holds no passport data: it fetches\nfrom the vault's public tier and verifies the public signature against the\noperator's DID before building any representation. A passport it cannot\nverify is never served unmarked: `409` when the signature does not check\nout, `503` when the DID document could not be reached to try.\n",
         "tags": [
           "Public Resolver"
         ],
@@ -5515,6 +5515,22 @@
                   "$ref": "#/components/schemas/RedactedPassportResponse"
                 }
               },
+              "application/ld+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/RedactedPassportResponse"
+                    }
+                  ],
+                  "description": "The same payload with two members added: `@context`, and `publicJwsSignature`, the proof that covers the payload without them."
+                }
+              },
+              "application/jose": {
+                "schema": {
+                  "type": "string",
+                  "description": "The passport's public proof, a compact JWS. Its decoded payload is the `application/json` representation, byte for byte. The key is the one its `kid` names in the operator's DID document."
+                }
+              },
               "text/html": {
                 "schema": {
                   "type": "string",
@@ -5524,7 +5540,7 @@
               "application/aas+json": {
                 "schema": {
                   "type": "object",
-                  "description": "An IDTA Asset Administration Shell `Environment`: shells\nand submodels in one self-contained document.\n\n`conceptDescriptions` is **absent**, not empty. This node\ncoins no concept descriptions, and the metamodel constrains\nthat member to `minItems: 1`, so an empty array would make\nthe whole document invalid.\n\n**Public tier only.** The passport is filtered through the\ndisclosure seam before any AAS mapper sees it, so this door\nnever carries a field the JSON-LD door would withhold.\nRestricted and conformity-tier data require a credentialed\nchannel and a different projection.\n\n**Schema-valid, not conformance-certified.** Every\nEnvironment is validated in `dpp-core`'s CI against IDTA's\npublished AAS JSON Schemas for metamodel **3.0, 3.1 and\n3.2**, and must satisfy all three: no single revision is\nthe strictest, so the intersection is the only target that\nmeans \"loadable whichever revision your toolchain\nimplements\".\n\nThat establishes metamodel validity only: it is not a claim\nof IDTA conformance, and it asserts nothing about whether a\nsubmodel matches a published submodel template. Note also\nthat no AAS JSON Schema sets `additionalProperties`, so\nschema validity alone cannot rule out a member the metamodel\ndoes not define; `dpp-core` gates that separately.\n\n**Unsigned, and it says so in a header.** This is a derived\nrepresentation of the signed canonical public view, which is\nwhat `application/ld+json` returns for this same URL. The\npublic proof covers that payload, not this serialisation of\nit, so attaching the signature here would hand a verifier a\nproof that fails against the bytes it arrived with.\n\nEvery `200` therefore carries:\n\n```\nLink: <{resolverBase}/dpp/{dppId}>; rel=\"alternate\"; type=\"application/ld+json\"\n```\n\n`alternate` rather than `canonical`: the two representations\nshare one URL and are separated only by `Accept`, so a\n`canonical` relation would point this resource at itself.\nFollow the link with that `Accept` to obtain the signed\npayload and its proof.\n\n`resolverBase` is per-deployment (`RESOLVER_BASE_URL`,\nrequired, no default). Error responses carry no\n`Link`: an error is not a representation of the passport.\n"
+                  "description": "An IDTA Asset Administration Shell `Environment`: shells\nand submodels in one self-contained document.\n\n`conceptDescriptions` is **absent**, not empty. This node\ncoins no concept descriptions, and the metamodel constrains\nthat member to `minItems: 1`, so an empty array would make\nthe whole document invalid.\n\n**Public tier only.** The passport is filtered through the\ndisclosure seam before any AAS mapper sees it, so this door\nnever carries a field the resolver does not hold to be public.\nRestricted and conformity-tier data require a credentialed\nchannel and a different projection.\n\n**Schema-valid, not conformance-certified.** Every\nEnvironment is validated in `dpp-core`'s CI against IDTA's\npublished AAS JSON Schemas for metamodel **3.0, 3.1 and\n3.2**, and must satisfy all three: no single revision is\nthe strictest, so the intersection is the only target that\nmeans \"loadable whichever revision your toolchain\nimplements\".\n\nThat establishes metamodel validity only: it is not a claim\nof IDTA conformance, and it asserts nothing about whether a\nsubmodel matches a published submodel template. Note also\nthat no AAS JSON Schema sets `additionalProperties`, so\nschema validity alone cannot rule out a member the metamodel\ndoes not define; `dpp-core` gates that separately.\n\n**Unsigned, and it says so in a header.** This is a derived\nrepresentation of the signed canonical public view, which is\nwhat `application/ld+json` returns for this same URL. The\npublic proof covers that payload, not this serialisation of\nit, so attaching the signature here would hand a verifier a\nproof that fails against the bytes it arrived with.\n\nEvery `200` therefore carries:\n\n```\nLink: <{resolverBase}/dpp/{dppId}>; rel=\"alternate\"; type=\"application/ld+json\"\n```\n\n`alternate` rather than `canonical`: the two representations\nshare one URL and are separated only by `Accept`, so a\n`canonical` relation would point this resource at itself.\nFollow the link with that `Accept` to obtain the signed\npayload and its proof.\n\n`resolverBase` is per-deployment (`RESOLVER_BASE_URL`,\nrequired, no default). Error responses carry no\n`Link`: an error is not a representation of the passport.\n"
                 }
               }
             }
@@ -5580,6 +5596,9 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "description": "The Asset Administration Shell environment could not be built from this\npassport. Only that representation produces this; the others need no\nprojection.\n",
             "content": {
@@ -5591,7 +5610,7 @@
             }
           },
           "502": {
-            "description": "The vault this resolver fronts could not be reached, failed, or gave an\nanswer that could not be read. Deliberately not `404`: the identifier\nmay be perfectly good, so a consumer should retry rather than conclude\nthe product has no passport.\n",
+            "description": "The vault this resolver fronts could not be reached, failed, or gave an\nanswer that could not be read. Or the view it signed holds a field this\nresolver does not know to be public, as when the resolver is older than\nits node. Such a view is not cut to fit, since its proof covers all of\nit: `application/json`, `application/ld+json` and `application/jose`\nare refused. Deliberately not `404`: the identifier may be perfectly\ngood, so a consumer should retry rather than conclude the product has no\npassport.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5700,6 +5719,9 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "description": "QR encoding failed. Empty body.",
             "content": {
@@ -5799,6 +5821,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -5880,6 +5905,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -5960,6 +5988,9 @@
           },
           "410": {
             "$ref": "#/components/responses/Gone"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
@@ -6051,6 +6082,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6131,6 +6165,9 @@
           },
           "410": {
             "$ref": "#/components/responses/Gone"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
@@ -6222,6 +6259,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6311,6 +6351,9 @@
           },
           "410": {
             "$ref": "#/components/responses/Gone"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
@@ -6411,6 +6454,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6492,6 +6538,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6520,6 +6569,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -7035,7 +7087,7 @@
             "$ref": "#/components/schemas/RedactedPassportRequired"
           }
         ],
-        "description": "A Digital Product Passport as a **redacted** read serves it: the public reads, the audience-scoped credential read and the resolver's JSON representation. It is the same record as `PassportResponse`, filtered by the disclosure policy for the audience asking, so fewer fields are always present.\nWhich fields a redacted view always carries is not written by hand. The list is derived from the disclosure policy, for every product group, every schema version and every audience these routes serve, and kept in `RedactedPassportRequired.yaml`. A field the policy withholds from any of them, such as `retentionLocked`, is not in it.\nProofs are not part of a redacted payload: the redaction removes `jwsSignature`, `seal` and `disclosureSignatures` for every audience, and the route attaches the one proof that covers the bytes it serves."
+        "description": "A Digital Product Passport as a **redacted** read serves it: the public reads, the audience-scoped credential read and the resolver's JSON and JSON-LD representations. It is the same record as `PassportResponse`, filtered by the disclosure policy for the audience asking, so fewer fields are always present.\nWhich fields a redacted view always carries is not written by hand. The list is derived from the disclosure policy, for every product group, every schema version and every audience these routes serve, and kept in `RedactedPassportRequired.yaml`. A field the policy withholds from any of them, such as `retentionLocked`, is not in it.\nProofs are not part of a redacted payload: the redaction removes `jwsSignature`, `seal` and `disclosureSignatures` for every audience, and the route attaches the one proof that covers the bytes it serves. The resolver's `application/json` attaches none: it is the signed payload, and the proof has a representation of its own."
       },
       "RedactedPassportRequired": {
         "required": [
@@ -13423,7 +13475,7 @@
         "name": "Idempotency-Key",
         "in": "header",
         "required": false,
-        "description": "An opaque, client-minted string that makes this write safe to retry.\nIt must contain 1–255 printable ASCII characters and not consist only of\nspaces; leading and trailing spaces are trimmed.\nA malformed value is rejected with `400` before the operation runs.\n\nSend the same key with the same body and the first outcome is returned\ninstead of a second resource being created. The replayed response carries\n`Idempotency-Replayed: true`, so a client can tell a replay from a first\nexecution without comparing anything.\n\nOnly the routes that document this parameter accept it. Sending it to any\nother route is a `400` rather than being ignored: a route that is idempotent\nby shape records nothing, and silently accepting the header would suggest a\nprotection that is not there.\n\n**A retry must resend byte-identical bytes to the same path.** The key is\nbound to a SHA-256 of the path, the query and the raw request body, not of a\ncanonicalised form, so re-serialising with different member order or\nwhitespace counts as a different request and is refused with `422`. So is the\nsame body sent to another passport. Use a fresh key whenever either changes.\n\n**That `422` says nothing about the first request**, which may have taken\neffect. A key first used on release 0.17.0 or earlier is refused too when it\nis retried after the upgrade. Look at what the first request did before\nsending it again with a fresh key.\n\nOn a `multipart/form-data` route this includes the **boundary**: the whole\nencoded body is what is hashed. Most HTTP clients generate a fresh boundary\nper request, which makes the retry differ in bytes and be refused. Either\npin the boundary across attempts, or omit the key on multipart uploads.\n\nKeys are scoped to the authenticated caller and to this route, so the same\nkey may safely be reused across different operations, and one caller can\nnever observe another's. A key is honoured for **24 hours**; after that the\nsame key starts a new request.\n\nWhile a first attempt is still running, a duplicate receives `409` with\n`Retry-After`.\n",
+        "description": "An opaque, client-minted string that makes this write safe to retry.\nIt must contain 1–255 printable ASCII characters and not consist only of\nspaces; leading and trailing spaces are trimmed.\nA malformed value is rejected with `400` before the operation runs.\n\nSend the same key with the same body and the first outcome is returned\ninstead of a second resource being created. The replayed response carries\n`Idempotency-Replayed: true`, so a client can tell a replay from a first\nexecution without comparing anything.\n\nOnly the routes that document this parameter accept it. Sending it to any\nother route is a `400` rather than being ignored: a route that is idempotent\nby shape records nothing, and silently accepting the header would suggest a\nprotection that is not there.\n\n**A retry must resend byte-identical bytes to the same path.** The key is\nbound to a SHA-256 of the path, the query and the raw request body, not of a\ncanonicalised form, so re-serialising with different member order or\nwhitespace counts as a different request and is refused with `422`. So is the\nsame body sent to another passport. Use a fresh key whenever either changes.\n\n**That `422` says nothing about the first request**, which may have taken\neffect. A key first used on release 0.17.0 or earlier is refused too when it\nis retried after the upgrade. Look at what the first request did before\nsending it again with a fresh key.\n\nOn a `multipart/form-data` route this includes the **boundary**: the whole\nencoded body is what is hashed. Most HTTP clients generate a fresh boundary\nper request, which makes the retry differ in bytes and be refused. Either\npin the boundary across attempts, or omit the key on multipart uploads.\n\nKeys are scoped to the authenticated caller and to this route, so the same\nkey may safely be reused across different operations, and one caller can\nnever observe another's. A key is honoured for **24 hours**; after that the\nsame key starts a new request.\n\nWhile a first attempt is still running, a duplicate receives `409` with\n`Retry-After`.\n\nA `409` from the operation itself, a `429` and a `5xx` are not kept, since the\nsame request can succeed later: sending the key again runs it again. Every\nother outcome is, a refusal included.\n",
         "schema": {
           "type": "string",
           "minLength": 1,
@@ -13555,6 +13607,31 @@
           }
         }
       },
+      "OperatorNotSetUp": {
+        "description": "One of two conflicts, told apart by the problem document.\n\n**The operator is not set up yet.** The record refers to it, so nothing was\nstored. Set it up with `PATCH /vault/api/v1/operator`, then send this again,\nunder the same `Idempotency-Key` if it carried one.\n\n**An earlier attempt carrying this `Idempotency-Key` is still running.**\nReturned instead of letting a duplicate execute alongside it. Retry shortly\nwith the same key and the same body; `Retry-After` carries the suggested\ndelay. A claim left behind by a process that died mid-request is reclaimed\nautomatically after 60 seconds, so this can never wedge a key permanently.\n",
+        "headers": {
+          "Retry-After": {
+            "description": "Present for an identical keyed request that is still in flight; its value\nsuggests when to retry.\n",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "example": {
+              "type": "https://problems.odal-node.io/conflict",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "The operator is not set up yet, and this record refers to it. Set it up with PATCH /vault/api/v1/operator, then send this again."
+            }
+          }
+        }
+      },
       "IdempotentRequestInFlight": {
         "description": "An earlier attempt carrying this `Idempotency-Key` is still running.\n\nReturned instead of letting a duplicate execute alongside it. Retry shortly\nwith the same key and the same body; `Retry-After` carries the suggested\ndelay.\n\nA claim left behind by a process that died mid-request is reclaimed\nautomatically after 60 seconds, so this can never wedge a key permanently.\n",
         "headers": {
@@ -13632,7 +13709,32 @@
               "type": "https://problems.odal-node.io/not-acceptable",
               "title": "Not Acceptable",
               "status": 406,
-              "detail": "No representation matches 'application/pdf'. This resource is available as text/html, application/ld+json, or application/aas+json."
+              "detail": "No representation matches 'application/pdf'. This resource is available as text/html, application/json, application/ld+json, application/jose, or application/aas+json."
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "This address has sent more requests than the resolver allows it in a minute.\n\nThe limit is `RATE_LIMIT_RPM` (default 120), counted for each client address.\nIt is checked before the path is read, so nothing is said about the passport.\nRetry after the delay in `Retry-After`.\n",
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds to wait before retrying.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "example": {
+              "type": "https://problems.odal-node.io/too-many-requests",
+              "title": "Too Many Requests",
+              "status": 429,
+              "detail": "This address has sent more requests than it may in one minute. Try again when `Retry-After` has passed."
             }
           }
         }

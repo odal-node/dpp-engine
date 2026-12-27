@@ -13,6 +13,8 @@ use tower_http::{
 const NODE_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 use dpp_common::{
+    http_problem::{self, Problem},
+    idempotency::method_not_allowed,
     metrics::http_metrics_middleware,
     request_id::{UuidRequestId, inject_request_id},
 };
@@ -57,6 +59,10 @@ pub fn build(
         .nest("/vault", vault_router)
         .nest("/identity", identity_router)
         .nest("/integrator", integrator_router)
+        // After the mounts, so both reach into them. A mount that has an answer of
+        // its own keeps it.
+        .fallback(unserved_path)
+        .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(NODE_BODY_LIMIT))
         .layer(TraceLayer::new_for_http())
         .layer(middleware::from_fn(http_metrics_middleware))
@@ -67,6 +73,11 @@ pub fn build(
         // connection. The node fuses vault + identity + integrator in one
         // process, so a panic-to-500 net is worth the outermost layer.
         .layer(CatchPanicLayer::new())
+}
+
+/// What the node answers for a path it does not serve, under any mount.
+async fn unserved_path() -> Problem {
+    http_problem::not_found("Nothing is served at this path.")
 }
 
 /// Node liveness. Unauthenticated, so it answers only whether the process is

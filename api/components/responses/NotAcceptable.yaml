@@ -16,4 +16,5 @@ content:
       status: 406
       detail: >-
         No representation matches 'application/pdf'. This resource is available
-        as text/html, application/ld+json, or application/aas+json.
+        as text/html, application/json, application/ld+json, application/jose,
+        or application/aas+json.
