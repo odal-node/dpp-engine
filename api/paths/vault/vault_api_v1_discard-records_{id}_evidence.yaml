@@ -9,10 +9,13 @@ post:
 
     **Stored once.** The document and its first stated delivery figure are
     stored under the SHA-256 of its bytes. A document cited by two records is
-    one stored file, and the attachment is recorded against each record. A
-    later attach of the same file with the same figure, or no figure, is
-    accepted; a different figure is refused with `409` and the stored figure
-    stays.
+    one stored file, and the attachment is recorded against each record.
+    Another citation of the file may state the same figure or none; a different
+    figure is refused with `409` and the stored figure stays.
+
+    **Once per record and kind.** Sending a document the record already holds
+    under that kind is refused with `409`, unless it states the figure the
+    file does not have yet. A refusal stores neither an attachment nor a figure.
 
     **Size.** A file may be at most 25 MiB. A larger one is refused with `413`.
 
@@ -53,12 +56,12 @@ post:
               type: string
               pattern: '^[0-9]+$'
               maxLength: 19
-              description: Optional non-negative integer delivery count, bounded by BIGINT.
+              description: The number of units the document states, at most 9223372036854775807.
             grams:
               type: string
               pattern: '^[0-9]+$'
               maxLength: 19
-              description: Optional non-negative integer delivery mass in grams, bounded by BIGINT.
+              description: The weight the document states, in grams, at most 9223372036854775807.
   responses:
     '201':
       description: The attachment.

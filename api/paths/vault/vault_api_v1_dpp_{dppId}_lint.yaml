@@ -16,6 +16,9 @@ post:
     `remanufactured` whose only edge says `repurposing`, or an `original` that
     claims a predecessor at all.
 
+    For battery data, `battery.status_mismatch` reports when `lifeStatus` and
+    `productGroupData.batteryStatus` differ or only one is stated.
+
     The status is stored and then checked rather than derived from the edges.
     Regulation (EU) 2023/1542 Art. 77(7) permits several predecessors with
     nothing forcing them to share an operation, so a unit built from one

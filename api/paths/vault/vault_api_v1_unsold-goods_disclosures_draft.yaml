@@ -38,7 +38,9 @@ post:
     '403':
       $ref: ../../components/responses/Forbidden.yaml
     '422':
-      description: The request has an invalid or duplicate line-description category set.
+      description: >-
+        The request has a member this route does not know, or an invalid, empty or
+        duplicate line-description category set.
       content:
         application/problem+json:
           schema:

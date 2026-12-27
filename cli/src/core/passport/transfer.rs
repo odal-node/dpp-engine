@@ -63,6 +63,46 @@ pub async fn action_transfer_initiate(
     Ok(read_outcome(&body))
 }
 
+/// The operators a passport's handovers name, each by its DID.
+#[derive(Debug, Default, PartialEq)]
+pub struct Handovers {
+    /// Who took the passport over last. `None` when it was never handed over.
+    pub responsible: Option<String>,
+    /// Whom the open handover goes to: its id, and the operator.
+    pub open: Option<(String, String)>,
+}
+
+/// Read from the history, because no route answers with the transfer chain.
+pub async fn action_handovers(id: &str, client: &OdalClient, cfg: &Config) -> Result<Handovers> {
+    let url = format!("{}/api/v1/dpp/{id}/history", cfg.vault_url);
+    let (status, body) = client.get(&url).await?;
+    if !status.is_success() {
+        anyhow::bail!("failed to fetch history: {}", describe_error(status, &body));
+    }
+    let entries: Vec<Value> = serde_json::from_str(&body)?;
+    Ok(handovers(&entries))
+}
+
+/// `entries` are oldest first.
+fn handovers(entries: &[Value]) -> Handovers {
+    let mut found = Handovers::default();
+    for told in entries.iter().map(|entry| &entry["metadata"]) {
+        let text = |name: &str| told[name].as_str().unwrap_or_default().to_owned();
+        match told["event"].as_str() {
+            Some("transfer.initiated") => {
+                found.open = Some((text("transferId"), text("toOperator")));
+            }
+            Some("transfer.accepted") => {
+                found.open = None;
+                found.responsible = Some(text("toOperator"));
+            }
+            Some(ended) if ended.starts_with("transfer.") => found.open = None,
+            _ => {}
+        }
+    }
+    found
+}
+
 fn operator(did: &str, name: &str, role: &str, country: &str) -> Value {
     json!({ "did": did, "name": name, "role": role, "country": country })
 }
@@ -85,5 +125,36 @@ fn read_outcome(body: &str) -> TransferOutcome {
         from: operator_name("fromOperator"),
         to: operator_name("toOperator"),
         reason: text("reason"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_history_says_who_is_responsible_and_what_is_open() {
+        let told = |event: &str, id: &str, to: &str| {
+            json!({ "action": "transferred", "metadata": {
+                "event": event, "transferId": id, "toOperator": to
+            }})
+        };
+        let mut entries = vec![json!({ "action": "published", "metadata": null })];
+        assert_eq!(handovers(&entries), Handovers::default());
+
+        entries.push(told("transfer.initiated", "1", "did:web:b"));
+        entries.push(told("transfer.rejected", "1", "did:web:b"));
+        assert_eq!(handovers(&entries), Handovers::default());
+
+        entries.push(told("transfer.initiated", "2", "did:web:b"));
+        entries.push(told("transfer.accepted", "2", "did:web:b"));
+        entries.push(told("transfer.initiated", "3", "did:web:c"));
+        assert_eq!(
+            handovers(&entries),
+            Handovers {
+                responsible: Some("did:web:b".to_owned()),
+                open: Some(("3".to_owned(), "did:web:c".to_owned())),
+            }
+        );
     }
 }

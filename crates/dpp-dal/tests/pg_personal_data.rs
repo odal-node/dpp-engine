@@ -25,7 +25,7 @@ use dpp_dal::test_harness::{TestPg, sqlstate, start_pg};
 use dpp_domain::DppError;
 use dpp_domain::passport::PassportId;
 use dpp_domain::personal_data::PersonalDataRecordId;
-use dpp_domain::ports::personal_data::{HeldRecord, PersonalDataPort};
+use dpp_domain::ports::personal_data::{HeldRecord, HeldSummary, PersonalDataPort};
 use serde_json::json;
 use sqlx::Row as _;
 use uuid::Uuid;
@@ -368,6 +368,31 @@ async fn records_for_lists_in_the_order_they_were_stored() {
         .collect();
     let expected: Vec<String> = stored.iter().map(ToString::to_string).collect();
     assert_eq!(listed, expected);
+}
+
+#[tokio::test]
+async fn summaries_for_matches_the_records_in_order_without_content() {
+    let pg = start_pg().await;
+    let store = PgPersonalDataRepo::new(pg.dal.clone());
+    let passport = a_passport(&pg).await;
+    store
+        .store(passport, FIELD, &json!("still held"))
+        .await
+        .expect("store");
+    let erased = store
+        .store(passport, "repairHistoryUrl", &json!("to erase"))
+        .await
+        .expect("store");
+    store.erase(&erased).await.expect("erase");
+
+    let records = store.records_for(passport).await.expect("records_for");
+    let expected: Vec<_> = records.iter().map(HeldSummary::from).collect();
+    let summaries = store.summaries_for(passport).await.expect("summaries_for");
+
+    assert_eq!(summaries, expected);
+    assert_eq!(summaries.len(), 2);
+    assert!(matches!(summaries[0], HeldSummary::Present { .. }));
+    assert!(matches!(summaries[1], HeldSummary::Erased(_)));
 }
 
 #[tokio::test]

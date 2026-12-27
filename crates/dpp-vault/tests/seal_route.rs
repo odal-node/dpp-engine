@@ -511,3 +511,170 @@ async fn a_stored_chain_core_refuses_makes_the_seal_read_409() {
     );
     assert!(detail.contains(record), "names the record: {detail}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_stored_chain_makes_the_seal_read_an_internal_error() {
+    let pg = start_postgres().await;
+    let base = start_vault(pg.dal.clone()).await;
+    let id = seed(&pg.dal, Some(envelope()), Some(JWS)).await;
+    let chain = serde_json::json!({
+        "passportId": id,
+        "originalOperator": {"did": "did:web:acme.example", "name": "Acme", "role": "distributor", "country": "DE"}
+    });
+    dpp_dal::pg::sqlx::query(
+        "INSERT INTO odal.passport_transfer (passport_id, chain, updated_at) \
+         VALUES ($1, $2, now())",
+    )
+    .bind(id.0)
+    .bind(chain)
+    .execute(pg.dal.pool())
+    .await
+    .expect("store the malformed chain");
+
+    let client = TestClient::new(&base, make_jwt(&op()));
+    let resp = client.get(&format!("/api/v1/dpp/{id}/seal")).await;
+    assert_eq!(resp.status(), 500);
+}
+
+/// **A node holding no trusted lists says it does not know their coverage.**
+///
+/// The summary reports trusted-list coverage whether or not sealing is
+/// configured, so the field is always present. An empty `settled` set would read
+/// as "every territory attempted, none verified"; with no inspector there is no
+/// set at all, and the answer is `unknown`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_summary_reports_unknown_coverage_without_trusted_lists() {
+    let pg = start_postgres().await;
+    let base = start_vault(pg.dal.clone()).await;
+    let client = TestClient::new(&base, make_jwt(&op()));
+
+    let resp = client.get("/api/v1/seal").await;
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+
+    assert_eq!(
+        body["trustedListCoverage"],
+        serde_json::json!({
+            "state": "unknown",
+            "verified": [],
+            "unavailable": [],
+            "notYetRead": [],
+        }),
+        "{body}"
+    );
+    assert_eq!(
+        body["trustedListAnchor"],
+        serde_json::json!({
+            "freshness": "unknown",
+            "pinnedTo": null,
+            "supersededBy": null,
+            "checkedAt": null,
+        }),
+        "an anchor nothing has checked is never reported current: {body}"
+    );
+}
+
+/// An inspector that reads no seal and holds the given trusted-list coverage and
+/// anchor.
+struct ListsOnly(dpp_types::TrustedListCoverage, dpp_types::TrustedListAnchor);
+
+impl dpp_types::SealInspector for ListsOnly {
+    fn origin(&self, _: &SealedEnvelope) -> Option<dpp_types::SealOrigin> {
+        None
+    }
+
+    fn binding(&self, _: &SealedEnvelope, _: &str) -> dpp_types::SealBinding {
+        dpp_types::SealBinding::Unknown
+    }
+
+    fn evidenced_level(
+        &self,
+        _: &SealedEnvelope,
+    ) -> Option<dpp_domain::seal::SealConformanceLevel> {
+        None
+    }
+
+    fn attested_sealing_time(&self, _: &SealedEnvelope) -> Option<chrono::DateTime<Utc>> {
+        None
+    }
+
+    fn archival_freshness(
+        &self,
+        _: &SealedEnvelope,
+        _: chrono::DateTime<Utc>,
+    ) -> dpp_types::ArchivalFreshness {
+        dpp_types::ArchivalFreshness::NotArchived
+    }
+
+    fn certificate_standing(
+        &self,
+        _: &SealedEnvelope,
+        _: chrono::DateTime<Utc>,
+    ) -> Option<dpp_types::CertificateStanding> {
+        None
+    }
+
+    fn trusted_list_coverage(&self) -> dpp_types::TrustedListCoverage {
+        self.0.clone()
+    }
+
+    fn trusted_list_anchor(&self) -> dpp_types::TrustedListAnchor {
+        self.1.clone()
+    }
+}
+
+/// The summary forwards the coverage and the anchor the inspector holds, field for
+/// field.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_summary_reports_the_trusted_lists_the_inspector_holds() {
+    let pg = start_postgres().await;
+    let held = dpp_types::TrustedListCoverage {
+        state: dpp_types::TrustedListCoverageState::Filling,
+        verified: vec!["FI".to_owned()],
+        unavailable: vec![dpp_types::UncheckedTerritory {
+            territory: "DE".to_owned(),
+            reason: "did not verify".to_owned(),
+        }],
+        not_yet_read: vec!["AT".to_owned()],
+    };
+    let anchor = dpp_types::TrustedListAnchor {
+        freshness: dpp_types::TrustedListAnchorFreshness::Superseded,
+        pinned_to: Some("https://eur-lex.europa.eu/eli/C/2026/1944/oj".to_owned()),
+        superseded_by: Some("https://eur-lex.europa.eu/eli/C/2027/1/oj".to_owned()),
+        checked_at: chrono::DateTime::from_timestamp(1_790_000_000, 0),
+    };
+    let base = helpers::start_vault_with_seal(
+        pg.dal.clone(),
+        helpers::SealWiring {
+            inspector: Some(std::sync::Arc::new(ListsOnly(held, anchor))),
+            outbox: true,
+        },
+    )
+    .await;
+    let client = TestClient::new(&base, make_jwt(&op()));
+
+    let resp = client.get("/api/v1/seal").await;
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+
+    assert_eq!(
+        body["trustedListCoverage"],
+        serde_json::json!({
+            "state": "filling",
+            "verified": ["FI"],
+            "unavailable": [{ "territory": "DE", "reason": "did not verify" }],
+            "notYetRead": ["AT"],
+        }),
+        "{body}"
+    );
+    assert_eq!(
+        body["trustedListAnchor"],
+        serde_json::json!({
+            "freshness": "superseded",
+            "pinnedTo": "https://eur-lex.europa.eu/eli/C/2026/1944/oj",
+            "supersededBy": "https://eur-lex.europa.eu/eli/C/2027/1/oj",
+            "checkedAt": "2026-09-21T14:13:20Z",
+        }),
+        "{body}"
+    );
+}

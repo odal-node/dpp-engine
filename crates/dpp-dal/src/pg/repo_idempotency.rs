@@ -73,6 +73,10 @@ impl IdempotencyStore for PgIdempotencyRepo {
         // existing row is read back below to say which of the three remaining
         // answers applies.
         //
+        // An abandoned claim goes to the request it was made for and to no other.
+        // The first attempt may have committed before it died, so the key is spent
+        // on it until the key expires.
+        //
         // `xmax = 0` is the standard way to tell an insert from an update in a
         // single `RETURNING`: it is zero on a freshly inserted tuple.
         //
@@ -97,7 +101,8 @@ impl IdempotencyStore for PgIdempotencyRepo {
                      expires_at       = EXCLUDED.expires_at
                  WHERE odal.idempotency_key.expires_at <= now()
                     OR (odal.idempotency_key.state = 'in_flight'
-                        AND odal.idempotency_key.lease_expires_at <= now())
+                        AND odal.idempotency_key.lease_expires_at <= now()
+                        AND odal.idempotency_key.fingerprint = EXCLUDED.fingerprint)
                RETURNING (xmax = 0) AS fresh"#,
         )
         .bind(&key.principal)

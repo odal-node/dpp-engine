@@ -46,6 +46,32 @@ fn test_state(vault_base_url: String) -> AppState {
     }
 }
 
+#[tokio::test]
+async fn an_unsupported_method_with_a_malformed_body_returns_a_problem() {
+    let app = router::build(test_state("http://127.0.0.1:1".into()));
+    let req = Request::builder()
+        .method("POST")
+        .uri("/01/09506000134352/99/x")
+        .header("content-type", "application/json")
+        .body(Body::from("not json"))
+        .unwrap();
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("application/problem+json")
+    );
+    let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem["status"], StatusCode::METHOD_NOT_ALLOWED.as_u16());
+    assert_eq!(problem["detail"], "This path does not serve that method.");
+}
+
 async fn start_mock_vault(mock_router: Router) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -1290,8 +1316,9 @@ async fn each_door_reports_a_vault_that_cannot_be_reached_as_a_bad_gateway() {
 
 /// A `200` that is not JSON is the vault failing, not the passport being absent.
 #[tokio::test]
-async fn a_vault_answer_that_is_not_json_is_a_bad_gateway_for_the_json_and_qr_doors() {
+async fn a_vault_answer_that_is_not_json_is_a_bad_gateway() {
     for (door, uri, accept) in [
+        ("html", format!("/dpp/{PASSPORT_ID}"), Some("text/html")),
         (
             "json",
             format!("/dpp/{PASSPORT_ID}"),
@@ -1356,17 +1383,23 @@ async fn an_id_that_is_not_a_uuid_is_not_found_in_each_doors_medium() {
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
 
-/// The label route's refusals once the vault has been asked: a passport that
-/// carries no id, an answer that is not JSON, and a `422` for a GTIN that is
-/// well formed to the resolver.
+/// The label route's refusals once the vault has been asked: a passport without an
+/// id an address can be made of, an answer that is not JSON, and a `422` for a GTIN
+/// that is well formed to the resolver.
 #[tokio::test]
 async fn the_label_route_reports_a_vault_answer_it_cannot_use() {
     let uri = format!("/01/{A_GTIN}");
 
-    let vault = vault_answering(StatusCode::OK, r#"{"productName": "No Id"}"#).await;
-    let resp = resolve(vault, &uri, None).await;
-    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
-    assert!(text_of(resp).await.contains("The passport carries no id."));
+    for passport in [r#"{"productName": "No Id"}"#, r#"{"id": "Müller\n"}"#] {
+        let vault = vault_answering(StatusCode::OK, passport).await;
+        let resp = resolve(vault, &uri, None).await;
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY, "{passport}");
+        assert!(
+            text_of(resp)
+                .await
+                .contains("The passport carries no valid id.")
+        );
+    }
 
     let vault = vault_answering(StatusCode::OK, "this is not json").await;
     let resp = resolve(vault, &uri, None).await;

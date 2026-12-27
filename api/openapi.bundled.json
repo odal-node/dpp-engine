@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Odal Node API",
-    "version": "0.17.0",
+    "version": "0.18.0",
     "description": "The HTTP API of a self-hosted Odal Node: create, validate, sign, publish and\nserve EU Digital Product Passports. Pre-production: the API can still change\nbetween minor versions.\n\nTwo deployables serve it:\n\n- **Node** (`http://localhost:8001`): one process with three route groups,\n  `/vault/*` (passport lifecycle), `/identity/*` (`did:web` document) and\n  `/integrator/*` (CSV/XLSX import).\n- **Resolver** (`http://localhost:8003`): the public, unauthenticated reader\n  that GS1 Digital Link scans land on.\n\nAuthenticated vault routes are under `/vault/api/v1/`. Send an API key as\n`Authorization: Bearer odal_sk_...`; each key has the scope `read`, `write`\nor `admin`. The local admin credential (HTTP Basic) exists to mint the first\nkey. Errors are RFC 9457 problem documents.\n\nRegulations implemented: Regulation (EU) 2024/1781 (ESPR) and Regulation\n(EU) 2023/1542 (batteries). Identity follows W3C DID Core 1.0 and the W3C\nVerifiable Credentials Data Model 2.0.\n",
     "contact": {
       "name": "Odal Support",
@@ -81,6 +81,10 @@
     {
       "name": "Ruleset",
       "description": "The signed, versioned ruleset channel. Re-read it and hot-swap a verified bundle without a node restart (admin-only)."
+    },
+    {
+      "name": "Signing key",
+      "description": "The key the node signs passports with, not an API key. Routine rotation keeps the old key published; compromise rotation revokes it and removes it from the DID document (admin-only)."
     },
     {
       "name": "Node",
@@ -495,8 +499,8 @@
       },
       "put": {
         "operationId": "updateDpp",
-        "summary": "Update a DPP",
-        "description": "JSON merge-patch on a `draft` or `active` DPP.\nThe request body is a free-form JSON object; only supplied\nfields are changed. Returns `409 Conflict` if the DPP is\n`suspended` or `retired`.\n",
+        "summary": "Update a draft DPP",
+        "description": "Change fields of a `draft`. The request body is a free-form JSON object;\nonly supplied fields are changed, and each one is replaced as a whole. This\nis not a JSON merge-patch: a supplied `productGroupData` takes the place of\nthe stored one, and a fact it leaves out is gone. Send all of it.\n\nReturns `409 Conflict` if the DPP is in any other state. A published DPP is\ncorrected with `POST /vault/api/v1/dpp/{dppId}/amend`.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This node\nrelease does not expose the versioned `lifeStatus` waste-transition route.\nThe transfer route accepts reason `wasteHandover` for the responsibility\nhandover, but does not change either status.\n",
         "tags": [
           "DPP Management"
         ],
@@ -524,7 +528,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "Free-form merge-patch. Supply only the fields being changed.\n\n`carrierSerial` is fixed when the passport is created. A value other\nthan the serial the passport prints is refused with `422` naming\n`/carrierSerial`, not ignored, because it is what the label carries.\nThe same value is accepted.\n"
+                "description": "The fields being changed. Each one replaces the stored value as a\nwhole, `productGroupData` included: send all of it, not only the fact\nthat changes.\n\n`carrierSerial` is fixed when the passport is created. A value other\nthan the serial the passport prints is refused with `422` naming\n`/carrierSerial`, not ignored, because it is what the label carries.\nThe same value is accepted.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This\nnode release does not expose the versioned `lifeStatus` transition\nroute. The transfer route accepts reason `wasteHandover` for the\nhandover, but does not change either status.\n"
               }
             }
           }
@@ -692,7 +696,7 @@
       "post": {
         "operationId": "relintDpp",
         "summary": "Re-check plausibility-lint findings",
-        "description": "Recomputes the plausibility lint and persists the refreshed `lintResult`\n(pack version, findings, assessed-at timestamp). Findings are non-binding\n(arithmetic and physical-plausibility checks distinct from binding\ncompliance rules) and never gate publish or any other transition.\n\nTwo sets of checks run. The `dpp-rules` plausibility **pack** runs against\nthe DPP's current product group data, and `packVersion` names its version.\nThe **envelope** checks run against fields every product group carries, so\nthey apply to a DPP with no product group data at all: today that is\n`lineage.life_status_unsupported`, which reports a `lifeStatus` that the\nrecord's own `derivedFrom` edges do not support: a unit claiming\n`remanufactured` whose only edge says `repurposing`, or an `original` that\nclaims a predecessor at all.\n\nThe status is stored and then checked rather than derived from the edges.\nRegulation (EU) 2023/1542 Art. 77(7) permits several predecessors with\nnothing forcing them to share an operation, so a unit built from one\nrepurposed and one remanufactured predecessor has no unambiguous derived\nstatus; the check asks that **at least one** edge support the claim.\n\nWorks regardless of DPP status, including `active` (published):\nre-checking does not retroactively affect the passport's JWS\nsignature, which is frozen over whatever `lintResult` looked like at\npublish time. No request body is required.\n\nThe response also reports **`publishReadiness`**: whether this passport\nwould clear the category mandatory-content gate and the product-group\ndata/schema gates. That is the gate that most often refuses a battery, and\nasking it here is the only way to learn the answer without attempting the\npublish.\n\n`publishReadiness.passportScope` answers a different question from the\nblockers: whether Art. 77(1) requires a battery passport for this record at\nall. The Regulation defines five battery categories and that article reaches\nthree (LMT, electric-vehicle, and industrial above 2 kWh) so a portable or\nSLI passport is voluntary. This node applies the content gate either way,\nwhich for a voluntary passport is stricter than the article requires; the\n`note` says so rather than leaving the caller to wonder why they are being\nasked.\n",
+        "description": "Recomputes the plausibility lint and persists the refreshed `lintResult`\n(pack version, findings, assessed-at timestamp). Findings are non-binding\n(arithmetic and physical-plausibility checks distinct from binding\ncompliance rules) and never gate publish or any other transition.\n\nTwo sets of checks run. The `dpp-rules` plausibility **pack** runs against\nthe DPP's current product group data, and `packVersion` names its version.\nThe **envelope** checks run against fields every product group carries, so\nthey apply to a DPP with no product group data at all: today that is\n`lineage.life_status_unsupported`, which reports a `lifeStatus` that the\nrecord's own `derivedFrom` edges do not support: a unit claiming\n`remanufactured` whose only edge says `repurposing`, or an `original` that\nclaims a predecessor at all.\n\nFor battery data, `battery.status_mismatch` reports when `lifeStatus` and\n`productGroupData.batteryStatus` differ or only one is stated.\n\nThe status is stored and then checked rather than derived from the edges.\nRegulation (EU) 2023/1542 Art. 77(7) permits several predecessors with\nnothing forcing them to share an operation, so a unit built from one\nrepurposed and one remanufactured predecessor has no unambiguous derived\nstatus; the check asks that **at least one** edge support the claim.\n\nWorks regardless of DPP status, including `active` (published):\nre-checking does not retroactively affect the passport's JWS\nsignature, which is frozen over whatever `lintResult` looked like at\npublish time. No request body is required.\n\nThe response also reports **`publishReadiness`**: whether this passport\nwould clear the category mandatory-content gate and the product-group\ndata/schema gates. That is the gate that most often refuses a battery, and\nasking it here is the only way to learn the answer without attempting the\npublish.\n\n`publishReadiness.passportScope` answers a different question from the\nblockers: whether Art. 77(1) requires a battery passport for this record at\nall. The Regulation defines five battery categories and that article reaches\nthree (LMT, electric-vehicle, and industrial above 2 kWh) so a portable or\nSLI passport is voluntary. This node applies the content gate either way,\nwhich for a voluntary passport is stricter than the article requires; the\n`note` says so rather than leaving the caller to wonder why they are being\nasked.\n",
         "tags": [
           "DPP Management"
         ],
@@ -859,6 +863,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           }
         }
       }
@@ -936,7 +943,7 @@
       "get": {
         "operationId": "getSealSummary",
         "summary": "Operator-wide sealing state",
-        "description": "How many published passports carry no seal, plus the outbox totals\nbehind that number.\n\n`unsealedPublished` counts the live ones and `unsealedTerminal` the ones\nthat have since been retired, superseded or deactivated. Terminal\npassports still serve publicly and still owe a seal, so the repair sweep\nseals them; they are counted apart so that the number to act on is not\npadded with records whose product ended long ago.\n\n`unsealedPublished` is the headline; the three row counts are context.\nThey answer different questions and can legitimately disagree: the\ncounts describe outbox **rows**, while the obligation is about\n**passports**. Enqueueing happens after the publish commits, so a crash\nin that window publishes a passport that no row will ever cover:\n`pending: 0, exhausted: 0` is therefore consistent with any number of\nunsealed passports, and a summary built on rows alone would report all\nclear. A repair sweep queues those passports on its next pass.\n\nA passport whose seal covers a *superseded* signature is not counted\nhere: it carries a seal, and that seal remains a valid attestation of\nthe signature it was bought for. `GET /vault/api/v1/dpp/{dppId}/seal`\nreports that case per passport as `coverage`.\n\nWhen `sealingConfigured` is `false` no seal provider is selected, so\nevery count is `0` because this node has no outbox, not because it has\nnothing outstanding.\n",
+        "description": "How many published passports carry no seal, plus the outbox totals\nbehind that number.\n\n`unsealedPublished` counts the live ones and `unsealedTerminal` the ones\nthat have since been retired, superseded or deactivated. Terminal\npassports still serve publicly and still owe a seal, so the repair sweep\nseals them; they are counted apart so that the number to act on is not\npadded with records whose product ended long ago.\n\n`unsealedPublished` is the headline; the three row counts are context.\nThey answer different questions and can legitimately disagree: the\ncounts describe outbox **rows**, while the obligation is about\n**passports**. Enqueueing happens after the publish commits, so a crash\nin that window publishes a passport that no row will ever cover:\n`pending: 0, exhausted: 0` is therefore consistent with any number of\nunsealed passports, and a summary built on rows alone would report all\nclear. A repair sweep queues those passports on its next pass.\n\nA passport whose seal covers a *superseded* signature is not counted\nhere: it carries a seal, and that seal remains a valid attestation of\nthe signature it was bought for. `GET /vault/api/v1/dpp/{dppId}/seal`\nreports that case per passport as `coverage`.\n\nWhen `sealingConfigured` is `false` no seal provider is selected, so\nevery count is `0` because this node has no outbox, not because it has\nnothing outstanding.\n\n`trustedListCoverage` reports the trusted-list scope used by per-passport\nissuer qualification. It is returned even when sealing is not configured:\nexternally issued seals may still be held and inspected. Its `state` is\ndefined on `TrustedListCoverageState`. Per-passport qualification returns\nthe same coverage object.\n\n`trustedListAnchor` says whether the trust anchor those lists are verified\nthrough is still up to date. Watch it: the anchor is part of the software,\nso when `freshness` is `superseded` the remedy is a newer release, installed\nbefore the old certificates stop being used. That can be 15 days after the\nchange.\n",
         "tags": [
           "DPP Management"
         ],
@@ -969,7 +976,7 @@
       "post": {
         "operationId": "publishDpp",
         "summary": "Publish a DPP",
-        "description": "Transition a DPP from `draft` to `active`.\n\nOn success:\n1. `qrCodeUrl` is set to the passport's GS1 Digital Link carrier:\n   `{resolverBase}/01/{gtin}/21/{serial}` for a trade item, else\n   `{resolverBase}/dpp/{id}`\n2. The identity service signs the VC payload with Ed25519. Publishing fails\n   closed: when the signer cannot sign, the answer is `500` and the passport\n   stays a `draft` with no `jwsSignature`, rather than being published\n   without a signature the resolver would then refuse to serve\n3. `retentionLocked` is set to `true` permanently\n4. `status` = `active`, `publishedAt` = now\n5. A `dpp.published` NATS event is emitted (fire-after-commit)\n\nNo request body is required.\n\nRefused with `422` naming `/carrierSerial` when another published passport\nalready prints the same carrier serial under the same GTIN and is not in\nthis one's amendment chain. Create refuses that too, but two creates that\narrive together can both pass it; this is where the label goes live, so\nthe second to publish stays a draft rather than making one label name two\npassports.\n\nA draft states its `responsibleOperator` here, from the operator as it\nstands now and the role and legal basis it was given. Where the product\ngroup's passport obligation is live, a passport whose responsible operator\ncannot be stated is refused with `422`, naming what the node lacks: no role\nand basis were stated for the node or with the passport, or the operator's\n`legalName` or `country` is not configured. Nothing is defaulted, because a\npublished passport is corrected by a successor and not an edit. Any other\nproduct group publishes without one.\n",
+        "description": "Transition a DPP from `draft` to `active`.\n\nOn success:\n1. `qrCodeUrl` is set to the passport's GS1 Digital Link carrier:\n   `{resolverBase}/01/{gtin}/21/{serial}` for a trade item, else\n   `{resolverBase}/dpp/{id}`\n2. The identity service signs the VC payload with Ed25519. Publishing fails\n   closed: when the signer cannot sign, the answer is `500` and the passport\n   stays a `draft` with no `jwsSignature`, rather than being published\n   without a signature the resolver would then refuse to serve\n3. `retentionLocked` is set to `true` permanently\n4. `status` = `active`, `publishedAt` = now\n5. A `dpp.published` NATS event is emitted (fire-after-commit)\n\nNo request body is required.\n\nRefused with `422` naming `/carrierSerial` when another published passport\nalready prints the same carrier serial under the same GTIN and is not in\nthis one's amendment chain. Create refuses that too, but two creates that\narrive together can both pass it; this is where the label goes live, so\nthe second to publish stays a draft rather than making one label name two\npassports.\n\nA draft states its `responsibleOperator` here, from the operator as it\nstands now and the role and legal basis it was given. Where the product\ngroup's passport obligation is live, a passport whose responsible operator\ncannot be stated is refused with `422`, naming what the node lacks: no role\nand basis were stated for the node or with the passport, or the operator's\n`legalName` or `country` is not configured. Nothing is defaulted, because a\npublished passport is corrected by a successor and not an edit. Any other\nproduct group publishes without one.\n\nRefused with `409` when another request changed the passport while this one\nwas signing: a retirement, an end of life, an edit or another publish.\nNothing is written then, so read the passport again and decide.\n\nA battery passport whose `productGroupData.batteryStatus` is `waste` is\nrefused with `422`, including a legacy draft written before that value was\nrefused on create and update. This node release does not expose the versioned\n`lifeStatus` waste-transition route. The transfer route accepts reason\n`wasteHandover` for the responsibility handover, but does not change either\nstatus.\n",
         "tags": [
           "DPP Lifecycle"
         ],
@@ -1030,7 +1037,7 @@
       "post": {
         "operationId": "amendDpp",
         "summary": "Amend a published DPP by issuing a successor",
-        "description": "Correct a published DPP. A published passport cannot be edited in place\n(its signatures commit to its bytes and the retention guard refuses the\nwrite) so this issues a **new** passport instead.\n\nThe successor is a copy of `dppId` with the `patch` applied, carrying\n`supersedesId` back to `dppId` and `version` incremented. It goes through\nthe same gates as any first publish: schema validation, product-group\nvalidation, mandatory-content checks, signing, and registry sync. When it\npublishes successfully, `dppId` moves to the terminal `superseded` state.\n\n**The response body is a different passport from the one in the path.** It\nis the successor, with its own `id`. Clients holding the old id keep a valid\nreference: a superseded passport stays resolvable, keeps its signatures and\nits seal, and reports `superseded` as its status.\n\nOnly an `active` DPP can be amended. A draft is edited in place with\n`PUT /vault/api/v1/dpp/{dppId}`; a suspended, retired, superseded or\ndeactivated DPP cannot be superseded.\n\nThe schema version is **inherited**, not advanced to the product group's\ncurrent one. An amendment corrects content; migrating a passport to a newer\nschema is a separate act. This also keeps the successor's disclosure classes\nidentical to the predecessor's, since those are read from the schema\nversion's own annotations.\n\nEmits `dpp.passport.published` for the successor and\n`dpp.passport.superseded` for the predecessor.\n",
+        "description": "Correct a published DPP. A published passport cannot be edited in place\n(its signatures commit to its bytes and the retention guard refuses the\nwrite) so this issues a **new** passport instead.\n\nThe successor is a copy of `dppId` with the `patch` applied, carrying\n`supersedesId` back to `dppId` and `version` incremented. It goes through\nthe same gates as any first publish: schema validation, product-group\nvalidation, mandatory-content checks, signing, and registry sync. When it\npublishes successfully, `dppId` moves to the terminal `superseded` state.\n\n**The response body is a different passport from the one in the path.** It\nis the successor, with its own `id`. Clients holding the old id keep a valid\nreference: a superseded passport stays resolvable, keeps its signatures and\nits seal, and reports `superseded` as its status.\n\nOnly an `active` DPP can be amended. A draft is edited in place with\n`PUT /vault/api/v1/dpp/{dppId}`; a suspended, retired, superseded or\ndeactivated DPP cannot be superseded.\n\nThe schema version is **inherited**, not advanced to the product group's\ncurrent one. An amendment corrects content; migrating a passport to a newer\nschema is a separate act. This also keeps the successor's disclosure classes\nidentical to the predecessor's, since those are read from the schema\nversion's own annotations.\n\nThe final serialized successor response is limited to 64 MiB so it can be\nrecorded for idempotent replay. A larger response returns `422` before the\nsuccessor is published or the predecessor is changed.\n\n`patch.productGroupData.batteryStatus: waste` is refused with `422`. This\nnode release does not expose the versioned `lifeStatus` waste-transition\nroute. The transfer route accepts reason `wasteHandover` for the\nresponsibility handover, but does not change either status.\n\nEmits `dpp.passport.published` for the successor and\n`dpp.passport.superseded` for the predecessor.\n\n**Retry with an `Idempotency-Key`.** If the first response is lost, resend\nthe same key and byte-identical body within 24 hours. When the outcome was\nrecorded, the node replays the original `201` and successor, with\n`Idempotency-Replayed: true`, instead of trying to amend the now-superseded\npredecessor again.\n\nA committed amend whose outcome could not be recorded cannot be replayed.\nThe claim lease eventually expires, but that only releases the key; it does\nnot reconstruct the missing response. A retry may then reach the handler and\nreceive `409` because the predecessor is already superseded. In that\nrecovery case, read `GET /vault/api/v1/dpp/{dppId}/history` and follow its\n`successorId`; do not assume that every lost response was recorded.\n",
         "tags": [
           "DPP Lifecycle"
         ],
@@ -1043,6 +1050,9 @@
           }
         ],
         "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
           {
             "name": "dppId",
             "in": "path",
@@ -1086,7 +1096,23 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "One of three conflicts, told apart by the problem document.\n\n**An earlier attempt carrying this `Idempotency-Key` is still running.**\nReturned instead of letting a duplicate execute alongside it. Retry\nshortly with the same key and the same body; `Retry-After` carries the\nsuggested delay. A claim left behind by a process that died mid-request\nis reclaimed automatically after 60 seconds, so this can never wedge a\nkey permanently.\n\n**The predecessor is not published.** The problem detail says only a\npublished DPP can be amended; drafts are edited in place, and a\nsuspended, retired, superseded or deactivated DPP cannot be superseded.\nA committed amend whose outcome was not recorded can also leave the\npredecessor superseded; read its history and follow `successorId` to\nrecover the committed successor.\n\n**The successor is published and the predecessor was not superseded.**\nAnother request suspended or ended the predecessor while the successor was\nbeing published. The detail names the successor, which is live. Do not\namend again, which would publish another one: finish with\n`POST /vault/api/v1/dpp/{dppId}/supersede` once the predecessor is\n`active`, or suspend the successor.\n",
+            "headers": {
+              "Retry-After": {
+                "description": "Present for an identical keyed request that is still in flight; its\nvalue suggests when to retry.\n",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
@@ -1301,7 +1327,7 @@
       "post": {
         "operationId": "declareDppEol",
         "summary": "Declare a DPP end-of-life",
-        "description": "Transition a `published` or `suspended` DPP to `deactivated`\n(terminal). The record is retained, never deleted: the passport\noutlives the product. A destruction (`reason.kind: destroyed`) states\nwhether the product was an unsold consumer product (`unsold`), and cites a\nderogation only where the ESPR Art. 25(1) ban reaches it: an unsold\nproduct with a CN code in Annex VII, destroyed from 19 July 2026 by an\noperator that its `enterpriseSize` does not exempt. The derogation is a\npoint of Art. 2 of Commission Delegated Regulation (EU) 2026/296 by its\nname, as in `\"reason\": {\"kind\": \"destroyed\", \"derogation\":\n\"damagedOrContaminated\"}`. A destruction the ban reaches that cites none,\nand the free-text `{\"category\": ...}` of earlier releases, are refused\nwith `422` before anything is written. The status is terminal, so a\nlawful basis that does not exist would otherwise stay on the record.\n",
+        "description": "Transition a `published` or `suspended` DPP to `deactivated`\n(terminal). The record is retained, never deleted: the passport\noutlives the product. A destruction (`reason.kind: destroyed`) states\nwhether the product was an unsold consumer product (`unsold`), and cites a\nderogation only where the ESPR Art. 25(1) ban reaches it: an unsold\nproduct with a CN code in Annex VII, destroyed from 19 July 2026 by an\noperator that its `enterpriseSize` does not exempt. The derogation is a\npoint of Art. 2 of Commission Delegated Regulation (EU) 2026/296 by its\nname, as in `\"reason\": {\"kind\": \"destroyed\", \"derogation\":\n\"damagedOrContaminated\"}`. A destruction the ban reaches that cites none,\nand the free-text `{\"category\": ...}` of earlier releases, are refused\nwith `422` before anything is written. The status is terminal, so a\nlawful basis that does not exist would otherwise stay on the record.\nFor a battery, `reason.kind: recycled` is accepted only when `lifeStatus`\nis `waste` or the transfer chain holds a completed `wasteHandover`; otherwise\nthe request is refused with `422`. Other product groups are unaffected.\n",
         "tags": [
           "DPP Lifecycle"
         ],
@@ -1363,7 +1389,7 @@
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
-            "description": "A declaration refused, with the passport unchanged, for one of four\nreasons, each named in the `errors` member:\n\n- `/unsold`: the request does not say whether the product was an\n  unsold consumer product;\n- `/reason/derogation`: the derogation is the free-text object\n  `{\"category\": ...}` rather than a point of Art. 2 of Delegated\n  Regulation (EU) 2026/296 by its name, and the refusal lists the\n  points;\n- `/reason/derogation`: the ESPR Art. 25(1) ban reaches the product\n  (unsold, a CN code in Annex VII, from 19 July 2026, an operator that\n  is not exempt) and no point is cited;\n- `/materialRecovery`: the value holds a number dpp-core cannot hash\n  exactly, such as an integer too large for a double to hold, so the\n  declaration could not be chained into the audit trail.\n\nA name that is not one of the points is not a derogation and fails as\nthe body is read.\n\nA `discardRecordId` is refused with the passport unchanged when the\nreason is not `destroyed`, when it names no discard record this node\nholds, or when the record and the reason do not cite the same derogation\npoint: one citing a point and the other none, or two different points.\nBoth citing none agree. Such a refusal carries no `errors` member. On\nsuccess the passport is joined to the discard record in the same\ntransaction as the destruction, and the audit entry records the citation.\n",
+            "description": "A declaration refused, with the passport unchanged, for one of five\nreasons, each named in the `errors` member:\n\n- `/unsold`: the request does not say whether the product was an\n  unsold consumer product;\n- `/reason/derogation`: the derogation is the free-text object\n  `{\"category\": ...}` rather than a point of Art. 2 of Delegated\n  Regulation (EU) 2026/296 by its name, and the refusal lists the\n  points;\n- `/reason/derogation`: the ESPR Art. 25(1) ban reaches the product\n  (unsold, a CN code in Annex VII, from 19 July 2026, an operator that\n  is not exempt) and no point is cited;\n- `/materialRecovery`: the value holds a number dpp-core cannot hash\n  exactly, such as an integer too large for a double to hold, so the\n  declaration could not be chained into the audit trail.\n- `/reason/kind`: a battery is declared recycled without either\n  `lifeStatus: waste` or a completed `wasteHandover` in its transfer chain.\n\nA name that is not one of the points is not a derogation and fails as\nthe body is read.\n\nA `discardRecordId` is refused with the passport unchanged when the\nreason is not `destroyed`, when it names no discard record this node\nholds, or when the record and the reason do not cite the same derogation\npoint: one citing a point and the other none, or two different points.\nBoth citing none agree. Such a refusal carries no `errors` member. On\nsuccess the passport is joined to the discard record in the same\ntransaction as the destruction, and the audit entry records the citation.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1371,6 +1397,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           }
         }
       }
@@ -1449,6 +1478,9 @@
           },
           "422": {
             "$ref": "#/components/responses/ValidationError"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           }
         }
       }
@@ -1528,6 +1560,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           }
         }
       }
@@ -1607,6 +1642,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           }
         }
       }
@@ -1686,6 +1724,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           }
         }
       }
@@ -1751,6 +1792,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           }
         }
       },
@@ -2020,6 +2064,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           }
         }
       }
@@ -2028,7 +2075,7 @@
       "post": {
         "operationId": "verifyStoredEvidenceDossier",
         "summary": "Verify a stored dossier",
-        "description": "An integrity check against the stored dossier's own signatures and\nhash chains. A tamper is still a `200` response: the report's\n`checks` name which check failed.\n\nA dossier whose transfer chain dpp-core refuses to read is reported the\nsame way: the `transfer_chain` check fails, naming the passport and the\nrecord dpp-core cited, and every other check is reported as usual. That\nreport also carries an `input_fidelity` check, which compares the stored\ndocument with what was read from it; the report of a dossier that reads\nnormally does not.\n",
+        "description": "An integrity check against the stored dossier's own signatures and\nhash chains, and a comparison of the signing keys with the issuer's DID\ndocument (`issuer_key`). A tamper is still a `200` response: the report's\n`checks` name which check failed. A dossier signed with a key that was\nrevoked since fails `issuer_key`.\n\nA dossier whose transfer chain dpp-core refuses to read is reported the\nsame way: the `transfer_chain` check fails, naming the passport and the\nrecord dpp-core cited, and every other check is reported as usual. That\nreport also carries an `input_fidelity` check, which compares the stored\ndocument with what was read from it; the report of a dossier that reads\nnormally does not.\n",
         "tags": [
           "Evidence Dossiers"
         ],
@@ -2080,6 +2127,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           }
         }
       }
@@ -2088,7 +2138,7 @@
       "post": {
         "operationId": "verifyUploadedEvidenceDossier",
         "summary": "Verify an uploaded dossier document",
-        "description": "Same checks as the stored-dossier verify endpoint, run against an uploaded\ndocument instead.\n\nA `transferChain` member that dpp-core refuses to read is a failed\n`transfer_chain` check in a `200` report, naming the passport and the\nrecord dpp-core cited, with every other check reported as usual. A\n`transferChain` that is malformed in any other way is a `422`, like any\nother malformed dossier.\n",
+        "description": "Same checks as the stored-dossier verify endpoint, run against an uploaded\ndocument instead.\n\n`issuer_key` compares the keys that signed the document with the issuer's DID\ndocument: this node's own when the dossier is in its name, otherwise the one\nat the address the issuer's DID names. When that cannot be read the check is\n`unconfirmed` and the dossier is not verified, though no check failed. The\naddress is asked only once the document has been read as a dossier.\n\nA `transferChain` member that dpp-core refuses to read is a failed\n`transfer_chain` check in a `200` report, naming the passport and the\nrecord dpp-core cited, with every other check reported as usual. A\n`transferChain` that is malformed in any other way is a `422`, like any\nother malformed dossier.\n",
         "tags": [
           "Evidence Dossiers"
         ],
@@ -2192,6 +2242,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           }
         }
       }
@@ -3588,7 +3641,7 @@
       "post": {
         "operationId": "attachDiscardRecordEvidence",
         "summary": "Attach a document to a discard record",
-        "description": "Attaches a document to a discard record under an evidence kind. The request\nis `multipart/form-data` with `kind`, the evidence kind as dpp-core names it,\nand `file`, the document. Optional `units` and `grams` fields state the\ndelivery figure from the file; each must be a non-negative integer.\n\n**Stored once.** The document and its first stated delivery figure are\nstored under the SHA-256 of its bytes. A document cited by two records is\none stored file, and the attachment is recorded against each record. A\nlater attach of the same file with the same figure, or no figure, is\naccepted; a different figure is refused with `409` and the stored figure\nstays.\n\n**Size.** A file may be at most 25 MiB. A larger one is refused with `413`.\n\n**Once per kind.** A record holds a given document under a given kind once.\nAttaching the same document under the same kind again is refused with `409`.\n\nRequires a write-scoped key.\n",
+        "description": "Attaches a document to a discard record under an evidence kind. The request\nis `multipart/form-data` with `kind`, the evidence kind as dpp-core names it,\nand `file`, the document. Optional `units` and `grams` fields state the\ndelivery figure from the file; each must be a non-negative integer.\n\n**Stored once.** The document and its first stated delivery figure are\nstored under the SHA-256 of its bytes. A document cited by two records is\none stored file, and the attachment is recorded against each record.\nAnother citation of the file may state the same figure or none; a different\nfigure is refused with `409` and the stored figure stays.\n\n**Once per record and kind.** Sending a document the record already holds\nunder that kind is refused with `409`, unless it states the figure the\nfile does not have yet. A refusal stores neither an attachment nor a figure.\n\n**Size.** A file may be at most 25 MiB. A larger one is refused with `413`.\n\n**Once per kind.** A record holds a given document under a given kind once.\nAttaching the same document under the same kind again is refused with `409`.\n\nRequires a write-scoped key.\n",
         "tags": [
           "Unsold goods"
         ],
@@ -3635,13 +3688,13 @@
                     "type": "string",
                     "pattern": "^[0-9]+$",
                     "maxLength": 19,
-                    "description": "Optional non-negative integer delivery count, bounded by BIGINT."
+                    "description": "The number of units the document states, at most 9223372036854775807."
                   },
                   "grams": {
                     "type": "string",
                     "pattern": "^[0-9]+$",
                     "maxLength": 19,
-                    "description": "Optional non-negative integer delivery mass in grams, bounded by BIGINT."
+                    "description": "The weight the document states, in grams, at most 9223372036854775807."
                   }
                 }
               }
@@ -3798,7 +3851,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "422": {
-            "description": "The request has an invalid or duplicate line-description category set.",
+            "description": "The request has a member this route does not know, or an invalid, empty or duplicate line-description category set.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3851,7 +3904,7 @@
       "post": {
         "operationId": "publishUnsoldGoodsDisclosure",
         "summary": "Publish the next version of a financial year's disclosure",
-        "description": "Publishes either a core-assembled report or a link to the operator's\nsustainability report. A report that fails core's versioned schema is\nrefused with `422`; advisory lint does not prevent publication. Later\nversions must name the current latest version in `supersedes`.\n\nThis append-only operation accepts an `Idempotency-Key`: replaying the same\nrequest under the same key returns the original publication, while a\ndifferent request under that key is refused with `422`. A missing or\nfirst-version `supersedes` is `422`; a stale version is `409`.\n",
+        "description": "Publishes either a core-assembled report or a link to the operator's\nsustainability report. A report that fails core's versioned schema is\nrefused with `422`; advisory lint does not prevent publication. Later\nversions must name the current latest version in `supersedes`.\n\nThis append-only operation accepts an `Idempotency-Key`: replaying the same\nrequest under the same key returns the original publication, while a\ndifferent request under that key is refused with `422`.\n\nA year's first version names no `supersedes`: one is refused with `422`. A\nlater version has to name the latest: none, or an older one, is `409`.\n",
         "tags": [
           "Unsold goods"
         ],
@@ -3899,7 +3952,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "The supplied supersedes id is not the latest version, or an earlier request is still in flight.",
+            "description": "`supersedes` is missing on a later version or does not name the latest one, or an earlier request under the same key is still in flight.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3909,7 +3962,7 @@
             }
           },
           "422": {
-            "description": "Invalid publication form, supersedes on a first version, or a core-invalid report.",
+            "description": "Invalid publication form, a financial year that ends before it starts, `supersedes` on a first version, or a report that fails core's schema. The last lists what failed in `errors`.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4355,6 +4408,89 @@
           },
           "503": {
             "description": "The channel could not be read at all: the bundle file is missing or unreadable, or what arrived was not a bundle. Transport-level; retry once the drop is fixed."
+          }
+        }
+      }
+    },
+    "/vault/api/v1/signing-key/rotate": {
+      "post": {
+        "operationId": "rotateSigningKey",
+        "summary": "Rotate the node's signing key",
+        "description": "Replaces the key this node signs passports and access credentials with.\n**This is the node's signing key, not an API key.** API keys (`/api-keys`)\nare untouched and keep working.\n\nBy default this is a routine rotation: the current key is archived, not\nrevoked, and the new one is installed in one write. The DID document lists the\nnew key first and the archived keys after it, each in its own JWK shape. Earlier\nsignatures continue to verify.\n\nSet `compromised` to `true` for a compromise response. The current key is\nrevoked and a fresh key is installed atomically; revoked keys are omitted from\nthe DID document, and signatures made by them do not verify against the current\ndocument. The new key keeps the current algorithm, so `algorithm` must be\nomitted. A signature made while either rotation lands names the key that made\nit.\n\nA proof or dossier captured before compromise may still verify against an old\nDID document embedded in that file. That proves consistency with the old\nsnapshot, not current key validity. Fetch the current DID document when\nchecking whether a compromised key is still trusted.\n\n`algorithm` is `EdDSA`, `ES256`, `ES384` or `ES512`. Absent, the new key has\nthe algorithm of the key it replaces, so a node that never chose another one\nstays on Ed25519. An algorithm not listed here is refused with `422`. `ES256`\nis the one every verifier is expected to support; `ES512` (P-521) is not\nverified everywhere, so it suits a deployment whose policy requires it.\n\n**Choosing an EC algorithm is one-way for this release.** Once the key store\nholds an EC key, even an archived one, a build from before dpp-core 0.25.0\nrefuses to open it, so the node cannot be rolled back to one. Back up the key\nstore first. `keyStoreHoldsEcKey` in the answer says whether the store now holds\none.\n\n**Send an `Idempotency-Key` with the first request.** A rotation cannot be\nundone, and a retry without a key rotates again. A retry under the same key within 24 hours replays the\nfirst answer, if the node recorded it. Past 24 hours, under a key added only\non the retry, or a minute after a rotation whose answer the node could not\nrecord (it logs that a retry may duplicate), the retry is a new request and\nrotates again: read the DID document first.\n\nRequires an admin-scoped key.\n",
+        "tags": [
+          "Signing key"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateSigningKeyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The key was rotated; the node signs with the new one from now on.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatedSigningKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotentRequestInFlight"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "The algorithm is not one this node offers, a compromise rotation also names an algorithm, or the body names a member the route does not take or gives a field the wrong type. The key is unchanged.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "501": {
+            "description": "This deployment holds no signing key of its own to rotate: the standalone vault signs through the identity service, which rotates its own key.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -5369,7 +5505,7 @@
       "post": {
         "operationId": "importFile",
         "summary": "Bulk-import passports from a file",
-        "description": "Upload a CSV or XLSX file to create draft passports for a product group.\nThe caller's `Authorization: Bearer` token is validated and forwarded to\nthe vault.\n\nThe importable set is deliberately **not enumerated here**: it is one list\nin the handler, and the `404` body names every accepted key. This sentence\nlisted five product groups long after the importer reached more.\n\nA battery **template** key is accepted here too: `battery-ev`,\n`battery-lmt` and `battery-industrial` all import as `battery`, since the\ncategory is carried by the row's own `batteryType` column rather than being\na product group of its own. An operator who downloads `battery-ev` can post\nit back to `battery-ev` without translating the name.\n\n- ≤ 100 valid rows → processed synchronously, `200` with results.\n- `> 100` valid rows → an async job is queued, `202` with a `jobId`.\n- `mode=dry_run` → validate only, `200` with the would-be results.\n\nEvery import (dry-run or apply, sync or async) mints a job id and\npersists a row-addressed report retrievable via the job-status\nendpoint, even when this endpoint's own response is synchronous.\n",
+        "description": "Upload a CSV or XLSX file to create draft passports for a product group.\nThe caller's `Authorization: Bearer` token is validated and forwarded to\nthe vault.\n\nThe importable set is deliberately **not enumerated here**: it is one list\nin the handler, and the `404` body names every accepted key. This sentence\nlisted five product groups long after the importer reached more.\n\nA battery **template** key is accepted here too: `battery-ev`,\n`battery-lmt` and `battery-industrial` all import as `battery`, since the\ncategory is carried by the row's own `batteryType` column rather than being\na product group of its own. An operator who downloads `battery-ev` can post\nit back to `battery-ev` without translating the name.\n\nA battery row with `batteryStatus: waste` is rejected with a row-addressed\nvalidation error, on both dry-run and apply. This node release does not\nexpose the versioned `lifeStatus` waste-transition route. The transfer route\naccepts reason `wasteHandover` for the responsibility handover, but does not\nchange either status.\n\n- ≤ 100 valid rows → processed synchronously, `200` with results.\n- `> 100` valid rows → an async job is queued, `202` with a `jobId`.\n- `mode=dry_run` → validate only, `200` with the would-be results.\n\nEvery import (dry-run or apply, sync or async) mints a job id and\npersists a row-addressed report retrievable via the job-status\nendpoint, even when this endpoint's own response is synchronous.\n",
         "tags": [
           "Integrator"
         ],
@@ -5562,7 +5698,7 @@
       "post": {
         "operationId": "internalSign",
         "summary": "Sign a payload (internal, mTLS)",
-        "description": "Signs a base64-encoded canonical-JSON payload with the operator's\nkey, auto-provisioned on first use (Ed25519 unless the request names `ES256`).\nReturns a compact JWS.\nService-to-service only: gated by mTLS (`CN=odal-vault`).\n",
+        "description": "Signs a base64-encoded canonical-JSON payload with the operator's\nkey, auto-provisioned on first use (Ed25519 unless the request names an\nalternative offered algorithm).\nReturns a compact JWS.\nService-to-service only: gated by mTLS (`CN=odal-vault`).\n",
         "tags": [
           "Identity (internal)"
         ],
@@ -5657,7 +5793,7 @@
       "post": {
         "operationId": "internalRotateKey",
         "summary": "Rotate an operator signing key (internal, mTLS)",
-        "description": "Archives the current key (so prior signatures still verify), installs\na new primary key in the same write (`EdDSA` or `ES256`; see the request),\nand rebuilds the DID document. Service-to-service\nonly: gated by mTLS (`CN=odal-vault`).\n",
+        "description": "By default, archives the current key so prior signatures still verify. With\n`compromised: true`, revokes it and installs a new primary key in the same\nwrite; the new key keeps the current algorithm and the revoked key is omitted\nfrom the rebuilt DID document. Service-to-service only: gated by mTLS\n(`CN=odal-vault`).\n",
         "tags": [
           "Identity (internal)"
         ],
@@ -5787,17 +5923,17 @@
             }
           },
           "500": {
-            "description": "The HTML view could not be rendered. Only the HTML door produces this;\nthe data doors have no rendering step to fail.\n",
+            "description": "The Asset Administration Shell environment could not be built from this\npassport. Only that representation produces this; the others need no\nprojection.\n",
             "content": {
-              "text/html": {
+              "application/problem+json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
           },
           "502": {
-            "description": "The vault this resolver fronts could not be read. Deliberately not\n`404`: the identifier may be perfectly good, so a consumer should\nretry rather than conclude the product has no passport.\n",
+            "description": "The vault this resolver fronts could not be reached, failed, or gave an\nanswer that could not be read. Deliberately not `404`: the identifier\nmay be perfectly good, so a consumer should retry rather than conclude\nthe product has no passport.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7212,7 +7348,7 @@
                 "$ref": "#/components/schemas/ResponsibleOperatorSnapshot"
               }
             ],
-            "description": "Who is answerable for this product and under which law (Regulation (EU) 2024/1781 Annex III(k)). Frozen at publish for the same reason as `operatorIdentifier`: published content is covered by the signature over it, so a later transfer mints a new version rather than rewriting this one.\nThe role and legal basis are what the operator stated, for the node (`PATCH /operator`, `responsibility`) or with the passport when it was created, and are never defaulted. Everything else is the operator's own, read from the node again at publish. **Absent** when none was stated: a product group whose passport obligation is live is refused at publish without one, and any other publishes without it."
+            "description": "Who is answerable for this product and under which law (Regulation (EU) 2024/1781 Annex III(k)). Frozen at publish for the same reason as `operatorIdentifier`: published content is covered by the signature over it, so a later transfer mints a new version rather than rewriting this one.\nThe role and legal basis are what the operator stated, for the node (`PATCH /operator`, `responsibility`) or with the passport when it was created, and are never defaulted. At publish, an existing statement that names another node is retained as stated. If it names this node, its role and legal basis are retained while the other operator details are read from this node's configuration. **Absent** when none was stated: a product group whose passport obligation is live is refused at publish without one, and any other publishes without it."
           },
           "facility": {
             "allOf": [
@@ -7481,7 +7617,7 @@
       },
       "ProductGroupData": {
         "type": "object",
-        "description": "Product group-specific data, **internally tagged** by a `productGroup`\ndiscriminator: e.g.\n`{ \"productGroup\": \"battery\", \"productIdentifier\": { \"scheme\": \"gs1\", \"gtin\": \"…\" }, \"batteryChemistry\": \"LFP\", … }`.\nThe remaining fields are product group-specific and validated against the\nproduct group's versioned JSON schema. Product groups include `battery`, `textile`,\n`steel`, `aluminium`, `tyre`, `electronics`, and others.\n\nThe tag is **open**. A product group this build does not model round-trips its\ntag and payload verbatim instead of failing to parse, so a group added to the\ncatalog does not require a client release. That is why the server does not\nderive this shape with `#[serde(tag = …)]`, which would close the set at\ncompile time.\n",
+        "description": "Product group-specific data, **internally tagged** by a `productGroup`\ndiscriminator: e.g.\n`{ \"productGroup\": \"battery\", \"productIdentifier\": { \"scheme\": \"gs1\", \"gtin\": \"…\" }, \"batteryChemistry\": \"LFP\", … }`.\nThe remaining fields are product group-specific and validated against the\nproduct group's versioned JSON schema. Product groups include `battery`, `textile`,\n`steel`, `aluminium`, `tyre`, `electronics`, and others.\n\nFor battery data, `batteryStatus: waste` is refused on create, draft update,\namendment, import, and publish (including legacy drafts). This node release\ndoes not expose the versioned `lifeStatus` waste-transition route. The transfer\nroute accepts reason `wasteHandover` to record the responsibility handover, but\ndoes not change either status.\n\nThe tag is **open**. A product group this build does not model round-trips its\ntag and payload verbatim instead of failing to parse, so a group added to the\ncatalog does not require a client release. That is why the server does not\nderive this shape with `#[serde(tag = …)]`, which would close the set at\ncompile time.\n",
         "required": [
           "productGroup"
         ],
@@ -7554,6 +7690,7 @@
           "nominalVoltageV": 48,
           "nominalCapacityAh": 100,
           "expectedLifetimeCycles": 3000,
+          "batteryStatus": "original",
           "co2ePerUnitKg": 45.2
         }
       },
@@ -8121,7 +8258,7 @@
             "example": 7.5
           },
           "productGroupData": {
-            "description": "Optional at create; an explicit `null` is accepted and equivalent to omitting it. Publish validates it only when present.",
+            "description": "Optional at create; an explicit `null` is accepted and equivalent to omitting it. Publish validates it only when present.\nFor a battery, `batteryStatus: waste` is refused. This node release does not expose the versioned `lifeStatus` waste-transition route. The transfer route accepts reason `wasteHandover` to record the responsibility handover, but does not change either status.",
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ProductGroupData"
@@ -8164,7 +8301,7 @@
                 "$ref": "#/components/schemas/CreateLifeStatus"
               }
             ],
-            "description": "Where this unit sits in its **product** life: Annex XIII point 4(c) of Regulation (EU) 2023/1542.\n\nOrthogonal to `status`, which is the *publication* lifecycle: a `repurposed` unit's passport is `active` like any other. Omit it for any product group but battery: only Reg. (EU) 2023/1542 defines this vocabulary, and a textile passport asserting `original` would be borrowing a battery term for a question its own instrument does not ask. Sending it for another product group is refused.\n\n**This is the only way to set it.** `lifeStatus` is protected from patching, because it is part of a body that gets signed and rewriting it after publication would change what a proof covers.\n\n**`waste` is refused here.** The other four describe how a unit came to be, and Art. 77(7) makes each operation produce a *new* passport, so a repurposed unit is created as `repurposed`. `waste` is the one value that happens to a record which continues, and under that article's second subparagraph it moves responsibility as well, so it belongs to a versioning event on the passport becoming waste rather than to the creation of a new one.\n\nOmitting it is lawful everywhere. For a battery it reads as *not stated* rather than *not applicable*, and publish does not refuse it: the lint result says so instead, because a default would put a claim about a unit onto a record that is about to be signed."
+            "description": "Where this unit sits in its **product** life: Annex XIII point 4(c) of Regulation (EU) 2023/1542.\n\nOrthogonal to `status`, which is the *publication* lifecycle: a `repurposed` unit's passport is `active` like any other. Omit it for any product group but battery: only Reg. (EU) 2023/1542 defines this vocabulary, and a textile passport asserting `original` would be borrowing a battery term for a question its own instrument does not ask. Sending it for another product group is refused.\n\n**This is the only way to set it in this release.** `lifeStatus` is protected from patching, because it is part of a body that gets signed and rewriting it after publication would change what a proof covers.\n\n**`waste` is refused here.** The other four describe how a unit came to be, and Art. 77(7) makes each operation produce a *new* passport, so a repurposed unit is created as `repurposed`. `waste` is the one value that happens to a record which continues, and under that article's second subparagraph it moves responsibility as well, so it belongs to a versioning event on the passport becoming waste rather than to the creation of a new one. This release does not yet expose that versioning operation.\n\nOmitting it is lawful everywhere. For a battery it reads as *not stated* rather than *not applicable*. If `productGroupData.batteryStatus` is stated, lint reports the mismatch, including when `lifeStatus` is omitted; the node does not infer a value that would make a claim about a unit it is about to sign."
           },
           "responsibility": {
             "allOf": [
@@ -8762,7 +8899,7 @@
               "string",
               "null"
             ],
-            "description": "Compact JWS from the outgoing operator, authorising the handover."
+            "description": "Compact JWS over the handover's terms, authorising it for the outgoing\noperator. The hosting node signs it with its own key, so it is verified\nagainst the node's DID document and not against `fromOperator.did`.\n"
           },
           "nodeAcceptanceAttestation": {
             "type": [
@@ -9102,14 +9239,16 @@
       },
       "SealSummaryResponse": {
         "type": "object",
-        "description": "Operator-wide sealing state. Read `sealingConfigured` first: when it is false every count is `0` because this node has no outbox, **not** because nothing is outstanding.",
+        "description": "Operator-wide sealing state. Read `sealingConfigured` first: when it is false every count is `0` because this node has no outbox, **not** because nothing is outstanding. `trustedListCoverage` and `trustedListAnchor` are reported independently, including when sealing is not configured, because the node may still hold externally issued seals whose qualification depends on these lists.",
         "required": [
           "unsealedPublished",
           "unsealedTerminal",
           "pending",
           "sealed",
           "exhausted",
-          "sealingConfigured"
+          "sealingConfigured",
+          "trustedListCoverage",
+          "trustedListAnchor"
         ],
         "properties": {
           "unsealedPublished": {
@@ -9156,6 +9295,12 @@
               null
             ],
             "description": "The tier the **currently configured** sealing backend resolved to. The counts say how much sealing is outstanding; this says whether the sealing that does happen is worth anything: a node can sit at `unsealedPublished: 0` while every one of those seals was signed by a key it generated itself, and no count would show it.\n\nA different question from the per-passport `origin`, and neither substitutes for the other: this describes the backend running now, that describes the certificate inside one stored seal. A node moved from a local backend to a QTSP last week reports `live` here and `selfIssued: true` on everything sealed before the move, and both are correct.\n\nNull on a deployment that resolved no seal port at all. That is **not** `ghost`: a port nobody wired and a port that landed on a placeholder are different states, and only the second blocks a production boot."
+          },
+          "trustedListCoverage": {
+            "$ref": "#/components/schemas/TrustedListCoverage"
+          },
+          "trustedListAnchor": {
+            "$ref": "#/components/schemas/TrustedListAnchor"
           }
         }
       },
@@ -9276,6 +9421,13 @@
             ],
             "description": "Present iff the passport has ever changed responsible operator."
           },
+          "earlierTransferChains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceTransferChain"
+            },
+            "description": "The transfer chains of the passports this one replaced, oldest first, each\nnaming its own passport. A correction gets a new id and starts a chain of\nits own, so handovers from before it are found here. Omitted when no\nreplaced passport changed responsible operator.\n"
+          },
           "eolEvent": {
             "type": [
               "object",
@@ -9337,6 +9489,7 @@
         "properties": {
           "formatVersion": {
             "type": "string",
+            "description": "`2` for a dossier that carries `earlierTransferChains`, `1` for every other.",
             "example": "1"
           },
           "passportId": {
@@ -9530,7 +9683,7 @@
         "properties": {
           "trustAnchorNote": {
             "type": "string",
-            "example": "trust anchored to the dossier's embedded DID-document snapshot dated 2026-07-10T00:00:00Z"
+            "example": "the issuer's key was compared with this node's own DID document"
           },
           "checks": {
             "type": "array",
@@ -9557,12 +9710,13 @@
             "enum": [
               "pass",
               "fail",
-              "absent"
+              "absent",
+              "unconfirmed"
             ]
           },
           "detail": {
             "type": "string",
-            "description": "Present when status is `fail` or `absent`."
+            "description": "Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check\nthat does not apply to this dossier. `unconfirmed` is one that applies and\ncould not be made, and the dossier is not verified without it: `issuer_key`,\nwhen the issuer's published DID document could not be read.\n"
           }
         }
       },
@@ -11131,6 +11285,7 @@
         "properties": {
           "cnCategories": {
             "type": "array",
+            "minItems": 1,
             "items": {
               "type": "string",
               "description": "dpp-core CnCategory."
@@ -11162,16 +11317,16 @@
       },
       "UnsoldGoodsMissingRecordDocuments": {
         "type": "object",
-        "description": "Core's record index and evidence requirements missing for its derogation.",
+        "description": "A stored discard record and the documents its derogation still lacks.",
         "required": [
-          "index",
+          "id",
           "missing"
         ],
         "additionalProperties": false,
         "properties": {
-          "index": {
-            "type": "integer",
-            "minimum": 0
+          "id": {
+            "type": "string",
+            "format": "uuid"
           },
           "missing": {
             "type": "array",
@@ -11994,9 +12149,11 @@
             "type": "string",
             "enum": [
               "EdDSA",
-              "ES256"
+              "ES256",
+              "ES384",
+              "ES512"
             ],
-            "description": "The algorithm of the key this request provisions, `EdDSA` when absent. Read\nonly when the operator has no key and this request makes one; a key that\nexists signs as it is, and moving it to another algorithm is a rotation.\n`ES384` and `ES512` are not offered and are a `422`.\n"
+            "description": "The algorithm of the key this request provisions, `EdDSA` when absent. Read\nonly when the operator has no key and this request makes one; a key that\nexists signs as it is, and moving it to another algorithm is a rotation.\nAny algorithm not listed here is refused with `422`.\n"
           }
         }
       },
@@ -12008,7 +12165,7 @@
         "properties": {
           "jws_signature": {
             "type": "string",
-            "description": "Compact JWS (EdDSA over RFC 8785 canonical bytes)."
+            "description": "Compact JWS over RFC 8785 canonical bytes."
           }
         }
       },
@@ -12049,6 +12206,7 @@
       },
       "InternalRotateKeyRequest": {
         "type": "object",
+        "additionalProperties": false,
         "required": [
           "operator_id"
         ],
@@ -12061,9 +12219,16 @@
             "type": "string",
             "enum": [
               "EdDSA",
-              "ES256"
+              "ES256",
+              "ES384",
+              "ES512"
             ],
-            "description": "The algorithm of the new key. Absent, the new key has the algorithm of the key\nit replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).\nThe replaced key is archived under its own algorithm and stays published, so\na rotation from `EdDSA` to `ES256` keeps every earlier signature verifiable and\nthe DID document lists both keys, each in its own JWK shape. `ES384` and\n`ES512` are not offered and are a `422`.\n"
+            "description": "The algorithm of the new key for a routine rotation. Absent, the new key has\nthe algorithm of the key it replaces. The replaced key stays published. A\ncompromise rotation keeps the current algorithm and does not accept this property.\nAny algorithm not listed here is refused with `422`.\n"
+          },
+          "compromised": {
+            "type": "boolean",
+            "default": false,
+            "description": "Revoke the replaced key atomically with rotation after a compromise. The new key keeps the current algorithm; `algorithm` cannot be supplied."
           }
         }
       },
@@ -12257,7 +12422,7 @@
               "object",
               "null"
             ],
-            "description": "Populated on completion (created/errors) or failure (reason)."
+            "description": "Populated on completion (created/updated/errors) or failure (reason). `errors` lists every rejected row, whether validation refused it before anything was sent or the vault refused it."
           },
           "report": {
             "type": [
@@ -12889,9 +13054,15 @@
             "enum": [
               "sigCryptoFailure",
               "hashFailure",
+              "revoked",
+              "expired",
+              "notYetValid",
+              "revokedNoPoe",
+              "outOfBoundsNoPoe",
+              "tryLater",
               null
             ],
-            "description": "The table 6 value qualifying the indication, where one applies.\n\n`sigCryptoFailure`: the signature value could not be verified with the public key in the signing certificate: a seal this node reports as `notIntact`.\n\n`hashFailure`: a hash of signed data does not match. Reported for a seal that is intact over a *different* digest, because validating **this passport's current signature** against it fails on the hash. The seal remains a sound attestation of the signature it does cover, which is why the node counts it apart and refuses to repair it.\n\n`null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. The two `null` cases are different diagnostics (\"the certificate was never checked\" and \"these bytes could not be read\") and `binding` keeps them apart."
+            "description": "The table 6 value qualifying the indication, where one applies.\n\n`sigCryptoFailure`: the signature value could not be verified with the public key in the signing certificate: a seal this node reports as `notIntact`.\n\n`hashFailure`: a hash of signed data does not match. Reported for a seal that is intact over a *different* digest, because validating **this passport's current signature** against it fails on the hash. The seal remains a sound attestation of the signature it does cover, which is why the node counts it apart and refuses to repair it.\n\n`revoked`, `expired`, `notYetValid`: with `totalFailed`. At the time a time stamp in the seal states, the signing certificate was already revoked, had expired, or was not valid yet.\n\n`revokedNoPoe`: with `indeterminate`. The certificate is revoked, and nothing in the seal proves on which side of the revocation it was made.\n\n`outOfBoundsNoPoe`: with `indeterminate`. The certificate is outside its validity window, and nothing in the seal proves that it was made inside it. The ordinary state of an old seal without a time stamp this node believes.\n\n`tryLater`: with `indeterminate`. The seal carries no usable revocation information, so the question could not be asked. **The ordinary answer for a sound seal** below `B-LT`, and not a defect.\n\n`null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. With `coversThisSignature`, the certificate was not checked, or every check of it passed, which is not a validation. With `unknown`, the bytes could not be read."
           }
         }
       },
@@ -13134,7 +13305,7 @@
       },
       "UncheckedTerritory": {
         "type": "object",
-        "description": "A territory the EU list of trusted lists names and this node could not consult.\n\nCarried rather than dropped because the two states a caller must tell apart (*this issuer is on no list* and *the list it would be on could not be read*) are otherwise identical at the point of the verdict.",
+        "description": "A territory the verified EU list of trusted lists names that this node could not consult or has not yet read.\n\nCarried rather than dropped because an unread or unavailable territory cannot support a claim that no listed issuer matches.",
         "required": [
           "territory",
           "reason"
@@ -13146,7 +13317,52 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why this node could not consult it, in terms an operator can act on.\n\nFree text on purpose. What stops a list being consulted is not an enumerable set: a signature that does not verify, a document over a parser ceiling, a fetch that failed, a scheme operator mid-rotation whose entry has not caught up. An operator needs the sentence; a caller deciding what to do needs only that the territory is absent."
+            "description": "Why this node could not consult it, or that it has not yet been read, in terms an operator can act on.\n\nFree text on purpose. What stops a list being consulted is not an enumerable set: an unread territory, a signature that does not verify, a document over a parser ceiling, a fetch that failed, or a scheme operator mid-rotation whose entry has not caught up. An operator needs the sentence; a caller deciding what to do needs only that the territory was not consulted."
+          }
+        }
+      },
+      "TrustedListCoverageState": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "filling",
+          "settled"
+        ],
+        "description": "`unknown`: no verified list of trusted lists has named the set yet. `filling`: the set is known, and at least one named territory has not been attempted since the list of trusted lists named it. `settled`: every named territory has been attempted; this is not a claim that every national list was available, and those that were not are in `unavailable`."
+      },
+      "TrustedListCoverage": {
+        "type": "object",
+        "description": "The territories the verified EU list of trusted lists names, and what this node holds for each, as it stands when the response is given. A list that has aged past the freshness limit is reported in `unavailable`. This describes the qualification data the node holds; it is distinct from a seal's digest `coverage`.",
+        "required": [
+          "state",
+          "verified",
+          "unavailable",
+          "notYetRead"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/TrustedListCoverageState"
+          },
+          "verified": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Territories with a verified national trusted list available to consult."
+          },
+          "unavailable": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UncheckedTerritory"
+            },
+            "description": "Named territories that were attempted and whose national trusted list cannot be consulted, with the reason: it did not verify, could not be fetched or stored, or has aged past the freshness limit."
+          },
+          "notYetRead": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Named territories not attempted since the list of trusted lists named them."
           }
         }
       },
@@ -13156,7 +13372,8 @@
         "required": [
           "issuer",
           "creationDevice",
-          "unchecked"
+          "unchecked",
+          "trustedListCoverage"
         ],
         "properties": {
           "issuer": {
@@ -13170,7 +13387,10 @@
             "items": {
               "$ref": "#/components/schemas/UncheckedTerritory"
             },
-            "description": "The territories the EU list of trusted lists names and this node could not consult, with the reason for each.\n\n**Read this before acting on a `notListed` issuer.** The two states a caller must tell apart (*this issuer is on no list* and *the list it would be on could not be read*) are otherwise identical at the point of the verdict. Empty means every territory the list of lists names was read."
+            "description": "Named territories this node could not consult for this verdict, with the reason for each: the union of `trustedListCoverage.unavailable` and `trustedListCoverage.notYetRead`.\n\n**Read this before acting on a `notListed` issuer.** A list not yet read and an unavailable list both leave an issuer unconsulted; `trustedListCoverage` tells the two apart."
+          },
+          "trustedListCoverage": {
+            "$ref": "#/components/schemas/TrustedListCoverage"
           }
         }
       },
@@ -13334,6 +13554,53 @@
           }
         }
       },
+      "TrustedListAnchorFreshness": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "current",
+          "superseded"
+        ],
+        "description": "`current`: the EU list of trusted lists names nothing newer than the notice or pivot list this build is pinned to. `superseded`: it names a newer one, and a release with the new anchor is needed before the former certificates stop being used; this does not age out. `unknown`: nothing recent enough answers the question, because no list of trusted lists has been verified since the node started, a `current` answer is more than 14 days old, or the list named no notice. Never read `unknown` as `current`."
+      },
+      "TrustedListAnchor": {
+        "type": "object",
+        "description": "The trust anchor this node verifies the EU list of trusted lists against, and whether it is still up to date. The anchor is compiled into the release, so an operator refreshes it by upgrading and cannot change it by configuration. This is a report and never a refusal: a superseded anchor keeps verifying until the former certificates stop being used. The Commission normally changes them in a pivot list and keeps the former ones usable for 15 days after it.",
+        "required": [
+          "freshness",
+          "pinnedTo",
+          "supersededBy",
+          "checkedAt"
+        ],
+        "properties": {
+          "freshness": {
+            "$ref": "#/components/schemas/TrustedListAnchorFreshness"
+          },
+          "pinnedTo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Official Journal notice or pivot list this build's certificates were taken from. Null on a deployment that has no trusted-list reader.",
+            "example": "https://eur-lex.europa.eu/eli/C/2026/1944/oj"
+          },
+          "supersededBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to read what replaced it: the pivot list or the Official Journal notice that the list of trusted lists names first. Null unless `freshness` is `superseded`."
+          },
+          "checkedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When this node last verified a list of trusted lists against the anchor. Null when it has not since it started."
+          }
+        }
+      },
       "AmendRequest": {
         "type": "object",
         "description": "Body for amending a published passport.\n\nA published passport's content is immutable: its signatures commit to its\nbytes and the retention guard refuses the write. An amendment therefore\npublishes a **new** passport carrying `supersedesId` back to the one being\ncorrected, and moves that one to the terminal `superseded` state. The\nsuperseded record keeps its signatures and stays resolvable by its own id.\n",
@@ -13343,16 +13610,22 @@
         "properties": {
           "patch": {
             "type": "object",
-            "description": "The correction, in the same shape the draft-update body takes: only the\npatchable content fields (`productName`, `co2ePerUnit`,\n`repairabilityScore`, `productGroupData`, `componentRefs`, `personalData`) take\neffect.\n\nOther keys are ignored rather than refused, so a client that sends a full\ncreate-shaped body still works and still cannot make a create-time field\ntake effect. Fields fixed at issuance (the product group, the schema\nversion, the manufacturer, the lineage edges) are not amendable; a\npassport whose product group is wrong is not the same product.\n\n`carrierSerial` is fixed at issuance too, and is the one such key that is\nrefused rather than ignored when it differs from the serial the passport\nprints, with `422` naming `/carrierSerial`. It is what the label carries,\nand the successor keeps the predecessor's so that the label stays the\nsame. The same value is accepted.\n",
+            "description": "The correction, in the same shape the draft-update body takes: only the\npatchable content fields (`productName`, `co2ePerUnit`,\n`repairabilityScore`, `productGroupData`, `componentRefs`, `personalData`) take\neffect.\n\nEach one replaces the predecessor's value as a whole. A `productGroupData`\nwith only the corrected fact is not merged into the old one: the successor\nis published without everything it leaves out, and the predecessor is\nsuperseded, which is final. Send all of it.\n\nOther keys are ignored rather than refused, so a client that sends a full\ncreate-shaped body still works and still cannot make a create-time field\ntake effect. Fields fixed at issuance (the product group, the schema\nversion, the manufacturer, the lineage edges) are not amendable; a\npassport whose product group is wrong is not the same product.\n\n`carrierSerial` is fixed at issuance too, and is the one such key that is\nrefused rather than ignored when it differs from the serial the passport\nprints, with `422` naming `/carrierSerial`. It is what the label carries,\nand the successor keeps the predecessor's so that the label stays the\nsame. The same value is accepted.\n",
             "additionalProperties": true,
             "example": {
               "productName": "Model X Battery Pack (rev B)",
               "productGroupData": {
+                "productGroup": "battery",
                 "productIdentifier": {
                   "scheme": "gs1",
-                  "gtin": "01234567890128"
+                  "gtin": "09506000134352"
                 },
-                "batteryType": "industrial"
+                "batteryChemistry": "NiMH",
+                "batteryType": "portable",
+                "nominalVoltageV": 12,
+                "nominalCapacityAh": 40,
+                "expectedLifetimeCycles": 900,
+                "co2ePerUnitKg": 20
               }
             }
           },
@@ -13617,6 +13890,79 @@
             "example": true
           }
         }
+      },
+      "RotateSigningKeyRequest": {
+        "type": "object",
+        "description": "What to rotate the node's signing key to. Not an API key: those are under `/api-keys`.",
+        "additionalProperties": false,
+        "properties": {
+          "algorithm": {
+            "type": "string",
+            "enum": [
+              "EdDSA",
+              "ES256",
+              "ES384",
+              "ES512"
+            ],
+            "description": "The algorithm of the new key. Absent, the new key has the algorithm of the key\nit replaces, so a node that never chose another one stays on Ed25519 (`EdDSA`).\nIn a routine rotation, the replaced key is archived under its own algorithm and\nstays published. A compromise rotation keeps the current algorithm and does\nnot accept this property.\nAny algorithm not listed here is refused with `422`.\n",
+            "example": "ES256"
+          },
+          "compromised": {
+            "type": "boolean",
+            "default": false,
+            "description": "Revoke the replaced key atomically with rotation after a compromise. The new key keeps the current algorithm; `algorithm` cannot be supplied."
+          }
+        }
+      },
+      "RotatedSigningKey": {
+        "type": "object",
+        "description": "The node's signing key after a rotation, and the key it replaced.",
+        "required": [
+          "keyId",
+          "algorithm",
+          "previousKeyId",
+          "previousAlgorithm",
+          "keyStoreHoldsEcKey"
+        ],
+        "properties": {
+          "keyId": {
+            "type": "string",
+            "description": "The new key's verification-method id in the node's DID document: the DID, `#`, and the key's own thumbprint URI. It is the `kid` of every signature the node makes from now on.",
+            "example": "did:web:node.example.com#urn:ietf:params:oauth:jwk-thumbprint:sha-256:NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
+          },
+          "algorithm": {
+            "type": "string",
+            "enum": [
+              "EdDSA",
+              "ES256",
+              "ES384",
+              "ES512"
+            ],
+            "description": "The new key's algorithm.",
+            "example": "ES256"
+          },
+          "previousKeyId": {
+            "type": "string",
+            "description": "The replaced key's verification-method id. It stays published, so what it signed still verifies.",
+            "example": "did:web:node.example.com#urn:ietf:params:oauth:jwk-thumbprint:sha-256:0Xi5aXQ7s8mC2m5l1VnQZ0kq0m1xH4k9bZpL3rW8yAc"
+          },
+          "previousAlgorithm": {
+            "type": "string",
+            "enum": [
+              "EdDSA",
+              "ES256",
+              "ES384",
+              "ES512"
+            ],
+            "description": "The replaced key's algorithm.",
+            "example": "EdDSA"
+          },
+          "keyStoreHoldsEcKey": {
+            "type": "boolean",
+            "description": "Whether the key store now holds a key that is not Ed25519: the new key, the replaced one, or an earlier archived one. A store that holds one does not open in a build from before dpp-core 0.25.0, so `true` means the node cannot be rolled back past that release.",
+            "example": true
+          }
+        }
       }
     },
     "parameters": {
@@ -13624,7 +13970,7 @@
         "name": "Idempotency-Key",
         "in": "header",
         "required": false,
-        "description": "An opaque, client-minted string that makes this write safe to retry.\nIt must contain 1–255 printable ASCII characters and not consist only of\nspaces; leading and trailing spaces are trimmed.\nA malformed value is rejected with `400` before the operation runs.\n\nSend the same key with the same body and the first outcome is returned\ninstead of a second resource being created. The replayed response carries\n`Idempotency-Replayed: true`, so a client can tell a replay from a first\nexecution without comparing anything.\n\nOnly the routes that document this parameter accept it. Sending it to any\nother route is a `400` rather than being ignored: a route that is idempotent\nby shape records nothing, and silently accepting the header would suggest a\nprotection that is not there.\n\n**A retry must resend byte-identical bytes.** The key is bound to a SHA-256\nof the raw request body, not of a canonicalised form, so re-serialising with\ndifferent member order or whitespace counts as a different request and is\nrefused with `422`. Use a fresh key whenever the body changes.\n\nOn a `multipart/form-data` route this includes the **boundary**: the whole\nencoded body is what is hashed. Most HTTP clients generate a fresh boundary\nper request, which makes the retry differ in bytes and be refused. Either\npin the boundary across attempts, or omit the key on multipart uploads.\n\nKeys are scoped to the authenticated caller and to this route, so the same\nkey may safely be reused across different operations, and one caller can\nnever observe another's. A key is honoured for **24 hours**; after that the\nsame key starts a new request.\n\nWhile a first attempt is still running, a duplicate receives `409` with\n`Retry-After`.\n",
+        "description": "An opaque, client-minted string that makes this write safe to retry.\nIt must contain 1–255 printable ASCII characters and not consist only of\nspaces; leading and trailing spaces are trimmed.\nA malformed value is rejected with `400` before the operation runs.\n\nSend the same key with the same body and the first outcome is returned\ninstead of a second resource being created. The replayed response carries\n`Idempotency-Replayed: true`, so a client can tell a replay from a first\nexecution without comparing anything.\n\nOnly the routes that document this parameter accept it. Sending it to any\nother route is a `400` rather than being ignored: a route that is idempotent\nby shape records nothing, and silently accepting the header would suggest a\nprotection that is not there.\n\n**A retry must resend byte-identical bytes to the same path.** The key is\nbound to a SHA-256 of the path, the query and the raw request body, not of a\ncanonicalised form, so re-serialising with different member order or\nwhitespace counts as a different request and is refused with `422`. So is the\nsame body sent to another passport. Use a fresh key whenever either changes.\n\n**That `422` says nothing about the first request**, which may have taken\neffect. A key first used on release 0.17.0 or earlier is refused too when it\nis retried after the upgrade. Look at what the first request did before\nsending it again with a fresh key.\n\nOn a `multipart/form-data` route this includes the **boundary**: the whole\nencoded body is what is hashed. Most HTTP clients generate a fresh boundary\nper request, which makes the retry differ in bytes and be refused. Either\npin the boundary across attempts, or omit the key on multipart uploads.\n\nKeys are scoped to the authenticated caller and to this route, so the same\nkey may safely be reused across different operations, and one caller can\nnever observe another's. A key is honoured for **24 hours**; after that the\nsame key starts a new request.\n\nWhile a first attempt is still running, a duplicate receives `409` with\n`Retry-After`.\n",
         "schema": {
           "type": "string",
           "minLength": 1,
@@ -13635,7 +13981,7 @@
     },
     "responses": {
       "BadRequest": {
-        "description": "The request is malformed, and never reaches the resource. The most common case\nis a path parameter that is not a UUID (a `{dppId}` or `{id}`); the others are\na query value the node cannot read or refuses (text with a NUL byte), a body\nthat is not valid JSON, and an `Idempotency-Key` header that is empty, too\nlong, or not accepted on the route. This is distinct from `404`, which means\nthe request was well-formed and nothing matched it, and from `422`, which means\nit was well-formed and broke a rule.\n",
+        "description": "The request is malformed, and never reaches the resource. The most common case\nis a path parameter that is not a UUID (a `{dppId}` or `{id}`); the others are\na query value the node cannot read or refuses (text with a NUL byte), a body\nthat is not valid JSON, holds a NUL in a string or is nested deeper than 64\nlevels, and an `Idempotency-Key` header that is empty, too\nlong, or not accepted on the route. This is distinct from `404`, which means\nthe request was well-formed and nothing matched it, and from `422`, which means\nit was well-formed and broke a rule.\n",
         "content": {
           "application/problem+json": {
             "schema": {

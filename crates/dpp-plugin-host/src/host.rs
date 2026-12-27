@@ -200,7 +200,7 @@ impl WasmPluginHost {
             cfg.trusted_key.as_ref(),
         )
         .map_err(|e| {
-            let _ = std::fs::remove_dir_all(&staging);
+            gone(&staging, std::fs::remove_dir_all(&staging));
             // The loader names the file it refused, here a staged copy under the
             // node's plugins directory. The loader logs that path; the caller
             // gets the file's own name, which is the product group's.
@@ -217,16 +217,21 @@ impl WasmPluginHost {
         if let Err(e) = promote(&staged_artifact, &final_artifact)
             .and_then(|()| promote(&staged_sig, &final_sig))
         {
-            let _ = std::fs::remove_dir_all(&staging);
+            gone(&staging, std::fs::remove_dir_all(&staging));
             return Err(e);
         }
-        let _ = std::fs::remove_dir_all(&staging);
+        gone(&staging, std::fs::remove_dir_all(&staging));
 
         // Retire any stale opposite-format artifact for this product group so a restart
         // discovers exactly one file per product group (never a `.wasm` and a `.cwasm`).
         let stale_ext = if precompiled { "wasm" } else { "cwasm" };
-        let _ = std::fs::remove_file(cfg.plugins_dir.join(format!("{file_stem}.{stale_ext}")));
-        let _ = std::fs::remove_file(cfg.plugins_dir.join(format!("{file_stem}.{stale_ext}.sig")));
+        for stale in [
+            format!("{file_stem}.{stale_ext}"),
+            format!("{file_stem}.{stale_ext}.sig"),
+        ] {
+            let stale = cfg.plugins_dir.join(stale);
+            gone(&stale, std::fs::remove_file(&stale));
+        }
 
         let abi = loaded.capabilities.abi_version;
         let report = InstalledPlugin {
@@ -327,6 +332,18 @@ impl PluginAdmin for WasmPluginHost {
         precompiled: bool,
     ) -> Result<InstalledPlugin, PluginInstallError> {
         self.install_plugin(product_group, artifact, sig, precompiled)
+    }
+}
+
+/// Say so when a file or directory an install is done with stays behind.
+///
+/// The install stands either way. A stale plugin file matters at the next start, which finds
+/// two files for one product group.
+fn gone(path: &Path, removed: std::io::Result<()>) {
+    if let Err(error) = removed
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "could not remove a file left by a plugin install");
     }
 }
 

@@ -7,8 +7,10 @@ use dpp_domain::{
     CommodityCode, DiscardReason, FieldError, ValidationErrors,
     eol::{DeactivationReason, Derogation, EolEvent},
     error::DppError,
-    passport::{Passport, PassportId},
+    passport::{LifeStatus, Passport, PassportId},
+    product_group::ProductGroup,
     status::PassportStatus,
+    transfer::TransferReason,
     unsold_goods::{EnterpriseSize, destruction_ban_applies},
 };
 use dpp_types::{
@@ -17,12 +19,39 @@ use dpp_types::{
     operator::STANDALONE_OPERATOR_ID,
     registry_sync::RegistryStatusIntent,
     state_change::{PassportWrite, StateChange},
+    transfer::ChainError,
 };
 use uuid::Uuid;
 
 use super::PassportService;
 
 impl PassportService {
+    /// Whether a transfer chain records that the battery was handed over for waste:
+    /// the passport's own, or that of a passport it replaced. A correction after
+    /// the handover does not undo it.
+    async fn handed_over_for_waste(&self, passport: &Passport) -> Result<bool, DppError> {
+        let Some(store) = &self.transfer_store else {
+            return Ok(false);
+        };
+        let mut passports = vec![passport.id];
+        passports.extend(self.replaced_passports(passport).await?);
+        for id in passports {
+            match store.get_chain(id).await {
+                Ok(Some(stored)) => {
+                    if stored.chain.records().iter().any(|record| {
+                        record.is_complete()
+                            && matches!(&record.reason, TransferReason::WasteHandover)
+                    }) {
+                        return Ok(true);
+                    }
+                }
+                Ok(None) | Err(ChainError::Refused(_)) => {}
+                Err(ChainError::Other(error)) => return Err(error),
+            }
+        }
+        Ok(false)
+    }
+
     /// Declare a passport end-of-life: recycled, destroyed (with a
     /// derogation), exported, or lost. Transitions to `Deactivated` (terminal;
     /// the record is retained — the DPP outlives the product, EN 18221). The
@@ -71,6 +100,19 @@ impl PassportService {
                 current: passport.status.to_string(),
                 required: PassportStatus::Deactivated.to_string(),
             });
+        }
+
+        if matches!(&eol.reason, DeactivationReason::Recycled)
+            && passport.product_group == ProductGroup::Battery
+            && passport.life_status.as_ref() != Some(&LifeStatus::Waste)
+            && !self.handed_over_for_waste(&passport).await?
+        {
+            return Err(DppError::Validation(ValidationErrors {
+                errors: vec![FieldError {
+                    field: "/reason/kind".to_owned(),
+                    message: "A battery may be declared recycled only when its `lifeStatus` is `waste` or its transfer chain contains a completed `wasteHandover`.".to_owned(),
+                }],
+            }));
         }
 
         if matches!(eol.reason, DeactivationReason::Destroyed { .. }) {
@@ -244,14 +286,251 @@ fn missing_derogation_problem() -> FieldError {
 
 #[cfg(test)]
 mod tests {
-    use dpp_domain::DiscardReason;
-    use dpp_domain::eol::{DeactivationReason, Derogation};
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use chrono::Utc;
+    use dpp_domain::{CommodityCode, DiscardReason};
+    use dpp_domain::{
+        eol::{DeactivationReason, Derogation, EolEvent},
+        passport::LifeStatus,
+        product_group::ProductGroup,
+        status::PassportStatus,
+        transfer::{TransferChain, TransferReason, TransferRecord},
+    };
+    use dpp_types::transfer::{ChainError, TransferStore, VersionedChain};
     use serde_json::json;
 
-    use super::{legacy_derogation_problem, missing_derogation_problem};
+    use super::{
+        declared_codes, legacy_derogation_problem, material_recovery_problem,
+        missing_derogation_problem,
+    };
 
     fn destroyed(derogation: Option<Derogation>) -> DeactivationReason {
         DeactivationReason::Destroyed { derogation }
+    }
+
+    struct FixedTransferStore(TransferChain);
+
+    #[async_trait]
+    impl TransferStore for FixedTransferStore {
+        async fn get_chain(
+            &self,
+            _: dpp_domain::passport::PassportId,
+        ) -> Result<Option<VersionedChain>, ChainError> {
+            Ok(Some(VersionedChain::unstored(self.0.clone())))
+        }
+
+        async fn save_chain(&self, _: &TransferChain) -> Result<(), dpp_domain::DppError> {
+            Ok(())
+        }
+    }
+
+    fn waste_handover(id: dpp_domain::passport::PassportId, complete: bool) -> TransferChain {
+        let from: dpp_domain::ResponsibleOperator = serde_json::from_value(json!({
+            "did": "did:web:operator.example",
+            "name": "Test Operator",
+            "role": "distributor",
+            "country": "DE",
+        }))
+        .expect("valid outgoing operator");
+        let to: dpp_domain::ResponsibleOperator = serde_json::from_value(json!({
+            "did": "did:web:recycler.example",
+            "name": "Recycler",
+            "role": "recycler",
+            "country": "DE",
+        }))
+        .expect("valid incoming operator");
+        let mut chain = TransferChain::new(id, from.clone());
+        chain
+            .initiate_transfer(TransferRecord {
+                transfer_id: uuid::Uuid::now_v7(),
+                passport_id: id,
+                from_operator: from,
+                to_operator: to,
+                reason: TransferReason::WasteHandover,
+                from_signature: Some("test-signature".into()),
+                node_acceptance_attestation: None,
+                initiated_at: Utc::now(),
+                completed_at: None,
+                rejected_at: None,
+                cancelled_at: None,
+                notes: None,
+            })
+            .expect("append the pending waste handover");
+        if complete {
+            chain
+                .complete_pending("test-acceptance-attestation".into())
+                .expect("complete the waste handover");
+        }
+        chain
+    }
+
+    #[test]
+    fn a_valid_declared_commodity_code_is_retained_for_the_ban_lookup() {
+        let mut passport = crate::domain::service::test_support::draft();
+        let code: dpp_domain::DeclaredCommodityCode = CommodityCode::parse("85076000")
+            .expect("valid commodity code")
+            .into();
+        passport.commodity_code = Some(code.clone());
+
+        let declared = declared_codes(&passport);
+        assert_eq!(declared.len(), 1);
+        assert_eq!(declared[0].as_str(), code.as_str());
+    }
+
+    #[test]
+    fn material_recovery_rejects_integers_that_cannot_be_hashed_exactly() {
+        let mut event = EolEvent::new(
+            dpp_domain::passport::PassportId::new(),
+            destroyed(None),
+            "did:web:operator.example",
+        );
+        event.material_recovery = Some(json!({ "recoveredGrams": 9_007_199_254_740_992_u64 }));
+
+        let problem = material_recovery_problem(&event).expect("the integer is not JCS-exact");
+        assert_eq!(problem.field, "/materialRecovery");
+        assert!(problem.message.contains("cannot be hashed exactly"));
+    }
+
+    #[tokio::test]
+    async fn recycling_requires_waste_status_only_for_batteries() {
+        let harness = crate::domain::service::test_support::service();
+        let auth = crate::domain::service::test_support::auth();
+
+        let mut battery = crate::domain::service::test_support::published();
+        battery.product_group = ProductGroup::Battery;
+        battery.life_status = None;
+        let battery = harness.store(battery).await;
+        let eol = EolEvent::new(
+            battery.id,
+            DeactivationReason::Recycled,
+            "did:web:operator.example",
+        );
+        assert!(matches!(
+            harness
+                .service
+                .declare_eol(battery.id, eol, false, None, &auth)
+                .await,
+            Err(dpp_domain::DppError::Validation(_))
+        ));
+
+        let mut waste_battery = crate::domain::service::test_support::published();
+        waste_battery.product_group = ProductGroup::Battery;
+        waste_battery.life_status = Some(LifeStatus::Waste);
+        let waste_battery = harness.store(waste_battery).await;
+        let eol = EolEvent::new(
+            waste_battery.id,
+            DeactivationReason::Recycled,
+            "did:web:operator.example",
+        );
+        assert_eq!(
+            harness
+                .service
+                .declare_eol(waste_battery.id, eol, false, None, &auth)
+                .await
+                .unwrap()
+                .status,
+            PassportStatus::Deactivated
+        );
+
+        let mut textile = crate::domain::service::test_support::published();
+        textile.product_group = ProductGroup::Textile;
+        textile.life_status = None;
+        let textile = harness.store(textile).await;
+        let eol = EolEvent::new(
+            textile.id,
+            DeactivationReason::Recycled,
+            "did:web:operator.example",
+        );
+        assert_eq!(
+            harness
+                .service
+                .declare_eol(textile.id, eol, false, None, &auth)
+                .await
+                .unwrap()
+                .status,
+            PassportStatus::Deactivated
+        );
+
+        let mut exported_battery = crate::domain::service::test_support::published();
+        exported_battery.product_group = ProductGroup::Battery;
+        exported_battery.life_status = None;
+        let exported_battery = harness.store(exported_battery).await;
+        let eol = EolEvent::new(
+            exported_battery.id,
+            DeactivationReason::Exported,
+            "did:web:operator.example",
+        );
+        assert_eq!(
+            harness
+                .service
+                .declare_eol(exported_battery.id, eol, false, None, &auth)
+                .await
+                .unwrap()
+                .status,
+            PassportStatus::Deactivated
+        );
+    }
+
+    #[tokio::test]
+    async fn a_battery_needs_a_completed_waste_handover_not_a_pending_one() {
+        let mut harness = crate::domain::service::test_support::service();
+        let mut battery = crate::domain::service::test_support::published();
+        battery.product_group = ProductGroup::Battery;
+        battery.life_status = None;
+        let battery = harness.store(battery).await;
+        harness.service.transfer_store = Some(Arc::new(FixedTransferStore(waste_handover(
+            battery.id, false,
+        ))));
+        let event = EolEvent::new(
+            battery.id,
+            DeactivationReason::Recycled,
+            "did:web:operator.example",
+        );
+
+        assert!(matches!(
+            harness
+                .service
+                .declare_eol(
+                    battery.id,
+                    event,
+                    false,
+                    None,
+                    &crate::domain::service::test_support::auth()
+                )
+                .await,
+            Err(dpp_domain::DppError::Validation(_))
+        ));
+
+        let mut completed = crate::domain::service::test_support::service();
+        let mut battery = crate::domain::service::test_support::published();
+        battery.product_group = ProductGroup::Battery;
+        battery.life_status = None;
+        let battery = completed.store(battery).await;
+        completed.service.transfer_store = Some(Arc::new(FixedTransferStore(waste_handover(
+            battery.id, true,
+        ))));
+        let event = EolEvent::new(
+            battery.id,
+            DeactivationReason::Recycled,
+            "did:web:operator.example",
+        );
+        assert_eq!(
+            completed
+                .service
+                .declare_eol(
+                    battery.id,
+                    event,
+                    false,
+                    None,
+                    &crate::domain::service::test_support::auth()
+                )
+                .await
+                .unwrap()
+                .status,
+            PassportStatus::Deactivated
+        );
     }
 
     /// A request cites a point by its name alone, and every point of the

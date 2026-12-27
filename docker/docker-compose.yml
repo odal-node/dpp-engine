@@ -42,7 +42,10 @@ services:
       - ../ops/bootstrap/pg-init.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
       - ../ops/bootstrap/bootstrap.sql:/opt/odal/bootstrap.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d odal"]
+      # Over TCP. While a new volume is set up, the image runs the init scripts
+      # against a temporary server that listens on its socket only, so a socket
+      # check passes before `odal_app` exists.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d odal"]
       interval: 10s
       timeout: 5s
       retries: 20
@@ -70,11 +73,31 @@ services:
       start_period: 5s
     restart: unless-stopped
 
-  node:
-    image: ghcr.io/odal-node/dpp-node:${ODAL_VERSION:-latest}
-    build:
+  # Applies the schema migrations and exits. The one service that is given the
+  # superuser login: the node starts once this has succeeded, and connects as
+  # `odal_app`. It runs on every `up`, and changes nothing when the schema is current.
+  migrate:
+    image: &node-image ghcr.io/odal-node/dpp-node:${ODAL_VERSION:-latest}
+    build: &node-build
       context: ../..
       dockerfile: dpp-engine/docker/node.Dockerfile
+    command: ["migrate"]
+    init: true
+    environment:
+      DATABASE_MIGRATE_URL: postgres://postgres:${DATABASE_POSTGRES_PASS:?DATABASE_POSTGRES_PASS must be set in .env}@postgres:5432/odal
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  node:
+    image: *node-image
+    # Forwards the stop signal while the binary is still starting: it runs as PID 1
+    # otherwise, and Linux ignores a signal PID 1 has no handler for. Once it is
+    # serving, the binary handles the signal itself and finishes what it is doing.
+    init: true
+    build: *node-build
     ports:
       - "${NODE_PORT:-8001}:8000"
     env_file:
@@ -83,9 +106,11 @@ services:
     environment:
       # postgres connection for the app role (single-tenant, non-superuser; no RLS).
       DATABASE_URL: postgres://odal_app:${DATABASE_APP_PASS:?DATABASE_APP_PASS must be set in .env}@postgres:5432/odal
-      # Privileged URL used at startup to run sqlx migrations (postgres superuser).
-      # Remove once migrations are managed externally via `just migrate`.
-      DATABASE_MIGRATE_URL: postgres://postgres:${DATABASE_POSTGRES_PASS:?DATABASE_POSTGRES_PASS must be set in .env}@postgres:5432/odal
+      # Blank, because `.env` holds both and `env_file` would hand them over: the
+      # login that may change the schema belongs to `migrate` above, and not to the
+      # process that answers requests.
+      DATABASE_MIGRATE_URL: ""
+      DATABASE_POSTGRES_PASS: ""
       # The node listens on a FIXED internal port 8000 (what the port mapping and
       # healthcheck target). `.env`'s NODE_PORT is the operator's HOST port and is
       # used only for the `${NODE_PORT}:8000` mapping above — override it here so
@@ -108,14 +133,16 @@ services:
       - node-data:/data
       - node-plugins:/plugins
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       nats:
         condition: service_healthy
     restart: unless-stopped
 
   resolver:
     image: ghcr.io/odal-node/dpp-resolver:${ODAL_VERSION:-latest}
+    # As for the node.
+    init: true
     build:
       context: ../..
       dockerfile: dpp-engine/docker/resolver.Dockerfile

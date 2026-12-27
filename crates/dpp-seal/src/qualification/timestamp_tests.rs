@@ -5,7 +5,7 @@
 
 use super::*;
 use base64::Engine as _;
-use der::Decode as _;
+use der::{Decode as _, Encode as _};
 
 use chrono::Utc;
 use cms::content_info::ContentInfo;
@@ -87,13 +87,21 @@ fn list_naming_authority(
     certificate_der: &[u8],
     history: Vec<TrustServiceStatusPeriod>,
 ) -> VerifiedTrustedList {
+    list_naming_authority_at(certificate_der, history, Utc::now())
+}
+
+fn list_naming_authority_at(
+    certificate_der: &[u8],
+    history: Vec<TrustServiceStatusPeriod>,
+    verified_at: chrono::DateTime<Utc>,
+) -> VerifiedTrustedList {
     let service = crate::trustlist::ListedService {
         service_type: TrustServiceType::new(TrustServiceType::QUALIFIED_TIMESTAMP_AUTHORITY),
         name: Some("Test Qualified Timestamp".to_owned()),
         history: TrustServiceHistory::new(history),
         certificates: vec![base64::engine::general_purpose::STANDARD.encode(certificate_der)],
     };
-    VerifiedTrustedList::asserted_for_tests(
+    VerifiedTrustedList::asserted_for_tests_at(
         crate::trustlist::UnverifiedTrustedList {
             territory: Some("FI".to_owned()),
             providers: vec![crate::trustlist::ListedProvider {
@@ -102,7 +110,25 @@ fn list_naming_authority(
             }],
         },
         "test",
+        verified_at,
     )
+}
+
+fn inspector_with_list(list: crate::trustlist::VerifiedTrustedList) -> CadesInspector {
+    let territory = list
+        .territory()
+        .expect("a test list has a territory")
+        .to_owned();
+    CadesInspector::new().with_trusted_lists(crate::trustlist::TrustedListSnapshot {
+        lists: vec![list],
+        unchecked: vec![],
+        coverage: dpp_types::TrustedListCoverage {
+            state: dpp_types::TrustedListCoverageState::Settled,
+            verified: vec![territory],
+            unavailable: vec![],
+            not_yet_read: vec![],
+        },
+    })
 }
 
 fn granted_since(date: &str) -> TrustServiceStatusPeriod {
@@ -285,6 +311,82 @@ fn an_authority_whose_ca_is_not_carried_reports_an_incomplete_chain() {
     );
 }
 
+/// `id-aa-signatureTimeStampToken` (RFC 3161, appendix A).
+const SIGNATURE_TIME_STAMP: &str = "1.2.840.113549.1.9.16.2.14";
+
+/// The same seal, its timestamp also carrying `ca`, the certificate of whoever issued the
+/// authority's.
+fn with_the_ca_carried(seal_der: &[u8], ca: &[u8]) -> Vec<u8> {
+    let info = ContentInfo::from_der(seal_der).expect("CMS");
+    let mut sd: SignedData = info.content.decode_as().expect("SignedData");
+    let mut signer = sd.signer_infos.0.as_slice()[0].clone();
+
+    let mut attributes = der::asn1::SetOfVec::new();
+    for mut attribute in signer.unsigned_attrs.iter().flat_map(|a| a.iter()).cloned() {
+        if attribute.oid == const_oid::ObjectIdentifier::new_unwrap(SIGNATURE_TIME_STAMP) {
+            let token = attribute.values.as_slice()[0].to_der().expect("token");
+            let token = ContentInfo::from_der(&token).expect("token CMS");
+            let mut token: SignedData = token.content.decode_as().expect("token SignedData");
+            let certificate = x509_cert::Certificate::from_der(ca).expect("a certificate");
+            token
+                .certificates
+                .as_mut()
+                .expect("the authority's certificate")
+                .0
+                .insert(cms::cert::CertificateChoices::Certificate(certificate))
+                .expect("one more");
+            attribute.values = der::asn1::SetOfVec::new();
+            attribute
+                .values
+                .insert(der::Any::from_der(&reencode(token)).expect("a token"))
+                .expect("value");
+        }
+        attributes.insert(attribute).expect("attribute");
+    }
+    signer.unsigned_attrs = Some(attributes);
+
+    let mut signers = der::asn1::SetOfVec::new();
+    signers.insert(signer).expect("signer");
+    sd.signer_infos = cms::signed_data::SignerInfos::from(signers);
+    reencode(sd)
+}
+
+/// "Not listed" is the one answer that says something is **not** there, so it says how many
+/// lists were read, and how many were not: a list too old to be used counts as not read.
+#[test]
+fn an_authority_no_list_names_is_reported_with_what_was_and_was_not_read() {
+    let ca = timestamp_ca("Test Timestamp CA");
+    let (seal, _dir) = seal_stamped_by(&authority_issued_by(&ca), SealConformanceLevel::BaselineT);
+    let seal = with_the_ca_carried(&seal, ca.der());
+
+    let other = timestamp_ca("Another Timestamp CA");
+    let list = |verified_at| {
+        let granted = vec![granted_since("2000-01-01T00:00:00Z")];
+        list_naming_authority_at(other.der(), granted, verified_at)
+    };
+    let now = Utc::now();
+    let too_old = now - crate::trustlist::MAX_CACHED_LIST_AGE - chrono::Duration::seconds(1);
+    let not_read = ["DE", "FR", "IT"].map(|territory| UncheckedTerritory {
+        territory: territory.to_owned(),
+        reason: "the list could not be fetched".to_owned(),
+    });
+
+    let lists = [list(now), list(now), list(too_old)];
+    let standing = qualify_timestamp(&seal, &lists, &not_read).expect("readable seal");
+    assert!(
+        matches!(
+            standing,
+            TimestampStanding::NotListed {
+                consulted: 2,
+                unchecked: 4,
+                ..
+            }
+        ),
+        "{standing:?}"
+    );
+    assert!(!standing.counts_as_proof_of_existence());
+}
+
 // ─── What the time is worth to a verdict ─────────────────────────────────────
 
 /// A `B-T` seal whose **signing certificate had expired**, stamped by `authority`.
@@ -357,7 +459,7 @@ fn a_qualified_authoritys_time_makes_an_expired_certificate_a_failure() {
         &authority.cert_der,
         vec![granted_since("2000-01-01T00:00:00Z")],
     );
-    let inspector = CadesInspector::new().with_trusted_lists(vec![list], vec![]);
+    let inspector = inspector_with_list(list);
 
     let (standing, status) = verdict_of(&inspector, &stored(&seal));
 
@@ -411,6 +513,36 @@ fn an_unlisted_authoritys_time_cannot_settle_a_certificate_finding() {
             .timestamp_authority(&envelope)
             .is_some_and(|s| !s.counts_as_proof_of_existence()),
         "and the standing says why it carries no weight"
+    );
+}
+
+/// A timestamp authority from an expired list cannot settle a certificate finding.
+#[test]
+fn a_stale_timestamp_authority_cannot_settle_a_certificate_finding() {
+    let ca = timestamp_ca("Test Timestamp CA");
+    let authority = authority_issued_by(&ca);
+    let (seal, _dir) = expired_seal_stamped_by(&authority);
+    let list = list_naming_authority_at(
+        &authority.cert_der,
+        vec![granted_since("2000-01-01T00:00:00Z")],
+        Utc::now() - crate::trustlist::MAX_CACHED_LIST_AGE - chrono::Duration::seconds(1),
+    );
+    let inspector =
+        CadesInspector::new().with_trusted_lists(crate::trustlist::TrustedListSnapshot {
+            lists: vec![list],
+            ..Default::default()
+        });
+
+    let (standing, status) = verdict_of(&inspector, &stored(&seal));
+
+    assert!(
+        !standing.judged_at.attested,
+        "a stale list must not make the timestamp a proof of existence: {standing:?}"
+    );
+    assert_eq!(status.indication, ValidationIndication::Indeterminate);
+    assert_eq!(
+        status.sub_indication,
+        Some(ValidationSubIndication::OutOfBoundsNoPoe)
     );
 }
 
@@ -493,7 +625,7 @@ async fn production_renews_only_from_an_authority_the_lists_name() {
         &renewing.cert_der,
         vec![granted_since("2000-01-01T00:00:00Z")],
     );
-    let listed = CadesInspector::new().with_trusted_lists(vec![list], vec![]);
+    let listed = inspector_with_list(list);
     let renewed = listed
         .renew_archive_timestamp(&envelope, &source, now, true)
         .await

@@ -43,7 +43,7 @@ no third party sees it.
 | Area | What exists |
 |---|---|
 | Passport lifecycle | Create, validate (dry run), update drafts, publish, amend (successor), supersede, suspend, retire, end of life, transfer of responsibility |
-| Signing and identity | Ed25519 JWS on publish, `did:web` document, key rotation that keeps old signatures valid |
+| Signing and identity | JWS on publish under Ed25519, or under ES256, ES384 or ES512 where the operator chooses one; `did:web` document; key rotation that keeps old signatures valid, and one for a stolen key that revokes it |
 | Disclosure | Per-field public, legitimate-interest and authority views; access credentials for legitimate-interest roles; personal data a passport names, held outside the passport, listed without its content and erasable |
 | History | Hash-chained append-only audit trail, version history per passport, evidence dossiers verifiable offline |
 | Import | CSV and XLSX with templates per product group, row-level reports, dry run, delta matching |
@@ -52,7 +52,7 @@ no third party sees it.
 | Resolver | Digital link resolution (GS1 Digital Link and by passport id), HTML, JSON-LD and AAS views, QR codes, signature verification on every read |
 | Operator administration | API keys with scopes, facilities, operator identifiers, the role and law the operator answers under (ESPR Annex III point (k)), webhooks, unsold-goods discard records and their evidence |
 | Continuity | Signed pre-rendered snapshots of public pages in object storage |
-| Operations | `odal` CLI and console, Prometheus metrics, trust mode reporting |
+| Operations | `odal` CLI, and a console that takes a passport through its whole life; migrations as a step of their own before the node starts; Prometheus metrics; trust mode reporting |
 
 **Built, waiting on a legal step:**
 

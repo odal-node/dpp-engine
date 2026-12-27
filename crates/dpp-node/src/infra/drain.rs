@@ -1,5 +1,7 @@
-//! Shared cadence for the node's outbox drain loops (registry sync, webhook
-//! delivery, continuity snapshots).
+//! What the node's outbox drain loops share: their cadence, and what they do when the
+//! outcome of a row cannot be written down.
+
+use dpp_domain::DppError;
 
 /// How often every outbox drain loop wakes.
 ///
@@ -73,3 +75,23 @@ pub const SNAPSHOT_REFRESH_INTERVAL: std::time::Duration =
 /// day instead of stacking them into one burst — and, with a per-scan cap, is
 /// what sets how large a corpus the tier can keep renewed at all.
 pub const SNAPSHOT_REFRESH_SCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// Whether what became of `row` could be written down as `outcome`.
+///
+/// When it could not, the row is due again as it stood: the pass goes on, a later one takes
+/// the same step again, and this line is the only thing that says why.
+pub(crate) fn recorded(
+    row: impl std::fmt::Display,
+    outcome: &str,
+    write: Result<(), DppError>,
+) -> bool {
+    if let Err(error) = &write {
+        tracing::error!(
+            %row,
+            outcome,
+            %error,
+            "what became of an outbox row could not be written down; it is taken up again as it was"
+        );
+    }
+    write.is_ok()
+}

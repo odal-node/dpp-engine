@@ -134,6 +134,17 @@ const KEYED: &[(Method, &str, RoutePolicy)] = &[
         "/vault/api/v1/credentials",
         RoutePolicy::verbatim(),
     ),
+    // Rotating the node's signing key creates nothing a caller can look up, and
+    // it spends something that cannot be un-spent: each rotation archives the key
+    // it replaces, and an archived key stays published for as long as anything it
+    // signed is live, so a replay leaves one more key in the DID document for good
+    // and moves the current key off the one the first answer named. `verbatim`:
+    // the answer carries key ids and algorithms and no secret.
+    (
+        Method::POST,
+        "/vault/api/v1/signing-key/rotate",
+        RoutePolicy::verbatim(),
+    ),
     // ── Creates whose response carries a once-only secret ────────────────────
     (
         Method::POST,
@@ -168,6 +179,16 @@ const KEYED: &[(Method, &str, RoutePolicy)] = &[
     (
         Method::POST,
         "/vault/internal/scan-batch",
+        RoutePolicy::verbatim(),
+    ),
+    // Amend converges in state: the first call supersedes the predecessor, and
+    // a second call cannot mint another successor. It is the exception to the
+    // rule above because, without a key, a lost first response leaves the caller
+    // unable to recover the successor's id; the retry gets a conflict instead
+    // of the first outcome. `verbatim`: the response carries no secret.
+    (
+        Method::POST,
+        "/vault/api/v1/dpp/{dppId}/amend",
         RoutePolicy::verbatim(),
     ),
 ];
@@ -206,12 +227,20 @@ mod tests {
     #[test]
     fn the_creates_are_keyed_and_the_transitions_are_not() {
         assert!(policy_for(&Method::POST, "/vault/api/v1/dpp").is_some());
+        assert!(policy_for(&Method::POST, "/vault/api/v1/dpp/{dppId}/amend").is_some());
         // Converges: a second publish reaches the same state.
         assert!(policy_for(&Method::POST, "/vault/api/v1/dpp/{dppId}/publish").is_none());
         // A read wearing POST.
         assert!(policy_for(&Method::POST, "/vault/api/v1/dpp/validate").is_none());
         // Method matters: GET on a keyed path is not keyed.
         assert!(policy_for(&Method::GET, "/vault/api/v1/dpp").is_none());
+    }
+
+    /// A rotation of the signing key is not a create, and a replay of it is the
+    /// worst kind: it rotates again and archives the key the first call installed.
+    #[test]
+    fn rotating_the_signing_key_is_keyed_because_a_replay_would_rotate_again() {
+        assert!(policy_for(&Method::POST, "/vault/api/v1/signing-key/rotate").is_some());
     }
 
     /// A route that takes personal data creates a thing and is still not keyed.
@@ -249,10 +278,11 @@ mod tests {
     /// and `dpp-node`'s `idempotency_policy` suite asserts every template here
     /// is a route the assembled node actually serves.
     ///
-    /// Eleven creating routes plus the additive scan ingest.
+    /// Eleven creates, the additive scan ingest, the signing-key rotation and
+    /// amend's lost-result recovery.
     #[test]
-    fn the_keyed_set_is_twelve_routes() {
-        assert_eq!(KEYED.len(), 12);
+    fn the_keyed_set_is_fourteen_routes() {
+        assert_eq!(KEYED.len(), 14);
     }
 
     /// Two entries for the same operation would make `policy_for` depend on

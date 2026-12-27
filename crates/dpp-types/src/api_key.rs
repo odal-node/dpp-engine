@@ -214,6 +214,22 @@ mod tests {
         );
     }
 
+    /// What each scope may do, and that its stored name reads back as the same scope.
+    #[test]
+    fn each_scope_grants_what_it_says_and_no_more() {
+        for (scope, name, writes, administers) in [
+            (ApiKeyScope::Read, "read", false, false),
+            (ApiKeyScope::Write, "write", true, false),
+            (ApiKeyScope::Admin, "admin", true, true),
+        ] {
+            assert_eq!(scope.can_write(), writes, "{name}");
+            assert_eq!(scope.is_admin(), administers, "{name}");
+            assert_eq!(scope.as_str(), name);
+            assert_eq!(ApiKeyScope::from_scopes(&scopes(&[name])), scope);
+            assert_eq!(serde_json::to_value(scope).unwrap(), name);
+        }
+    }
+
     #[test]
     fn from_scopes_recognizes_known_values_highest_wins() {
         assert_eq!(

@@ -35,6 +35,6 @@
 # The toolchain file stays out of the context. Inside it, rustup honoured the
 # channel it names over the base image and fetched that compiler mid-build —
 # a compiler neither the FROM tag nor the provenance attestation records. The
-# FROM tag is pinned to the same version instead, and CI's images job fails
-# when the two differ.
+# FROM tag is pinned to the same version instead, and
+# scripts/toolchain-pin-check.sh fails when the two differ.
 **/rust-toolchain.toml

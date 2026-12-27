@@ -26,7 +26,10 @@ properties:
     type:
       - string
       - 'null'
-    description: Compact JWS from the outgoing operator, authorising the handover.
+    description: |
+      Compact JWS over the handover's terms, authorising it for the outgoing
+      operator. The hosting node signs it with its own key, so it is verified
+      against the node's DID document and not against `fromOperator.did`.
   nodeAcceptanceAttestation:
     type:
       - string

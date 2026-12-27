@@ -68,8 +68,13 @@ fn issue_from(ca_name: &str, from: i64, to: i64) -> Issued {
 /// A CRL from `issued`'s CA, listing the leaf as revoked `days` from now
 /// when `revoked` is set.
 fn crl(issued: &Issued, revoked: Option<i64>) -> x509_cert::crl::CertificateList {
+    crl_made(issued, revoked, 0)
+}
+
+/// The same, made `made` days from now.
+fn crl_made(issued: &Issued, revoked: Option<i64>, made: i64) -> x509_cert::crl::CertificateList {
     let params = rcgen::CertificateRevocationListParams {
-        this_update: at(0),
+        this_update: at(made),
         next_update: at(30),
         crl_number: rcgen::SerialNumber::from(1u64),
         issuing_distribution_point: None,
@@ -359,4 +364,93 @@ fn a_crl_naming_the_issuer_but_signed_by_another_key_is_unusable() {
         ),
         other => panic!("a CRL under a borrowed name must not be believed, got {other:?}"),
     }
+}
+
+/// A certificate valid from one second to another is valid at both of them, as RFC 5280
+/// section 4.1.2.5 has it, and not a second outside.
+#[test]
+fn a_certificate_is_valid_in_its_first_and_its_last_second() {
+    let issued = issue(-30, 400);
+    let (seal, _dir) = seal_with(&[issued.leaf_der.clone(), issued.ca.der().to_vec()], &[]);
+    let standing_at = |now| certificate_standing(&seal, now, None).expect("readable");
+    let window = standing_at(Utc::now()).validity;
+    let second = chrono::Duration::seconds(1);
+
+    for (now, expected) in [
+        (window.not_before - second, WindowStanding::NotYetValid),
+        (window.not_before, WindowStanding::Inside),
+        (window.not_after, WindowStanding::Inside),
+        (window.not_after + second, WindowStanding::Expired),
+    ] {
+        assert_eq!(standing_at(now).validity.standing, expected, "at {now}");
+    }
+}
+
+/// Of several clean lists the newest speaks, in whatever order the seal holds them.
+#[test]
+fn the_newest_of_several_clean_crls_says_as_of_when() {
+    let issued = issue(-30, 400);
+    let crls = [-20, 0, -10].map(|days| crl_made(&issued, None, days));
+    let newest = instant_of(crls[1].tbs_cert_list.this_update).expect("a date");
+    let (seal, _dir) = seal_with(&[issued.leaf_der.clone(), issued.ca.der().to_vec()], &crls);
+    let mut signed = parse(&seal).expect("readable");
+    assert_eq!(signed.crls.len(), 3);
+    for _ in 0..3 {
+        signed.crls.rotate_left(1);
+        assert_eq!(
+            revocation_from(&signed),
+            RevocationStanding::NotRevoked { as_of: newest }
+        );
+    }
+}
+
+/// A certificate whose qualified statements are `statements`, as DER, or that has none.
+fn certificate_stating(statements: Option<&[u8]>) -> x509_cert::Certificate {
+    let mut params =
+        rcgen::CertificateParams::new(vec!["Test Sealing Certificate".to_owned()]).expect("params");
+    params.custom_extensions = statements
+        .map(|der| {
+            // id-pe-qcStatements, RFC 3739 section 3.2.6.
+            rcgen::CustomExtension::from_oid_content(&[1, 3, 6, 1, 5, 5, 7, 1, 3], der.to_vec())
+        })
+        .into_iter()
+        .collect();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
+    let der = params.self_signed(&key).expect("a certificate");
+    x509_cert::Certificate::from_der(der.der()).expect("the certificate parses")
+}
+
+/// Whether the key is in a qualified device is said by one statement, QcSSCD, among the
+/// others a qualified certificate makes (ETSI EN 319 412-5).
+#[test]
+fn a_qualified_device_is_reported_when_the_certificate_declares_one() {
+    // 0.4.0.1862.1.1, the certificate is qualified.
+    const COMPLIANCE: &[u8] = &[0x30, 8, 6, 6, 4, 0, 0x8E, 0x46, 1, 1];
+    // 0.4.0.1862.1.4, its key is in a qualified device.
+    const DEVICE: &[u8] = &[0x30, 8, 6, 6, 4, 0, 0x8E, 0x46, 1, 4];
+    // 0.4.0.1862.1.6, it is for seals: a statement with content of its own.
+    const FOR_SEALS: &[u8] = &[
+        0x30, 19, 6, 6, 4, 0, 0x8E, 0x46, 1, 6, 0x30, 9, 6, 7, 4, 0, 0x8E, 0x46, 1, 6, 2,
+    ];
+    let list = |statements: &[&[u8]]| {
+        let content = statements.concat();
+        let mut der = vec![0x30, u8::try_from(content.len()).expect("short")];
+        der.extend(content);
+        der
+    };
+    let read = |der: Option<&[u8]>| creation_device(&certificate_stating(der).tbs_certificate);
+
+    assert_eq!(
+        read(Some(&list(&[COMPLIANCE, DEVICE, FOR_SEALS]))),
+        CreationDevice::DeclaresQualifiedDevice
+    );
+    assert_eq!(
+        read(Some(&list(&[COMPLIANCE, FOR_SEALS]))),
+        CreationDevice::NoQualifiedDevice
+    );
+    assert_eq!(
+        read(Some(b"not a list of statements")),
+        CreationDevice::NoQualifiedDevice
+    );
+    assert_eq!(read(None), CreationDevice::NotAQualifiedCertificate);
 }

@@ -34,7 +34,7 @@ use dpp_domain::DppError;
 use dpp_domain::passport::PassportId;
 use dpp_domain::personal_data::PersonalDataRecordId;
 use dpp_domain::ports::personal_data::{
-    ErasureReceipt, HeldRecord, PersonalDataPort, PersonalDataRecord,
+    ErasureReceipt, HeldRecord, HeldSummary, PersonalDataPort, PersonalDataRecord,
 };
 
 use super::{PgDal, db_err};
@@ -61,8 +61,8 @@ fn unknown(record: &PersonalDataRecordId) -> DppError {
     DppError::NotFound(format!("no personal data record {record} is held here"))
 }
 
-/// Every column a lookup needs, in one place so the three reads cannot select
-/// different sets.
+/// Every column a full-record lookup needs, in one place so `fetch` and
+/// `records_for` cannot select different sets.
 macro_rules! columns {
     () => {
         "id, passport_id, field, content, stored_at, erased_at"
@@ -96,6 +96,28 @@ fn held_from(row: &sqlx::postgres::PgRow) -> Result<HeldRecord, DppError> {
         content,
         stored_at: row.get::<DateTime<Utc>, _>("stored_at"),
     }))
+}
+
+fn summary_from(row: &sqlx::postgres::PgRow) -> HeldSummary {
+    let record = PersonalDataRecordId::new(row.get::<Uuid, _>("id").to_string());
+    let passport_id = PassportId(row.get::<Uuid, _>("passport_id"));
+    let field = row.get::<String, _>("field");
+
+    if let Some(erased_at) = row.get::<Option<DateTime<Utc>>, _>("erased_at") {
+        HeldSummary::Erased(ErasureReceipt {
+            record,
+            passport_id,
+            field,
+            erased_at,
+        })
+    } else {
+        HeldSummary::Present {
+            record,
+            passport_id,
+            field,
+            stored_at: row.get::<DateTime<Utc>, _>("stored_at"),
+        }
+    }
 }
 
 fn receipt_from(row: &sqlx::postgres::PgRow) -> ErasureReceipt {
@@ -168,6 +190,22 @@ impl PersonalDataPort for PgPersonalDataRepo {
         .await
         .map_err(db_err)?;
         rows.iter().map(held_from).collect()
+    }
+
+    async fn summaries_for(&self, passport_id: PassportId) -> Result<Vec<HeldSummary>, DppError> {
+        // A listing needs the metadata and the tombstone state, not the content.
+        // Keep this projection separate from `records_for` so it cannot load it.
+        let rows = sqlx::query(
+            "SELECT id, passport_id, field, stored_at, erased_at
+               FROM odal.personal_data_record
+               WHERE passport_id = $1
+               ORDER BY stored_at, id",
+        )
+        .bind(passport_id.0)
+        .fetch_all(self.dal.pool())
+        .await
+        .map_err(db_err)?;
+        Ok(rows.iter().map(summary_from).collect())
     }
 
     async fn erase(&self, record: &PersonalDataRecordId) -> Result<ErasureReceipt, DppError> {

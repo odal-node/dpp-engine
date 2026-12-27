@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use crate::{
     config::Config,
-    http::{OdalClient, describe_error},
+    http::{OdalClient, describe_error, write_failed},
 };
 
 /// Appended to an error raised after the node has stored a record or a
@@ -29,21 +29,27 @@ use crate::{
 const STORED_NO_DELETE: &str = "; the record is stored and there is no delete, so do not record it again unless you pass the same --idempotency-key";
 
 /// Record a discard: the record as the file holds it, and the passports of the
-/// units it discards. Returns the stored record.
+/// units it discards. Returns the stored record. `key` is its `Idempotency-Key`, or the
+/// invocation's own when there is none.
 pub async fn action_discard_record(
     record: &Value,
     passport_ids: &[String],
+    key: Option<&str>,
     client: &OdalClient,
     cfg: &Config,
 ) -> Result<Value> {
     let url = format!("{}/api/v1/discard-records", cfg.vault_url);
     let body = serde_json::json!({ "record": record, "passportIds": passport_ids });
-    let (status, response) = client.post_json_creating(&url, &body).await?;
+    let (status, response) = match key {
+        Some(key) => client.post_json_creating_as(&url, &body, key).await?,
+        None => client.post_json_creating(&url, &body).await?,
+    };
     if !status.is_success() {
-        anyhow::bail!(
-            "recording the discard failed: {}",
-            describe_error(status, &response)
-        );
+        return Err(write_failed(
+            "recording the discard failed",
+            status,
+            &response,
+        ));
     }
     serde_json::from_str(&response).with_context(|| {
         format!("the node recorded the discard but its response was not JSON{STORED_NO_DELETE}")

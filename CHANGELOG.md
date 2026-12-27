@@ -10,17 +10,109 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ## [Unreleased]
 
+### Added
+
+- **A delivery document can state its figure (#646, #786).** `units` and `grams` can be
+  stated when a document is attached. The first figure stays with the document, for every
+  record that cites the same file, and a different one later is refused with `409`. A
+  document attached without its figure can be sent again with it. A refusal stores
+  nothing. The answers that create and list discard records carry core's lint findings,
+  which are neither stored nor a reason to refuse a record. In the CLI,
+  `unsold-goods attach` takes `--units` and `--grams`, and `unsold-goods list` shows the
+  number of findings.
+- **A year's unsold-goods disclosure can be drafted from its discard records (#646, #787).**
+  `odal unsold-goods disclosure draft` takes the dates of the financial year and a file with
+  the report's header, line descriptions and measures. The node builds the report from the
+  records it holds and stores nothing. The answer also has core's findings and schema errors,
+  the records left out and why, the records whose derogation lacks a document, and a
+  comparison with the delivery documents.
+- **A year's disclosure can be published, and corrected by a new version (#646, #788).** A
+  report is signed when it is published and stored as its JWS. A link to the operator's
+  sustainability report can be published in its place. A published version never changes: a
+  correction names the version it replaces. The list for the operator has every version, and
+  marks a year's latest one when a discard record was added after it.
+- **Each published year is served publicly as a page, an embeddable table and signed JSON
+  (#646, #795).** The table has the cells of core's Annex I table. The JSON is the signed
+  payload byte for byte, and its signature is served detached beside it. A year published in
+  a sustainability report is a link to that report.
+
+### Removed
+
+- **`odal.unsold_goods_report` is dropped where it is empty (#646, #788).** No release from
+  0.17.0 on reads or writes this table of quarter-based lines. A node that holds lines in
+  it keeps the table and the lines.
+
+## [0.18.0] - 2026-12-27
+
 ### Breaking
 
-- **The node is built on dpp-core 0.25.0, and a node that creates an ES256 key
-  cannot be rolled back past this release (#610, #768).** dpp-core's key store now holds
-  P-256 keys as well as Ed25519 ones, and a build from before that change refuses
-  a store with an EC key in it rather than reading it wrong. A node that keeps its
+- **A JSON body nested deeper than 64 levels is refused with `400` (#901).** Up to 127 were
+  taken, and any number in a member the node does not know. What a body holds is stored
+  inside more JSON, so the evidence dossier of a passport whose `materialRecovery` was
+  nested about 124 levels was one that a JSON reader refuses.
+  **Migration:** none for a body as the API describes it: none comes near 64 levels.
+- **A dossier is verified only when the issuer's key was confirmed outside it
+  (GHSA-qfp4-f2wc-r3g9, #903).** A dossier brings the key its signatures are checked with. A
+  changed dossier, signed again with somebody else's key under the issuer's name, passed
+  every check. A new check, `issuer_key`, compares the keys with the issuer's own DID
+  document: the node's own for its own dossiers, the published one for any other issuer.
+  When that document cannot be read the check is `unconfirmed`, a new status in the
+  report, and `odal verify` exits 3. `odal verify --offline` takes the document from
+  `--did-file` or `--did-url`. A dossier signed with a key revoked since then now fails.
+  **Migration:** give `odal verify --offline` the issuer's DID document, fetched from the
+  issuer. A script that reads the exit code has to expect 3, and a client of the verify
+  routes the status `unconfirmed`. Update `odal` together with the node: an earlier `odal`
+  cannot read that status and exits 2, and this one exits 3 for a node of an earlier
+  release, which does not check who signed.
+- **A path in `DID_WEB_BASE_URL` stops the node at start-up (#892).** The node's DID is made
+  of the host and the port, and a path was ignored without a word. Two nodes under two
+  paths of one host had the same DID and one DID document between them, so the signatures
+  of one of them could not be verified. The address is now held to the rules of
+  `RESOLVER_BASE_URL` as well: an `http` or `https` URL, without credentials, a query or a
+  fragment. Its host has to be spelled as in a DID, with `xn--` for letters outside ASCII;
+  `HTTPS://` in capitals made the DID `did:web:HTTPS%3A` and is read as `https://` now. The
+  standalone identity service does the same.
+  **Migration:** remove the path; the DID stays what it was. A second node under the same
+  host needs a host name or a public port of its own. What that node signed before still
+  names the shared DID and cannot be verified. If the node asks for another spelling of the
+  host, the DID changes with it, as it does for `HTTPS://`: what was signed before names the
+  old one, so put that right before the first publish.
+
+- **The evidence dossier of a corrected passport can have format version 2 (#872).** When
+  a passport it replaced had been handed over, the dossier carries those handovers in a
+  new member, `earlierTransferChains`, and its `formatVersion` is `"2"`. Every other
+  dossier stays at `"1"` and is unchanged.
+  **Migration:** none for a dossier with version `"1"`. A verifier built before this
+  release refuses version `"2"`, so whoever checks your dossiers with an `odal` or a node
+  of their own needs this release before you send them one.
+
+- **The node starts only on the schema it was built with, and Compose migrates before it
+  (#845).** `dpp-node migrate` applies the migrations with `DATABASE_MIGRATE_URL` and
+  exits. The Compose file runs it as a one-shot `migrate` service that the node waits
+  for, and no longer gives the node the PostgreSQL superuser login, under either name
+  `.env` holds it. If a migration fails, the node is not started. The node refuses a
+  database whose migrations are not exactly its own, behind, ahead or from other files,
+  and says what to do. It read nothing before, and failed later, at whichever query
+  first met the difference. `dpp-node` now refuses arguments it does not know.
+  **Migration:** none for a node that is given `DATABASE_MIGRATE_URL`: it still migrates
+  at start-up, so an installation with an earlier copy of the Compose file goes on
+  working, with the superuser login in the node. To take the login away, replace
+  `docker/docker-compose.yml` with this release's. That file needs images of this release
+  or later: an earlier `dpp-node` does not know `migrate`, and the stack does not start.
+  So keep the earlier file, for going back.
+  If your own tooling applies `ops/pg`, have it run `dpp-node migrate` instead: the node
+  reads the record that keeps. A database migrated without it has no such record, and
+  `migrate` fails on it until it is given one; `docs/architecture/DATABASE.md` says how.
+
+- **The node is built on dpp-core 0.25.0, and a node that creates an EC signing key
+  cannot be rolled back past this release (#610, #768).** dpp-core's key store now
+  holds P-256, P-384 and P-521 keys as well as Ed25519 ones, and a build from before
+  that change refuses a store with an EC key in it rather than reading it wrong. A node that keeps its
   Ed25519 key, which is the default, opens the same store as before and signs what
-  it signed before. A node whose operator generates an ES256 key, at first start
-  or by a rotation, writes a store that an older release cannot open: **take a
-  backup of the key store before choosing ES256, and treat the choice as one-way
-  for the release.**
+  it signed before. A node whose operator generates an ES256, ES384 or ES512 key,
+  at first start or by a rotation, writes a store that an older release cannot open:
+  **take a backup of the key store before choosing an EC algorithm, and treat the
+  choice as one-way for the release.**
   **Migration:** none for a node that stays on Ed25519. A key store path with no
   file is no longer filled with a new identity by the first key generated into it,
   as core now refuses to open it: the node makes the store at first start and logs
@@ -35,15 +127,140 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   **Migration:** regenerate the client from the description, and replace references
   to `OperatorIdentifier` with `OperatorIdentifierRecord`. (#717)
 
+- **`batteryStatus: waste` is refused on every write path (#753).** Create, draft
+  update, amendment, import and publish reject it, including on legacy drafts,
+  because it cannot record the required responsibility handover. The
+  `battery.status_mismatch` lint finding reports battery passports whose
+  `lifeStatus` and `batteryStatus` differ or where only one is stated. This
+  release does not expose the versioned `lifeStatus` waste-transition route;
+  transfer reason `wasteHandover` records only the responsibility handover.
+  **Migration:** no supported mutation path for the waste transition is available
+  in this release; do not set `batteryStatus: waste` directly. The versioned
+  transition operation is tracked under #260.
+
+- **A battery cannot be declared recycled without waste evidence (#756).** The
+  end-of-life route requires `lifeStatus: waste` or a completed `wasteHandover` in
+  the transfer chain; otherwise it refuses the request with `422`. Other product
+  groups are unaffected.
+  **Migration:** until the versioned waste-transition route is available, complete
+  a `wasteHandover` before declaring a battery recycled.
+
+- **A node with a precompiled plugin (`.cwasm`) from an earlier release does not start
+  (#835, #836, #837).** Wasmtime moves from 50 to 51, and a `.cwasm` loads only on the major
+  version that compiled it. A portable `.wasm` plugin is not affected.
+  **Migration:** before upgrading, install the signed `.wasm` of each precompiled
+  plugin, as the production runbook describes under *Upgrading with plugins installed*.
+  It also covers a node that has already refused to start.
+
+- **`PATCH /vault/api/v1/operator` refuses what the database would answer `500`
+  for, and what its response schema calls malformed (#742).** A country that is
+  not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a
+  retention period the column cannot hold, a NUL byte in a text field or in
+  `featureFlags`, an email that is not a dot-string at a host name, a
+  `didWebUrl` that is not an `https` URL on a domain name, as did:web has it (no
+  IP address, user, query or fragment), and a `brandLogoUrl` that is not an
+  `http(s)` URL or names its host in brackets are a `400`. A NUL
+  byte, a country longer than two characters, a retention period the column
+  cannot hold and another `dataResidency` answered `500`. A malformed email, a
+  malformed URL and a country of two characters or fewer that is not two
+  capitals, such as `d!`, were stored and served back, and reached the
+  responsible-operator statement of a passport.
+  **Migration:** send a value the description allows. What an earlier release stored is
+  neither changed nor refused when it is read, so put it right with a `PATCH`.
+
+- **The identity service's key rotation refuses a body it cannot read (#790).**
+  `POST /internal/keys/rotate` read a body with a `null` algorithm as one with no
+  algorithm, read a misspelt member as absent, and read a JSON array member by member,
+  so each of those rotated the key. A rotation cannot be undone, so each is now a `422`
+  that rotates nothing, and the node's own rotate route reads its body the same way.
+  A body that the identity service's sign, verify or rotate route cannot read is now
+  refused as the RFC 9457 problem document the API description promises, as the
+  vault's routes already were, and no longer as plain text.
+  **Migration:** send an object that holds only the members the description names, and leave
+  `algorithm` out to keep the current one. A client that read these refusals as plain text
+  reads a problem document now.
+
+- **`GET /integrator/api/v1/templates/{productGroup}` answers `406` for any format
+  but `csv` (#637).** `?format=xlsx` answered `501`, and any other value was answered with
+  the CSV template. A malformed query on that route, a duplicated `asOf` on `/versions`,
+  and a failed bearer check on `/imports/{job_id}` answer RFC 9457 problem documents, as
+  the rest of the API does.
+  **Migration:** ask for `format=csv`, or leave `format` out.
+
+- **A host name of the local network is refused where an address has to be public (#805).**
+  `localhost` and the names under `.localhost`, `.local`, `.internal`, `.localdomain` and
+  `.home.arpa`, with or without a trailing dot, are refused in the DID of a transfer's
+  counterparty and in the address of a component or `derivedFrom` reference. Only IP
+  addresses were checked before. A name is not resolved for this, so another name that leads into the local network
+  is still refused only when it is fetched. A counterparty's DID of more than 2,048 bytes is
+  refused too (#731).
+  **Migration:** give the host name by which others reach the document. A transfer or a
+  draft that is already stored is not checked again.
+
+- **An `Idempotency-Key` is bound to the passport it was sent for (#869).** The same
+  key with the same body on another passport was answered with the first passport's
+  outcome, and nothing was done for the second: any two `POST /dpp/{dppId}/evidence`, and
+  an amendment sent to several passports. It is refused with `422` now, as a changed body
+  is. A claim left by a request that died goes to its own retry only, no longer to any
+  request with the same key.
+  **Migration:** give each request a key of its own. A key first used on the release before
+  this one is refused the same way when it is retried after the upgrade: look at what the
+  first request did before sending it with a new key.
+
 ### Added
 
-- **ES256 is an opt-in signing algorithm, at key generation and at rotation
-  (#610, #768).** `SIGNING_KEY_ALGORITHM=ES256` makes the key a node generates the first
-  time its key store has none a P-256 key; the default stays Ed25519, and the
-  variable never changes a key that exists. `POST /internal/keys/rotate` and
+- **`odal` does what only the API could (#876).** `odal passport show` prints one
+  passport, `update` changes a draft and names a member the node left as it was, and
+  `versions` shows how a passport stood before each change. `odal obligations` lists
+  what takes effect and when, with the act behind it. `odal personal-data add` holds
+  data outside a draft and states it in the draft in one step, `list` shows what is
+  held, and `erase` removes it. `odal verify` finds a dossier written with `-o` under a
+  bare name.
+- **The console takes a passport through its whole life (#879).** The menu could not
+  state who is responsible, so it could not publish a battery, and a published passport
+  could only be suspended or retired there. It now makes, edits, corrects, hands over,
+  replaces and ends passports, in forms made from the product group's schema, and offers
+  each passport what its state allows. An import asks for the product group when the file
+  does not state it. Unsold goods, obligations, access credentials, webhooks, personal
+  data, seals, the registry and key rotation have menus. Enter alone no longer publishes
+  every draft: the question is answered no unless you say yes. The first facility and the
+  first operator identifier become the default ones: a product group whose passport
+  obligation is in force is not published without them. `odal key use` keeps the saved
+  key unless the node confirms the new one, and sends none over plain HTTP to another
+  machine.
+- **A node says whether its trusted-list anchor is still up to date (#346).**
+  `GET /vault/api/v1/seal` gains `trustedListAnchor`: the publication this build's
+  certificates were taken from, whether the EU list of trusted lists names anything newer
+  (`current`, `superseded` or `unknown`), what replaced it, and when that was last
+  checked. The gauge `trusted_list_anchor_freshness` carries the same answer. A `current`
+  answer older than 14 days reads `unknown`; `superseded` does not age out. Nothing is
+  refused because of it, and a newer release is the remedy: the Commission normally
+  changes the certificates in a pivot list and keeps the former ones usable for 15 days.
+  A test now fails 90 days before the certificate signing the list expires, and
+  `just lotl-anchor` prints the digests to pin from a saved notice.
+- **Seal qualification reports trusted-list coverage during refresh (#344).** Per-seal
+  qualification and `GET /api/v1/seal` now include `trustedListCoverage`, separating
+  verified, unavailable and not-yet-read territories and identifying coverage as
+  `unknown`, `filling` or `settled`. Verified lists remain usable while a fill is in
+  progress; `settled` means every territory named by the verified EU list was
+  attempted, not that every list was available. Expected scope and pending entries
+  persist across restarts, and a failed EU-list fetch leaves the current snapshot in
+  place.
+- **Compromise rotation revokes the signing key and supersedes affected passports (#681).**
+  `odal key rotate --compromised` atomically revokes the current key and installs a
+  replacement; the revoked key is absent from the DID document, so its existing
+  proofs fail against the current document, and so do evidence files signed with it. The
+  production runbook records the ordered inventory, verification and successor steps; the
+  node integration test pins the public read, node/offline dossier checks, DID document
+  and successor.
+- **ES256, ES384 and ES512 are opt-in signing algorithms, at key generation and at
+  rotation (#610, #768).** `SIGNING_KEY_ALGORITHM` accepts any of those JOSE names and
+  makes the key a node generates the first time its key store has none a P-256,
+  P-384 or P-521 key; the default stays Ed25519, and the variable never changes a
+  key that exists. `POST /internal/keys/rotate` and
   `POST /internal/sign` on the identity service take an optional `algorithm`
-  (`EdDSA` or `ES256`; ES384 and ES512 are refused with `422`). A rotation without
-  one keeps the algorithm of the key it replaces. The old key is archived and the
+  (`EdDSA`, `ES256`, `ES384` or `ES512`; other names are refused with `422`). A
+  rotation without one keeps the algorithm of the key it replaces. The old key is archived and the
   new one installed in one write, and the DID document lists both, each in its own
   JWK shape. ECDSA signatures are malleable (a message has more than one valid
   signature). The two pins on a signature's bytes, a component reference's
@@ -53,47 +270,56 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   still means an Ed25519 key. A JWK carries its algorithm, so a publisher that signs
   under ES256 can be pinned, and a bundle signed under another algorithm than the
   pinned key's is refused.
+- **ES384 and ES512 are offered wherever ES256 is (#774, #777).** They can be
+  selected at first boot, through node key rotation, `odal key rotate`, and the
+  standalone identity service's rotate and sign routes. ES256 remains the
+  interoperability baseline; P-384 fits qualified certificates on that curve,
+  while P-521 is not verified everywhere and suits deployments whose policy
+  requires it.
 - **A transfer or a responsibility statement may name a producer responsibility
   organisation or a waste management operator (#610, #768).** dpp-core 0.25.0 adds the
   two roles of Regulation (EU) 2023/1542, Art. 3(49) and 3(56), which take over a
   waste battery's Art. 77(4) obligations under Art. 77(7), and the API's
   `OperatorRole` now lists them as `producerResponsibilityOrganisation` and
-  `wasteManagementOperator`. `odal transfer` does not accept them yet (#755).
+  `wasteManagementOperator`. The CLI now derives its accepted roles and reasons from
+  core's `ALL` lists and tests every core value, including `fulfilmentServiceProvider`,
+  `preparationForRepurposing` and `wasteHandover` (#755).
+- **`odal key rotate` rotates the node's signing key (#610, #772).** `odal key` managed
+  API keys only; this subcommand rotates the key the node signs passports and
+  credentials with, and touches no API key. `--algorithm eddsa`, `es256`, `es384` or
+  `es512` chooses the new key's algorithm; without it the new key keeps the current
+  key's. It calls
+  the new admin route `POST /vault/api/v1/signing-key/rotate`, which rotates in the
+  node's own process: the identity service's `/internal/keys/rotate` is still not
+  mounted on the node. The old key is archived and stays in the DID
+  document, so every earlier signature still verifies. The answer says whether the
+  key store now holds an EC key, which a build from before dpp-core 0.25.0 cannot
+  open, and the command prints that. The
+  route is keyed (`Idempotency-Key`), because a replay would rotate again, and the
+  node logs each rotation under the event code `SIGNING_KEY_ROTATED`. The
+  [production runbook](docs/ops/PRODUCTION-RUNBOOK.md) says what to do before and
+  after.
+- **`odal passport amend` can recover its first successor after a lost response (#803).**
+  The CLI passes `--idempotency-key`, and the route records and replays the
+  original successor for the same key and byte-identical body within 24 hours.
+  If a committed outcome was not recorded, a retry can still receive `409`; the
+  API description explains how to follow the predecessor's history to recover.
 
 - **A nightly Schemathesis run of the node's API (#637).** It generates requests
   from the OpenAPI description against a node started in the job and checks each
   response. `docs/guides/SCHEMATHESIS.md` records the measured baseline, what the
   run leaves out and why, and the findings still open. `just schemathesis` runs
   the same check locally, against a debug build on a throwaway database (#760).
-- **A delivery document can state its figure (#646, #786).** `units` and `grams`
-  can be stated when a document is attached; the first figure is shared by every
-  record citing the same file hash, and a conflicting later figure is refused.
-  Create and list responses include core lint findings without storing them or
-  using them as a gate. The CLI's `unsold-goods attach` accepts optional `--units`
-  and `--grams`, and `unsold-goods list` shows the lint count.
-- **A year's unsold-goods disclosure can be drafted from its discard records (#646, #787).**
-  `odal unsold-goods disclosure draft` accepts the financial-year dates and a file
-  holding the report header, line descriptions and measures. The node builds the
-  report from stored records and returns core lint, schema errors, exclusions,
-  undocumented derogations and delivery comparisons without storing the draft.
-- **A year's disclosure can be published, and corrected by a new version (#646, #788).**
-  Reports are signed at publication and stored as their JWS; sustainability
-  report links are the alternative form. The admin list returns every version
-  and marks a latest version when the year has gained discard records.
-- **Each published year is served publicly as a page, an embeddable table and signed JSON (#646, #795).**
-  The table uses core's Annex I cells; the JSON is the exact signed payload, with
-  its detached JWS available for verification. A sustainability-report publication
-  links to that report instead of serving a table.
-- **Removed the obsolete quarter-based disclosure table (#646, #788).**
-  Publication versions now use the append-only yearly disclosure store.
 
 ### Changed
 
-- **`GET /integrator/api/v1/templates/{productGroup}` answers `406` for any format
-  but `csv` (#637).** `?format=xlsx` answered `501`. A malformed query on that
-  route, a duplicated `asOf` on `/versions`, and a failed bearer check on
-  `/imports/{job_id}` answer RFC 9457 problem documents, as the rest of the API
-  does.
+- **A node that announces dated obligations looks for due notices 5 seconds after it
+  starts, not 60 (#634).** The hourly pass after that is unchanged, and
+  `OBLIGATION_NOTICES` is still off unless set.
+- **`GET /api/v1/dpp/{dppId}/personal-data` reads summaries without loading personal data (#723).**
+  The PostgreSQL listing selects only record metadata and tombstone state, and
+  the handler uses `PersonalDataPort::summaries_for`; present and erased records
+  remain listed in storage order, without exposing content.
 - **`odal passport lint` reads the findings as dpp-core states them.** The CLI kept
   its own copy of the finding and dropped core's `code`, and typed the severity as
   a free string. It now reads the node's `lintResult` with core's type, so each
@@ -109,9 +335,184 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   words, taken from core's enum and no longer translated by hand, so an outcome core
   adds later is reported under core's name, where it used to be reported as
   `required`; the content gate still treats it as in scope. (#718)
+- **The demo runbook distinguishes passport-scope outcomes the dated fixtures can reach (#806).**
+  It explains `notYetBinding` versus `notCovered`, includes complete and incomplete
+  post-cutoff battery samples, and documents the publish gates verified against
+  those fixtures.
 
 ### Fixed
 
+- **The redirect of a GS1 Digital Link writes a character such as `ü` in the query
+  percent-encoded (#898).** v0.17.0 wrote it as it came, and an address holds no such
+  character. A browser encodes it before it asks and saw no difference.
+- **A trusted list older than 14 days no longer qualifies a seal while its refresh fails
+  (#606, #826).** The limit was applied when the lists were read from the cache, and not to
+  the lists in use. As long as the EU's list of trusted lists could not be fetched, copies
+  past the limit went on qualifying seals until the node was restarted. The age is checked
+  each time a list is asked now, and one that is too old is reported as unchecked.
+- **An import that is not a multipart upload, and a method the resolver does not serve, are
+  answered with a problem document (#769, #822).** The first was plain text and the second
+  had no body. The status codes are what they were.
+- **Entries stored at the same moment keep a passport's audit trail whole
+  (GHSA-j8qj-7c56-7gxj, #903).** An entry got its time when it was made and its link when it
+  was stored. Two requests at once, such as two reads with a credential, could store
+  theirs in the other order, and the trail then read as changed though nobody had
+  changed it. The time is now given as the entry is stored, always later than the one
+  before it. A trail that already broke this way stays as it is: entries are never
+  rewritten.
+- **The component check reads the list a passport signed (GHSA-5qjh-f3vj-2766, #903).**
+  `verify-tree`, and the component report in a dossier, took a component's own
+  components from the text around its signature, which nothing covers. Whoever served
+  that page could leave one out or exchange it, and the tree still read `verified`. The
+  list now comes from the signed view, and one that is not a list is refused.
+- **A password in the query of a database address stays out of the log (#903).** The node,
+  the vault and the resolver print the address they connect to, without the login before
+  the `@`. A login written as `?user=…&password=…` was printed with it. The query is cut
+  now. If you wrote yours that way, change the password.
+- **A refused `RESOLVER_BASE_URL` shows no part of its query or fragment (#892).** With an
+  `@` in one of them, the start-up error printed what followed it.
+- **The passport page answers `502` when the vault's answer cannot be read (#900).** It
+  answered `500`, and the other views of the same passport `502`. The redirect of a GS1
+  Digital Link answers `502` too when the passport's id is not a UUID.
+- **A compressed Digital Link that lost its last character is refused (#883).** The
+  resolver filled the missing bits with zeros, so `…/eh30164596f40c0e5cbe991a8` was read
+  as serial `123456789120` and not refused for the missing `3` of serial `123456789123`:
+  the link of another item. It now answers `400`. An SGTIN-198 written in base 64 with
+  the padding a tag stores it with was refused, though the same bytes in hexadecimal
+  were taken. Both spellings are taken now.
+- **The node says when it cannot store what became of a registration, a transfer, a seal,
+  a webhook delivery or a page copy (#890).** The failed write was ignored: the same step
+  was taken again, and nothing in the log said why. The registry's registrations and
+  rejections were counted even so; they now count once they are stored. An old plugin
+  file that an install cannot remove is logged too.
+- **Outbound calls reach a host that has both IPv4 and IPv6 addresses (#869).** The
+  client was pinned to one of the addresses the guard had approved, the last one. On a
+  machine without an IPv6 route, which is what a container on Docker's default network
+  is, that was the address it could not reach. Trusted lists, webhook deliveries, status
+  lists, evidence and component checks failed for such hosts, `ec.europa.eu` among them.
+  Every approved address is pinned now, and still no other.
+- **The public page shows the recycled content of electronics, construction products
+  and furniture (#884).** The page listed the field as already shown for these groups,
+  and no section showed it, so it was in the signed data and nowhere on the page. For
+  the same reason, eight product groups showed some fields twice.
+- **A repeated refusal no longer says that a secret was delivered (#869).** Creating
+  an API key or a webhook with an `Idempotency-Key`, being refused, and trying again
+  answered `secretAlreadyDelivered: true`, although nothing had been created. The replay
+  is the same refusal now.
+- **The node has room for the largest trusted lists it downloads (#320, #840).** A list
+  now has 60 seconds to arrive instead of 5, and may be 16 MiB instead of 8. Germany's is
+  6.5 MB, grew by a fifth in ten weeks, and could be cut off partway. The signature check
+  also accepts twice as many node-set entries, which Italy's and France's lists were using
+  about 70% of. Germany's list still cannot be verified: two limits inside `xml-sec` are
+  too low for it, and the node reports the territory as unchecked, as before.
+- **An evidence dossier still verifies after the signing key is rotated (#870).** The
+  verifier checked the passport's two views with the key that signed the dossier. A
+  dossier is signed when it is exported and the views when the passport was published, so
+  after `odal key rotate` every older passport's dossier failed both checks, although the
+  old key was still listed. Each signature is checked with the key it names now. After
+  `--compromised`, what the revoked key signed fails as before, and the report says that
+  the key is no longer listed.
+- **The resolver serves a passport signed with a newly rotated key at once (#870).**
+  It keeps the operator's DID document for five minutes, and until that ran out it
+  answered `409` and told the reader that the passport may have been tampered with. It now
+  asks for the document again when the one it holds does not list the key, at most once in
+  five seconds. A key that no document lists is still refused.
+- **PostgreSQL is not reported healthy before it is set up (#844).** Both Compose files
+  probed the database over its local socket, where the image runs a temporary server
+  while it creates the roles. Whatever waited for the health check could start before
+  `odal_app` existed: a restore into a new stack did, and failed. The probe now uses
+  TCP, which the temporary server does not listen on. An installation scaffolded by
+  `odal init` keeps its own copy of the file, so change the `pg_isready` line there by
+  hand.
+- **A publish no longer overwrites what another request did while it was signing
+  (#871).** It wrote back the passport it had read, whatever had happened since. A
+  passport retired or declared at its end of life in between was `active` again, and an
+  edit of a draft was lost, or stored in the published record without a signature that
+  covers it. The write now compares the stored passport with the one it read, under the
+  row lock, and answers `409` when they differ. A seal or a lint result written in the
+  meantime is no difference. Two publishes of one draft at once answer `409` to the
+  second, where it was `500`.
+- **The production runbook's tamper check says what a correct installation does (#846).**
+  It asked for a field to be changed in the database and expected `409` from the
+  resolver. The database refuses that change, so the check failed on an installation
+  with nothing wrong. It now gives the statements to run and the answer to each.
+- **A battery can be declared recycled after its passport was corrected (#872).** A
+  correction publishes a new passport, and the waste handover stays in the transfer chain
+  of the one it replaced, so the declaration was refused with `422`. The chains of the
+  passports it replaced are read too now, and an evidence dossier carries them.
+- **A passport handed over twice passes its dossier's transfer chain check (#872).**
+  A node signs both halves of a handover with its own key, and the verifier looked for the
+  key of the first half in the outgoing operator's DID document. From the second handover
+  on that is another company's document, so every dossier reported a broken chain. Both
+  halves are checked against the node's DID, and the documentation says that both are the
+  node's.
+- **An amendment that stops half way names the passport it published (#872).** When
+  the old passport was suspended or ended while the corrected one was being published, the
+  answer was `409` "Only a published DPP can be amended", although the correction was live.
+  It now names the published passport and says how to finish.
+- **The node and the resolver stop cleanly when asked to (#843).** Neither handled
+  SIGTERM, and in a container a process that does not is not ended by it: every
+  `docker stop`, upgrade and reboot waited out the timeout and then killed them in the
+  middle of whatever they were doing. On SIGTERM or Ctrl-C both now accept no new
+  connection, answer the requests they have and exit 0. The node lets each outbox
+  drainer finish the row it is on, so a stop does not deliver a webhook twice or buy a
+  second seal, and the resolver sends the scan counts it still holds in memory. Both
+  stop after 8 seconds at the latest, below the 10 seconds Docker allows. An import job
+  that is still running is not waited for. The Compose file also sets `init: true` on
+  both, for a signal that arrives while they are still starting; an installation
+  scaffolded by `odal init` keeps its own copy of the file, so add that line there by
+  hand.
+- **An import job lists every row it rejected (#873).** Above 100 valid rows an import
+  runs as a job, and the rows that validation had refused were counted in its event but
+  missing from its `result.errors`. `odal passport import` reads that list, so it reported
+  success for a file with bad rows. It also counted a row twice when the row failed two
+  checks; it counts rows now, as for a small file.
+- **`odal passport publish` and `odal passport validate` handle every draft (#873).**
+  Both asked the node for drafts without a limit and got its first page, so they stopped
+  after 20 and reported that as all.
+- **The guided set-up asks before it moves a profile (#880).** `odal --reconfigure` with
+  a profile for another node pointed it at this machine and deleted its API key before
+  the first question, and a mistyped `--profile` overwrote the profile `default`. It now
+  asks, and an unknown profile is an error. The console says why a set-up stopped, Esc on
+  the last question no longer creates a facility or an operator identifier, and product
+  names, key names and the node's error messages are printed without control characters.
+- **Transfer-chain refusals no longer depend on core's error wording (#719).**
+  Stored chains are classified through `dpp-domain`'s typed `ChainReadError`: a
+  refused chain remains `409` on routes that cannot continue with it. For a
+  battery declared recycled, EOL validation returns `422` only when its
+  `lifeStatus` is not `waste` and the chain has no completed waste handover; a
+  battery already at `waste` needs no completed handover.
+  Malformed stored data remains an internal error. Dossier verification still
+  reports a refused chain as a failed check and rejects malformed dossiers.
+- **The API description says that `productGroupData` is replaced as a whole
+  (#874).** `PUT /vault/api/v1/dpp/{dppId}` was described as a merge-patch, and an
+  amendment as the same. A caller who sent only the corrected fact published a passport
+  without all the others. The example of an amendment is one the node accepts now, and
+  `PUT` is described for a draft only, the one state it works on.
+- **The API description lists every status a seal can have (#874).** The node
+  answers eight sub-indications and the description named two. `tryLater`, the ordinary
+  one for a sound seal, was missing, so a client that checks answers refused it.
+- **`SECURITY.md` says what a plugin can read (#874).** It said that random numbers
+  are denied. They come from the host, on purpose, and the clock is fixed for each call.
+- **The CLI refuses to remove its last profile (#802).** `odal profile remove` keeps
+  the sole configured profile and explains that another profile must be created
+  first; removing one of several profiles still selects a remaining profile when
+  needed.
+- **An amended passport keeps a responsible-operator statement naming another node (#754).**
+  Publishing a successor no longer replaces that operator's identity with the
+  publishing node's configuration; statements naming the publishing node are still
+  refreshed from its current configuration.
+- **A key store held by another process is logged as locked, not as tampered (#789).**
+  A node that could not open its key store logged every failure under
+  `KEYSTORE_INTEGRITY_FAIL`, which pages, including a store that another process still
+  held open during a restart or on a second replica, and the standalone identity service
+  logged no event code at all. A lock is now logged under `KEYSTORE_LOCKED`, which does
+  not page; any other failure to open is logged under `KEYSTORE_INTEGRITY_FAIL` in both
+  binaries, the identity service included.
+- **`odal snapshot verify --key` reads an EC key (#776, #779).** The operator may
+  supply a JWK for Ed25519 or an EC key on P-256, P-384 or P-521; a bare
+  base64url key still means Ed25519, and one given for an EC-signed snapshot is
+  refused before any check, saying to pass a JWK, not reported as a failed proof.
 - **A `supersedesId` that names no stored passport is a `422`, and a NUL byte in
   a lookup filter is a `400` (#637).** `POST /vault/api/v1/dpp` let the insert
   fail on its foreign key and answered `500`, and the dry run,
@@ -122,19 +523,25 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   not a `400` (#637).** A served method that is not keyed still refuses the key.
 - **An API key named like an existing one is a `422` (#741).** The unique
   constraint on the name answered `500`, as the insert's failure.
-- **`PATCH /vault/api/v1/operator` refuses what the database would answer `500`
-  for, and what its response schema calls malformed (#742).** A country that is
-  not two capital letters, a `dataResidency` other than `EU` or `GLOBAL`, a
-  retention period the column cannot hold, a NUL byte in a text field or in
-  `featureFlags`, an email that is not a dot-string at a host name, a
-  `didWebUrl` that is not an `https` URL on a domain name, as did:web has it (no
-  IP address, user, query or fragment), and a `brandLogoUrl` that is not an
-  `http(s)` URL or names its host in brackets are a `400`. A NUL
-  byte, a country longer than two characters, a retention period the column
-  cannot hold and another `dataResidency` answered `500`. A malformed email, a
-  malformed URL and a country of two characters or fewer that is not two
-  capitals, such as `d!`, were stored and served back, and reached the
-  responsible-operator statement of a passport.
+- **CLI key and webhook creation explain unrecoverable secret replays (#804).**
+  When an idempotency replay confirms a secret was already delivered,
+  `odal key create` and `odal webhook add` direct operators to inspect and remove
+  the orphaned resource, then retry with a new key. `odal bootstrap` has no key
+  to list with, so it says to run `odal bootstrap --force`, which mints a
+  replacement under a new name with the admin credential.
+- **`odal bootstrap --force` mints an additional key under a new name (#816).**
+  On a bootstrapped node the command still sent `cli-bootstrap`, a name the first
+  key keeps after a revoke, so every `--force` run was refused as a duplicate. An
+  additional key is now named `cli-bootstrap-<suffix>`. The suffix is derived from
+  `--idempotency-key` when one is given, so a keyed retry sends the same body; with
+  no key it is time-ordered. The name follows the `--force` flag and not the node's
+  state, so a retry after a lost response still sends the same body. A bootstrap
+  without `--force` still uses `cli-bootstrap`.
+- **The shared JSON extractor rejects NULs before they reach PostgreSQL (#747).**
+  NULs in JSON string values or object member names are refused with `400` before
+  a handler runs. This covers the vault's facilities, API-key, operator-identifier
+  and discard-record routes; standalone identity requests use the same extractor.
+  Integrator uploads use multipart request bodies.
 - **`POST /vault/api/v1/plugins` no longer names a path on the node in a refusal
   (#743).** The answer carried the staged copy of the plugin under the plugins
   directory. It now names the file as the product group's, and the log keeps the
@@ -158,7 +565,8 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
     the result. The node holds no RSA private key, so only the first was reachable.
 
   `pin-project-lite` moves 0.2.17 → 0.2.19, since 0.2.15 to 0.2.18 were yanked.
-  Apart from the `async-nats` feature, only the lockfile changes. (#740)
+  Apart from the `async-nats` feature, only the lockfile changes. (#740) `xml-sec` 0.7.0,
+  which this release has, no longer uses `sad-rsa`, and nothing else does. (#835)
 - **`calamine` 0.38.0 → 0.39.0**, clearing RUSTSEC-2026-0628, published 24 November.
   A crafted `.xls`, `.xlsb` or `.ods` file could make calamine's legacy and
   OpenDocument readers panic or allocate without bound. The bulk import constructs
@@ -167,14 +575,16 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   calamine changes reach the XLSX import: a cell error value calamine does not name
   now reads as a blank cell, where it used to fail the whole sheet, and a workbook
   carrying an Excel 4.0 macro sheet now opens, so a data sheet listed before it
-  imports. (#758)
+  imports. (#758) This release has calamine 0.40.0, whose fixes are in the same three
+  readers. (#835)
 - **`wasmtime` and `wasmtime-wasi` 50.0.3 → 50.0.4, `x509-verify` 0.4.8 →
   0.4.10, and `serde_json` 1.0.154 → 1.0.157**, clearing the reported Wasmtime
   advisories, RUSTSEC-2023-0071, and RUSTSEC-2026-0650. `rsa` moves from 0.9.10 to
   the fixed 0.10.0 line. `dpp-seal` converts CMS signature inputs across the
   verifier's updated X.509 types before checking public-key signatures.
   `serde_json` 1.0.157 also clears RUSTSEC-2026-0649, and `crypto-bigint` 0.5
-  leaves the dependency tree, which clears RUSTSEC-2026-0387. (#761)
+  leaves the dependency tree, which clears RUSTSEC-2026-0387. (#761) This release has
+  Wasmtime 51.0.2, as the entry on precompiled plugins under *Breaking* says.
 
 ## [0.17.0] - 2026-11-26
 

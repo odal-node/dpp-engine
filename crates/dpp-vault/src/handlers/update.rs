@@ -11,8 +11,8 @@ use crate::state::AppState;
 use super::error::{
     conflict_error, field_validation_error, internal_error, not_found_error, parse_passport_id,
 };
-use crate::extract::Json;
 use crate::middleware::scope::RequireWrite;
+use dpp_common::extract::Json;
 
 /// `PUT /api/v1/dpp/{dppId}` — partial-update a draft passport.
 ///
