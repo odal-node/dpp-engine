@@ -30,3 +30,6 @@ properties:
     $ref: ./UnsoldGoodsReport.yaml
   changedSincePublication:
     type: boolean
+    description: >-
+      Whether a discard record of the year was added after this version. Only the
+      year's latest version has it.

@@ -11729,7 +11729,8 @@
             "$ref": "#/components/schemas/UnsoldGoodsReport"
           },
           "changedSincePublication": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether a discard record of the year was added after this version. Only the year's latest version has it."
           }
         }
       },
@@ -11782,7 +11783,8 @@
             "$ref": "#/components/schemas/UnsoldGoodsSustainabilityReport"
           },
           "changedSincePublication": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether a discard record of the year was added after the node stored this version. Only the year's latest version has it. The node does not know what the report covers, so `false` does not say that every record is in it."
           }
         }
       },
