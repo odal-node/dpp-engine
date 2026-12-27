@@ -736,6 +736,60 @@ async fn a_baseline_node_reports_no_channel_rather_than_a_failed_reload() {
     assert_eq!(resp.status(), 501);
 }
 
+/// A path nothing serves, and a method a path does not serve, are refused with a
+/// problem document whichever mount they fall under.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unserved_path_or_method_is_a_problem_document_under_every_mount() {
+    let (base, _container) = start_db_and_node().await;
+    let client = reqwest::Client::new();
+
+    let refusals = [
+        "",
+        "/vault",
+        "/vault/api/v1",
+        "/vault/public",
+        "/vault/internal",
+        "/identity",
+        "/integrator",
+        "/integrator/api/v1",
+    ]
+    .map(|mount| (reqwest::Method::GET, format!("{mount}/no-such-path"), 404))
+    .into_iter()
+    .chain(
+        [
+            "/health",
+            "/.well-known/did.json",
+            "/vault/health",
+            "/vault/public/dpp/00000000-0000-4000-8000-000000000001",
+            "/identity/health",
+            "/integrator/health",
+        ]
+        .map(|path| (reqwest::Method::DELETE, path.to_owned(), 405)),
+    );
+    for (method, path, status) in refusals {
+        let resp = client
+            .request(method.clone(), format!("{base}{path}"))
+            .send()
+            .await
+            .expect("request failed");
+        assert_eq!(resp.status(), status, "{method} {path}");
+        assert_eq!(
+            resp.headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/problem+json"),
+            "{method} {path}"
+        );
+        assert_eq!(
+            resp.headers().contains_key(reqwest::header::ALLOW),
+            status == 405,
+            "{method} {path}"
+        );
+        let problem: serde_json::Value = resp.json().await.expect("a problem document");
+        assert_eq!(problem["status"], status, "{method} {path}: {problem}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn public_health_reports_liveness_without_trust_detail() {
     let (base, _c) = start_db_and_node().await;

@@ -39,6 +39,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   first answer to a keyed request for 24 hours, and kept this one too: a caller who did
   what the refusal asked and sent the request again was refused again. After a `409`, as
   after a `429` or a `5xx`, the same key now runs the request again.
+- **Three refusals that were not problem documents are (#855).** A path the node does not
+  serve answered `404` with an empty body, a method that `/health`,
+  `/.well-known/did.json` or a public read does not serve answered `405` the same way, and
+  the resolver's rate limit answered `429` in plain text. All three are
+  `application/problem+json` now. The `429` keeps its `Retry-After`, and the API
+  description lists it on the resolver's routes.
 
 ## [0.18.0] - 2026-12-27
 
