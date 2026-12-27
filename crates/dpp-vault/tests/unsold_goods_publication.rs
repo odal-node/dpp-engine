@@ -660,4 +660,6 @@ async fn a_stored_report_that_cannot_be_read_is_an_error_on_every_public_route()
             assert_eq!(answer.status().as_u16(), 500, "`{jws}` at {path}");
         }
     }
+    let page = public_get(&setup, "/public/unsold-goods/disclosures").await;
+    assert_eq!(page.status().as_u16(), 500, "the page of every year");
 }

@@ -35,6 +35,9 @@ SELECT evidence_sha256 AS sha256,
        discard_record_id AS cited_by
   FROM odal.discard_record_evidence;
 
+-- The view is asked for one file at a time, and the primary key starts with the record.
+CREATE INDEX idx_discard_record_evidence_file ON odal.discard_record_evidence (evidence_sha256);
+
 GRANT SELECT, INSERT, DELETE ON odal.evidence_file_content TO odal_app;
 GRANT SELECT, INSERT ON odal.evidence_file_erasure TO odal_app;
 GRANT SELECT ON odal.evidence_file_citation TO odal_app;
