@@ -819,6 +819,7 @@ async fn ask_about_all(person: &mut Person) {
 async fn record_a_discard(person: &mut Person) {
     const GOODS: &str = "Unsold goods — what would you like to do?";
     const FORM: &str = "Discard   (";
+    const DISCLOSURE: &str = "Disclosure of a year";
     let c = &mut person.console;
     c.pick(TOP, "Unsold goods");
     c.pick(GOODS, "Record");
@@ -846,6 +847,8 @@ async fn record_a_discard(person: &mut Person) {
     c.pick("receiver   (", "name");
     c.answer("name:", "Nord Recycling GmbH");
     c.pick("receiver   (", "Done");
+    c.pick(FORM, "reason");
+    c.pick("reason:", "damagedOrContaminated");
     c.pick(FORM, "Record it");
     c.yes("Record this discard?");
     c.said("Recorded as");
@@ -864,11 +867,42 @@ async fn record_a_discard(person: &mut Person) {
     c.pick("Which record?", "Jackets");
     c.pick("What does it show?", "deliveryDocumentation");
     c.answer("Path to the document:", "note.pdf");
+    c.answer("How many units", "1240");
+    c.enter("How many grams");
     c.said("Attached note.pdf");
+    c.said("Delivery figure: ");
     c.pick(GOODS, "Missing");
     year(c);
     c.pick("Which record?", "Jackets");
     c.said("≡ odal unsold-goods missing");
+
+    let report = json!({
+        "entity": {
+            "name": "Console GmbH",
+            "identifier": { "type": "euid", "value": "DE-TEST-123" },
+            "scope": { "type": "standalone" }
+        },
+        "lineDescriptions": [{ "cnCategories": ["42"], "description": "Clothing" }],
+        "measuresTaken": "Repair and resale options were prioritised.",
+        "measuresPlanned": "Forecast demand more closely."
+    });
+    person.odal.file("report.json", report.to_string());
+    let c = &mut person.console;
+    c.pick(GOODS, "Disclosure");
+    c.pick(DISCLOSURE, "Draft");
+    year(c);
+    c.answer("Path to the JSON file", "report.json");
+    c.said("≡ odal unsold-goods disclosure draft");
+    c.pick(DISCLOSURE, "Publish");
+    year(c);
+    c.pick("Where is the year disclosed?", "this node");
+    c.answer("Path to the JSON file", "report.json");
+    c.enter("Id of the version it corrects");
+    c.yes("Publish it?");
+    c.said("Published version 1 (report)");
+    c.pick(DISCLOSURE, "List");
+    c.said("1 version(s).");
+    c.leave(DISCLOSURE);
     c.leave(GOODS);
 }
 
