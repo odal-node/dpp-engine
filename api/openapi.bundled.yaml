@@ -10336,6 +10336,7 @@ components:
           $ref: '#/components/schemas/UnsoldGoodsReport'
         changedSincePublication:
           type: boolean
+          description: Whether a discard record of the year was added after this version. Only the year's latest version has it.
     UnsoldGoodsReport:
       type: object
       description: dpp-core 0.25.0's v2.1.0 versioned unsold-goods report schema. The vault validates the complete document against this core schema at publication and serves its signed payload unchanged; the node deliberately does not copy the document's fields or validation rules into OpenAPI.
@@ -10375,6 +10376,7 @@ components:
           $ref: '#/components/schemas/UnsoldGoodsSustainabilityReport'
         changedSincePublication:
           type: boolean
+          description: Whether a discard record of the year was added after the node stored this version. Only the year's latest version has it. The node does not know what the report covers, so `false` does not say that every record is in it.
     UnsoldGoodsDisclosureView:
       oneOf:
         - $ref: '#/components/schemas/UnsoldGoodsDisclosureReportView'
