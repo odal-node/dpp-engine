@@ -10,6 +10,25 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ## [Unreleased]
 
+### Breaking
+
+- **The resolver's plain JSON answer is the signed payload itself, and the signature can
+  be asked for (#853).** `GET /dpp/{dppId}` with `Accept: application/json`, `*/*` or no
+  header answers `application/json`, with the bytes the operator signed. It answered
+  JSON-LD, whose `@context` and `publicJwsSignature` no signature covers.
+  `application/ld+json` answers that document as before, and `application/jose`, which is
+  new, answers the compact JWS whose payload is the plain JSON answer. Between these three
+  the header's weights decide. At equal weight a type given by name goes before a
+  wildcard, and then the one written first. The resolver also no longer takes fields out
+  of a signed view: one that holds a field it does not know to be public is refused in
+  all three with `502`, where the document served before did not match its own signature.
+  **Migration:** a client that reads `publicJwsSignature` or `@context` out of a plain
+  JSON answer has to ask for `application/ld+json`, which every release answers alike. An
+  earlier node reads a component passport's signature that way, so it reports a component
+  behind a resolver of this release as not published until it is upgraded itself. Upgrade
+  a resolver no later than its node, as the Compose file does: a node with newer schemas
+  can publish a field that an older resolver does not know.
+
 ### Added
 
 - **A delivery document can state its figure (#646, #786).** `units` and `grams` can be
@@ -20,6 +39,30 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   which are neither stored nor a reason to refuse a record. In the CLI,
   `unsold-goods attach` takes `--units` and `--grams`, and `unsold-goods list` shows the
   number of findings.
+
+### Fixed
+
+- **A facility or an operator identifier sent before the operator is set up is a `409`
+  (#854).** Both refer to the operator, which a new node does not have until the first
+  `PATCH /vault/api/v1/operator`. The answer now names that step. It was a `500`, which
+  reads as a broken node.
+- **A `409` is no longer held against its `Idempotency-Key` (#854).** The node keeps the
+  first answer to a keyed request for 24 hours, and kept this one too: a caller who did
+  what the refusal asked and sent the request again was refused again. After a `409`, as
+  after a `429` or a `5xx`, the same key now runs the request again.
+- **Three refusals that were not problem documents are (#855).** A path the node does not
+  serve answered `404` with an empty body, a method that `/health`,
+  `/.well-known/did.json` or a public read does not serve answered `405` the same way, and
+  the resolver's rate limit answered `429` in plain text. All three are
+  `application/problem+json` now. The `429` keeps its `Retry-After`, and the API
+  description lists it on the resolver's routes.
+- **The public passport page has no HTML error (#856).** The box around the QR code had a
+  label and no role to go with it, on every page, and so did each fibre on a textile page.
+  A screen reader may pass over such a label. The box has a role now, and the bar of
+  fibres is read out as one picture with the whole composition in its label.
+- **The public passport page no longer has a link that opens itself (#856).** The footer's
+  "JSON-LD" led to the passport's own address, where a browser is given HTML again. A
+  client that wants the JSON asks for it in its `Accept` header, as before.
 
 ## [0.18.0] - 2026-12-27
 

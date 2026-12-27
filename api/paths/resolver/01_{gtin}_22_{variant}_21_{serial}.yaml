@@ -71,6 +71,8 @@ get:
       $ref: ../../components/responses/Gone.yaml
     '409':
       $ref: ../../components/responses/PassportSignatureUnverified.yaml
+    '429':
+      $ref: ../../components/responses/RateLimited.yaml
     '502':
       $ref: ../../components/responses/ResolverUpstreamFailure.yaml
     '503':
