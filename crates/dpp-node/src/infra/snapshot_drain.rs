@@ -32,6 +32,9 @@ use chrono::SubsecRound as _;
 use dpp_domain::{ports::identity::IdentityPort, ports::passport_repo::PassportRepository};
 use dpp_types::SnapshotOutbox;
 use dpp_types::snapshot::{SnapshotMeta, SnapshotStore};
+use tokio_util::sync::CancellationToken;
+
+use super::drain::recorded;
 
 use super::drain::{SNAPSHOT_REFRESH_INTERVAL, SNAPSHOT_VALIDITY};
 
@@ -61,13 +64,18 @@ async fn back_off_or_exhaust(
     stats: &mut DrainStats,
 ) {
     if attempts + 1 >= MAX_ATTEMPTS {
-        let _ = outbox
+        let write = outbox
             .mark_exhausted(id, format!("max attempts reached: {reason}"))
             .await;
+        recorded(id, "exhausted", write);
         metrics::counter!("snapshot_reconcile_total", "outcome" => "exhausted").increment(1);
         stats.exhausted += 1;
     } else {
-        let _ = outbox.mark_attempt_failed(id, reason).await;
+        recorded(
+            id,
+            "failed attempt",
+            outbox.mark_attempt_failed(id, reason).await,
+        );
         metrics::counter!("snapshot_reconcile_total", "outcome" => "retried").increment(1);
         stats.retried += 1;
     }
@@ -81,6 +89,7 @@ pub async fn drain_once(
     identity: &Arc<dyn IdentityPort>,
     resolver_base_url: &str,
     batch: i64,
+    stop: &CancellationToken,
 ) -> DrainStats {
     let mut stats = DrainStats::default();
     let due = match outbox.due(batch).await {
@@ -92,6 +101,10 @@ pub async fn drain_once(
     };
 
     for row in due {
+        // Between two rows, so that a stop does not leave one done and unrecorded.
+        if stop.is_cancelled() {
+            break;
+        }
         let dpp_id = row.passport_id.to_string();
 
         // Read the passport's *current* state — this is where put-or-remove is
@@ -137,7 +150,7 @@ pub async fn drain_once(
 
         match outcome {
             Ok(action) => {
-                let _ = outbox.mark_reconciled(row.id).await;
+                recorded(row.id, "reconciled", outbox.mark_reconciled(row.id).await);
                 match action {
                     Action::Stored => {
                         metrics::counter!("snapshot_reconcile_total", "outcome" => "stored")

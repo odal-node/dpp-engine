@@ -119,6 +119,9 @@ pub async fn init_db(cfg: &NodeConfig) -> anyhow::Result<DbComponents> {
         return Err(e).context("Failed to connect to PostgreSQL after 30 attempts");
     }
     let dal = dal_opt.expect("dal set on success");
+    dal.check_schema()
+        .await
+        .map_err(|e: DppError| anyhow::anyhow!("{e}"))?;
     tracing::info!(url = %db_target, "PostgreSQL connected");
 
     let version_store: Arc<dyn dpp_types::audit::PassportVersionStore> =

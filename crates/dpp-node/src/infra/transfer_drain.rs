@@ -14,6 +14,9 @@ use std::sync::Arc;
 use dpp_domain::ports::registry_sync::{RegistrySyncPort, TransferReport};
 use dpp_domain::transfer::TransferRecord;
 use dpp_types::{RegistrySyncOutbox, RegistrySyncStatus, RegistryTransferOutbox};
+use tokio_util::sync::CancellationToken;
+
+use super::drain::recorded;
 
 /// Outcome tallies for one drain pass — surfaced to metrics and asserted in tests.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +25,8 @@ pub struct TransferDrainStats {
     pub notified: u32,
     /// Rows the registry terminally `rejected`.
     pub rejected: u32,
-    /// Rows that failed transiently and were backed off for retry.
+    /// Rows that failed transiently, and rows whose outcome could not be written down. Both
+    /// are taken up again.
     pub retried: u32,
     /// Rows dropped from draining because their payload was corrupt, or refused
     /// by the adapter's own checks before it was sent.
@@ -49,6 +53,7 @@ pub async fn drain_once(
     registrations: &Arc<dyn RegistrySyncOutbox>,
     registry_sync: &Arc<dyn RegistrySyncPort>,
     batch: i64,
+    stop: &CancellationToken,
 ) -> TransferDrainStats {
     let mut stats = TransferDrainStats::default();
     let due = match outbox.due(batch).await {
@@ -59,15 +64,20 @@ pub async fn drain_once(
         }
     };
     for row in due {
+        // Between two rows, so that a stop does not leave one done and unrecorded.
+        if stop.is_cancelled() {
+            break;
+        }
         let tid = row.transfer_id;
         let record: TransferRecord = match serde_json::from_value(row.payload) {
             Ok(r) => r,
             Err(e) => {
                 // A row whose payload cannot be read can never be notified —
                 // mark it rejected so it stops draining and a human notices.
-                let _ = outbox
+                let write = outbox
                     .mark_rejected(tid, format!("corrupt payload: {e}"))
                     .await;
+                recorded(tid, "rejected", write);
                 stats.skipped += 1;
                 continue;
             }
@@ -93,12 +103,13 @@ pub async fn drain_once(
             // the passport's registration, which is the drain working, and
             // `stats.deferred` below has always counted it as such; the
             // distinction used to be lost at the persistence boundary.
-            let _ = outbox
+            let write = outbox
                 .mark_deferred(
                     tid,
                     "awaiting the passport's own registry registration".into(),
                 )
                 .await;
+            recorded(tid, "deferred", write);
             stats.deferred += 1;
             continue;
         };
@@ -133,14 +144,18 @@ pub async fn drain_once(
                     reason = %reason,
                     "registry rejected transfer notification"
                 );
-                metrics::counter!("registry_transfer_rejected_total").increment(1);
-                let _ = outbox
+                let write = outbox
                     .mark_rejected(
                         tid,
                         format!("registry rejected transfer notification: {reason}"),
                     )
                     .await;
-                stats.rejected += 1;
+                if recorded(tid, "rejected", write) {
+                    metrics::counter!("registry_transfer_rejected_total").increment(1);
+                    stats.rejected += 1;
+                } else {
+                    stats.retried += 1;
+                }
             }
             // Received and not yet applied, or a state this node has no name for:
             // neither is a verdict, and closing the row on either would record a
@@ -152,7 +167,7 @@ pub async fn drain_once(
             // answer naming the replayed key closes the row as already held, above,
             // and one that never settles is for a person.
             Ok(TransferReport::Processing) => {
-                let _ = outbox
+                let write = outbox
                     .mark_attempt_failed(
                         tid,
                         "the registry has the notification and has not applied it yet — sending \
@@ -160,10 +175,11 @@ pub async fn drain_once(
                             .into(),
                     )
                     .await;
+                recorded(tid, "failed attempt", write);
                 stats.retried += 1;
             }
             Ok(other) => {
-                let _ = outbox
+                let write = outbox
                     .mark_attempt_failed(
                         tid,
                         format!(
@@ -173,6 +189,7 @@ pub async fn drain_once(
                         ),
                     )
                     .await;
+                recorded(tid, "failed attempt", write);
                 stats.retried += 1;
             }
             // The adapter's own checks refused the notification before sending
@@ -191,7 +208,11 @@ pub async fn drain_once(
                         error = %write,
                         "a refused transfer notification could not be recorded as rejected"
                     );
-                    let _ = outbox.mark_attempt_failed(tid, reason).await;
+                    recorded(
+                        tid,
+                        "failed attempt",
+                        outbox.mark_attempt_failed(tid, reason).await,
+                    );
                     stats.retried += 1;
                 } else {
                     stats.skipped += 1;
@@ -199,7 +220,11 @@ pub async fn drain_once(
             }
             Err(e) => {
                 // Transient/unreachable — back off and retry. The row stays.
-                let _ = outbox.mark_attempt_failed(tid, e.to_string()).await;
+                recorded(
+                    tid,
+                    "failed attempt",
+                    outbox.mark_attempt_failed(tid, e.to_string()).await,
+                );
                 stats.retried += 1;
             }
         }
@@ -281,6 +306,8 @@ mod tests {
         /// Rows held pending a precondition. Separate from `failed` because the
         /// whole point of `mark_deferred` is that the two are different things.
         deferred: Mutex<Vec<String>>,
+        /// The database does not answer when a rejection is written.
+        rejecting_fails: bool,
     }
 
     #[async_trait]
@@ -301,6 +328,9 @@ mod tests {
             Ok(())
         }
         async fn mark_rejected(&self, _id: Uuid, message: String) -> Result<(), DppError> {
+            if self.rejecting_fails {
+                return Err(DppError::Internal("the database stopped answering".into()));
+            }
             self.rejected.lock().unwrap().push(message);
             Ok(())
         }
@@ -543,6 +573,7 @@ mod tests {
             &registrations,
             &(port.clone() as Arc<dyn RegistrySyncPort>),
             10,
+            &CancellationToken::new(),
         )
         .await
     }
@@ -572,6 +603,30 @@ mod tests {
             registry_id, "EU-REG-1",
             "the notification must name the registry record it amends"
         );
+    }
+
+    /// Nothing is lost by it: the row stays due and is sent after the restart.
+    #[tokio::test]
+    async fn a_stopping_node_sends_no_further_notification() {
+        let (outbox, port) = fakes(Outcome::Notified, vec![row_from(&record())]);
+        let registrations: Arc<dyn RegistrySyncOutbox> = Arc::new(FakeRegistrations {
+            registry_id: Some("EU-REG-1".to_owned()),
+            status: RegistrySyncStatus::Registered,
+        });
+        let stopping = CancellationToken::new();
+        stopping.cancel();
+
+        drain_once(
+            &(outbox.clone() as Arc<dyn RegistryTransferOutbox>),
+            &registrations,
+            &(port.clone() as Arc<dyn RegistrySyncPort>),
+            10,
+            &stopping,
+        )
+        .await;
+
+        assert!(port.seen.lock().unwrap().is_empty());
+        assert!(outbox.failed.lock().unwrap().is_empty(), "no attempt spent");
     }
 
     /// A transfer can be accepted before its passport's registration has been
@@ -651,6 +706,21 @@ mod tests {
         assert_eq!(stats.rejected, 1);
         assert_eq!(outbox.rejected.lock().unwrap().len(), 1);
         assert!(outbox.notified.lock().unwrap().is_empty());
+    }
+
+    /// A rejection counts once it is written down. Until then the row stays due.
+    #[tokio::test]
+    async fn a_rejection_that_cannot_be_written_down_is_not_counted() {
+        let (_, port) = fakes(Outcome::Rejected, Vec::new());
+        let outbox = Arc::new(FakeOutbox {
+            rows: Mutex::new(vec![row_from(&record())]),
+            rejecting_fails: true,
+            ..Default::default()
+        });
+
+        let stats = run(&outbox, &port).await;
+
+        assert_eq!((stats.rejected, stats.retried), (0, 1));
     }
 
     /// A notification the adapter's own checks refuse before sending is rejected,

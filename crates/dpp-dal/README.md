@@ -9,7 +9,8 @@ Source License 1.1.
 
 - **`sqlx` with a pool.** `PgDal::connect(DATABASE_URL)` opens the application pool;
   `PgDal::migrate(DATABASE_MIGRATE_URL)` applies `ops/pg/*.sql` with a privileged
-  role. When `DATABASE_MIGRATE_URL` is unset, the migrations must already be applied.
+  role, and `PgDal::check_schema` refuses a database whose migrations are not exactly
+  the ones this build was compiled with.
 - **Least-privilege application role.** The node connects as `odal_app`, which
   cannot run DDL and can `DELETE` only from the tables listed in
   [`ops/pg/README.md`](../../ops/pg/README.md#the-delete-set). `just grants-check`

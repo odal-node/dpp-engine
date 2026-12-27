@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 
 use dpp_domain::{DppError, unsold_goods::DeliveryFigure};
-use dpp_types::{EvidenceStore, FigureStated};
+use dpp_types::EvidenceStore;
 
 use super::{PgDal, db_err};
 
@@ -45,6 +45,56 @@ fn from_column(field: &str, column: Option<i64>) -> Result<Option<u64>, DppError
         .transpose()
 }
 
+/// The delivery figure a document holds, if one was stated for it.
+pub(super) async fn figure_of(
+    db: impl sqlx::PgExecutor<'_>,
+    sha256: &str,
+) -> Result<Option<DeliveryFigure>, DppError> {
+    let row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT units, grams FROM odal.evidence_file_figure WHERE evidence_sha256 = $1",
+    )
+    .bind(sha256)
+    .fetch_optional(db)
+    .await
+    .map_err(db_err)?;
+    row.map(|(units, grams)| {
+        Ok(DeliveryFigure {
+            units: from_column("units", units)?,
+            grams: from_column("grams", grams)?,
+        })
+    })
+    .transpose()
+}
+
+/// Store `figure` for a document that has none. `false` when it holds one already,
+/// which stays as it is.
+///
+/// Two callers at once take turns here: the second waits for the first to commit and
+/// then finds its figure held.
+pub(super) async fn state_first_figure(
+    tx: &mut sqlx::PgConnection,
+    sha256: &str,
+    figure: DeliveryFigure,
+) -> Result<bool, DppError> {
+    if figure.states_nothing() {
+        return Err(DppError::Internal(
+            "cannot store an empty delivery figure".into(),
+        ));
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO odal.evidence_file_figure (evidence_sha256, units, grams)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (evidence_sha256) DO NOTHING",
+    )
+    .bind(sha256)
+    .bind(to_column("units", figure.units)?)
+    .bind(to_column("grams", figure.grams)?)
+    .execute(tx)
+    .await
+    .map_err(db_err)?;
+    Ok(inserted.rows_affected() == 1)
+}
+
 #[async_trait]
 impl EvidenceStore for PgEvidenceFileRepo {
     async fn put(&self, sha256: &str, bytes: &[u8]) -> Result<bool, DppError> {
@@ -62,56 +112,6 @@ impl EvidenceStore for PgEvidenceFileRepo {
     }
 
     async fn figure(&self, sha256: &str) -> Result<Option<DeliveryFigure>, DppError> {
-        let row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
-            "SELECT units, grams FROM odal.evidence_file_figure WHERE evidence_sha256 = $1",
-        )
-        .bind(sha256)
-        .fetch_optional(self.dal.pool())
-        .await
-        .map_err(db_err)?;
-        row.map(|(units, grams)| {
-            Ok(DeliveryFigure {
-                units: from_column("units", units)?,
-                grams: from_column("grams", grams)?,
-            })
-        })
-        .transpose()
-    }
-
-    async fn state_figure(
-        &self,
-        sha256: &str,
-        figure: DeliveryFigure,
-    ) -> Result<FigureStated, DppError> {
-        if figure.states_nothing() {
-            return Err(DppError::Internal(
-                "cannot store an empty delivery figure".into(),
-            ));
-        }
-        let units = to_column("units", figure.units)?;
-        let grams = to_column("grams", figure.grams)?;
-        let inserted = sqlx::query(
-            "INSERT INTO odal.evidence_file_figure (evidence_sha256, units, grams)
-             VALUES ($1, $2, $3)
-             ON CONFLICT (evidence_sha256) DO NOTHING",
-        )
-        .bind(sha256)
-        .bind(units)
-        .bind(grams)
-        .execute(self.dal.pool())
-        .await
-        .map_err(db_err)?;
-        if inserted.rows_affected() == 1 {
-            return Ok(FigureStated::Stored);
-        }
-
-        let held = self.figure(sha256).await?.ok_or_else(|| {
-            DppError::Internal("delivery figure conflicted but no figure was found".into())
-        })?;
-        Ok(if held == figure {
-            FigureStated::Same
-        } else {
-            FigureStated::Differs(held)
-        })
+        figure_of(self.dal.pool(), sha256).await
     }
 }

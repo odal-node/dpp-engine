@@ -33,6 +33,24 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
+/// A temporary directory and a passphrase derived from its random name.
+///
+/// Use this for test keystores so every fixture gets a distinct passphrase
+/// without spelling one in source. Keep the directory alive alongside the store.
+pub fn temp_keystore_passphrase() -> (tempfile::TempDir, String) {
+    let dir = tempfile::Builder::new()
+        .rand_bytes(24)
+        .tempdir()
+        .expect("temp dir");
+    let passphrase = dir
+        .path()
+        .file_name()
+        .expect("a named directory")
+        .to_string_lossy()
+        .into_owned();
+    (dir, passphrase)
+}
+
 /// The image every suite tests against. One constant, so a pin bump is one edit.
 const POSTGRES_IMAGE: (&str, &str) = ("postgres", "17");
 
@@ -180,6 +198,33 @@ pub async fn start_pg() -> TestPg {
     }
 }
 
+/// A database on `pg`'s server that no migration has been applied to.
+pub struct EmptyDb {
+    /// Superuser connection URL, for the migrations.
+    pub admin_url: String,
+    /// Application-role URL.
+    pub app_url: String,
+}
+
+/// Create an empty database beside `pg`'s own.
+///
+/// For a test of the migration step itself. On the shared server it costs a fraction
+/// of a second, where [`start_pg_raw`] boots a container. It lives as long as `pg`.
+pub async fn empty_database(pg: &TestPg) -> EmptyDb {
+    let db = format!("odal_empty_{}", uuid::Uuid::now_v7().simple());
+    let admin = connect_admin(&pg.admin_url).await;
+    // As in `clone_from_template`: an identifier cannot be bound, and this one is ours.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(r#"CREATE DATABASE "{db}""#)))
+        .execute(&admin)
+        .await
+        .unwrap_or_else(|e| panic!("create {db}: {e}"));
+    admin.close().await;
+
+    let admin_url = with_database(&pg.admin_url, &db);
+    let app_url = app_url_for(&admin_url);
+    EmptyDb { admin_url, app_url }
+}
+
 /// Sessions on `pg`'s database waiting for a lock.
 ///
 /// For a race test that holds a row and has to know the request it started is
@@ -239,8 +284,11 @@ fn with_database(url: &str, database: &str) -> String {
 
 /// Give this test its own database, cloned from the migrated template.
 ///
-/// `CREATE DATABASE ... TEMPLATE` is a file copy inside Postgres — measured at
-/// roughly 190ms here, against 12–16s to boot a container and migrate it.
+/// `CREATE DATABASE ... TEMPLATE` copies the template inside Postgres — measured
+/// at roughly 190ms here, against 12–16s to boot a container and migrate it.
+/// Since Postgres 15 the copy is WAL-logged block by block, so many clones write
+/// a great deal of WAL; CI turns durability off on its throwaway server
+/// (`scripts/tune-test-postgres.sh`) so that writing costs no fsyncs.
 async fn clone_from_template(admin_url: &str) -> TestPg {
     ensure_template(admin_url).await;
 

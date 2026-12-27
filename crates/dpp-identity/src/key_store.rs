@@ -7,15 +7,28 @@
 use std::path::Path;
 
 use anyhow::Context;
+use dpp_common::event_codes;
 use dpp_crypto::jws::KeyAlgorithm;
-use dpp_crypto::keystore::{KeyStore, KeyStoreMissing};
+use dpp_crypto::keystore::{KeyStore, KeyStoreLocked, KeyStoreMissing};
 
 /// The environment variable naming the algorithm a key is **generated** under when
-/// the node provisions its signing key: `EdDSA` (the default) or `ES256`.
+/// the node provisions its signing key: `EdDSA` (the default), `ES256`, `ES384` or
+/// `ES512`.
 ///
 /// It decides the key a store gets the first time it has none. It does not change
 /// a key that exists: moving a node to another algorithm is a rotation.
 pub const SIGNING_KEY_ALGORITHM: &str = "SIGNING_KEY_ALGORITHM";
+
+/// The explicit set of signing-key algorithms this node offers.
+///
+/// `KeyAlgorithm` is non-exhaustive: a new algorithm from core stays unavailable
+/// until it is deliberately added here.
+pub const OFFERED: [KeyAlgorithm; 4] = [
+    KeyAlgorithm::Ed25519,
+    KeyAlgorithm::EcdsaP256,
+    KeyAlgorithm::EcdsaP384,
+    KeyAlgorithm::EcdsaP521,
+];
 
 /// A key algorithm this node does not offer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,10 +41,23 @@ impl std::fmt::Display for NotOffered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{:?} is not a signing algorithm this node offers: use \"EdDSA\" (the default) or \
-             \"ES256\"",
+            "{:?} is not a signing algorithm this node offers: use ",
             self.requested
-        )
+        )?;
+        for (index, algorithm) in OFFERED.iter().enumerate() {
+            if index > 0 {
+                f.write_str(if index + 1 == OFFERED.len() {
+                    " or "
+                } else {
+                    ", "
+                })?;
+            }
+            write!(f, "\"{}\"", algorithm.jose_alg())?;
+            if *algorithm == KeyAlgorithm::Ed25519 {
+                f.write_str(" (the default)")?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -39,18 +65,19 @@ impl std::error::Error for NotOffered {}
 
 /// The algorithms an operator may choose, and the one that is chosen when none is.
 ///
-/// Ed25519 is the default. ES256 is opt-in. Core also signs under ES384 and ES512,
-/// and they are not offered here: adding them later is a line in this function.
+/// Ed25519 is the default. The explicit list in [`OFFERED`] controls which
+/// algorithms operators may choose; core algorithms not listed there are refused.
 ///
 /// # Errors
 ///
 /// [`NotOffered`] for any other algorithm.
 pub fn offered(algorithm: KeyAlgorithm) -> Result<KeyAlgorithm, NotOffered> {
-    match algorithm {
-        KeyAlgorithm::Ed25519 | KeyAlgorithm::EcdsaP256 => Ok(algorithm),
-        other => Err(NotOffered {
-            requested: other.jose_alg().to_owned(),
-        }),
+    if OFFERED.contains(&algorithm) {
+        Ok(algorithm)
+    } else {
+        Err(NotOffered {
+            requested: algorithm.jose_alg().to_owned(),
+        })
     }
 }
 
@@ -124,6 +151,45 @@ pub fn open_or_create(path: impl AsRef<Path>, passphrase: &str) -> anyhow::Resul
     }
 }
 
+/// The event code for a failure to open the key store.
+///
+/// A store another handle holds is `KEYSTORE_LOCKED`, which does not page: nothing is
+/// wrong with the store, and the other process only has to let go. Every other failure
+/// may be an integrity failure (tampering, or a wrong passphrase, which the store cannot
+/// tell apart from tampering), so it is `KEYSTORE_INTEGRITY_FAIL`. The two are told
+/// apart by the typed `KeyStoreLocked` that core returns, not by the message text.
+pub fn open_failure_code(error: &anyhow::Error) -> &'static str {
+    if error.downcast_ref::<KeyStoreLocked>().is_some() {
+        event_codes::KEYSTORE_LOCKED
+    } else {
+        event_codes::KEYSTORE_INTEGRITY_FAIL
+    }
+}
+
+/// Log a failure to open the key store under the code [`open_failure_code`] gives it.
+/// Built for `Result::inspect_err`, so the caller keeps the error it returns.
+pub fn report_open_failure(error: &anyhow::Error) {
+    let code = open_failure_code(error);
+    if code == event_codes::KEYSTORE_LOCKED {
+        let lock_path = error
+            .downcast_ref::<KeyStoreLocked>()
+            .map(|locked| locked.lock_path.display().to_string());
+        tracing::error!(
+            code,
+            lock_path = lock_path.as_deref().unwrap_or_default(),
+            "key store is held by another process: another handle on the same store has its lock, \
+             typically an overlapping restart or a second node on the same volume"
+        );
+    } else {
+        tracing::error!(
+            code,
+            error = %format!("{error:#}"),
+            "key store failed to open: its integrity check failed (tampering, or a wrong \
+             passphrase), or its file could not be read"
+        );
+    }
+}
+
 /// Generate `key_id` under `algorithm` only where the store holds no such key.
 ///
 /// `KeyStore::generate_key_with` replaces a key that is there without archiving
@@ -147,7 +213,47 @@ pub fn provision(store: &KeyStore, key_id: &str, algorithm: KeyAlgorithm) -> any
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl MakeWriter<'_> for Captured {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self {
+            self.clone()
+        }
+    }
+
+    fn capture_open_failure(error: &anyhow::Error) -> String {
+        let logs = Captured::default();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        report_open_failure(error);
+
+        String::from_utf8(logs.0.lock().unwrap().clone()).expect("log is utf-8")
+    }
 
     /// A directory for a throwaway store, and its passphrase: the directory's
     /// own random name, fresh per test and not a literal in the source.
@@ -167,11 +273,46 @@ mod tests {
     }
 
     #[test]
-    fn ed25519_and_es256_are_offered_and_the_other_curves_are_not() {
-        assert_eq!(offered_by_name("EdDSA"), Ok(KeyAlgorithm::Ed25519));
-        assert_eq!(offered_by_name("Ed25519"), Ok(KeyAlgorithm::Ed25519));
-        assert_eq!(offered_by_name(" ES256 "), Ok(KeyAlgorithm::EcdsaP256));
-        for refused in ["ES384", "ES512", "RS256", "none", "", "es256"] {
+    fn not_offered_lists_the_exact_accepted_algorithms() {
+        let error = NotOffered {
+            requested: "RS256".into(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "\"RS256\" is not a signing algorithm this node offers: use \"EdDSA\" (the default), \"ES256\", \"ES384\" or \"ES512\""
+        );
+    }
+
+    #[test]
+    fn the_offer_is_exactly_the_four_listed_algorithms() {
+        assert_eq!(
+            OFFERED,
+            [
+                KeyAlgorithm::Ed25519,
+                KeyAlgorithm::EcdsaP256,
+                KeyAlgorithm::EcdsaP384,
+                KeyAlgorithm::EcdsaP521,
+            ]
+        );
+        for algorithm in OFFERED {
+            assert_eq!(offered(algorithm), Ok(algorithm));
+        }
+    }
+
+    #[test]
+    fn offered_names_are_case_sensitive_and_trim_surrounding_spaces() {
+        for (name, expected) in [
+            ("EdDSA", KeyAlgorithm::Ed25519),
+            ("Ed25519", KeyAlgorithm::Ed25519),
+            ("ES256", KeyAlgorithm::EcdsaP256),
+            ("ES384", KeyAlgorithm::EcdsaP384),
+            ("ES512", KeyAlgorithm::EcdsaP521),
+        ] {
+            assert_eq!(offered_by_name(name), Ok(expected));
+            assert_eq!(offered_by_name(&format!(" {name} ")), Ok(expected));
+        }
+        for refused in ["RS256", "ES256K", "none", "", "es384"] {
             assert!(
                 offered_by_name(refused).is_err(),
                 "{refused:?} must not be offered"
@@ -196,6 +337,14 @@ mod tests {
         assert_eq!(
             signing_key_algorithm(Some(OsStr::new("ES256"))),
             Ok(KeyAlgorithm::EcdsaP256)
+        );
+        assert_eq!(
+            signing_key_algorithm(Some(OsStr::new("ES384"))),
+            Ok(KeyAlgorithm::EcdsaP384)
+        );
+        assert_eq!(
+            signing_key_algorithm(Some(OsStr::new("ES512"))),
+            Ok(KeyAlgorithm::EcdsaP521)
         );
         assert!(signing_key_algorithm(Some(OsStr::from_bytes(b"ES\xff256"))).is_err());
     }
@@ -231,6 +380,33 @@ mod tests {
     }
 
     #[test]
+    fn a_store_held_open_elsewhere_is_reported_as_locked_not_as_tampered() {
+        let (dir, passphrase) = store_dir();
+        let path = dir.path().join("keystore.enc");
+        let _held = open_or_create(&path, &passphrase).expect("make the store");
+
+        let Err(err) = open_or_create(&path, &passphrase) else {
+            panic!("a store another handle holds is refused");
+        };
+        assert_eq!(open_failure_code(&err), event_codes::KEYSTORE_LOCKED);
+    }
+
+    #[test]
+    fn a_wrong_passphrase_is_reported_as_an_integrity_failure() {
+        let (dir, passphrase) = store_dir();
+        let path = dir.path().join("keystore.enc");
+        drop(open_or_create(&path, &passphrase).expect("make the store"));
+
+        let Err(err) = open_or_create(&path, &format!("{passphrase}-wrong")) else {
+            panic!("a wrong passphrase is refused");
+        };
+        assert_eq!(
+            open_failure_code(&err),
+            event_codes::KEYSTORE_INTEGRITY_FAIL
+        );
+    }
+
+    #[test]
     fn a_wrong_passphrase_is_not_mistaken_for_a_missing_store() {
         let (dir, passphrase) = store_dir();
         let path = dir.path().join("keystore.enc");
@@ -244,14 +420,69 @@ mod tests {
     }
 
     #[test]
-    fn es256_is_generated_when_it_is_asked_for() {
+    fn an_open_failure_is_not_replaced_with_a_create_failure() {
         let (dir, passphrase) = store_dir();
-        let store = open_or_create(dir.path().join("keystore.enc"), &passphrase).expect("store");
-        assert!(provision(&store, "root", KeyAlgorithm::EcdsaP256).expect("provision"));
-        let info = store.public_key("root").expect("key");
-        assert_eq!(
-            info.public_key().expect("a key").algorithm(),
-            KeyAlgorithm::EcdsaP256
+        let path = dir.path().join("keystore.enc");
+        drop(open_or_create(&path, &passphrase).expect("make the store"));
+
+        let Err(error) = open_or_create(&path, &format!("{passphrase}-wrong")) else {
+            panic!("a wrong passphrase is refused");
+        };
+
+        assert!(
+            !format!("{error:#}").contains("make a key store at"),
+            "the original open failure should be returned, not a create failure: {error:#}"
         );
+    }
+
+    #[test]
+    fn open_failures_are_logged_with_their_operational_classification() {
+        let (dir, passphrase) = store_dir();
+        let path = dir.path().join("keystore.enc");
+        let held = open_or_create(&path, &passphrase).expect("make the store");
+        let Err(locked) = open_or_create(&path, &passphrase) else {
+            panic!("a store another handle holds is refused");
+        };
+
+        let locked_log = capture_open_failure(&locked);
+        assert!(
+            locked_log.contains(event_codes::KEYSTORE_LOCKED),
+            "{locked_log}"
+        );
+        assert!(locked_log.contains("lock_path="), "{locked_log}");
+        assert!(
+            locked_log.contains("key store is held by another process"),
+            "{locked_log}"
+        );
+
+        drop(held);
+        let Err(integrity) = open_or_create(&path, &format!("{passphrase}-wrong")) else {
+            panic!("a wrong passphrase is refused");
+        };
+        let integrity_log = capture_open_failure(&integrity);
+        assert!(
+            integrity_log.contains(event_codes::KEYSTORE_INTEGRITY_FAIL),
+            "{integrity_log}"
+        );
+        assert!(
+            integrity_log.contains("integrity check failed"),
+            "{integrity_log}"
+        );
+    }
+
+    #[test]
+    fn each_ec_algorithm_is_generated_when_it_is_asked_for() {
+        for algorithm in [
+            KeyAlgorithm::EcdsaP256,
+            KeyAlgorithm::EcdsaP384,
+            KeyAlgorithm::EcdsaP521,
+        ] {
+            let (dir, passphrase) = store_dir();
+            let store =
+                open_or_create(dir.path().join("keystore.enc"), &passphrase).expect("store");
+            assert!(provision(&store, "root", algorithm).expect("provision"));
+            let info = store.public_key("root").expect("key");
+            assert_eq!(info.public_key().expect("a key").algorithm(), algorithm);
+        }
     }
 }

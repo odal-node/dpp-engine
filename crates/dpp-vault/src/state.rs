@@ -5,6 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use dpp_common::plugin_admin::PluginAdmin;
 use dpp_common::ruleset_admin::RulesetAdmin;
+use dpp_common::signing_key_admin::SigningKeyAdmin;
 use dpp_types::auth::AuthProvider;
 use dpp_types::scan::ScanTelemetryRepository;
 
@@ -191,6 +192,13 @@ pub struct AppState {
     /// being true the moment a swap can happen. `None` on deployments with no
     /// ruleset channel wired (e.g. the standalone vault binary).
     pub ruleset_admin: Option<Arc<dyn RulesetAdmin>>,
+    /// Rotation of the key this node signs with, in the node's own process.
+    ///
+    /// A port because the key store belongs to the node binary, which opens it and
+    /// hands the same handle to the signer and to the DID document. `None` on
+    /// deployments that hold no key of their own (the standalone vault signs
+    /// through the identity service, which rotates its own).
+    pub signing_key_admin: Option<Arc<dyn SigningKeyAdmin>>,
     /// Where client-supplied idempotency keys are claimed and their outcomes
     /// held for replay (migration 0036).
     ///

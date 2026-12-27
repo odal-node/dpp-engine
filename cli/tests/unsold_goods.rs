@@ -17,7 +17,7 @@ const DRAFT: &str = r#"{
   "excluded":[{"id":"0198f000-0000-7000-8000-000000000003","why":"missingCnCode"}],
   "lint":[{"code":"report.notice","message":"Review the draft."}],
   "schemaErrors":[],
-  "undocumentedDerogations":[{"line":{"cnCategories":["42"],"description":"Clothing"},"records":[{"index":0,"missing":[{"kinds":["qualityAssessmentEvidence"],"basis":"damagedOrContaminated"}]}]}],
+  "undocumentedDerogations":[{"line":{"cnCategories":["42"],"description":"Clothing"},"records":[{"id":"0198f000-0000-7000-8000-000000000001","missing":[{"anyOf":["qualityAssessmentEvidence"],"basis":"damagedOrContaminated"}]}]}],
   "deliveryComparison":{"documents":1,"withoutFigure":0,"units":{"disclosed":100,"documented":95,"documents":1,"difference":5,"share":0.05,"isWithinTolerance":true},"weight":null,"conflictingDocuments":[]},
   "exempt":false,
   "disclosureDueBy":"2027-04-30"
@@ -65,9 +65,14 @@ fn attach_sends_delivery_figure_multipart_fields() {
         "/vault/api/v1/discard-records/0198f000-0000-7000-8000-000000000001/evidence"
     );
     let body = String::from_utf8_lossy(&request.body);
-    for (field, value) in [("units", "12"), ("grams", "8600")] {
-        assert!(body.contains(&format!("name=\"{field}\"")), "{body}");
-        assert!(body.contains(value), "{body}");
+    for (field, value) in [
+        ("kind", "deliveryDocumentation"),
+        ("units", "12"),
+        ("grams", "8600"),
+    ] {
+        // The value is the whole of its own field: up to the boundary that ends it.
+        let part = format!("name=\"{field}\"\r\n\r\n{value}\r\n--");
+        assert!(body.contains(&part), "`{field}` is not {value}: {body}");
     }
 }
 

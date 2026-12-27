@@ -11,11 +11,10 @@ use anyhow::Context;
 use axum::{Router, routing::get};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 
-use dpp_common::{
-    event::{EventBus, NoOpEventBus},
-    event_codes,
-};
+use dpp_common::event::{EventBus, NoOpEventBus};
+use dpp_dal::pg::PgDal;
 use dpp_domain::{
     ports::backup::BackupCopyPort, ports::compliance::ComplianceRegistry,
     ports::registry_sync::RegistrySyncPort,
@@ -46,6 +45,18 @@ const ISSUER_KEY_ID: &str = "root";
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
+
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match arguments.first().map(String::as_str) {
+        None => {}
+        Some("migrate") if arguments.len() == 1 => return migrate().await,
+        // Not ignored: a mistyped `migrate` would otherwise start a node.
+        Some(_) => anyhow::bail!(
+            "unknown arguments: {}\nRun `dpp-node` to start the node, or `dpp-node migrate` to \
+             apply the schema migrations and exit.",
+            arguments.join(" ")
+        ),
+    }
 
     let cfg = NodeConfig::from_env().context("Failed to load node configuration")?;
 
@@ -88,18 +99,12 @@ async fn main() -> anyhow::Result<()> {
     // ── Identity (in-process signing) ─────────────────────────────────────────
     let key_store = Arc::new(
         signing_keys::open_or_create(&cfg.key_store_path, &cfg.key_store_passphrase)
-            .map_err(|e| {
-                tracing::error!(
-                    code = event_codes::KEYSTORE_INTEGRITY_FAIL,
-                    error = %e,
-                    "key store failed to open — possible integrity failure"
-                );
-                e
-            })
+            .inspect_err(signing_keys::report_open_failure)
             .context("Failed to open key store")?,
     );
     // Only where there is none: generating a key replaces the one that is there, and
-    // every signature it made stops verifying. Ed25519 unless the operator chose ES256.
+    // every signature it made stops verifying. Ed25519 unless the operator chose
+    // ES256, ES384 or ES512.
     let signing_algorithm =
         signing_keys::signing_key_algorithm_from_env().context("Invalid SIGNING_KEY_ALGORITHM")?;
     signing_keys::provision(&key_store, ISSUER_KEY_ID, signing_algorithm)
@@ -313,39 +318,39 @@ async fn main() -> anyhow::Result<()> {
     // a backend change, still holds seals whose origin a reader needs — and
     // those are precisely the ones least self-explanatory. Gating this would
     // withdraw the answer exactly where it is worth most.
-    // The trusted lists are read here at boot, and **republished by the refresh
-    // task** as each pass completes — see `spawn_trusted_list_refresh` below.
+    // The trusted lists are read here at boot, and progressively republished by
+    // the refresh task after it establishes the LOTL scope and after each
+    // territory result — see `spawn_trusted_list_refresh` below.
     //
     // 🚨 Read here rather than per request, and that part is a deliberate limit:
     // the inspector is called from read handlers, and one that could reach the
     // database — let alone the network — would put that work on the path of a
     // request somebody is waiting on.
     //
-    // What a boot-time read alone could not do is reach a node that is already
-    // running. The first pass starts a minute *after* boot, so on a fresh
-    // deployment the set read here is always the empty one: the node answered
-    // `consulted: 0` for every seal until somebody restarted it for an unrelated
-    // reason, and nothing said so beyond a count nobody was looking at. The
-    // inspector handle is therefore kept and handed to the refresh task, which
-    // publishes into it.
-    let (lists, unchecked) = match db.trusted_lists.load().await {
+    // A boot-time read alone cannot reflect progress made later. The inspector
+    // handle is therefore kept and handed to the refresh task, which publishes
+    // cache updates into it without putting database or network work on a read
+    // request's path.
+    let trusted_list_snapshot = match db.trusted_lists.load().await {
         Ok(cached) => dpp_seal::trustlist::from_cache(&cached),
         Err(e) => {
             // Not fatal. A node that cannot read its cache answers
-            // `consulted: 0` — the verdict is about nothing and says so — which
-            // is the same answer a node that has never refreshed gives.
+            // from an unknown coverage state; no list is silently treated as a
+            // complete empty set.
             tracing::warn!(error = %e, "could not read the trusted-list cache; seal \
                  qualification verdicts will report that no list was consulted");
-            (Vec::new(), Vec::new())
+            dpp_seal::trustlist::TrustedListSnapshot::default()
         }
     };
     tracing::info!(
-        consulted = lists.len(),
-        unchecked = unchecked.len(),
+        verified = trusted_list_snapshot.coverage.verified.len(),
+        unavailable = trusted_list_snapshot.coverage.unavailable.len(),
+        not_yet_read = trusted_list_snapshot.coverage.not_yet_read.len(),
+        state = ?trusted_list_snapshot.coverage.state,
         "trusted lists loaded for seal qualification"
     );
     let seal_inspector = Arc::new(dpp_seal::CadesInspector::new());
-    seal_inspector.publish(lists, unchecked);
+    seal_inspector.publish(trusted_list_snapshot);
     passport_service = passport_service.with_seal_inspector(seal_inspector.clone());
     let service = Arc::new(passport_service);
     let operator_service = Arc::new(OperatorService::new(db.operator_repo.clone()));
@@ -425,6 +430,16 @@ async fn main() -> anyhow::Result<()> {
         // force at the moment it is asked, and `POST /ruleset/reload` reaches
         // the same channel this booted from.
         ruleset_admin: Some(active_ruleset.clone()),
+        // The same key store the signer and the DID document read, so a rotation
+        // moves all three together. Rotated in this process: the identity
+        // service's own rotation endpoint is deliberately not mounted.
+        signing_key_admin: Some(Arc::new(
+            dpp_node::infra::signing_key_admin::KeyStoreSigningKeyAdmin::new(
+                key_store.clone(),
+                ISSUER_KEY_ID.to_owned(),
+                cfg.did_web_base_url.clone(),
+            ),
+        )),
         obligation_notices: db.obligation_notices.clone(),
         obligation_schedule: obligation_schedule.clone(),
         idempotency: Some(db.idempotency.clone()),
@@ -442,6 +457,10 @@ async fn main() -> anyhow::Result<()> {
         idempotency: Some(db.idempotency.clone()),
     };
 
+    // Cancelled when the node is asked to stop; see the end of this function.
+    let stop = CancellationToken::new();
+    let workers = boot::tasks::Workers::new(stop.clone());
+
     // ── Background tasks: expired-import-job cleanup + registry outbox drain ──
     boot::tasks::spawn_job_cleanup(db.job_store.clone());
     boot::tasks::spawn_idempotency_purge(db.idempotency.clone());
@@ -452,24 +471,31 @@ async fn main() -> anyhow::Result<()> {
         db.signals.clone(),
     );
     boot::tasks::spawn_registry_drain(
+        &workers,
         db.registry_outbox.clone(),
         registry_sync_for_drain.clone(),
         Some(db.operator_repo.clone()),
     )
     .await;
     boot::tasks::spawn_transfer_drain(
+        &workers,
         db.transfer_outbox.clone(),
         db.registry_outbox.clone(),
         registry_sync_for_drain,
     )
     .await;
-    boot::tasks::spawn_webhook_drain(db.webhook_outbox.clone(), cfg.webhook_allow_private_targets)
-        .await;
+    boot::tasks::spawn_webhook_drain(
+        &workers,
+        db.webhook_outbox.clone(),
+        cfg.webhook_allow_private_targets,
+    )
+    .await;
     // Qualified sealing: only spawn against a real QTSP. A ghost-backed drain
     // would stamp synthetic placeholder seals onto published passports and
     // report them sealed.
     if sealing_live {
         boot::tasks::spawn_seal_drain(
+            &workers,
             db.seal_outbox.clone(),
             seal_wiring.port.clone(),
             seal_wiring.credential,
@@ -492,6 +518,7 @@ async fn main() -> anyhow::Result<()> {
     let archival_renewer =
         dpp_node::infra::seal_renewal::from_env(profile, seal_inspector.clone())?.map(Arc::new);
     boot::tasks::spawn_seal_audit(
+        &workers,
         db.seal_outbox.clone(),
         seal_inspector.clone(),
         archival_renewer,
@@ -523,6 +550,7 @@ async fn main() -> anyhow::Result<()> {
              webhooks and event bus, on the UTC day and at these lead times before it"
         );
         boot::tasks::spawn_obligation_notices(
+            &workers,
             db.obligation_notices.clone(),
             event_bus.clone(),
             obligation_schedule.clone(),
@@ -537,6 +565,7 @@ async fn main() -> anyhow::Result<()> {
     // store there is nothing to reconcile against (and the vault never enqueues).
     if let Some(store) = snapshot_store {
         boot::tasks::spawn_snapshot_drain(
+            &workers,
             db.snapshot_outbox.clone(),
             db.passport_repo.clone(),
             store,
@@ -567,8 +596,46 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("Failed to bind to {addr}"))?;
 
     tracing::info!(addr = %addr, "dpp-node listening");
-    axum::serve(listener, app).await.context("Server error")?;
+    // Asked to stop, the node accepts no new connection, answers the requests it has,
+    // and lets each worker finish the row it is on.
+    // Not earlier: until here a signal ends the process at once, as it does by default,
+    // also while a query above waits for a database that does not answer.
+    dpp_common::shutdown::cancel_on_signal(&stop).context("Failed to listen for a stop signal")?;
+    let serving = async {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(stop.clone().cancelled_owned())
+            .await
+            .context("Server error")?;
+        workers.finished().await;
+        anyhow::Ok(())
+    };
+    dpp_common::shutdown::finish_within(dpp_common::shutdown::STOP_LIMIT, &stop, serving).await?;
+    tracing::info!("dpp-node stopped");
 
+    Ok(())
+}
+
+/// Apply the schema migrations and exit, so that the node itself need not hold the
+/// login that may change the schema.
+///
+/// Reads `DATABASE_MIGRATE_URL` and nothing else a node needs: no key store, no
+/// event bus, no application login.
+async fn migrate() -> anyhow::Result<()> {
+    let log_level = std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into());
+    dpp_common::telemetry::init(&log_level);
+
+    let url = std::env::var("DATABASE_MIGRATE_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+        .context("DATABASE_MIGRATE_URL must be set, to a role that may change the schema")?;
+    let applied = PgDal::migrate(&url)
+        .await
+        .context("Failed to apply PostgreSQL migrations")?;
+    if applied.is_empty() {
+        tracing::info!("the schema is current, no migration applied");
+    } else {
+        tracing::info!(?applied, "schema migrations applied");
+    }
     Ok(())
 }
 

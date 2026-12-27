@@ -35,15 +35,16 @@ pub struct EvidenceCitation {
     pub kind: EvidenceKind,
 }
 
-/// What happened when a delivery figure was first stated for an evidence file.
+/// What became of a request to attach a document to a discard record.
 #[derive(Debug, Clone, PartialEq)]
-pub enum FigureStated {
-    /// This call set the file's figure.
-    Stored,
-    /// The file already held this same figure.
-    Same,
-    /// The file already held a different figure.
-    Differs(DeliveryFigure),
+pub enum AttachOutcome {
+    /// The record cites the document, which holds this figure, if any.
+    Attached(Option<DeliveryFigure>),
+    /// The record cited the document under this kind before, and the request
+    /// stated no figure the document did not hold. Nothing was stored.
+    AlreadyAttached,
+    /// The document holds this other figure. Nothing was stored.
+    FigureDiffers(DeliveryFigure),
 }
 
 /// A stored discard record, with the passports it names.
@@ -92,17 +93,21 @@ pub trait DiscardRecordStore: Send + Sync {
         year: FinancialYear,
     ) -> Result<Vec<StoredDiscardRecord>, DppError>;
 
-    /// Attach a stored document to a record under `kind`. `false` when the record
-    /// already holds that document under that kind.
+    /// Attach a stored document to a record under `kind`, with the delivery figure
+    /// it states, if any.
+    ///
+    /// The document keeps the first figure stated for it. The citation and the
+    /// figure are stored together or not at all.
     ///
     /// # Errors
-    /// Database failures.
+    /// Database failures or a figure that cannot be represented in the store.
     async fn attach(
         &self,
         record_id: Uuid,
         kind: EvidenceKind,
         sha256: &str,
-    ) -> Result<bool, DppError>;
+        figure: Option<DeliveryFigure>,
+    ) -> Result<AttachOutcome, DppError>;
 
     /// The kinds of the documents attached to a record.
     ///
@@ -132,16 +137,4 @@ pub trait EvidenceStore: Send + Sync {
     /// # Errors
     /// Database failures or a stored figure that cannot be read as core models it.
     async fn figure(&self, sha256: &str) -> Result<Option<DeliveryFigure>, DppError>;
-
-    /// Set a file's delivery figure once. A later call with the same figure is
-    /// `Same`; one with a different figure returns the figure already held.
-    /// Figures that state nothing are never stored.
-    ///
-    /// # Errors
-    /// Database failures or a figure that cannot be represented in the store.
-    async fn state_figure(
-        &self,
-        sha256: &str,
-        figure: DeliveryFigure,
-    ) -> Result<FigureStated, DppError>;
 }

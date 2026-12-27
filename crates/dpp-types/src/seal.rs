@@ -1337,6 +1337,23 @@ pub trait SealInspector: Send + Sync {
     ) -> Option<crate::qualification::SealQualification> {
         None
     }
+
+    /// What this adapter's current trusted-list snapshot covers.
+    ///
+    /// The operator-wide seal summary uses this even when no individual seal is
+    /// being read. Adapters without trusted-list support report `unknown` rather
+    /// than implying an empty, complete set.
+    fn trusted_list_coverage(&self) -> crate::qualification::TrustedListCoverage {
+        crate::qualification::TrustedListCoverage::default()
+    }
+
+    /// Whether the anchor this adapter verifies the list of trusted lists against
+    /// is still up to date.
+    ///
+    /// Defaulted to `unknown`, which is true of an adapter that verifies none.
+    fn trusted_list_anchor(&self) -> crate::qualification::TrustedListAnchor {
+        crate::qualification::TrustedListAnchor::default()
+    }
 }
 
 #[cfg(test)]
@@ -1617,5 +1634,43 @@ mod validation_vocabulary {
             sound["subIndication"].is_null(),
             "the custom-diagnostic case must be visibly empty, not filled with a near fit"
         );
+    }
+}
+
+#[cfg(test)]
+mod digest_and_audit_log {
+    use super::*;
+
+    /// A seal bought over one digest is worth nothing under another, so the rule is pinned:
+    /// the SHA-256 of the signature as it is written, in lower-case hex.
+    #[test]
+    fn the_digest_of_a_signature_never_changes() {
+        assert_eq!(
+            digest_for_jws("header.payload.signature"),
+            "256d04db4e5e4ac308751ed0885b722b758630567c53a7125ed9fbd068e5c3f6"
+        );
+    }
+
+    /// No pass yet is not a pass that found nothing.
+    #[test]
+    fn the_audit_log_answers_only_after_a_pass_and_with_the_last_one() {
+        let log = SealAuditLog::default();
+        assert!(log.last().is_none());
+        for checked in [3, 5] {
+            let report: SealAuditReport = serde_json::from_value(serde_json::json!({
+                "completedAt": "2026-12-25T00:00:00Z",
+                "checked": checked,
+                "sound": checked,
+                "superseded": 0,
+                "broken": 0,
+                "certificateFailed": 0,
+                "unreadable": 0,
+                "brokenPassports": [],
+                "truncated": false,
+            }))
+            .expect("a report");
+            log.record(report);
+            assert_eq!(log.last().expect("a report").checked, checked);
+        }
     }
 }

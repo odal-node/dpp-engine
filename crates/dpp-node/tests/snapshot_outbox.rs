@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use base64::Engine;
 use chrono::Utc;
+use tokio_util::sync::CancellationToken;
 
 use dpp_dal::in_memory_repo::InMemoryPassportRepo;
 use dpp_domain::{
@@ -371,7 +372,16 @@ async fn drain_mirrors_a_published_passport() {
     outbox.enqueue(p.id).await.unwrap();
 
     let (o, r, s, i) = ports(&outbox, &repo, &store);
-    let stats = drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    let stats = drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
 
     assert_eq!(stats.stored, 1);
     assert_eq!(stats.removed, 0);
@@ -410,7 +420,16 @@ async fn a_stored_snapshot_states_and_signs_how_long_it_stands() {
 
     let signer = StubSigner::new();
     let (o, r, s, i) = ports(&outbox, &repo, &store);
-    drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let bytes = store.get(&p.id.to_string()).expect("mirrored");
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -480,7 +499,16 @@ async fn drain_stores_a_readable_page_beside_the_signed_json() {
     outbox.enqueue(p.id).await.unwrap();
 
     let (o, r, s, i) = ports(&outbox, &repo, &store);
-    drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
 
     let html = store
         .get_html(&p.id.to_string())
@@ -528,14 +556,32 @@ async fn retiring_a_snapshot_removes_the_page_too() {
     outbox.enqueue(p.id).await.unwrap();
 
     let (o, r, s, i) = ports(&outbox, &repo, &store);
-    drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
     assert!(store.get_html(&p.id.to_string()).is_some());
 
     repo.update_status(p.id, PassportStatus::Suspended)
         .await
         .unwrap();
     outbox.push_row(p.id, 0);
-    drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
 
     assert!(
         store.get(&p.id.to_string()).is_none(),
@@ -581,7 +627,16 @@ async fn drain_retires_a_passport_that_left_the_public_tier() {
         outbox.enqueue(p.id).await.unwrap();
 
         let (o, r, s, i) = ports(&outbox, &repo, &store);
-        let stats = drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+        let stats = drain_once(
+            &o,
+            &r,
+            &s,
+            &i,
+            TEST_RESOLVER_BASE,
+            50,
+            &CancellationToken::new(),
+        )
+        .await;
 
         assert_eq!(stats.removed, 1, "{status:?} must retire the snapshot");
         assert!(
@@ -623,7 +678,16 @@ async fn drain_removes_a_retired_passport_that_was_never_published() {
     outbox.enqueue(p.id).await.unwrap();
 
     let (o, r, s, i) = ports(&outbox, &repo, &store);
-    let stats = drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    let stats = drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
 
     assert_eq!(stats.removed, 1, "a retired draft has no snapshot to keep");
     assert_eq!(stats.stored, 0);
@@ -688,7 +752,16 @@ async fn drain_keeps_a_retired_passport_that_still_serves() {
         outbox.enqueue(p.id).await.unwrap();
 
         let (o, r, s, i) = ports(&outbox, &repo, &store);
-        let stats = drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+        let stats = drain_once(
+            &o,
+            &r,
+            &s,
+            &i,
+            TEST_RESOLVER_BASE,
+            50,
+            &CancellationToken::new(),
+        )
+        .await;
 
         assert_eq!(stats.removed, 0, "{status:?} must not be retired");
         assert_eq!(stats.stored, 1, "{status:?} must be refreshed instead");
@@ -719,7 +792,16 @@ async fn a_stale_reconcile_never_resurrects_a_suspended_passport() {
 
     // First pass mirrors it — the passport really is public at this point.
     let (o, r, s, i) = ports(&outbox, &repo, &store);
-    drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
     assert!(store.get(&p.id.to_string()).is_some());
 
     // The passport is suspended. Queue a row that predates the suspension (the
@@ -729,7 +811,16 @@ async fn a_stale_reconcile_never_resurrects_a_suspended_passport() {
         .unwrap();
     outbox.push_row(p.id, 0);
 
-    let stats = drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    let stats = drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
 
     assert_eq!(stats.stored, 0, "a stale row must never store");
     assert_eq!(stats.removed, 1);
@@ -753,11 +844,29 @@ async fn draining_the_same_row_twice_is_a_no_op() {
     outbox.enqueue(p.id).await.unwrap();
 
     let (o, r, s, i) = ports(&outbox, &repo, &store);
-    drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
     let first = store.get(&p.id.to_string()).expect("mirrored");
 
     outbox.push_row(p.id, 0);
-    drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
     let second = store.get(&p.id.to_string()).expect("still mirrored");
 
     assert_eq!(
@@ -807,7 +916,16 @@ async fn a_failing_store_backs_off_and_leaves_the_row_pending() {
     store.set_failing(true);
 
     let (o, r, s, i) = ports(&outbox, &repo, &store);
-    let stats = drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    let stats = drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
 
     assert_eq!(stats.retried, 1);
     assert_eq!(stats.stored, 0);
@@ -817,7 +935,16 @@ async fn a_failing_store_backs_off_and_leaves_the_row_pending() {
 
     // Once storage recovers, the same row converges.
     store.set_failing(false);
-    let stats = drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    let stats = drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!(stats.stored, 1);
     assert!(store.get(&p.id.to_string()).is_some());
 }
@@ -836,7 +963,16 @@ async fn a_row_at_the_attempt_cap_is_exhausted_not_retried_forever() {
     store.set_failing(true);
 
     let (o, r, s, i) = ports(&outbox, &repo, &store);
-    let stats = drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    let stats = drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
 
     assert_eq!(stats.exhausted, 1);
     assert_eq!(stats.retried, 0);
@@ -860,7 +996,16 @@ async fn one_bad_row_does_not_stall_the_rest_of_the_pass() {
     outbox.enqueue(good.id).await.unwrap();
 
     let (o, r, s, i) = ports(&outbox, &repo, &store);
-    let stats = drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50).await;
+    let stats = drain_once(
+        &o,
+        &r,
+        &s,
+        &i,
+        TEST_RESOLVER_BASE,
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
 
     assert_eq!(stats.removed, 1, "the absent passport is retired");
     assert_eq!(stats.stored, 1, "the good row still drained");
@@ -879,4 +1024,25 @@ fn the_drain_interval_is_the_suspend_lag_sla() {
         30,
         "this is the suspend lag operators are quoted — move the statement of it with the constant"
     );
+}
+
+/// Nothing is lost by it: the row stays pending and is reconciled after the restart.
+#[tokio::test]
+async fn a_stopping_node_reconciles_no_further_snapshot() {
+    let (outbox, repo, store) = (
+        FakeOutbox::default(),
+        InMemoryPassportRepo::default(),
+        InMemorySnapshotStore::default(),
+    );
+    let p = passport(PassportStatus::Published);
+    repo.create(p.clone()).await.unwrap();
+    outbox.enqueue(p.id).await.unwrap();
+    let stopping = CancellationToken::new();
+    stopping.cancel();
+
+    let (o, r, s, i) = ports(&outbox, &repo, &store);
+    drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50, &stopping).await;
+
+    assert!(store.get(&p.id.to_string()).is_none());
+    assert_eq!(outbox.rows.lock().unwrap().len(), 1, "the row is still due");
 }

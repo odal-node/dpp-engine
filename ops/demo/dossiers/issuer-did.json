@@ -1,0 +1,27 @@
+{
+  "@context": [
+    "https://www.w3.org/ns/did/v1",
+    "https://www.w3.org/ns/cid/v1"
+  ],
+  "assertionMethod": [
+    "did:web:node.acme.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck"
+  ],
+  "authentication": [
+    "did:web:node.acme.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck"
+  ],
+  "id": "did:web:node.acme.example",
+  "verificationMethod": [
+    {
+      "controller": "did:web:node.acme.example",
+      "id": "did:web:node.acme.example#urn:ietf:params:oauth:jwk-thumbprint:sha-256:--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck",
+      "publicKeyJwk": {
+        "alg": "EdDSA",
+        "crv": "Ed25519",
+        "kid": "urn:ietf:params:oauth:jwk-thumbprint:sha-256:--6IM5l0OosLj9yWskISYhUA3n_3CURQkmrYMSha_ck",
+        "kty": "OKP",
+        "x": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"
+      },
+      "type": "JsonWebKey"
+    }
+  ]
+}

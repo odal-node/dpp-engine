@@ -1,6 +1,9 @@
 //! Draft an Art. 24 disclosure from the records and documents the node holds.
 
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    sync::OnceLock,
+};
 
 use axum::{
     extract::State,
@@ -10,27 +13,58 @@ use dpp_domain::{
     FieldError, LintFinding,
     schemas::VersionedSchemaRegistry,
     unsold_goods::{
-        CitedDocument, CnCategory, DeliveryComparison, DeliveryFigure, DiscardRecord,
-        DisclosingEntity, EvidenceKind, ExcludedRecord, ExclusionReason, FigureComparison,
-        FinancialYear, LineDescriptions, UndocumentedDerogation, UnsoldGoodsReport, aggregate,
+        CitedDocument, CnCategory, DeliveryComparison, DiscardRecord, DiscardedProductLine,
+        DisclosingEntity, EvidenceKind, EvidenceRequirement, ExcludedRecord, ExclusionReason,
+        FigureComparison, FinancialYear, LineDescriptions, UnsoldGoodsReport, aggregate,
         compare_deliveries, derogations_missing_documents,
         schemas::{DISCLOSURE_SCHEMA_KEY, document_schemas},
     },
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use uuid::Uuid;
 
+use dpp_common::extract::Json;
+
 use crate::{
-    extract::Json,
     handlers::error::{internal_error, validation_error},
     middleware::scope::RequireAdmin,
     state::AppState,
 };
 
+/// The first member of `sent` that `read` has no place for, at any depth.
+fn unknown_member<'a>(sent: &'a Value, read: &Value) -> Option<&'a str> {
+    sent.as_object()?.iter().find_map(|(name, value)| {
+        read.get(name)
+            .map_or(Some(name.as_str()), |read| unknown_member(value, read))
+    })
+}
+
+/// Read one of core's types out of a request, and refuse a member it does not have.
+///
+/// Core reads such a member as if it were not there. In a request it is a mistake, and
+/// what the caller meant by it would be missing from the report.
+fn core_type<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Serialize,
+{
+    use serde::de::Error as _;
+    let sent = Value::deserialize(deserializer)?;
+    let read = T::deserialize(&sent).map_err(D::Error::custom)?;
+    let known = serde_json::to_value(&read).map_err(D::Error::custom)?;
+    match unknown_member(&sent, &known) {
+        Some(name) => Err(D::Error::custom(format!("unknown field `{name}`"))),
+        None => Ok(read),
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DraftUnsoldGoodsRequest {
+    #[serde(deserialize_with = "core_type")]
     pub financial_year: FinancialYear,
+    #[serde(deserialize_with = "core_type")]
     pub entity: DisclosingEntity,
     pub line_descriptions: Vec<LineDescriptionInput>,
     pub measures_taken: String,
@@ -51,7 +85,7 @@ pub struct UnsoldGoodsDraftResponse {
     pub excluded: Vec<ExcludedRecordView>,
     pub lint: Vec<LintFinding>,
     pub schema_errors: Vec<FieldError>,
-    pub undocumented_derogations: Vec<UndocumentedDerogation>,
+    pub undocumented_derogations: Vec<UndocumentedLineView>,
     pub delivery_comparison: DeliveryComparisonView,
     pub exempt: bool,
     pub disclosure_due_by: Option<chrono::NaiveDate>,
@@ -62,6 +96,23 @@ pub struct UnsoldGoodsDraftResponse {
 pub struct ExcludedRecordView {
     pub id: Uuid,
     pub why: ExclusionReason,
+}
+
+/// A line that cites a derogation, and its records that lack a document for it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndocumentedLineView {
+    pub line: DiscardedProductLine,
+    pub records: Vec<UndocumentedRecordView>,
+}
+
+/// Core names a record by its place in the list it was given; the caller knows it by
+/// its id.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndocumentedRecordView {
+    pub id: Uuid,
+    pub missing: Vec<EvidenceRequirement>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -208,8 +259,24 @@ pub async fn unsold_goods_disclosure_draft_handler(
         Err(error) => return internal_error(error),
     };
     let undocumented_derogations =
-        derogations_missing_documents(&records, &held, &year, size, &descriptions);
+        derogations_missing_documents(&records, &held, &year, size, &descriptions)
+            .into_iter()
+            .map(|undocumented| UndocumentedLineView {
+                line: undocumented.line,
+                records: undocumented
+                    .records
+                    .into_iter()
+                    .map(|record| UndocumentedRecordView {
+                        id: stored[record.index].id,
+                        missing: record.missing,
+                    })
+                    .collect(),
+            })
+            .collect();
 
+    // One reading of each document, however many records cite it: a figure stated
+    // between two readings would look like two figures for one document.
+    let mut figures = BTreeMap::new();
     let mut documents = Vec::new();
     for record in &stored {
         let citations = match state.discard_records.evidence_citations(record.id).await {
@@ -222,10 +289,14 @@ pub async fn unsold_goods_disclosure_draft_handler(
                 EvidenceKind::DeliveryDocumentation | EvidenceKind::TreatmentStatement
             )
         }) {
-            let figure = match state.evidence_store.figure(&citation.sha256).await {
-                Ok(Some(figure)) => figure,
-                Ok(None) => DeliveryFigure::default(),
-                Err(error) => return internal_error(error),
+            let figure = match figures.entry(citation.sha256.clone()) {
+                Entry::Occupied(read) => *read.get(),
+                Entry::Vacant(unread) => {
+                    match state.evidence_store.figure(&citation.sha256).await {
+                        Ok(figure) => *unread.insert(figure.unwrap_or_default()),
+                        Err(error) => return internal_error(error),
+                    }
+                }
             };
             documents.push(CitedDocument {
                 id: citation.sha256,

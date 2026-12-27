@@ -19,7 +19,7 @@ With the stack from the
 and a published passport:
 
 ```bash
-curl -si http://localhost:8003/01/09506000134352 | head -n 3      # 307 to /dpp/<id>
+curl -si "<qrCodeUrl from the publish response>" | head -n 3      # 307 to /dpp/<id>
 curl -s -H 'Accept: application/ld+json' http://localhost:8003/dpp/<id>
 curl -s -H 'Accept: application/aas+json' http://localhost:8003/dpp/<id>
 curl -s -o label.png http://localhost:8003/dpp/<id>/qr
@@ -78,13 +78,19 @@ sequenceDiagram
 ```
 
 `CACHE_TTL_SECS` (default 30) is also the longest a suspension or correction takes
-to reach a scanner, so raise it only with that in mind. The native binary applies a
-per-IP fixed-window rate limit (`RATE_LIMIT_RPM`, default 120); health and
-readiness probes are exempt.
+to reach a scanner, so raise it only with that in mind. The operator's DID document is
+kept for five minutes, and asked for again at once when a passport names a key it does
+not list, so a passport signed with a newly rotated key is served straight away.
+
+The native binary applies a per-IP fixed-window rate limit (`RATE_LIMIT_RPM`, default
+120); health and readiness probes are exempt.
 
 When `SCAN_INGEST_URL` is set, the resolver counts resolutions per passport, day and
 view in memory and flushes the totals to the node over mTLS. No IP address, user
 agent or session is recorded. It is off by default.
+
+On SIGTERM, or Ctrl-C, the resolver accepts no new connection, answers the requests it
+has, sends the scan counts it still holds and exits 0, after 8 seconds at the latest.
 
 ## Configuration
 
@@ -111,7 +117,7 @@ src/
 ├── router.rs    routes and content negotiation
 ├── handlers/    JSON-LD, HTML, AAS, QR, Digital Link and health handlers
 ├── infra/       Redis cache, did:web fetch and JWS verification, scan counter
-└── domain/      passport id parsing
+└── domain/      passport id parsing, EPC binary strings
 ```
 
 ## Licence

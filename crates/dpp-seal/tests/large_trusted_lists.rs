@@ -79,9 +79,8 @@ fn local_list(name: &str) -> Option<String> {
 /// LOTL points at on 2026-09-15, four were over the old ceiling (France,
 /// Czechia, Italy, Spain), and byte size does not predict the count. The set
 /// grows; this test demonstrates the mechanism rather than enumerating its
-/// members. Upstream counted roughly 149k (IT) and 144k (FR) entries before
-/// text nodes; the default policy limit since 0.1.17 is 262 144, and both pass
-/// under it.
+/// members. Italy has 190 438 entries and France 182 346, under the default policy
+/// limit of 262 144 that `xml-sec` has had since 0.1.17.
 #[test]
 fn a_list_over_the_old_node_set_ceiling_verifies() {
     for (territory, file) in [("IT", "it-trusted-list.xml"), ("FR", "fr-trusted-list.xml")] {
@@ -102,4 +101,27 @@ fn a_list_over_the_old_node_set_ceiling_verifies() {
             "{territory} lists providers"
         );
     }
+}
+
+/// **Germany's list is refused, and only because of limits fixed inside `xml-sec`.**
+///
+/// It asserts a failure on purpose. The day a release raises those limits, this
+/// test is what says so: replace it with `DE` in the list above, and update
+/// `tests/fixtures/local/README.md`, which has the three measurements. It also
+/// catches the refusal changing into another one, such as a signature that no
+/// longer matches, which would be a different problem.
+#[test]
+fn germanys_list_is_refused_only_by_the_limits_xml_sec_fixes() {
+    let Some(xml) = local_list("de-trusted-list.xml") else {
+        return;
+    };
+    let refused = verify_trusted_list(&xml, &pointer_for("DE"))
+        .map(|verified| verified.providers().len())
+        .expect_err("Germany's list verifies now: see this test's documentation")
+        .to_string();
+    assert!(
+        refused.contains("XML nodes exceeds policy maximum")
+            || refused.contains("node-set owned string bytes exceeds policy maximum"),
+        "refused for another reason: {refused}"
+    );
 }

@@ -27,6 +27,7 @@ chrono       = { workspace = true }
 tracing      = { workspace = true }
 
 testcontainers = { workspace = true, optional = true }
+tempfile      = { version = "3", optional = true }
 
 sqlx = { version = "0.9", default-features = false, features = [
   "postgres", "runtime-tokio", "tls-rustls", "uuid", "chrono", "json", "migrate", "macros",
@@ -38,7 +39,7 @@ integration-tests = []
 # crate's own suites and by dpp-node's. Off by default so `testcontainers` and a
 # container-spawning API stay out of every ordinary build of the DAL. Only ever
 # enabled from a `[dev-dependencies]` entry.
-test-harness = ["dep:testcontainers"]
+test-harness = ["dep:testcontainers", "dep:tempfile"]
 
 [dev-dependencies]
 # This crate depends on itself with `test-harness` on, because its integration

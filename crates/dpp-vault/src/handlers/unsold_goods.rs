@@ -35,18 +35,18 @@ use dpp_domain::{
         FinancialYear, RECORD_SCHEMA_KEY, document_schemas,
     },
 };
-use dpp_types::{EVIDENCE_FILE_MAX_BYTES, FigureStated, StoredDiscardRecord};
+use dpp_types::{AttachOutcome, EVIDENCE_FILE_MAX_BYTES, StoredDiscardRecord};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
-use crate::extract::{Json, Query};
 use crate::handlers::error::{
     api_error, conflict_error, field_validation_error, internal_error, not_found_error,
     validation_error,
 };
 use crate::middleware::scope::{RequireAdmin, RequireWrite};
 use crate::state::AppState;
+use dpp_common::extract::{Json, Query};
 
 /// Head-room for the multipart framing around a file of the largest allowed size.
 /// The per-file cap is checked on the file itself; this only stops an upload
@@ -314,29 +314,15 @@ pub async fn discard_record_attach_handler(
     }
 
     let sha256 = hex::encode(Sha256::digest(&bytes));
-    let held_figure = match state.evidence_store.figure(&sha256).await {
-        Ok(figure) => figure,
-        Err(e) => return internal_error(e),
-    };
-    if let (Some(submitted), Some(held)) = (&submitted_figure, &held_figure)
-        && submitted != held
-    {
-        return delivery_figure_conflict(held);
-    }
     if let Err(e) = state.evidence_store.put(&sha256, &bytes).await {
         return internal_error(e);
     }
-    let figure = if let Some(submitted) = submitted_figure {
-        match state.evidence_store.state_figure(&sha256, submitted).await {
-            Ok(FigureStated::Stored | FigureStated::Same) => Some(submitted),
-            Ok(FigureStated::Differs(held)) => return delivery_figure_conflict(&held),
-            Err(e) => return internal_error(e),
-        }
-    } else {
-        held_figure
-    };
-    match state.discard_records.attach(id, kind, &sha256).await {
-        Ok(true) => (
+    match state
+        .discard_records
+        .attach(id, kind, &sha256, submitted_figure)
+        .await
+    {
+        Ok(AttachOutcome::Attached(figure)) => (
             StatusCode::CREATED,
             Json(AttachedEvidence {
                 discard_record_id: id,
@@ -347,7 +333,10 @@ pub async fn discard_record_attach_handler(
             }),
         )
             .into_response(),
-        Ok(false) => conflict_error("This record already holds this document under this kind."),
+        Ok(AttachOutcome::AlreadyAttached) => {
+            conflict_error("This record already holds this document under this kind.")
+        }
+        Ok(AttachOutcome::FigureDiffers(held)) => delivery_figure_conflict(&held),
         Err(e) => internal_error(e),
     }
 }
@@ -362,7 +351,8 @@ fn parse_figure_count(field: &str, value: &str) -> Result<u64, Response> {
         .and_then(Result::ok)
         .ok_or_else(|| {
             validation_error(&format!(
-                "`{field}` must be a non-negative integer no larger than BIGINT."
+                "`{field}` must be a whole number from 0 to {}.",
+                i64::MAX
             ))
         })
 }

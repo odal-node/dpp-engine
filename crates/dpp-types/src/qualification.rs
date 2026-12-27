@@ -214,7 +214,9 @@ pub struct SealQualification {
     /// device holding its key.
     pub creation_device: CreationDevice,
     /// The territories the list of trusted lists names that could **not** be
-    /// consulted for this verdict, and why.
+    /// consulted for this verdict, and why: the union of
+    /// `trusted_list_coverage.unavailable` and `trusted_list_coverage.not_yet_read`,
+    /// which that object keeps apart.
     ///
     /// Empty means either that every named territory was searched, or that
     /// nothing was — [`IssuerStanding::NotListed`]'s `consulted` count is what
@@ -227,13 +229,131 @@ pub struct SealQualification {
     /// issuer" reads as a statement about the Union; it is one only when this is
     /// empty and something was consulted.
     ///
-    /// This is not hypothetical. Germany's trusted list does not verify against
-    /// the mandated profile today, and Germany has one of the larger provider
-    /// populations — so a node consulting the Union would be missing it, and a
+    /// This is not hypothetical. Germany's trusted list cannot be verified
+    /// today, being larger than the signature library reads, and Germany has one
+    /// of the larger provider populations — so a node consulting the Union would be missing it, and a
     /// qualified German provider would be reported exactly like an unlisted one.
     /// That is the failure this field exists to make visible rather than
     /// prevent: it cannot be prevented from here.
     pub unchecked: Vec<UncheckedTerritory>,
+    /// Which territories the verified list of trusted lists names, and what this
+    /// node holds for each, as it stood when this verdict was given.
+    pub trusted_list_coverage: TrustedListCoverage,
+}
+
+/// How far this node has got through the territories the verified list of
+/// trusted lists names.
+///
+/// The one definition of the three states: the API description and the
+/// [`TrustedListCoverage`] fields refer here rather than restate it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrustedListCoverageState {
+    /// No verified list of trusted lists has named the set yet.
+    #[default]
+    Unknown,
+    /// The set is known, and at least one named territory has not been attempted
+    /// since the list of trusted lists named it.
+    Filling,
+    /// Every named territory has been attempted. Not a claim that every national
+    /// list was available: those that were not are in `unavailable`.
+    Settled,
+}
+
+/// Coverage of the verified list of trusted lists' expected territory set.
+///
+/// This is distinct from a seal's digest `coverage`: it describes the breadth of
+/// qualification data the node holds, not which passport signature a seal covers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedListCoverage {
+    /// See [`TrustedListCoverageState`].
+    pub state: TrustedListCoverageState,
+    /// Territories with a verified national trusted list available to consult.
+    pub verified: Vec<String>,
+    /// Named territories that were attempted and whose national trusted list
+    /// cannot be consulted, and why: it did not verify, could not be fetched or
+    /// stored, or has aged past the freshness limit.
+    pub unavailable: Vec<UncheckedTerritory>,
+    /// Named territories not attempted since the list of trusted lists named them.
+    pub not_yet_read: Vec<String>,
+}
+
+impl TrustedListCoverage {
+    /// Decide [`state`](Self::state) from what is left unattempted.
+    ///
+    /// `Unknown` is left alone: it means no verified list of trusted lists has
+    /// named the set, and nothing done to the entries can change that. Otherwise
+    /// the state follows `not_yet_read` and nothing else, so a caller that moves
+    /// territories between the lists calls this once afterwards rather than
+    /// deciding the state itself.
+    pub fn settle_state(&mut self) {
+        if self.state == TrustedListCoverageState::Unknown {
+            return;
+        }
+        self.state = if self.not_yet_read.is_empty() {
+            TrustedListCoverageState::Settled
+        } else {
+            TrustedListCoverageState::Filling
+        };
+    }
+}
+
+/// Whether the publication this build takes its trust anchor from is still the
+/// latest word on which certificates sign the EU list of trusted lists.
+///
+/// The one definition of the three states, which the API description restates for
+/// clients. It never refuses anything: a superseded anchor keeps verifying until
+/// the former certificates stop being used, and that interval is the time there
+/// is to update.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrustedListAnchorFreshness {
+    /// Nothing recent enough answers the question: no list of trusted lists has
+    /// been verified, a `Current` answer is too old to rely on, or the list named
+    /// no notice. Never to be read as `Current`.
+    #[default]
+    Unknown,
+    /// The list of trusted lists names nothing newer than the pinned publication.
+    Current,
+    /// The list of trusted lists names a pivot list or a notice newer than the
+    /// pinned one. A release with the new anchor is needed before the former
+    /// certificates stop being used, which is 15 days after a pivot list. Does not
+    /// age out.
+    Superseded,
+}
+
+impl TrustedListAnchorFreshness {
+    /// Prometheus gauge encoding (Unknown=0, Superseded=1, Current=2), so that
+    /// everything below 2 needs somebody to look.
+    #[must_use]
+    pub fn gauge_value(self) -> f64 {
+        match self {
+            Self::Unknown => 0.0,
+            Self::Superseded => 1.0,
+            Self::Current => 2.0,
+        }
+    }
+}
+
+/// The trust anchor this node verifies the EU list of trusted lists against, and
+/// whether it is still up to date.
+///
+/// The anchor is compiled in, so refreshing it takes a release: the operator is
+/// told here, and cannot fix it by configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedListAnchor {
+    /// See [`TrustedListAnchorFreshness`].
+    pub freshness: TrustedListAnchorFreshness,
+    /// The notice or pivot list this build's certificates were taken from. `None`
+    /// on a deployment that has no trusted-list reader.
+    pub pinned_to: Option<String>,
+    /// The pivot list or notice that replaced it, when `Superseded`.
+    pub superseded_by: Option<String>,
+    /// When this node last verified a list of trusted lists against the anchor.
+    /// `None` when it has not since it started.
+    pub checked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl SealQualification {
@@ -660,23 +780,23 @@ impl std::fmt::Display for TimestampStanding {
     }
 }
 
-/// A territory the list of trusted lists names and this node could not consult.
+/// A named territory this node could not consult or has not yet read.
 ///
-/// Carried rather than dropped because the two states a caller must tell apart —
-/// *this issuer is on no list* and *the list it would be on could not be read* —
-/// are otherwise identical at the point of the verdict.
+/// Carried rather than dropped because a territory not yet read or unavailable
+/// cannot support the claim that an issuer is on no list.
 ///
 /// The reason is free text on purpose. What stops a list being consulted is not
-/// an enumerable set: a signature that does not verify, a document over a parser
-/// ceiling, a fetch that failed, a scheme operator mid-rotation whose entry has
-/// not caught up. An operator reading this needs the sentence, and a caller
-/// deciding what to do needs only that the territory is absent.
+/// an enumerable set: an unread territory, a signature that does not verify, a
+/// document over a parser ceiling, a fetch that failed, a scheme operator
+/// mid-rotation whose entry has not caught up. An operator needs the sentence;
+/// a caller deciding what to do needs only that the territory was not consulted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UncheckedTerritory {
     /// The `SchemeTerritory` the list of trusted lists names.
     pub territory: String,
-    /// Why this node could not consult it, in terms an operator can act on.
+    /// Why this node could not consult it, or that it has not yet been read, in
+    /// terms an operator can act on.
     pub reason: String,
 }
 
@@ -995,5 +1115,105 @@ mod status_shape {
             json["status"].is_object(),
             "the schema for this field has to admit an object: {json}"
         );
+    }
+}
+
+#[cfg(test)]
+mod what_the_node_reports {
+    use super::*;
+
+    /// The state follows what is left to read, and stays unknown while no verified list
+    /// has named the territories.
+    #[test]
+    fn coverage_is_settled_once_nothing_is_left_to_read() {
+        use TrustedListCoverageState::{Filling, Settled, Unknown};
+        for (before, left, after) in [
+            (Filling, vec![], Settled),
+            (Settled, vec!["DE".to_owned()], Filling),
+            (Filling, vec!["DE".to_owned()], Filling),
+            (Unknown, vec![], Unknown),
+            (Unknown, vec!["DE".to_owned()], Unknown),
+        ] {
+            let mut coverage = TrustedListCoverage {
+                state: before,
+                not_yet_read: left.clone(),
+                ..TrustedListCoverage::default()
+            };
+            coverage.settle_state();
+            assert_eq!(coverage.state, after, "{before:?} with {left:?} left");
+        }
+    }
+
+    /// Alerts are written against these numbers: below 2 somebody has to look.
+    #[test]
+    fn the_anchor_gauge_says_two_only_when_the_anchor_is_current() {
+        assert_eq!(TrustedListAnchorFreshness::Unknown.gauge_value(), 0.0);
+        assert_eq!(TrustedListAnchorFreshness::Superseded.gauge_value(), 1.0);
+        assert_eq!(TrustedListAnchorFreshness::Current.gauge_value(), 2.0);
+    }
+
+    /// A seal the node made itself is told apart from one a provider made, and a list that
+    /// was never read from one that does not name the issuer.
+    #[test]
+    fn a_verdict_says_who_made_the_seal_and_how_much_was_looked_at() {
+        let not_listed = |consulted, unchecked| IssuerStanding::NotListed {
+            issuer: "CN=Provider".into(),
+            consulted,
+            unchecked,
+        };
+        for (issuer, by_a_provider, says) in [
+            (
+                IssuerStanding::SelfIssued {
+                    subject: "CN=Node".into(),
+                },
+                false,
+                "signed locally by CN=Node",
+            ),
+            (not_listed(0, 0), true, "no Trusted List was consulted"),
+            (
+                not_listed(0, 3),
+                true,
+                "3 territory(ies) were named and none could be read",
+            ),
+            (
+                not_listed(27, 0),
+                true,
+                "none of the 27 Trusted Lists consulted",
+            ),
+            (
+                not_listed(26, 1),
+                true,
+                "but 1 territory(ies) could not be consulted",
+            ),
+        ] {
+            let verdict = SealQualification {
+                issuer,
+                creation_device: CreationDevice::NoQualifiedDevice,
+                unchecked: Vec::new(),
+                trusted_list_coverage: TrustedListCoverage::default(),
+            };
+            assert_eq!(verdict.is_provider_seal(), by_a_provider, "{verdict}");
+            assert!(verdict.to_string().contains(says), "{verdict}");
+        }
+    }
+
+    #[test]
+    fn a_stamp_without_a_list_behind_it_says_so() {
+        let stamped = |consulted, unchecked| TimestampStanding::NotListed {
+            authority: "CN=Clock".into(),
+            consulted,
+            unchecked,
+        };
+        for (standing, says) in [
+            (TimestampStanding::NoAttestedTime, "carries no timestamp"),
+            (stamped(0, 0), "no Trusted List was consulted"),
+            (
+                stamped(0, 2),
+                "2 territory(ies) were named and none could be read",
+            ),
+        ] {
+            assert!(standing.to_string().contains(says), "{standing}");
+            assert!(!standing.counts_as_proof_of_existence());
+        }
     }
 }

@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::state::AppState;
 
 use super::error::{conflict_error, internal_error, not_found_error, parse_passport_id};
-use crate::extract::Json;
 use crate::middleware::scope::RequireWrite;
+use dpp_common::extract::Json;
 
 /// Optional request body for the suspend endpoint.
 ///

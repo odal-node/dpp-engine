@@ -64,11 +64,15 @@ allowlist=(
     "dpp-node::operator_paths::v0_15_0_upgrades_to_this_build|as above — the same upgrade path from the v0.15.0 fixture; it was 10.068s on the run that put it 68ms over the budget, on a shared runner"
     "dpp-node::operator_paths::v0_16_0_upgrades_to_this_build|as above — the same upgrade path from the v0.16.0 fixture; it was 10.037s on the run that put it 37ms over the budget, on a shared runner"
     "dpp-node::operator_paths::v0_17_0_upgrades_to_this_build|as above — the same upgrade path from the v0.17.0 fixture; it was 10.707s on the run that put it 707ms over the budget, and 8.508s on the main run it was checked against, on a shared runner"
+    "dpp-node::operator_paths::v0_18_0_upgrades_to_this_build|as above — the same upgrade path from the v0.18.0 fixture; each of the three before it went over the budget once on a shared runner"
+    "dpp-node::obligations_through_the_node::a_node_with_the_switch_off_announces_nothing|starts two real nodes and waits for the first notice pass, 5s after boot; that wait is the test, since it is how long a node that must stay silent is given"
 )
 
 violations=""
 exemptions=""
-seen_ids=""
+# Newline-delimited, and starting with one, so a lookup can anchor both ends.
+seen_ids=$'\n'
+seen_crates=$'\n'
 checked=0
 
 for file in "$@"; do
@@ -92,6 +96,8 @@ for file in "$@"; do
         # budget, so they are routinely under it — warning on that would fire
         # most runs and teach everyone to ignore the warning.
         seen_ids="${seen_ids}${id}
+"
+        seen_crates="${seen_crates}${class%%::*}
 "
 
         # Integer compare on whole seconds: the budget is a round number and
@@ -139,10 +145,18 @@ fi
 # An entry naming a test that no longer exists protects nothing and reads as
 # though it does. Renaming or deleting an allowlisted test should shrink this
 # list, and neither does unless something says so.
+#
+# An entry is judged only where its crate ran. Each CI job runs some crates and
+# not others (`test-postgres` runs dpp-dal, `test-integration` the rest), so an
+# entry for a crate this job never ran is not stale, only checked elsewhere.
 for entry in ${allowlist[@]+"${allowlist[@]}"}; do
     allowed="${entry%%|*}"
+    case "$seen_crates" in
+        *$'\n'"${allowed%%::*}"$'\n'*) ;;
+        *) continue ;;
+    esac
     case "$seen_ids" in
-        *"${allowed}"$'\n'*) ;;
+        *$'\n'"${allowed}"$'\n'*) ;;
         *) echo "::warning::slow-test-check: allowlist entry names a test that did not run — renamed or removed? ${allowed}" ;;
     esac
 done

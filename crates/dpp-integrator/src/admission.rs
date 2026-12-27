@@ -104,7 +104,12 @@ async fn unusable_multipart_headers(headers: &HeaderMap) -> Option<Response> {
     Multipart::from_request(probe, &())
         .await
         .err()
-        .map(IntoResponse::into_response)
+        .map(|rejection| {
+            let status = rejection.status();
+            Problem::new(status, status.canonical_reason().unwrap_or("Error"))
+                .with_detail(rejection.body_text())
+                .into_response()
+        })
 }
 
 /// Admit an import, or answer for it. See the module docs.

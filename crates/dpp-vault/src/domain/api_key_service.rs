@@ -116,3 +116,134 @@ fn generate_secret() -> String {
     let random = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf);
     format!("{KEY_PREFIX}{random}")
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use chrono::{Duration, Utc};
+    use dpp_domain::DppError;
+    use dpp_types::api_key::{
+        ApiKey, ApiKeyRecord, ApiKeyRepository, ApiKeyScope, CreatedApiKeyResponse,
+    };
+    use sha2::Digest as _;
+    use uuid::Uuid;
+
+    use super::{ApiKeyService, generate_secret, lookup_prefix};
+
+    #[derive(Default)]
+    struct MemoryApiKeys {
+        listed: Mutex<Vec<ApiKey>>,
+        created: Mutex<Option<ApiKeyRecord>>,
+        revoke_result: bool,
+    }
+
+    #[async_trait]
+    impl ApiKeyRepository for MemoryApiKeys {
+        async fn list_active(&self) -> Result<Vec<ApiKey>, DppError> {
+            Ok(self.listed.lock().unwrap().clone())
+        }
+
+        async fn find_active_by_prefix(&self, _: &str) -> Result<Option<ApiKeyRecord>, DppError> {
+            Ok(None)
+        }
+
+        async fn find_any_by_prefix(&self, _: &str) -> Result<Option<ApiKey>, DppError> {
+            Ok(None)
+        }
+
+        async fn create(&self, record: ApiKeyRecord) -> Result<ApiKey, DppError> {
+            let key = record.key.clone();
+            *self.created.lock().unwrap() = Some(record);
+            Ok(key)
+        }
+
+        async fn revoke(&self, _: Uuid) -> Result<bool, DppError> {
+            Ok(self.revoke_result)
+        }
+
+        async fn touch_last_used(&self, _: Uuid, _: Duration) -> Result<(), DppError> {
+            Ok(())
+        }
+    }
+
+    fn key(id: Uuid) -> ApiKey {
+        ApiKey {
+            id,
+            name: "CI pipeline".into(),
+            key_prefix: "odal_sk_abcd".into(),
+            is_active: true,
+            scope: ApiKeyScope::Read,
+            created_at: Utc::now(),
+            last_used_at: None,
+            expires_at: None,
+        }
+    }
+
+    fn service(repo: &Arc<MemoryApiKeys>) -> ApiKeyService {
+        ApiKeyService::new(Arc::clone(repo) as Arc<dyn ApiKeyRepository>)
+    }
+
+    #[test]
+    fn lookup_prefix_takes_the_configured_leading_characters() {
+        assert_eq!(lookup_prefix("odal_sk_abcdefghijklmnop"), "odal_sk_abcd");
+    }
+
+    #[test]
+    fn generated_secret_has_the_prefix_and_full_entropy_encoding() {
+        let secret = generate_secret();
+
+        assert!(secret.starts_with("odal_sk_"));
+        assert_eq!(secret.len(), "odal_sk_".len() + 32);
+        assert!(!secret.contains('='));
+    }
+
+    #[tokio::test]
+    async fn create_returns_the_secret_once_and_persists_only_its_hash() {
+        let repo = Arc::new(MemoryApiKeys::default());
+        let service = service(&repo);
+
+        let response: CreatedApiKeyResponse = service
+            .create("  release bot  ", ApiKeyScope::Write, None)
+            .await
+            .expect("a named key can be created");
+
+        assert_eq!(response.key.name, "release bot");
+        assert_eq!(response.key.scope, ApiKeyScope::Write);
+        assert_eq!(response.key.key_prefix, lookup_prefix(&response.secret));
+        assert!(response.secret.starts_with("odal_sk_"));
+        assert_eq!(response.secret.len(), "odal_sk_".len() + 32);
+
+        let created = repo.created.lock().unwrap();
+        let record = created.as_ref().expect("the repository received the key");
+        assert_ne!(record.key_hash, response.secret);
+        assert_eq!(
+            record.key_hash,
+            hex::encode(sha2::Sha256::digest(response.secret.as_bytes()))
+        );
+    }
+
+    #[tokio::test]
+    async fn list_returns_repository_keys_and_revoke_requires_an_active_match() {
+        let id = Uuid::now_v7();
+        let repo = Arc::new(MemoryApiKeys {
+            listed: Mutex::new(vec![key(id)]),
+            ..MemoryApiKeys::default()
+        });
+        let service = service(&repo);
+
+        let listed = service.list().await.expect("the list succeeds");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, id);
+
+        assert!(service.revoke(id).await.is_err());
+
+        let repo = Arc::new(MemoryApiKeys {
+            revoke_result: true,
+            ..MemoryApiKeys::default()
+        });
+        let configured = ApiKeyService::new(Arc::clone(&repo) as Arc<dyn ApiKeyRepository>);
+        assert!(configured.revoke(id).await.is_ok());
+    }
+}

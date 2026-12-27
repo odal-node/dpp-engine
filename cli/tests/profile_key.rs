@@ -70,6 +70,49 @@ fn whoami_reaches_without(home: &Path, node: &Receiver<Recorded>, key: &str) {
     }
 }
 
+/// A node that is down says nothing about a key, and the saved one may be the good one.
+#[test]
+fn a_key_the_node_did_not_confirm_does_not_replace_the_saved_one() {
+    let (node, _node) = recording_server("200 OK", WHOAMI);
+    let home = home_with_key_from(&node);
+    let (down, _down) = recording_server("503 Service Unavailable", r#"{"title":"down"}"#);
+    let config = std::fs::read_to_string(config_path(home.path())).expect("a config");
+    std::fs::write(config_path(home.path()), config.replace(&node, &down)).expect("written");
+
+    let run = odal_env(
+        home.path(),
+        &["--profile", "site", "key", "use"],
+        &[("ODAL_API_SECRET", "odal_sk_mistyped")],
+    );
+    assert_ne!(run.code, 0, "{}", run.output());
+    assert!(run.output().contains("did not confirm"), "{}", run.output());
+    let saved = credentials(home.path());
+    assert!(saved.contains(FIRST_NODES_KEY), "{saved}");
+    assert!(!saved.contains("odal_sk_mistyped"), "{saved}");
+}
+
+#[test]
+fn a_key_to_use_is_not_sent_over_plain_http_to_another_machine() {
+    let home = TempDir::new().expect("temp dir");
+    let create = ["profile", "create", "site", "--node-url"];
+    let run = odal(
+        home.path(),
+        &[&create[..], &["http://node.invalid"]].concat(),
+    );
+    assert_eq!(run.code, 0, "{}", run.output());
+    let run = odal_env(
+        home.path(),
+        &["--profile", "site", "key", "use"],
+        &[("ODAL_API_SECRET", FIRST_NODES_KEY)],
+    );
+    assert_ne!(run.code, 0, "{}", run.output());
+    assert!(
+        run.output().contains("refusing to send a credential"),
+        "{}",
+        run.output()
+    );
+}
+
 #[test]
 fn a_profile_pointed_at_another_node_does_not_send_it_the_previous_nodes_key() {
     let (first, _first_node) = recording_server("200 OK", WHOAMI);
