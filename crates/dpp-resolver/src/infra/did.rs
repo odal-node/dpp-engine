@@ -76,12 +76,12 @@ fn fetch_locks() -> &'static Mutex<HashMap<String, Arc<AsyncMutex<()>>>> {
 ///
 /// **Fails closed.** Any missing/unreachable/invalid input is an error, never a
 /// silent pass. Returns:
-/// - `Ok(view)` — signature valid; `view` is the verified public passport (or
-///   the served value verbatim when verification is disabled via an empty
-///   `operator_did_url`, dev/test only).
-/// - `Err(CONFLICT)` (409) — missing/invalid signature, a `kid` the operator's
-///   document does not name, or the proof's `id` does not match the requested
-///   passport.
+/// - `Ok(view)` — signature valid; `view` is the verified public passport. With
+///   verification disabled via an empty `operator_did_url` (dev/test only) it is
+///   the proof's payload unverified, or the served value where there is no proof.
+/// - `Err(CONFLICT)` (409) — missing/invalid signature, a proof whose payload cannot
+///   be read, a `kid` the operator's document does not name, or the proof's `id` does
+///   not match the requested passport.
 /// - `Err(SERVICE_UNAVAILABLE)` (503) — the operator DID document could not be
 ///   fetched/parsed, so the passport cannot be verified right now.
 #[tracing::instrument(skip(http, passport))]
@@ -90,10 +90,18 @@ pub async fn verify_passport_jws(
     operator_did_url: &str,
     passport: &Value,
 ) -> Result<Value, StatusCode> {
-    // Verification explicitly disabled (dev/test only): trust the served view.
+    // Verification explicitly disabled (dev/test only): trust the proof unchecked. The
+    // view still comes out of it, because that is what the caller goes on to serve, and
+    // a check made on the object beside it would be a check of something else.
     if operator_did_url.is_empty() {
         metrics::counter!("jws_verify_total", "outcome" => "disabled").increment(1);
-        return Ok(passport.clone());
+        return match passport.get("publicJwsSignature") {
+            None => Ok(passport.clone()),
+            Some(proof) => proof
+                .as_str()
+                .and_then(decode_jws_payload)
+                .ok_or(StatusCode::CONFLICT),
+        };
     }
 
     // The public passport carries a JWS over its *public (redacted) view*
@@ -322,11 +330,16 @@ async fn cached_did_doc(url: &str) -> Option<Value> {
 
 /// Decode the (already-verified) payload segment of a compact JWS into JSON.
 fn decode_jws_payload(jws: &str) -> Option<Value> {
+    serde_json::from_str(&signed_payload(jws)?).ok()
+}
+
+/// The payload of a compact JWS, as the text that was signed.
+pub fn signed_payload(jws: &str) -> Option<String> {
     let payload_b64 = jws.split('.').nth(1)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload_b64)
         .ok()?;
-    serde_json::from_slice(&bytes).ok()
+    String::from_utf8(bytes).ok()
 }
 
 #[cfg(test)]
