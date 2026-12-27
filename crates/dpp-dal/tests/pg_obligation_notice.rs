@@ -44,6 +44,12 @@ fn record(event: &ObligationEvent, lead: Option<u32>, notice_day: NaiveDate) -> 
     } else {
         "dpp.obligation.effective"
     };
+    // JSON shaped as the node writes it: `leadDays` present only for an upcoming
+    // notice. `{lead:?}` once put `Some(7)` and `None` into the stored body.
+    let mut body = serde_json::json!({ "eventType": subject });
+    if let Some(days) = lead {
+        body["leadDays"] = days.into();
+    }
     NoticeRecord {
         notice_id: notice_id(event, lead),
         obligation_id: event.id.clone(),
@@ -53,7 +59,7 @@ fn record(event: &ObligationEvent, lead: Option<u32>, notice_day: NaiveDate) -> 
         notice_day,
         basis: event.basis,
         event_type: subject.to_owned(),
-        body: format!(r#"{{"eventType":"{subject}","leadDays":{lead:?}}}"#),
+        body: body.to_string(),
     }
 }
 

@@ -22,16 +22,56 @@ fn verified(signed_by: &str) -> CachedTrustedList {
     }
 }
 
+async fn begin_refresh(repo: &PgTrustedListRepo, territories: &[&str]) {
+    let territories: Vec<String> = territories
+        .iter()
+        .map(|territory| (*territory).to_owned())
+        .collect();
+    repo.begin_refresh(&territories)
+        .await
+        .expect("refresh scope established");
+}
+
 /// A verified list is stored and comes back as the same two facts.
 #[tokio::test]
 async fn a_verified_list_round_trips() {
     let pg = start_pg().await;
     let repo = PgTrustedListRepo::new(pg.dal.clone());
 
+    begin_refresh(&repo, &["FI"]).await;
     repo.put("FI", &verified("abc=")).await.expect("stored");
 
     let loaded = repo.load().await.expect("loaded");
-    assert_eq!(loaded.get("FI"), Some(&verified("abc=")));
+    assert_eq!(loaded.entries.get("FI"), Some(&verified("abc=")));
+    assert_eq!(
+        loaded.expected_territories.unwrap(),
+        std::collections::BTreeSet::from(["FI".to_owned()])
+    );
+}
+
+/// A refresh commits its expected scope and pending claims as one operation.
+#[tokio::test]
+async fn a_pending_scope_survives_reload_after_interrupted_fill() {
+    let pg = start_pg().await;
+    let repo = PgTrustedListRepo::new(pg.dal.clone());
+
+    begin_refresh(&repo, &["FI", "DE"]).await;
+
+    let restarted = PgTrustedListRepo::new(pg.dal.clone());
+    let loaded = restarted.load().await.expect("loaded after restart");
+    assert_eq!(
+        loaded.expected_territories.unwrap(),
+        std::collections::BTreeSet::from(["DE".to_owned(), "FI".to_owned()])
+    );
+    assert_eq!(loaded.entries.len(), 2);
+    assert!(matches!(
+        loaded.entries.get("FI"),
+        Some(CachedTrustedList::Pending)
+    ));
+    assert!(matches!(
+        loaded.entries.get("DE"),
+        Some(CachedTrustedList::Pending)
+    ));
 }
 
 /// An unavailable territory is recorded, and is not the same as absent.
@@ -45,6 +85,7 @@ async fn an_unavailable_territory_is_not_an_absent_one() {
     let pg = start_pg().await;
     let repo = PgTrustedListRepo::new(pg.dal.clone());
 
+    begin_refresh(&repo, &["DE"]).await;
     repo.put(
         "DE",
         &CachedTrustedList::Unavailable {
@@ -55,15 +96,15 @@ async fn an_unavailable_territory_is_not_an_absent_one() {
     .expect("stored");
 
     let loaded = repo.load().await.expect("loaded");
-    let Some(CachedTrustedList::Unavailable { reason }) = loaded.get("DE") else {
+    let Some(CachedTrustedList::Unavailable { reason }) = loaded.entries.get("DE") else {
         panic!(
             "DE must read back as unavailable, got {:?}",
-            loaded.get("DE")
+            loaded.entries.get("DE")
         );
     };
     assert!(reason.contains("signature profile"), "{reason}");
     assert!(
-        !loaded.contains_key("XX"),
+        !loaded.entries.contains_key("XX"),
         "a territory never named must stay absent rather than appearing unavailable"
     );
 }
@@ -83,6 +124,7 @@ async fn a_territory_can_move_between_states_in_both_directions() {
     let pg = start_pg().await;
     let repo = PgTrustedListRepo::new(pg.dal.clone());
 
+    begin_refresh(&repo, &["FI"]).await;
     repo.put("FI", &verified("first=")).await.expect("stored");
     let unavailable = CachedTrustedList::Unavailable {
         reason: "the scheme operator is mid-rotation".to_owned(),
@@ -91,7 +133,7 @@ async fn a_territory_can_move_between_states_in_both_directions() {
 
     let loaded = repo.load().await.expect("loaded");
     assert_eq!(
-        loaded.get("FI"),
+        loaded.entries.get("FI"),
         Some(&unavailable),
         "a list that became unverifiable must not keep serving its old content"
     );
@@ -101,7 +143,7 @@ async fn a_territory_can_move_between_states_in_both_directions() {
         .expect("stored again");
     let loaded = repo.load().await.expect("loaded");
     assert_eq!(
-        loaded.get("FI"),
+        loaded.entries.get("FI"),
         Some(&verified("second=")),
         "and a recovered list must not keep its stale reason"
     );
@@ -117,6 +159,7 @@ async fn writing_one_territory_does_not_disturb_another() {
     let pg = start_pg().await;
     let repo = PgTrustedListRepo::new(pg.dal.clone());
 
+    begin_refresh(&repo, &["FI", "FR"]).await;
     repo.put("FI", &verified("fi=")).await.expect("stored");
     repo.put("FR", &verified("fr=")).await.expect("stored");
     repo.put(
@@ -129,6 +172,6 @@ async fn writing_one_territory_does_not_disturb_another() {
     .expect("stored");
 
     let loaded = repo.load().await.expect("loaded");
-    assert_eq!(loaded.get("FR"), Some(&verified("fr=")));
-    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded.entries.get("FR"), Some(&verified("fr=")));
+    assert_eq!(loaded.entries.len(), 2);
 }

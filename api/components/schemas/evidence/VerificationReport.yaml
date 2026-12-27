@@ -6,8 +6,7 @@ properties:
   trustAnchorNote:
     type: string
     example: >-
-      trust anchored to the dossier's embedded DID-document snapshot dated
-      2026-07-10T00:00:00Z
+      the issuer's key was compared with this node's own DID document
   checks:
     type: array
     items:

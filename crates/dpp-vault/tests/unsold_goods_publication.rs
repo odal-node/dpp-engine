@@ -304,3 +304,66 @@ async fn sustainability_links_are_one_of_the_two_strict_publication_forms() {
     assert_eq!(publications.as_array().unwrap().len(), 1);
     assert_eq!(publications[0]["changedSincePublication"], false);
 }
+
+/// What is refused is named. Two forms share one route, and a mistake in either has to
+/// say which member it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_publication_says_what_to_correct() {
+    let setup = setup().await;
+    let report = report_body("2026-01-01", "2026-12-31");
+    let link = json!({
+        "financialYear": { "start": "2026-01-01", "end": "2026-12-31" },
+        "sustainabilityReport": {
+            "url": "https://reports.example.test/2026",
+            "publishedOn": "2027-03-04"
+        }
+    });
+    let changed = |body: &Value, place: &str, value: Value| {
+        let mut body = body.clone();
+        let (parent, member) = place.rsplit_once('/').expect("a pointer");
+        body.pointer_mut(parent).expect("an object")[member] = value;
+        body
+    };
+
+    for (body, named) in [
+        (
+            changed(&report, "/measureTaken", json!("x")),
+            "measureTaken",
+        ),
+        (changed(&report, "/entity/alias", json!("x")), "alias"),
+        (changed(&report, "/financialYear/ends", json!("x")), "ends"),
+        (changed(&link, "/financialYear/ends", json!("x")), "ends"),
+        (
+            changed(&link, "/sustainabilityReport/link", json!("x")),
+            "link",
+        ),
+        (
+            changed(&link, "/entity", report["entity"].clone()),
+            "entity",
+        ),
+        (
+            changed(&report, "/financialYear/end", json!("2025-12-31")),
+            "financialYear.end",
+        ),
+        (
+            changed(&link, "/financialYear/end", json!("2025-12-31")),
+            "financialYear.end",
+        ),
+        // No record in the year: core's schema asks for at least one line.
+        (report.clone(), "lines"),
+    ] {
+        let refused = publish(&setup, &body, &uuid::Uuid::now_v7().to_string()).await;
+        assert_eq!(refused.status().as_u16(), 422, "{named}: {body}");
+        let problem: Value = refused.json().await.expect("a problem document");
+        assert!(
+            problem["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains(named)),
+            "`{named}` is not in {problem}"
+        );
+    }
+
+    let published = list(&setup, &setup.admin).await;
+    let published: Value = published.json().await.expect("the list");
+    assert_eq!(published, json!([]), "a refusal publishes nothing");
+}

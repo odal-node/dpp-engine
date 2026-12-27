@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{middleware::auth::AuthContext, state::AppState};
 
 use super::error::{internal_error, parse_passport_id};
-use crate::extract::{Json, Query};
+use dpp_common::extract::{Json, Query};
 
 /// Default trailing window when the caller gives none — the "this month" view.
 const DEFAULT_WINDOW_DAYS: i64 = 30;

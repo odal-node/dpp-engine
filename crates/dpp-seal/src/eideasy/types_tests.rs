@@ -56,6 +56,7 @@ fn response_ok_parses() {
 fn a_non_ok_status_is_not_read_as_a_signature() {
     let body = r#"{"status":"ERROR","signatures":[]}"#;
     let resp: EsealResponse = serde_json::from_str(body).unwrap();
+    assert!(!resp.is_ok());
     assert!(resp.single_signature().is_err());
 }
 

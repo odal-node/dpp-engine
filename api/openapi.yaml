@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Odal Node API
-  version: 0.17.0
+  version: 0.18.0
   description: |
     The HTTP API of a self-hosted Odal Node: create, validate, sign, publish and
     serve EU Digital Product Passports. Pre-production: the API can still change
@@ -542,6 +542,8 @@ paths:
     $ref: paths/vault/vault_api_v1_plugins.yaml
   /vault/api/v1/ruleset/reload:
     $ref: paths/vault/vault_api_v1_ruleset_reload.yaml
+  /vault/api/v1/signing-key/rotate:
+    $ref: paths/vault/vault_api_v1_signing-key_rotate.yaml
   /vault/api/v1/node/state:
     $ref: paths/vault/vault_api_v1_node_state.yaml
   /vault/api/v1/node/health:
@@ -666,6 +668,11 @@ tags:
     description: >-
       The signed, versioned ruleset channel. Re-read it and
       hot-swap a verified bundle without a node restart (admin-only).
+  - name: Signing key
+    description: >-
+      The key the node signs passports with, not an API key. Routine rotation keeps
+      the old key published; compromise rotation revokes it and removes it from the
+      DID document (admin-only).
   - name: Node
     description: >-
       Node setup state, and what credential the caller presented. `/whoami`

@@ -4,7 +4,7 @@
 use chrono::NaiveDate;
 use dpp_dal::{
     pg::{PgUnsoldGoodsDisclosureRepo, sqlx},
-    test_harness::start_pg,
+    test_harness::{start_pg, start_pg_before},
 };
 use dpp_domain::unsold_goods::FinancialYear;
 use dpp_types::{
@@ -150,4 +150,71 @@ async fn disclosure_rows_cannot_be_updated_or_deleted() {
         delete.is_err(),
         "an immutable publication cannot be deleted"
     );
+
+    // The app role is stopped by its grants. The superuser gets past those, and is
+    // stopped by the trigger.
+    let admin = sqlx::PgPool::connect(&pg.admin_url)
+        .await
+        .expect("admin connect");
+    for sql in [
+        "UPDATE odal.unsold_goods_disclosure SET published_on = '2027-01-03' WHERE id = $1",
+        "DELETE FROM odal.unsold_goods_disclosure WHERE id = $1",
+    ] {
+        let error = sqlx::query(sql)
+            .bind(stored.id)
+            .execute(&admin)
+            .await
+            .expect_err("the append-only trigger refuses the change");
+        assert!(
+            error.to_string().contains("ODAL_UNSOLD_GOODS_DISCLOSURE"),
+            "{error}"
+        );
+    }
+}
+
+/// The upgrade removes the old table of disclosure lines only where it holds none.
+#[tokio::test]
+async fn the_old_disclosure_lines_survive_the_upgrade() {
+    let drop_it = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../ops/pg/0057_drop_unsold_goods_report.sql"
+    ))
+    .expect("read migration 0057");
+    for lines in [0_i64, 1] {
+        let pg = start_pg_before("0057_").await;
+        let admin = sqlx::PgPool::connect(&pg.admin_url)
+            .await
+            .expect("admin connect");
+        for _ in 0..lines {
+            sqlx::query(
+                "INSERT INTO odal.unsold_goods_report
+                     (operator_id, reporting_period, volume_kg, product_category, reason,
+                      destination, country_of_disposal)
+                 VALUES ('operator', '2026-Q1', 12.5, 'apparel', 'endOfSeason',
+                         'recycling', 'DE')",
+            )
+            .execute(&admin)
+            .await
+            .expect("a line an earlier release wrote");
+        }
+
+        sqlx::raw_sql(sqlx::AssertSqlSafe(drop_it.clone()))
+            .execute(&admin)
+            .await
+            .expect("apply migration 0057");
+
+        let kept: bool =
+            sqlx::query_scalar("SELECT to_regclass('odal.unsold_goods_report') IS NOT NULL")
+                .fetch_one(&admin)
+                .await
+                .expect("look for the table");
+        assert_eq!(kept, lines > 0, "with {lines} line(s) in it");
+        if kept {
+            let held: i64 = sqlx::query_scalar("SELECT count(*) FROM odal.unsold_goods_report")
+                .fetch_one(&admin)
+                .await
+                .expect("count the lines");
+            assert_eq!(held, lines);
+        }
+    }
 }

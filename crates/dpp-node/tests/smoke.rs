@@ -22,7 +22,7 @@ use dpp_dal::pg::{
     PgOperatorConfigRepo, PgPassportRepo, PgPassportVersionRepo, PgRegistryIdentityRepo,
     PgScanTelemetryRepo, PgTransferRepo, PgWebhookRepo,
 };
-use dpp_dal::test_harness::{TestPg, start_pg};
+use dpp_dal::test_harness::{TestPg, start_pg, temp_keystore_passphrase};
 use dpp_domain::passport::PassportRef;
 use dpp_domain::{DppError, GhostBackup, GhostRegistrySync, PassthroughRegistry};
 use dpp_identity_service::state::AppState as IdentityState;
@@ -69,13 +69,20 @@ impl AuthProvider for TestAuthProvider {
         {
             return Err(AuthError::Invalid("token expired".to_owned()));
         }
+        // An optional `scope` claim, as `make_jwt_scoped` carries it; a token
+        // without one is an admin, so every other test keeps full access.
+        let scope = claims
+            .get("scope")
+            .and_then(|v| v.as_str())
+            .map(|s| dpp_types::api_key::ApiKeyScope::from_scopes(&[s.to_owned()]))
+            .unwrap_or(dpp_types::api_key::ApiKeyScope::Admin);
         Ok(AuthContext {
             user_id: claims
                 .get("sub")
                 .and_then(|v| v.as_str())
                 .unwrap_or("test-user")
                 .to_owned(),
-            scope: dpp_types::api_key::ApiKeyScope::Admin,
+            scope,
             key_id: None,
         })
     }
@@ -126,6 +133,29 @@ async fn start_node_with_root_key(
     ruleset: Arc<dpp_node::infra::ruleset::ActiveRuleset>,
     algorithm: dpp_crypto::jws::KeyAlgorithm,
 ) -> String {
+    start_node_wired(dal, ruleset, algorithm, false).await
+}
+
+/// As [`start_node_with_dal`], with the idempotency middleware mounted over the
+/// database's key store, as `main.rs` mounts it, so a test can retry a keyed route.
+async fn start_node_with_idempotency(dal: PgDal) -> String {
+    start_node_wired(
+        dal,
+        Arc::new(dpp_node::infra::ruleset::ActiveRuleset::baseline()),
+        dpp_crypto::jws::KeyAlgorithm::Ed25519,
+        true,
+    )
+    .await
+}
+
+/// The node every `start_node_*` above builds. `idempotent` mounts the middleware
+/// (off by default: most suites exercise handlers, not retry semantics).
+async fn start_node_wired(
+    dal: PgDal,
+    ruleset: Arc<dpp_node::infra::ruleset::ActiveRuleset>,
+    algorithm: dpp_crypto::jws::KeyAlgorithm,
+    idempotent: bool,
+) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind failed");
@@ -152,10 +182,9 @@ async fn start_node_with_root_key(
     // `tempfile` creates the directory with restrictive permissions and removes
     // it on drop; `env::temp_dir()` did neither, leaving an Ed25519 private key
     // behind on every run.
-    let ks_dir = tempfile::tempdir().expect("temp dir");
+    let (ks_dir, passphrase) = temp_keystore_passphrase();
     let key_store = Arc::new(
-        KeyStore::create(ks_dir.path().join("keystore.json"), "test-passphrase")
-            .expect("open key store"),
+        KeyStore::create(ks_dir.path().join("keystore.json"), &passphrase).expect("open key store"),
     );
     key_store
         .generate_key_with("root", algorithm)
@@ -235,6 +264,11 @@ async fn start_node_with_root_key(
             required: true,
         }],
     ));
+    let idempotency: Option<Arc<dyn dpp_common::idempotency::IdempotencyStore>> =
+        idempotent.then(|| {
+            Arc::new(dpp_dal::pg::PgIdempotencyRepo::new(dal.clone()))
+                as Arc<dyn dpp_common::idempotency::IdempotencyStore>
+        });
     let vault_state = VaultState {
         service,
         operator_service,
@@ -281,7 +315,16 @@ async fn start_node_with_root_key(
         // No audit task in this harness, so no completed pass to report.
         seal_audit: None,
         ruleset_admin: Some(ruleset.clone()),
-        idempotency: None,
+        // The real adapter over the real key store, wired as `main.rs` wires it:
+        // the signer, the DID document and the rotation are one store.
+        signing_key_admin: Some(Arc::new(
+            dpp_node::infra::signing_key_admin::KeyStoreSigningKeyAdmin::new(
+                key_store.clone(),
+                "root".to_owned(),
+                did_web_base_url.clone(),
+            ),
+        )),
+        idempotency,
     };
 
     let identity_state = IdentityState {
@@ -302,6 +345,9 @@ async fn start_node_with_root_key(
     let app = dpp_node::router::build(vault_state, identity_state, integrator_state);
 
     tokio::spawn(async move {
+        // The key store's directory lives as long as the node: a rotation writes
+        // the store, and the directory would otherwise be gone once this returns.
+        let _ks_dir = ks_dir;
         axum::serve(listener, app).await.expect("node server error");
     });
 
@@ -317,6 +363,24 @@ fn make_jwt(operator_id: &str) -> String {
             "operator_id": operator_id,
             "sub": format!("user-{operator_id}"),
             "plan": "pro",
+            "exp": exp
+        })
+        .to_string(),
+    );
+    format!("{header}.{payload}.test-sig-not-verified")
+}
+
+/// As [`make_jwt`], with a `scope` claim (`read`, `write` or `admin`).
+fn make_jwt_scoped(operator_id: &str, scope: &str) -> String {
+    let header =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+    let exp = chrono::Utc::now().timestamp() + 3600;
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        serde_json::json!({
+            "operator_id": operator_id,
+            "sub": format!("user-{operator_id}"),
+            "plan": "pro",
+            "scope": scope,
             "exp": exp
         })
         .to_string(),
@@ -539,8 +603,8 @@ async fn a_running_node_adopts_a_newly_published_ruleset_without_a_restart() {
 
     // A throwaway publisher, exactly as `ruleset.rs`'s own tests build one: the
     // node pins the public half and never sees the private key.
-    let key_dir = tempfile::tempdir().expect("temp dir");
-    let publisher = KeyStore::create(key_dir.path().join("publisher.enc"), "test-pass")
+    let (key_dir, passphrase) = temp_keystore_passphrase();
+    let publisher = KeyStore::create(key_dir.path().join("publisher.enc"), &passphrase)
         .expect("open publisher keystore");
     let entry = publisher.generate_key("publisher").expect("generate key");
     let pubkey =
@@ -924,6 +988,10 @@ async fn route_inventory_matches_assembled_router() {
         (reqwest::Method::PATCH, "/vault/api/v1/operator".into()),
         (reqwest::Method::GET, "/vault/api/v1/api-keys".into()),
         (reqwest::Method::POST, "/vault/api/v1/api-keys".into()),
+        (
+            reqwest::Method::POST,
+            "/vault/api/v1/signing-key/rotate".into(),
+        ),
         (
             reqwest::Method::DELETE,
             format!("/vault/api/v1/api-keys/{FAKE_ID}"),
@@ -3240,63 +3308,108 @@ async fn a_credential_this_node_issued_unlocks_data_on_this_node() {
     );
 }
 
-/// A node whose `root` key is ES256 is a whole node, not one that only boots: it
-/// publishes, serves the proof, and reads back a credential it signed.
-///
-/// Nothing in the vault, the verify path or the credential reader names an
-/// algorithm, so this is the test that would fail if one did. The credential read
-/// goes through the issuer's DID document, which publishes the key in its EC JWK
-/// shape, and the signature is checked under the key's own algorithm.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_node_signing_under_es256_publishes_and_honours_its_own_credential() {
+/// A node whose root key is ECDSA is a whole node, not one that only boots: it
+/// publishes, serves and verifies its proof, and reads a credential it signed.
+async fn node_signing_under_ec_key(
+    algorithm: dpp_crypto::jws::KeyAlgorithm,
+    curve: &str,
+    jose_algorithm: &str,
+) {
     let pg = start_pg().await;
     let base = start_node_with_root_key(
         pg.dal.clone(),
         Arc::new(dpp_node::infra::ruleset::ActiveRuleset::baseline()),
-        dpp_crypto::jws::KeyAlgorithm::EcdsaP256,
+        algorithm,
     )
     .await;
     let token = make_jwt("00000000-0000-0000-0000-000000000099");
     let client = reqwest::Client::new();
 
     // The DID document the node serves names an EC key, in its own shape.
-    let did_document: serde_json::Value = client
-        .get(format!("{base}/identity/.well-known/did.json"))
-        .send()
-        .await
-        .expect("GET the DID document failed")
-        .json()
-        .await
-        .expect("the DID document must be JSON");
+    let did_document = node_did_document(&client, &base).await;
     let jwk = &did_document["verificationMethod"][0]["publicKeyJwk"];
     assert_eq!(jwk["kty"], "EC", "got {did_document}");
-    assert_eq!(jwk["crv"], "P-256", "got {did_document}");
+    assert_eq!(jwk["crv"], curve, "got {did_document}");
 
-    // A passport published under it carries an ES256 proof.
+    // A passport published under it carries a proof with this key's algorithm.
     let id = publish_layered_battery(&base, &token, &client).await;
-    let public: serde_json::Value = client
-        .get(format!("{base}/vault/public/dpp/{id}"))
-        .send()
-        .await
-        .expect("public read failed")
-        .json()
-        .await
-        .unwrap();
-    let proof = public["publicJwsSignature"]
-        .as_str()
-        .unwrap_or_else(|| panic!("a published passport carries a public proof, got {public}"));
-    let header = proof.split('.').next().expect("a JWS has a header");
-    let header: serde_json::Value = serde_json::from_slice(
-        &base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(header)
-            .expect("the header is base64url"),
-    )
-    .expect("the header is JSON");
-    assert_eq!(header["alg"], "ES256", "got {header}");
+    let proof = public_proof(&client, &base, &id).await;
+    let header = protected_header(&proof);
+    assert_eq!(header["alg"], jose_algorithm, "got {header}");
 
     // The key the document publishes is the one that verifies it.
     let key = dpp_crypto::jws::PublicKey::from_jwk(jwk).expect("the published JWK is a key");
-    dpp_crypto::jws::verify_jws(proof, &key).expect("the proof verifies under the published key");
+    dpp_crypto::jws::verify_jws(&proof, &key).expect("the proof verifies under the published key");
+
+    // Cited as a component of another passport, it verifies. The tree walk checks a
+    // component against its pin, the SHA-256 of the public proof the citing passport
+    // recorded, and never the signature, so what the curve can change here is the
+    // proof the public view serves. The route fetches only public HTTPS addresses, so
+    // the walk the route runs is given this node's public view under the address a
+    // supplier's citation would name.
+    let cited = format!("https://supplier.example/dpp/{id}");
+    let refs = [dpp_domain::passport::ComponentRef {
+        reference: PassportRef {
+            uri: cited.clone(),
+            public_jws_hash: hex::encode(Sha256::digest(proof.as_bytes())),
+        },
+        quantity: None,
+        role: None,
+    }];
+    let public_view = format!("{base}/vault/public/dpp/{id}");
+    let tree = dpp_vault::domain::verify::verify_tree(
+        &refs,
+        |uri| {
+            let (client, cited, public_view) = (client.clone(), cited.clone(), public_view.clone());
+            async move {
+                if uri != cited {
+                    return Err(());
+                }
+                let view = client.get(public_view).send().await.map_err(|_| ())?;
+                view.json().await.map_err(|_| ())
+            }
+        },
+        dpp_domain::graph::DEFAULT_DEPTH_CAP,
+        dpp_vault::domain::verify::DEFAULT_NODE_CAP,
+    )
+    .await;
+    assert!(tree.verified, "{tree:?}");
+    assert_eq!(
+        tree.nodes.len(),
+        1,
+        "one component, and the walk reached it: {tree:?}"
+    );
+    assert_eq!(tree.nodes[0].path, [cited], "{tree:?}");
+    assert!(tree.nodes[0].verified, "{tree:?}");
+
+    // A stored evidence dossier verifies under the DID document the node serves.
+    let evidence = client
+        .post(format!("{base}/vault/api/v1/dpp/{id}/evidence"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("evidence generation failed");
+    assert_eq!(evidence.status(), 201);
+    let evidence: serde_json::Value = evidence.json().await.expect("evidence is JSON");
+    let dossier_id = evidence["id"].as_str().expect("stored dossier id");
+    let verification = client
+        .post(format!("{base}/vault/api/v1/evidence/{dossier_id}/verify"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("evidence verification failed");
+    assert_eq!(verification.status(), 200);
+    let verification: serde_json::Value = verification
+        .json()
+        .await
+        .expect("verification report is JSON");
+    let checks = verification["checks"]
+        .as_array()
+        .expect("verification checks");
+    assert!(
+        checks.iter().all(|check| check["status"] != "fail"),
+        "the node's signed dossier verifies: {verification}"
+    );
 
     // And honours a credential it signed under that key.
     let jws = issue_repairer_credential(&base, &token, &client).await;
@@ -3310,8 +3423,23 @@ async fn a_node_signing_under_es256_publishes_and_honours_its_own_credential() {
     let view: serde_json::Value = resp.json().await.unwrap();
     assert!(
         view["productGroupData"].get("stateOfHealthPct").is_some(),
-        "a credential signed under ES256 must unlock individual-class data, got {view}"
+        "a credential signed under {jose_algorithm} must unlock individual-class data, got {view}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_signing_under_es256_publishes_and_honours_its_own_credential() {
+    node_signing_under_ec_key(dpp_crypto::jws::KeyAlgorithm::EcdsaP256, "P-256", "ES256").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_signing_under_es384_publishes_and_honours_its_own_credential() {
+    node_signing_under_ec_key(dpp_crypto::jws::KeyAlgorithm::EcdsaP384, "P-384", "ES384").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_signing_under_es512_publishes_and_honours_its_own_credential() {
+    node_signing_under_ec_key(dpp_crypto::jws::KeyAlgorithm::EcdsaP521, "P-521", "ES512").await;
 }
 
 /// The self-trust narrowing holds through the whole loop, not just at issuance.
@@ -3584,6 +3712,16 @@ async fn publish_layered_battery(base: &str, token: &str, client: &reqwest::Clie
         resp.status()
     );
 
+    publish_layered_battery_record(base, token, client, "LOT-2026-09").await
+}
+
+/// Publish a unique batch after the battery operator context has been seeded.
+async fn publish_layered_battery_record(
+    base: &str,
+    token: &str,
+    client: &reqwest::Client,
+    batch_id: &str,
+) -> String {
     let resp = client
         .post(format!("{base}/vault/api/v1/dpp"))
         .bearer_auth(token)
@@ -3591,7 +3729,7 @@ async fn publish_layered_battery(base: &str, token: &str, client: &reqwest::Clie
             "productName": "Credential Loop Cell",
             "manufacturer": { "name": "Example Batteries GmbH", "address": "Berlin, DE" },
             "materials": [{ "name": "Lithium", "weightKg": 1.2 }],
-            "batchId": "LOT-2026-09",
+            "batchId": batch_id,
             "productGroupData": {
                 "productGroup": "battery",
                 "productIdentifier": { "scheme": "gs1", "gtin": "09506000134352" },
@@ -4494,4 +4632,919 @@ async fn an_evidence_file_at_the_cap_attaches_through_the_assembled_node() {
     assert_eq!(status, 201, "{body}");
     let body: serde_json::Value = serde_json::from_str(&body).expect("the attachment");
     assert_eq!(body["sizeBytes"], dpp_types::EVIDENCE_FILE_MAX_BYTES);
+}
+
+// ---------------------------------------------------------------------------
+// Rotating the node's signing key through the route (requires Docker)
+// ---------------------------------------------------------------------------
+
+const ROTATE_ROUTE: &str = "/vault/api/v1/signing-key/rotate";
+
+async fn node_did_document(client: &reqwest::Client, base: &str) -> serde_json::Value {
+    client
+        .get(format!("{base}/identity/.well-known/did.json"))
+        .send()
+        .await
+        .expect("GET the DID document failed")
+        .json()
+        .await
+        .expect("the DID document must be JSON")
+}
+
+/// The proof a published passport carries in its public view.
+async fn public_proof(client: &reqwest::Client, base: &str, id: &str) -> String {
+    let public: serde_json::Value = client
+        .get(format!("{base}/vault/public/dpp/{id}"))
+        .send()
+        .await
+        .expect("public read failed")
+        .json()
+        .await
+        .expect("the public view is JSON");
+    public["publicJwsSignature"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a published passport carries a public proof, got {public}"))
+        .to_owned()
+}
+
+fn protected_header(jws: &str) -> serde_json::Value {
+    let header = jws.split('.').next().expect("a JWS has a header");
+    serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(header)
+            .expect("the header is base64url"),
+    )
+    .expect("the header is JSON")
+}
+
+/// The proof names `kid` under `alg`, the document lists that key, and it verifies.
+fn assert_proof_verifies_under(
+    did_document: &serde_json::Value,
+    proof: &str,
+    alg: &str,
+    kid: &str,
+) {
+    let header = protected_header(proof);
+    assert_eq!(header["alg"], alg, "got {header}");
+    assert_eq!(header["kid"], kid, "got {header}");
+    let key = dpp_crypto::jws::resolve_verification_key(did_document, proof)
+        .unwrap_or_else(|| panic!("the DID document lists no key for {kid}: {did_document}"));
+    dpp_crypto::jws::verify_jws(proof, &key).expect("the proof verifies under the listed key");
+}
+
+async fn rotate_signing_key(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    body: serde_json::Value,
+    idempotency_key: Option<&str>,
+) -> reqwest::Response {
+    let mut request = client
+        .post(format!("{base}{ROTATE_ROUTE}"))
+        .bearer_auth(token)
+        .json(&body);
+    if let Some(key) = idempotency_key {
+        request = request.header("Idempotency-Key", key);
+    }
+    request
+        .send()
+        .await
+        .expect("POST signing-key/rotate failed")
+}
+
+async fn generate_evidence_file(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    id: &str,
+) -> Vec<u8> {
+    let response = client
+        .post(format!("{base}/vault/api/v1/dpp/{id}/evidence"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("evidence generation failed");
+    let status = response.status();
+    let record: serde_json::Value = response.json().await.expect("evidence record is JSON");
+    assert_eq!(status, 201, "evidence generation failed: {record}");
+    serde_json::to_vec(&record["dossier"]).expect("evidence dossier serialises")
+}
+
+async fn verify_evidence_file_in_node(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    file: &[u8],
+) -> serde_json::Value {
+    let response = client
+        .post(format!("{base}/vault/api/v1/evidence/verify"))
+        .bearer_auth(token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(file.to_vec())
+        .send()
+        .await
+        .expect("evidence verification failed");
+    let status = response.status();
+    let report: serde_json::Value = response.json().await.expect("verification report is JSON");
+    assert_eq!(status, 200, "evidence verification failed: {report}");
+    report
+}
+
+/// Checked without the node, against a copy of its DID document.
+fn verify_evidence_file_offline(
+    file: &[u8],
+    did_document: &serde_json::Value,
+) -> dpp_types::evidence::VerificationReport {
+    let issuer = dpp_vault::domain::verify::IssuerDocument::Known {
+        document: did_document,
+        source: "the node's DID document",
+    };
+    dpp_vault::domain::verify::verify_dossier_json(file, issuer, None)
+        .expect("the evidence file is a dossier")
+}
+
+fn node_report_all_verified(report: &serde_json::Value) -> bool {
+    serde_json::from_value::<dpp_types::evidence::VerificationReport>(report.clone())
+        .expect("node response is a verification report")
+        .all_verified()
+}
+
+fn node_report_has_failed_check(report: &serde_json::Value, name: &str) -> bool {
+    let report: dpp_types::evidence::VerificationReport =
+        serde_json::from_value(report.clone()).expect("node response is a verification report");
+    report
+        .checks
+        .iter()
+        .any(|check| check.name == name && check.status.is_failure())
+}
+
+/// A compromise rotation removes the old key from the current DID document.
+/// Active public reads keep the old proof until a successor replaces it; inactive
+/// records keep their lifecycle state and are inventoried rather than rewritten.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_published() {
+    let (base, _pg) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000077");
+    let client = reqwest::Client::new();
+
+    let original_id = publish_layered_battery(&base, &token, &client).await;
+    let suspended_id = publish_layered_battery_record(&base, &token, &client, "LOT-2026-10").await;
+    let suspension = client
+        .post(format!("{base}/vault/api/v1/dpp/{suspended_id}/suspend"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "reason": "recall investigation" }))
+        .send()
+        .await
+        .expect("suspending the second passport failed");
+    assert_eq!(suspension.status(), 200);
+    let suspended_before = client
+        .get(format!("{base}/vault/api/v1/dpp/{suspended_id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("suspended passport read failed");
+    assert_eq!(suspended_before.status(), 200);
+    let suspended_before: serde_json::Value = suspended_before
+        .json()
+        .await
+        .expect("suspended passport JSON");
+    assert_eq!(suspended_before["status"], "suspended");
+    let suspended_old_proof = suspended_before["publicJwsSignature"]
+        .as_str()
+        .expect("suspended passport retains its published proof")
+        .to_owned();
+
+    let original_read = client
+        .get(format!("{base}/vault/public/dpp/{original_id}"))
+        .send()
+        .await
+        .expect("initial public read failed");
+    assert_eq!(original_read.status(), 200);
+    let original_read: serde_json::Value = original_read.json().await.expect("public JSON");
+    assert_eq!(original_read["id"], original_id);
+    let old_proof = original_read["publicJwsSignature"]
+        .as_str()
+        .expect("published passport has a public proof")
+        .to_owned();
+    let old_key_id = protected_header(&old_proof)["kid"]
+        .as_str()
+        .expect("proof names its signing key")
+        .to_owned();
+    assert_eq!(
+        protected_header(&suspended_old_proof)["kid"],
+        old_key_id,
+        "the preserved suspended passport was signed by the compromised key"
+    );
+    let old_document = node_did_document(&client, &base).await;
+    assert_proof_verifies_under(&old_document, &old_proof, "EdDSA", &old_key_id);
+    assert_proof_verifies_under(&old_document, &suspended_old_proof, "EdDSA", &old_key_id);
+
+    let old_evidence_file = generate_evidence_file(&client, &base, &token, &original_id).await;
+    let old_node_report =
+        verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
+    assert!(node_report_all_verified(&old_node_report));
+    assert!(verify_evidence_file_offline(&old_evidence_file, &old_document).all_verified());
+
+    // This is the operator's compromise rotation action. It is intentionally a
+    // distinct mode from routine rotation, which keeps the replaced key valid.
+    let rotated_response = rotate_signing_key(
+        &client,
+        &base,
+        &token,
+        serde_json::json!({ "compromised": true }),
+        None,
+    )
+    .await;
+    let status = rotated_response.status();
+    let rotated: serde_json::Value = rotated_response
+        .json()
+        .await
+        .expect("rotation response is JSON");
+    assert_eq!(status, 200, "compromise rotation failed: {rotated}");
+
+    let current_document = node_did_document(&client, &base).await;
+    let new_key_id = rotated["keyId"].as_str().expect("new key id");
+    assert_eq!(current_document["authentication"][0], new_key_id);
+    let methods = current_document["verificationMethod"]
+        .as_array()
+        .expect("DID document methods");
+    assert!(
+        methods.iter().all(|method| method["id"] != old_key_id),
+        "the compromised key is absent from the current DID document: {current_document}"
+    );
+    assert!(
+        dpp_crypto::jws::resolve_verification_key(&current_document, &old_proof).is_none(),
+        "offline verification against the current DID cannot resolve the old proof"
+    );
+
+    let suspended_after = client
+        .get(format!("{base}/vault/api/v1/dpp/{suspended_id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("inactive passport read after rotation failed");
+    assert_eq!(suspended_after.status(), 200);
+    let suspended_after: serde_json::Value = suspended_after
+        .json()
+        .await
+        .expect("suspended passport JSON");
+    assert_eq!(suspended_after["status"], "suspended");
+    assert_eq!(suspended_after["publicJwsSignature"], suspended_old_proof);
+    let suspended_public = client
+        .get(format!("{base}/vault/public/dpp/{suspended_id}"))
+        .send()
+        .await
+        .expect("suspended public read failed");
+    assert_eq!(suspended_public.status(), 410);
+
+    let inventory = client
+        .get(format!("{base}/vault/api/v1/dpps?limit=100"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("all-status inventory request failed");
+    assert_eq!(inventory.status(), 200);
+    let inventory: serde_json::Value = inventory.json().await.expect("inventory JSON");
+    let records = inventory["dpps"].as_array().expect("inventory records");
+    assert!(
+        records
+            .iter()
+            .any(|record| { record["id"] == original_id && record["status"] == "active" })
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| { record["id"] == suspended_id && record["status"] == "suspended" })
+    );
+
+    let still_public = client
+        .get(format!("{base}/vault/public/dpp/{original_id}"))
+        .send()
+        .await
+        .expect("public read after key revocation failed");
+    assert_eq!(still_public.status(), 200);
+    let still_public: serde_json::Value = still_public.json().await.expect("public JSON");
+    assert_eq!(still_public["id"], original_id);
+    assert_eq!(still_public["status"], "active");
+    assert!(
+        still_public.get("revoked").is_none(),
+        "public reads do not add a revoked marker"
+    );
+    assert_eq!(still_public["publicJwsSignature"], old_proof);
+    let authenticated_read = client
+        .get(format!("{base}/vault/api/v1/dpp/{original_id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("authenticated predecessor read failed");
+    assert_eq!(authenticated_read.status(), 200);
+    let authenticated_read: serde_json::Value =
+        authenticated_read.json().await.expect("predecessor JSON");
+    assert_eq!(authenticated_read["status"], "active");
+    assert_eq!(authenticated_read["publicJwsSignature"], old_proof);
+
+    // An old dossier still brings the revoked key along, and every signature in
+    // it fits that key. The issuer does not publish the key any more.
+    let stale_node_report =
+        verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
+    assert!(
+        node_report_has_failed_check(&stale_node_report, "issuer_key"),
+        "a dossier signed with the revoked key: {stale_node_report}"
+    );
+    assert!(verify_evidence_file_offline(&old_evidence_file, &current_document).any_failed());
+
+    // A dossier generated now carries the current DID document, which no longer
+    // names the key that signed this passport.
+    let fresh_evidence_file = generate_evidence_file(&client, &base, &token, &original_id).await;
+    let fresh_node_report =
+        verify_evidence_file_in_node(&client, &base, &token, &fresh_evidence_file).await;
+    assert!(
+        !node_report_all_verified(&fresh_node_report),
+        "the current DID makes the old passport proof unverifiable: {fresh_node_report}"
+    );
+    let fresh_offline_report =
+        verify_evidence_file_offline(&fresh_evidence_file, &current_document);
+    assert!(
+        fresh_offline_report.any_failed(),
+        "offline verification of the fresh dossier must fail too"
+    );
+    for name in ["full_view_signature", "public_view_signature"] {
+        assert!(
+            node_report_has_failed_check(&fresh_node_report, name),
+            "node must identify the revoked passport proof as {name}: {fresh_node_report}"
+        );
+        assert!(
+            fresh_offline_report
+                .checks
+                .iter()
+                .any(|check| check.name == name && check.status.is_failure()),
+            "offline verifier must identify the revoked passport proof as {name}"
+        );
+    }
+
+    // Reissue rather than alter the published passport. An empty patch preserves
+    // its product content while the ordinary publish path signs the successor.
+    let amendment = client
+        .post(format!("{base}/vault/api/v1/dpp/{original_id}/amend"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "patch": {},
+            "reason": "Successor issued after signing-key compromise"
+        }))
+        .send()
+        .await
+        .expect("successor publication failed");
+    let status = amendment.status();
+    let successor: serde_json::Value = amendment.json().await.expect("successor is JSON");
+    assert_eq!(status, 201, "successor publication failed: {successor}");
+    let successor_id = successor["id"].as_str().expect("successor id").to_owned();
+    assert_eq!(successor["supersedesId"], original_id);
+    assert_ne!(successor_id, original_id);
+
+    let predecessor = client
+        .get(format!("{base}/vault/api/v1/dpp/{original_id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("predecessor read failed");
+    assert_eq!(predecessor.status(), 200);
+    let predecessor: serde_json::Value = predecessor.json().await.expect("predecessor JSON");
+    assert_eq!(predecessor["status"], "superseded");
+    assert_eq!(predecessor["publicJwsSignature"], old_proof);
+
+    let successor_read = client
+        .get(format!("{base}/vault/public/dpp/{original_id}"))
+        .send()
+        .await
+        .expect("public successor read failed");
+    assert_eq!(successor_read.status(), 200);
+    assert_eq!(
+        successor_read
+            .headers()
+            .get(reqwest::header::CONTENT_LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some(format!("./{successor_id}").as_str())
+    );
+    let successor_read: serde_json::Value = successor_read.json().await.expect("successor JSON");
+    assert_eq!(successor_read["id"], successor_id);
+    assert_eq!(successor_read["supersedesId"], original_id);
+    assert_proof_verifies_under(
+        &current_document,
+        successor_read["publicJwsSignature"]
+            .as_str()
+            .expect("successor public proof"),
+        "EdDSA",
+        new_key_id,
+    );
+
+    let successor_evidence_file =
+        generate_evidence_file(&client, &base, &token, &successor_id).await;
+    let successor_node_report =
+        verify_evidence_file_in_node(&client, &base, &token, &successor_evidence_file).await;
+    assert!(node_report_all_verified(&successor_node_report));
+
+    let final_document = node_did_document(&client, &base).await;
+    assert!(verify_evidence_file_offline(&successor_evidence_file, &final_document).all_verified());
+    assert!(
+        final_document["verificationMethod"]
+            .as_array()
+            .expect("final DID methods")
+            .iter()
+            .all(|method| method["id"] != old_key_id),
+        "publishing a successor does not restore the revoked key"
+    );
+
+    // The successor changes nothing for the two old files: the revoked key signed
+    // the old passport, whichever document the file brings along.
+    let stale_after_successor =
+        verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
+    assert!(node_report_has_failed_check(
+        &stale_after_successor,
+        "issuer_key"
+    ));
+    assert!(verify_evidence_file_offline(&old_evidence_file, &final_document).any_failed());
+    let fresh_after_successor =
+        verify_evidence_file_in_node(&client, &base, &token, &fresh_evidence_file).await;
+    assert!(!node_report_all_verified(&fresh_after_successor));
+    assert!(verify_evidence_file_offline(&fresh_evidence_file, &final_document).any_failed());
+}
+
+/// A node that published one passport under its Ed25519 key and was then rotated
+/// to the requested EC algorithm through the route.
+struct RotatedNode {
+    base: String,
+    token: String,
+    client: reqwest::Client,
+    published_before: String,
+    rotated: serde_json::Value,
+    _pg: TestPg,
+}
+
+async fn a_node_rotated_to(algorithm: dpp_crypto::jws::KeyAlgorithm) -> RotatedNode {
+    let (base, pg) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000077");
+    let client = reqwest::Client::new();
+
+    let published_before = publish_layered_battery(&base, &token, &client).await;
+    let resp = rotate_signing_key(
+        &client,
+        &base,
+        &token,
+        serde_json::json!({ "algorithm": algorithm.jose_alg() }),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let rotated = resp.json().await.expect("the rotation answers JSON");
+    RotatedNode {
+        base,
+        token,
+        client,
+        published_before,
+        rotated,
+        _pg: pg,
+    }
+}
+
+async fn assert_rotation_publishes_both_key_shapes(
+    algorithm: dpp_crypto::jws::KeyAlgorithm,
+    curve: &str,
+) {
+    let node = a_node_rotated_to(algorithm).await;
+
+    assert_eq!(
+        node.rotated["algorithm"],
+        algorithm.jose_alg(),
+        "{}",
+        node.rotated
+    );
+    assert_eq!(
+        node.rotated["previousAlgorithm"], "EdDSA",
+        "{}",
+        node.rotated
+    );
+    assert_eq!(node.rotated["keyStoreHoldsEcKey"], true, "{}", node.rotated);
+
+    let document = node_did_document(&node.client, &node.base).await;
+    let methods = document["verificationMethod"].as_array().expect("methods");
+    assert_eq!(
+        methods.len(),
+        2,
+        "the new key and the one it replaced: {document}"
+    );
+    let shape_of = |id: &serde_json::Value| {
+        let method = methods
+            .iter()
+            .find(|method| &method["id"] == id)
+            .unwrap_or_else(|| panic!("the document does not list {id}: {document}"));
+        (
+            method["publicKeyJwk"]["kty"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned(),
+            method["publicKeyJwk"]["crv"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned(),
+        )
+    };
+    assert_eq!(
+        shape_of(&node.rotated["keyId"]),
+        ("EC".to_owned(), curve.to_owned())
+    );
+    assert_eq!(
+        shape_of(&node.rotated["previousKeyId"]),
+        ("OKP".to_owned(), "Ed25519".to_owned())
+    );
+}
+
+async fn assert_passport_published_before_rotation_still_verifies(
+    algorithm: dpp_crypto::jws::KeyAlgorithm,
+) {
+    let node = a_node_rotated_to(algorithm).await;
+    let proof = public_proof(&node.client, &node.base, &node.published_before).await;
+    let document = node_did_document(&node.client, &node.base).await;
+
+    assert_proof_verifies_under(
+        &document,
+        &proof,
+        "EdDSA",
+        node.rotated["previousKeyId"].as_str().expect("a key id"),
+    );
+}
+
+async fn assert_passport_published_after_rotation_uses_new_algorithm(
+    algorithm: dpp_crypto::jws::KeyAlgorithm,
+) {
+    let node = a_node_rotated_to(algorithm).await;
+    let after = publish_battery(
+        &node.client,
+        &node.base,
+        &node.token,
+        "09506000134369",
+        "Published After The Rotation",
+        None,
+    )
+    .await;
+    let proof = public_proof(&node.client, &node.base, &after).await;
+    let document = node_did_document(&node.client, &node.base).await;
+
+    assert_proof_verifies_under(
+        &document,
+        &proof,
+        algorithm.jose_alg(),
+        node.rotated["keyId"].as_str().expect("a key id"),
+    );
+}
+
+/// An operator rotates the node to ES256 through the route, and the DID document
+/// then lists both keys, each in its own JWK shape.
+#[tokio::test(flavor = "multi_thread")]
+async fn rotating_to_es256_through_the_route_leaves_a_did_document_listing_both_keys_each_in_its_own_jwk_shape()
+ {
+    assert_rotation_publishes_both_key_shapes(dpp_crypto::jws::KeyAlgorithm::EcdsaP256, "P-256")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passport_published_before_a_rotation_to_es256_still_verifies_after_it() {
+    assert_passport_published_before_rotation_still_verifies(
+        dpp_crypto::jws::KeyAlgorithm::EcdsaP256,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passport_published_after_a_rotation_to_es256_is_signed_es256_and_verifies() {
+    assert_passport_published_after_rotation_uses_new_algorithm(
+        dpp_crypto::jws::KeyAlgorithm::EcdsaP256,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rotating_to_es384_through_the_route_leaves_a_did_document_listing_both_key_shapes() {
+    assert_rotation_publishes_both_key_shapes(dpp_crypto::jws::KeyAlgorithm::EcdsaP384, "P-384")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rotating_to_es512_through_the_route_leaves_a_did_document_listing_both_key_shapes() {
+    assert_rotation_publishes_both_key_shapes(dpp_crypto::jws::KeyAlgorithm::EcdsaP521, "P-521")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passport_published_before_a_rotation_to_es384_still_verifies_after_it() {
+    assert_passport_published_before_rotation_still_verifies(
+        dpp_crypto::jws::KeyAlgorithm::EcdsaP384,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passport_published_before_a_rotation_to_es512_still_verifies_after_it() {
+    assert_passport_published_before_rotation_still_verifies(
+        dpp_crypto::jws::KeyAlgorithm::EcdsaP521,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passport_published_after_a_rotation_to_es384_is_signed_es384_and_verifies() {
+    assert_passport_published_after_rotation_uses_new_algorithm(
+        dpp_crypto::jws::KeyAlgorithm::EcdsaP384,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passport_published_after_a_rotation_to_es512_is_signed_es512_and_verifies() {
+    assert_passport_published_after_rotation_uses_new_algorithm(
+        dpp_crypto::jws::KeyAlgorithm::EcdsaP521,
+    )
+    .await;
+}
+
+/// A rotation that names no algorithm gives an Ed25519 node an Ed25519 successor:
+/// ES256 is chosen, never arrived at.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotation_naming_no_algorithm_leaves_an_ed25519_node_on_ed25519() {
+    let (base, _pg) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000076");
+    let client = reqwest::Client::new();
+
+    let resp = rotate_signing_key(&client, &base, &token, serde_json::json!({}), None).await;
+
+    assert_eq!(resp.status(), 200);
+    let rotated: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(rotated["algorithm"], "EdDSA", "{rotated}");
+    assert_eq!(rotated["keyStoreHoldsEcKey"], false, "{rotated}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_is_not_admin_cannot_rotate_the_signing_key() {
+    let (base, _pg) = start_db_and_node().await;
+    let client = reqwest::Client::new();
+    let before = node_did_document(&client, &base).await;
+
+    for scope in ["read", "write"] {
+        let token = make_jwt_scoped("00000000-0000-0000-0000-000000000075", scope);
+        let resp = rotate_signing_key(
+            &client,
+            &base,
+            &token,
+            serde_json::json!({ "algorithm": "ES256" }),
+            None,
+        )
+        .await;
+        assert_eq!(resp.status(), 403, "a {scope} key");
+    }
+
+    let unauthenticated = client
+        .post(format!("{base}{ROTATE_ROUTE}"))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .expect("request failed");
+    assert_eq!(unauthenticated.status(), 401);
+    assert_eq!(
+        node_did_document(&client, &base).await,
+        before,
+        "a refused rotation rotates nothing"
+    );
+}
+
+/// A name the crypto library does not offer is still refused, with no rotation.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_algorithm_the_node_does_not_offer_is_422_and_the_signing_key_is_unchanged() {
+    let (base, _pg) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000075");
+    let client = reqwest::Client::new();
+    let before = node_did_document(&client, &base).await;
+
+    for refused in ["RS256", "ES256K"] {
+        let response = rotate_signing_key(
+            &client,
+            &base,
+            &token,
+            serde_json::json!({ "algorithm": refused }),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), 422, "{refused}");
+        let problem: serde_json::Value = response.json().await.expect("a problem document");
+        assert!(
+            problem["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains(refused) && detail.contains("ES384")),
+            "the problem names the rejected and offered algorithms: {problem}"
+        );
+    }
+
+    assert_eq!(
+        node_did_document(&client, &base).await,
+        before,
+        "a refused algorithm rotates nothing"
+    );
+}
+
+/// A lost amend answer is recoverable: the same key returns the first successor
+/// rather than trying to amend the now-superseded predecessor again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_amend_under_the_same_idempotency_key_returns_the_same_successor() {
+    let pg = start_pg().await;
+    let base = start_node_with_idempotency(pg.dal.clone()).await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000082");
+    let client = reqwest::Client::new();
+
+    let created = client
+        .post(format!("{base}/vault/api/v1/dpp"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "productName": "Retry-safe battery",
+            "manufacturer": {"name": "SmokeTestCorp", "address": "Berlin, DE"},
+            "materials": [],
+        }))
+        .send()
+        .await
+        .expect("create request failed");
+    let status = created.status();
+    let created: serde_json::Value = created.json().await.expect("created passport JSON");
+    assert_eq!(status, 201, "create failed: {created}");
+    let original_id = created["id"].as_str().expect("original passport id");
+
+    let published = client
+        .post(format!("{base}/vault/api/v1/dpp/{original_id}/publish"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .expect("publish request failed");
+    let status = published.status();
+    let published_body = published.text().await.unwrap_or_default();
+    assert_eq!(status, 200, "publish failed: {published_body}");
+
+    let amend_url = format!("{base}/vault/api/v1/dpp/{original_id}/amend");
+    let body = br#"{"patch":{"productName":"Retry-safe successor"}}"#;
+    let first = client
+        .post(&amend_url)
+        .bearer_auth(&token)
+        .header("Idempotency-Key", "amend-once")
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_vec())
+        .send()
+        .await
+        .expect("first amend request failed");
+    let status = first.status();
+    let first: serde_json::Value = first.json().await.expect("first successor JSON");
+    assert_eq!(status, 201, "first amend failed: {first}");
+    let successor_id = first["id"].as_str().expect("successor id").to_owned();
+
+    let replay = client
+        .post(&amend_url)
+        .bearer_auth(&token)
+        .header("Idempotency-Key", "amend-once")
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_vec())
+        .send()
+        .await
+        .expect("amend retry failed");
+    assert_eq!(replay.status(), 201, "retry must return the first outcome");
+    assert_eq!(
+        replay
+            .headers()
+            .get("idempotency-replayed")
+            .and_then(|value| value.to_str().ok()),
+        Some("true"),
+        "the response identifies a replay"
+    );
+    let replay: serde_json::Value = replay.json().await.expect("replayed successor JSON");
+    assert_eq!(
+        replay["id"].as_str(),
+        Some(successor_id.as_str()),
+        "a retry returns the successor created by the first amend"
+    );
+}
+
+/// A rotation cannot be undone: each key it archives stays published. A client that
+/// retries a request whose answer it lost, under the same `Idempotency-Key`, must
+/// get that answer again, and not a second rotation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_rotation_under_the_same_idempotency_key_rotates_once() {
+    let pg = start_pg().await;
+    let base = start_node_with_idempotency(pg.dal.clone()).await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000073");
+    let client = reqwest::Client::new();
+    let body = serde_json::json!({ "algorithm": "ES256" });
+
+    let first = rotate_signing_key(&client, &base, &token, body.clone(), Some("rotate-once")).await;
+    assert_eq!(first.status(), 200);
+    let first: serde_json::Value = first.json().await.unwrap();
+    let retry = rotate_signing_key(&client, &base, &token, body, Some("rotate-once")).await;
+    assert_eq!(retry.status(), 200);
+    let retry: serde_json::Value = retry.json().await.unwrap();
+
+    assert_eq!(retry, first, "the retry is answered with the first answer");
+    let document = node_did_document(&client, &base).await;
+    assert_eq!(
+        document["verificationMethod"].as_array().map(Vec::len),
+        Some(2),
+        "one rotation, so the new key and the one it replaced: {document}"
+    );
+}
+
+/// Two successive EC rotations preserve every published key and the passports
+/// signed under each one.
+#[tokio::test(flavor = "multi_thread")]
+async fn rotating_through_es384_and_es512_keeps_each_passport_verifiable() {
+    let (base, _pg) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000074");
+    let client = reqwest::Client::new();
+    let ed25519_id = publish_layered_battery(&base, &token, &client).await;
+    let ed25519_proof = public_proof(&client, &base, &ed25519_id).await;
+
+    let p384_response = rotate_signing_key(
+        &client,
+        &base,
+        &token,
+        serde_json::json!({ "algorithm": "ES384" }),
+        None,
+    )
+    .await;
+    assert_eq!(p384_response.status(), 200);
+    let p384_rotation: serde_json::Value = p384_response.json().await.expect("P-384 rotation");
+    assert_eq!(p384_rotation["algorithm"], "ES384", "{p384_rotation}");
+
+    let p384_id = publish_battery(
+        &client,
+        &base,
+        &token,
+        "09506000133362",
+        "P-384 battery",
+        None,
+    )
+    .await;
+    let p384_proof = public_proof(&client, &base, &p384_id).await;
+
+    let p521_response = rotate_signing_key(
+        &client,
+        &base,
+        &token,
+        serde_json::json!({ "algorithm": "ES512" }),
+        None,
+    )
+    .await;
+    assert_eq!(p521_response.status(), 200);
+    let p521_rotation: serde_json::Value = p521_response.json().await.expect("P-521 rotation");
+    assert_eq!(p521_rotation["algorithm"], "ES512", "{p521_rotation}");
+    assert_eq!(p384_rotation["keyId"], p521_rotation["previousKeyId"]);
+
+    let p521_id = publish_battery(
+        &client,
+        &base,
+        &token,
+        "09506000132372",
+        "P-521 battery",
+        None,
+    )
+    .await;
+    let p521_proof = public_proof(&client, &base, &p521_id).await;
+    let document = node_did_document(&client, &base).await;
+    let methods = document["verificationMethod"].as_array().expect("methods");
+    assert_eq!(methods.len(), 3, "the current key and both replaced keys");
+    let curves: Vec<(&str, &str)> = methods
+        .iter()
+        .map(|method| {
+            let jwk = &method["publicKeyJwk"];
+            (
+                jwk["kty"].as_str().unwrap_or(""),
+                jwk["crv"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert!(curves.contains(&("OKP", "Ed25519")), "{curves:?}");
+    assert!(curves.contains(&("EC", "P-384")), "{curves:?}");
+    assert!(curves.contains(&("EC", "P-521")), "{curves:?}");
+
+    assert_proof_verifies_under(
+        &document,
+        &ed25519_proof,
+        "EdDSA",
+        p384_rotation["previousKeyId"].as_str().expect("old key id"),
+    );
+    assert_proof_verifies_under(
+        &document,
+        &p384_proof,
+        "ES384",
+        p521_rotation["previousKeyId"]
+            .as_str()
+            .expect("P-384 key id"),
+    );
+    assert_proof_verifies_under(
+        &document,
+        &p521_proof,
+        "ES512",
+        p521_rotation["keyId"].as_str().expect("P-521 key id"),
+    );
 }

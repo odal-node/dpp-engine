@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use dpp_domain::PersonalDataStatement;
 use dpp_domain::passport::{ComponentRef, DerivationRef, ManufacturerInfo, MaterialEntry};
-use dpp_domain::product_group::{ProductGroup, ProductGroupData};
+use dpp_domain::product_group::{BatteryStatus, ProductGroup, ProductGroupData};
 use serde::{Deserialize, Serialize};
 
 /// The request body for passport creation, as **one** type.
@@ -218,6 +218,32 @@ pub fn carrier_serial_problem(serial: &str) -> Option<String> {
                 format!("contains {c:?}, which is outside GS1 CSET 82")
             }
         })
+}
+
+/// Why `batteryStatus: waste` cannot be set directly, or `None` otherwise.
+#[must_use]
+pub fn battery_status_waste_problem(status: Option<&BatteryStatus>) -> Option<&'static str> {
+    matches!(status, Some(BatteryStatus::Waste)).then_some(
+        "productGroupData.batteryStatus cannot be 'waste' directly. This node release does not \
+         expose a versioned lifeStatus waste-transition route. The transfer route accepts reason \
+         'wasteHandover' to record the responsibility handover, but does not change either status.",
+    )
+}
+
+#[cfg(test)]
+mod battery_status_tests {
+    use super::{BatteryStatus, battery_status_waste_problem};
+
+    #[test]
+    fn only_waste_cannot_be_set_directly_and_the_reason_names_it() {
+        assert_eq!(battery_status_waste_problem(None), None);
+        assert_eq!(
+            battery_status_waste_problem(Some(&BatteryStatus::Original)),
+            None
+        );
+        let reason = battery_status_waste_problem(Some(&BatteryStatus::Waste)).expect("a reason");
+        assert!(reason.contains("cannot be 'waste' directly"), "{reason}");
+    }
 }
 
 #[cfg(test)]

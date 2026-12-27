@@ -76,7 +76,9 @@ Use two hostnames on the operator's domain:
 `DID_WEB_BASE_URL` is the origin that serves `/.well-known/did.json`, and
 `RESOLVER_BASE_URL` is the QR code origin. Both are effectively permanent: the DID
 identifies the signer, and the resolver URL is signed into every passport. Decide them
-before the first publish.
+before the first publish. The DID is made of the host and the port alone, so
+`DID_WEB_BASE_URL` takes no path, and each node needs a host name of its own, or a public
+port of its own.
 
 ### 2. Harden the VM
 
@@ -194,7 +196,7 @@ refused, since a limit that was never exceeded is untested.
 | `KEY_STORE_PASSPHRASE` | Yes | Generated; kept in a password manager and in a sealed offline copy. Losing it loses the signing identity |
 | `DID_WEB_BASE_URL` | Yes | `https://api.operator.example` |
 | `RESOLVER_BASE_URL` | Yes | `https://dpp.operator.example` |
-| `SIGNING_KEY_ALGORITHM` | No | `EdDSA` (default) or `ES256`: the algorithm of the key the node generates the first time its key store has none. It never changes an existing key; use a rotation. A key store that holds an ES256 key does not open in a build from before dpp-core 0.25.0, so choosing ES256 ends the option of rolling the node back past that release |
+| `SIGNING_KEY_ALGORITHM` | No | `EdDSA` (default), `ES256`, `ES384` or `ES512`: the algorithm of the key the node generates the first time its key store has none. It never changes an existing key; use a rotation. A key store that holds an EC key does not open in a build from before dpp-core 0.25.0, so choosing any ES algorithm ends the option of rolling the node back past that release |
 | `KEY_STORE_PATH` | Set by Compose | Leave it on the `node-data` volume; anywhere else, a container recreate generates a new key |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | For onboarding | Remove them once API keys exist, unless you want the recovery path available |
 | `ODAL_VERSION` | Yes | A release number without the tag's `v` (tag `v0.14.0` is image `0.14.0`). Never `latest`. Record the image digest you deploy, and pin the PostgreSQL image digest too |
@@ -205,7 +207,7 @@ refused, since a limit that was never exceeded is untested.
 | `METRICS_ADDR` | No | The node's listener only; keep it on loopback. The Compose file fixes the resolver's own. See [METRICS-PLAN.md](METRICS-PLAN.md) |
 | `PLUGINS_DIR` | Set by Compose (`/plugins`) | Put the signed product group `.wasm` files and their `.sig` files on the `node-plugins` volume, and set `PLUGIN_SIGNING_KEY` |
 | `RULESET_BUNDLE_PATH`, `RULESET_PUBLISHER_PUBKEY` | No | Both or neither. The key is bare base64url for an Ed25519 publisher, or a JWK that carries its algorithm for one that signs under ES256; a bundle signed under another algorithm than the pinned key's is refused. A bad bundle keeps the last good one and increments `ruleset_load_failures_total`. A new bundle is taken within `RULESET_POLL_INTERVAL_SECS` (default 300), or at once with `odal ruleset reload` |
-| `DATABASE_MIGRATE_URL` | No | With it, migrations run at every start. For a stricter setup, start once with it set to apply migrations, then remove it so the long-running node holds only the application role |
+| `DATABASE_MIGRATE_URL` | Set by Compose | For the `migrate` service only, which applies the migrations and exits before the node starts. The node is given neither this nor `DATABASE_POSTGRES_PASS`, so it holds only the application role. For a database outside this Compose file, run `dpp-node migrate` with it set |
 | `CORS_ALLOWED_ORIGINS` | No | Only a browser front end's origin |
 | `SEAL_*` | No | Sealing is experimental. Leave it unset, or use `SEAL_PROVIDER=local` to exercise the seal paths with clearly unqualified seals |
 | `EU_REGISTRY_*`, `BACKUP_S3_*`, `SNAPSHOT_*` | No | Leave unset until the service exists; see `.env.example` |
@@ -213,14 +215,14 @@ refused, since a limit that was never exceeded is untested.
 ### 5. First start
 
 ```bash
-docker compose -f docker/docker-compose.yml up -d
+docker compose --env-file .env -f docker/docker-compose.yml up -d
 ```
 
 With `ODAL_VERSION` pinned this runs the published images; add `--build` to compile the
 same Dockerfiles from the checked-out source. On first start PostgreSQL runs
-`ops/bootstrap/` (which creates the `odal_app` role), the node applies the migrations,
-and the health checks turn green. Then onboard as in the
-[operator setup](../guides/OPERATOR-SETUP.md#3-onboard).
+`ops/bootstrap/` (which creates the `odal_app` role), the `migrate` service applies the
+migrations and exits, and then the node starts. When its health checks are green,
+onboard as in the [operator setup](../guides/OPERATOR-SETUP.md#3-onboard).
 
 ### 6. Go-live checks
 
@@ -232,8 +234,35 @@ Do all seven and record the results. They are also the baseline for later incide
 2. Create and publish a test passport with an API key.
 3. Resolve it on the resolver host as JSON-LD and as HTML; the signature must verify.
 4. Scan its QR code with a phone on mobile data, not the VM's network.
-5. Tamper test: change a field of the published passport directly in PostgreSQL. The
-   resolver must answer `409`.
+5. Tamper test, on the passport from step 2. Set `ID` to its id, and read what the
+   resolver answers with:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' -H 'accept: application/ld+json' "https://dpp.operator.example/dpp/$ID"
+   ```
+
+   1. Change its content. The **database** must refuse, with `ODAL_RETENTION`: a
+      published passport is locked, for the superuser too.
+
+      ```bash
+      docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres psql -U postgres -d odal -c \
+        "UPDATE odal.passport SET doc = jsonb_set(doc, '{productName}', '\"changed\"') WHERE id = '$ID'"
+      ```
+
+   2. Break its signature, which the lock does not cover, by reversing the last 20
+      characters. The **resolver** must answer `409` once its cached copy has expired
+      (`CACHE_TTL_SECS`, 30 seconds by default).
+
+      ```bash
+      docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres psql -U postgres -d odal -c \
+        "UPDATE odal.passport SET doc = jsonb_set(doc, '{publicJwsSignature}', to_jsonb(left(doc->>'publicJwsSignature', -20) || reverse(right(doc->>'publicJwsSignature', 20)))) WHERE id = '$ID'"
+      ```
+
+   3. Run the second statement again. It undoes itself, and the resolver answers `200`.
+
+   A changed field would not give a `409` even if the lock were bypassed. The resolver
+   serves what was signed and not what is stored, so a reader would go on getting the
+   original.
 6. Verify the audit trail is intact (generate a dossier and `odal verify` it).
 7. Stop the node during a publish and restart it. The registry outbox row must still be
    there.
@@ -242,18 +271,22 @@ Do all seven and record the results. They are also the baseline for later incide
 
 ### Backups
 
-Back up two things, together and off the VM:
+Back up these together, and off the VM:
 
 - `pg_dump -Fc` of the `odal` database, nightly.
 - `keystore.enc` from the `node-data` volume.
+- The `node-plugins` volume, if plugins are installed: each plugin with its `.sig` file.
+  A node restored without them still starts, and those product groups then run with no
+  compliance check. The command is under
+  [Upgrading with plugins installed](#upgrading-with-plugins-installed).
 
-Send both to versioned object storage with a retention period. Never store
+Send them to versioned object storage with a retention period. Never store
 `KEY_STORE_PASSPHRASE` beside them. Redis and NATS hold caches and replayable events;
 leave them out.
 
-**Restore monthly** on a scratch VM: restore the dump and the key store, start the node,
-and check that an old passport still resolves and verifies. Aim for under an hour. An
-untested backup is not a backup.
+**Restore monthly** on a scratch VM: restore the dump, the key store and any
+plugins, start the node, and check that an old passport still resolves and verifies. Aim
+for under an hour. An untested backup is not a backup.
 
 ### Monitoring
 
@@ -271,6 +304,11 @@ Alert at least on: `trust_mode` below its expected value for any port,
 `signing_failures_total` increasing, `registry_outbox_stalled > 0`,
 `ruleset_load_failures_total` increasing, and disk above 80%. Rules are in
 [METRICS-PLAN.md](METRICS-PLAN.md#starter-alert-rules).
+
+`KEYSTORE_INTEGRITY_FAIL` at start means the key store failed its integrity check
+(tampering, or a wrong passphrase) or could not be read: page. `KEYSTORE_LOCKED` means
+another process holds the store, typically an overlapping restart or a second node on
+the same volume: it does not page. Make sure only one node runs on the volume.
 
 #### A stalled registry row
 
@@ -340,10 +378,83 @@ handover that matters in the registry.
 ### Upgrades
 
 1. Back up. Migrations only go forward, so the backup is the rollback.
-2. Bump `ODAL_VERSION` on a staging VM and run go-live checks 1 to 3.
-3. Repeat on production.
-4. Compare `rulesetVersion` on `/vault/api/v1/node/state` before and after.
-5. Record the upgrade (version, digest, date, result) for the operator.
+2. If plugins are installed, replace every precompiled one first; see
+   [Upgrading with plugins installed](#upgrading-with-plugins-installed).
+3. Bump `ODAL_VERSION` on a staging VM and run go-live checks 1 to 3. Compose stops the
+   old node before the `migrate` service starts, so nothing uses the schema while it
+   changes; an orchestrator of your own has to do the same. If `migrate` fails, the node
+   is not started, and the log of `migrate` says which migration it was. The way back is
+   the backup, with the version **and** the `docker-compose.yml` that ran before: an
+   image of 0.17 or earlier does not know `migrate`, and does not start from this file.
+4. Repeat on production.
+5. Compare `rulesetVersion` on `/vault/api/v1/node/state` before and after.
+6. Record the upgrade (version, digest, date, result) for the operator.
+
+#### Upgrading with plugins installed
+
+A product group plugin is stored on the `node-plugins` volume in one of two forms. A
+`.wasm` is portable: the node compiles it at every start, so a change of Wasmtime does
+not affect it. A `.cwasm` is precompiled for one major version of Wasmtime, the runtime
+inside the node. A node built on another major version refuses it and **does not
+start**, because without the plugin that product group would have no compliance rules.
+
+Do this before every upgrade, on staging and on production, while the old version is
+still running. Once the new version has refused the plugin, `odal plugin install` has
+no running node to call; before the upgrade, the old version refuses a `.cwasm` built
+for the new one.
+
+1. List what is installed. If no file ends in `.cwasm`, there is nothing to replace.
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml exec node ls -l /plugins
+   ```
+
+2. Copy the volume and keep the copy with the backup.
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml cp node:/plugins ./plugins-backup
+   ```
+
+3. For each `.cwasm`, install the `.wasm` of the same plugin, with its own signature
+   beside it as `<file>.sig`. The signature of the `.cwasm` does not cover it. If you
+   do not have the signed `.wasm`, get it from the plugin's publisher before upgrading.
+
+   ```bash
+   odal plugin install ./product-group-battery.wasm
+   ```
+
+   The node verifies it, puts it into service without a restart, and deletes the
+   `.cwasm`.
+4. List the volume again, confirm no `.cwasm` is left, and upgrade.
+5. After the upgrade, confirm the node's log has a `plugin loaded` line for each
+   product group.
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml logs node | grep "plugin loaded"
+   ```
+
+A `.cwasm` built for the new version can be installed afterwards. It replaces the
+`.wasm`, so the next upgrade starts from step 1 again.
+
+**If the node has already refused to start**, its log says `incompatible precompiled
+artifact` and names the file. Setting `ODAL_VERSION` back is not a way out: the
+migrations are applied before the node loads its plugins, so the database may already be
+ahead of the old version. Replace the file on the volume instead. Both copied files must be readable
+by every user (mode `0644`), since the node does not run as root.
+
+```bash
+chmod 0644 product-group-battery.wasm product-group-battery.wasm.sig
+docker compose --env-file .env -f docker/docker-compose.yml stop node
+docker compose --env-file .env -f docker/docker-compose.yml cp ./product-group-battery.wasm node:/plugins/
+docker compose --env-file .env -f docker/docker-compose.yml cp ./product-group-battery.wasm.sig node:/plugins/
+docker compose --env-file .env -f docker/docker-compose.yml run --rm --no-deps --entrypoint mv node \
+  /plugins/product-group-battery.cwasm /plugins/product-group-battery.cwasm.old
+docker compose --env-file .env -f docker/docker-compose.yml up -d node
+```
+
+The node ignores the renamed file, and checks the signature of the new one at start. Do
+not only move the `.cwasm` away: the node would start, and that product group would run
+with no compliance check.
 
 ### Signing key rotation
 
@@ -356,12 +467,22 @@ to the key store, so no state is saved in which the archive exists and the new k
 not.
 
 The new key keeps the algorithm of the one it replaces, unless the request names one:
-`"algorithm": "ES256"` on `POST /internal/keys/rotate` moves an Ed25519 node to ES256.
-The old key stays published under its own algorithm, so the DID document lists both,
-each in its own JWK shape (`OKP`/`Ed25519` and `EC`/`P-256`), and every earlier
-signature still verifies. ES384 and ES512 are refused.
+`"algorithm": "ES256"`, `"ES384"` or `"ES512"` on `POST /internal/keys/rotate`
+(the standalone identity service) or `POST /vault/api/v1/signing-key/rotate` (the
+node). The old key stays published under its own algorithm, so the DID document lists
+each key in its own JWK shape (`OKP`/`Ed25519`, `EC`/`P-256`, `EC`/`P-384` or
+`EC`/`P-521`), and every earlier signature still verifies. An algorithm not offered by
+the node is refused with `422`.
 
-Two things to know before choosing ES256:
+#### Which algorithm
+
+ES256 remains the interoperability baseline: the OpenID4VC High Assurance
+Interoperability Profile 1.0 expects verifiers to support it. P-384 is useful when
+matching qualified certificates issued on that curve. P-521 is not verified
+everywhere, so choose ES512 when deployment policy requires it and the intended
+verifiers support it.
+
+Two things to know before choosing an EC algorithm:
 
 - A key store that holds an EC key does not open in a build from before dpp-core 0.25.0.
   Once one exists, the node cannot be rolled back past the release that introduced it;
@@ -373,6 +494,216 @@ Two things to know before choosing ES256:
   signature over the same payload matches neither, so it cannot stand in for the stored
   one there. A verifier you build that does not pin bytes should compare what was
   signed, not the signature.
+
+#### Rotating the key of a running node
+
+An operator with an admin API key rotates the key a node signs with from the CLI:
+
+```bash
+odal key rotate                    # a new key under the current key's algorithm
+odal key rotate --algorithm es256  # a new ES256 key
+odal key rotate --algorithm es384  # a new ES384 key
+odal key rotate --algorithm es512  # a new ES512 key
+odal key rotate --algorithm eddsa  # a new Ed25519 key
+```
+
+`odal key` otherwise manages API keys. This command rotates the key the node signs
+passports and credentials with, and touches no API key. It calls
+`POST /vault/api/v1/signing-key/rotate`, which rotates in the node's own process, so
+the node still serves no signing endpoint: the identity service's `/internal/keys/rotate`
+is not mounted on it. Only an admin-scoped key may call the route.
+
+Without `--algorithm` the command names no algorithm, and the new key keeps the
+current key's: a node that never chose stays on Ed25519, and a node that moved to
+ES256, ES384 or ES512 stays on that algorithm when it rotates for hygiene. The
+algorithm changes only when the flag names one.
+
+Before:
+
+1. Back up the key store file, and the passphrase separately. This is the one step you
+   cannot take afterwards.
+2. If you are choosing an EC algorithm, accept that it is one-way for this release.
+   Once the key store holds an EC key, even an archived one, a build from before
+   dpp-core 0.25.0 refuses to open it, and rotating back to Ed25519 does not remove
+   the archived key. The command prints this when the store holds an EC key.
+
+After:
+
+1. Fetch `/.well-known/did.json`. It lists the new key first and the replaced one after
+   it, each in its own JWK shape. Record both thumbprints (see below).
+2. Read a passport published before the rotation: its proof names the replaced key and
+   still verifies. Publish one now: its proof names the new key.
+3. The node logs the rotation with the event code `SIGNING_KEY_ROTATED`, naming who
+   asked and the old and new key ids. A rotation nobody asked for is the one to alert
+   on.
+
+A rotation cannot be undone, and running the command again rotates again. Give the
+first run a key: `odal key rotate --idempotency-key <value>`, with the flag you need.
+If its answer is lost (a timeout, a dropped connection), run the same command with the
+same value and the same arguments within 24 hours: the node replays the first answer
+and does not rotate twice. Past 24 hours the node no longer holds the key, and a key
+added only on the retry is a new request, so either retry rotates again: check the DID
+document before running the command again. The replay also needs the node to have
+recorded its first answer. If the node logs "the write committed but its idempotency
+record did not; a retry may duplicate" for the rotation, the key is free again a minute
+later and a retry under it rotates again: check the DID document there too.
+
+If the node logs that the key store's directory could not be synced, the rotation is in
+effect and was answered as one, but a crash before the store is next written may bring
+back the store as it was before it. Find out why the directory could not be synced, and
+check the DID document after any restart.
+
+A passport being signed while the rotation lands is signed by the old key and names it,
+or by the new key and names that. Either way the key is listed in the DID document, so
+no passport is left naming a key the document omits.
+
+#### Responding to a compromised signing key
+
+Do not use routine rotation for a suspected key compromise. The compromise operation
+revokes the current key and installs its replacement in one key-store write; there is
+no separate revoke command to run first. It keeps the current algorithm, so do not
+pass `--algorithm`.
+
+1. Record the incident time and the operator taking action. Pause ordinary passport
+   creation, publishing, amendment and import workers at the ingress and job queue;
+   wait for in-flight requests and jobs to drain. Keep the authenticated key-rotation
+   and read routes available. Configure an incident-only exception for amendments:
+   allow only the amendment endpoint, called with the designated operator credential
+   with write scope from the known operator source, to issue successors. Keep every
+   other write route, writer and import worker paused; do not reopen ordinary write
+   traffic. Keep this restricted gate in place through inventory, successor issuance
+   and reconciliation: a request signed before rotation could otherwise persist
+   afterwards and escape the first inventory.
+
+2. Rotate with the compromise flag and a stable idempotency key:
+
+   ```bash
+   odal key rotate --compromised --idempotency-key <incident-rotation-id>
+   ```
+
+   Save the returned `previousKeyId` and `keyId`. If the response is lost, retry the
+   exact command with the same idempotency key and arguments within 24 hours. If that
+   replay window is gone, fetch the DID document before deciding whether another
+   rotation is needed; do not blindly run it again.
+
+3. Fetch `https://<node-host>/.well-known/did.json` directly and save the response.
+   Confirm the new `keyId` is the current authentication method and
+   `previousKeyId` is absent from both `authentication` and `verificationMethod`.
+   Record the document and its fetch time. A resolver may cache the old document for
+   five minutes, so tell verifiers to refresh it before making a current-trust decision.
+
+4. Inventory every passport before changing passport state. Export without a status
+   filter so the inventory includes active and inactive records, then match the `kid`
+   in each `jwsSignature` or `publicJwsSignature` protected header to `previousKeyId`:
+
+   ```bash
+   odal passport export --format json --output ./incident-all-statuses.json
+   ```
+
+   Keep the export and any pre-incident evidence dossiers as incident records. Do not
+   edit or re-sign a published passport in place.
+
+5. Record what readers and verifiers see before issuing successors. For an affected
+   active passport, a public read still returns its frozen signed view and old proof;
+   it does not add a `revoked` marker, and the authenticated read still says `active`.
+   A bare old JWS checked against the current DID cannot resolve its revoked `kid`,
+   so it fails. A pre-compromise evidence file fails its `issuer_key` check: it
+   brings the old key along and every signature in it fits, and the current DID
+   document does not list that key any more. The node compares with its own document.
+   Offline, give the current document yourself. An offline check against a DID
+   document saved before the incident still says `VERIFIED`, so tell everyone who
+   keeps a copy to fetch it again.
+
+   ```bash
+   curl -fsS https://<node-host>/.well-known/did.json -o did-current.json
+   odal verify ./<passport-id>-before-compromise.json
+   odal verify --offline --did-file did-current.json ./<passport-id>-before-compromise.json
+   ```
+
+6. For each affected active passport, generate a fresh dossier and verify it in the
+   node. The fresh dossier includes the current DID document, which omits the old key,
+   so its old passport proofs must fail the `full_view_signature`,
+   `public_view_signature` and `issuer_key` checks. Run the same file through the
+   offline dossier verifier; those checks must fail there too. Keep both reports and
+   the file.
+
+   ```bash
+   odal passport evidence <passport-id> --output ./<passport-id>-after-revocation.json
+   odal verify ./<passport-id>-after-revocation.json
+   odal verify --offline --did-file did-current.json ./<passport-id>-after-revocation.json
+   ```
+
+7. Publish a successor for every affected active passport. Before issuing them, use
+   the inventory's `componentRefs` to order affected records child-first. A successor
+   changes what the predecessor's public URL serves; any parent still pinning the old
+   child signature will fail its `component_graph` check. After a child successor is
+   published and verified, update each affected parent patch's complete
+   `componentRefs` list: point the child's `reference.uri` at the successor's public
+   URI and set `reference.publicJwsHash` to the lowercase-hex SHA-256 of that
+   successor's exact `publicJwsSignature`. Preserve each reference's `quantity` and
+   `role`, and leave unrelated references unchanged. Then amend and verify the parent.
+   Do not amend a parent before all affected child successors it references are ready.
+   If the dependency order is ambiguous or cannot be completed, keep the write gate in
+   place and escalate rather than publishing a parent with stale pins.
+
+   The published record is immutable, so use the amendment path; it creates and signs
+   a new passport and then marks the old one `superseded`. An empty patch preserves
+   product content for a passport with no affected component references:
+
+   ```bash
+   printf '{}' > ./unchanged-patch.json
+   odal passport amend <passport-id> \
+     --patch ./unchanged-patch.json \
+     --reason "Successor after signing-key compromise" \
+     --idempotency-key <distinct-successor-id>
+   ```
+
+   For a parent with affected children, use a patch file containing the full updated
+   `componentRefs` list instead of `{}`. Hash the compact signature bytes without a
+   trailing newline; for example, `printf '%s' '<publicJwsSignature>' | sha256sum`
+   prints the digest to record in `publicJwsHash`.
+
+   Use a different stable idempotency key for each passport, and reuse that key and
+   the same arguments on a retry. Process and verify each child successor before
+   amending a parent that references it. Record each successor id, then generate and
+   verify its evidence dossier:
+
+   ```bash
+   odal passport evidence <successor-id> --output ./<successor-id>-evidence.json
+   odal verify ./<successor-id>-evidence.json
+   odal verify --offline --did-file did-current.json ./<successor-id>-evidence.json
+   ```
+
+   The new proof must verify against the current DID document, both in the node and
+   offline; for a parent, also confirm `component_graph` passes. Confirm the
+   authenticated predecessor read says `superseded` and retains its original proof.
+   The public URL for the old id resolves to the successor after publication.
+
+8. For matching passports already `suspended`, `retired`, `superseded` or
+   `deactivated`, record the id, status, old signing `kid` and proof/evidence file in
+   the incident inventory, and leave the record and status unchanged. These are not
+   current active passports to reissue: do not reactivate, rewrite, or fork their
+   history to work around the lifecycle rule. The current amendment route only accepts
+   active passports. A suspended record remains suspended during this incident; if it
+   is ever to be reinstated, a new-key successor must be issued before or immediately
+   upon unsuspending it, with public reads fenced until the successor is verified.
+   The ordinary publish route alone is not a safe reinstatement procedure; if a
+   fenced successor path is unavailable, keep the passport suspended and escalate.
+   Retired, deactivated and already-superseded records stay in their existing states.
+   If an inactive parent references a child whose public proof has changed, inventory
+   the resulting component-pin mismatch; do not mutate that inactive parent's
+   `componentRefs` or lifecycle state during this procedure.
+   Their old signatures remain unverifiable against the current DID; this records the
+   compromise accurately and is not repaired by changing the passport's status.
+
+9. While the write gate is still in place, export all statuses again and reconcile
+   every `previousKeyId` match against the original inventory. Confirm that no active
+   passport still uses the old key, every inactive match is recorded with its
+   unchanged status, and no in-flight work persisted an old-key proof. Check the
+   structured `SIGNING_KEY_ROTATED` log has `previous_key_revoked=true`; retain the
+   rotation response, both DID snapshots, inventories and verification reports. Only
+   then resume normal publishing. Any active passport not yet superseded still has an
+   old proof that fails against the current DID, so do not mark the incident closed.
 
 ### The DID domain is a trust root
 

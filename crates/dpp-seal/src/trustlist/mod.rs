@@ -64,8 +64,8 @@
 //! that one constant raised until `structured-world/xml-sec#158` shipped. The
 //! signature is checked against the certificate the anchor or the LOTL
 //! authorised, pinned, never against whichever key the document offers (see
-//! `verify`). Germany's list is still refused, on a separate 100 000-node
-//! document ceiling; `tests/fixtures/local/README.md` has the measurement.
+//! `verify`). Germany's list is still refused, on two limits `xml-sec` does not
+//! let a caller raise; `tests/fixtures/local/README.md` has the measurements.
 //!
 //! # Time, not the present
 //!
@@ -91,12 +91,15 @@ mod verify;
 mod verify_tests;
 
 mod cache;
-pub use cache::from_cache;
+#[cfg(test)]
+pub(crate) use cache::MAX_CACHED_LIST_AGE;
+pub use cache::{TrustedListSnapshot, from_cache};
+pub(crate) use cache::{coverage_at, is_fresh, stale_reason};
 
 pub use anchor::{EU_LOTL_ANCHOR, LotlAnchor};
 pub use fetch::{
-    EU_LOTL_URL, MAX_TRUSTED_LIST_BYTES, fetch_lotl_pointers, fetch_trusted_list,
-    fetch_trusted_list_xml, national_pointers,
+    EU_LOTL_URL, MAX_TRUSTED_LIST_BYTES, fetch_lotl, fetch_trusted_list, fetch_trusted_list_xml,
+    national_pointers,
 };
 pub use model::{ListedProvider, ListedService, TrustedListPointer, UnverifiedTrustedList};
 pub use parse::{parse_lotl, parse_trusted_list};

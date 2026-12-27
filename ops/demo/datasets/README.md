@@ -70,7 +70,7 @@ odal passport validate            # names every missing field, per row
 odal passport import ops/demo/datasets/15-textile-100-products.csv
 
 # D: batteries with full Annex XIII content (JSON, not CSV)
-ODAL_API_KEY=odal_sk_... ops/demo/passports/load.sh
+ODAL_API_KEY=odal_sk_... bash ops/demo/passports/load.sh
 
 # E: broken input
 odal passport import ops/demo/datasets/04-textile-malformed-json.csv

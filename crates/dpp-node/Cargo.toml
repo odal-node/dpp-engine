@@ -43,6 +43,7 @@ reqwest      = { workspace = true }
 # Runtime
 async-trait  = { workspace = true }
 tokio        = { workspace = true }
+tokio-util   = { workspace = true }
 axum         = { workspace = true }
 tower-http   = { workspace = true }
 anyhow       = { workspace = true }
@@ -127,6 +128,11 @@ hmac           = { workspace = true }
 # restrictive permissions and removes it on drop, which `std::env::temp_dir()`
 # does neither of.
 tempfile       = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
+# The console opens only on a terminal, so its test gives it a pseudo-terminal.
+# Already in the graph via `tempfile`.
+rustix         = { version = "1", features = ["pty", "termios"] }
 
 [[bench]]
 name    = "nats_throughput"

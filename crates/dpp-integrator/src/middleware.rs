@@ -53,8 +53,9 @@ pub fn idempotency_state(store: Arc<dyn IdempotencyStore>) -> IdempotencyLayerSt
 /// concern for the number of API keys one node has.
 fn bearer_principal(token: &str) -> String {
     use sha2::{Digest, Sha256};
-    let digest = hex::encode(Sha256::digest(token.as_bytes()));
-    format!("bearer:{}", &digest[..32])
+    let mut digest = hex::encode(Sha256::digest(token.as_bytes()));
+    digest.truncate(32);
+    format!("bearer:{digest}")
 }
 
 #[cfg(test)]

@@ -1806,3 +1806,319 @@ mod label_resolution {
         assert!(after.is_ok(), "and proceeds once the first is done");
     }
 }
+
+#[cfg(test)]
+mod service_read_paths {
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use chrono::{DateTime, Duration, Utc};
+    use dpp_domain::{
+        DppError, Gtin, ProductIdentifier,
+        passport::{CarrierLevel, PassportId},
+        ports::passport_repo::MAX_SUCCESSION_HOPS,
+        product::ProductIdentity,
+        status::PassportStatus,
+    };
+    use dpp_types::audit::{
+        AuditRepository, PassportAuditEntry, PassportVersion, PassportVersionStore, StoredAt,
+    };
+
+    use super::super::test_support::{ServiceHarness, battery_draft, draft, published, service};
+    use super::{StateAt, VersionAt, current_record};
+
+    struct FixedVersionStore {
+        stored: StoredAt,
+    }
+
+    #[async_trait]
+    impl PassportVersionStore for FixedVersionStore {
+        async fn versions(&self, _: &str) -> Result<Vec<PassportVersion>, DppError> {
+            Ok(Vec::new())
+        }
+
+        async fn state_at(&self, _: &str, _: DateTime<Utc>) -> Result<StoredAt, DppError> {
+            Ok(self.stored.clone())
+        }
+    }
+
+    fn attach_versions(
+        harness: &mut ServiceHarness,
+        passport: &dpp_domain::passport::Passport,
+        read_at: DateTime<Utc>,
+        version: Option<PassportVersion>,
+    ) {
+        harness.service.versions = Some(Arc::new(FixedVersionStore {
+            stored: StoredAt {
+                live: Some(serde_json::to_value(passport).unwrap()),
+                version,
+                read_at,
+            },
+        }));
+    }
+
+    #[tokio::test]
+    async fn lookup_list_count_history_and_versions_return_their_real_results() {
+        let harness = service();
+        let draft = harness.store(draft()).await;
+        let published = harness.store(published()).await;
+
+        assert_eq!(
+            harness.service.find_by_id(draft.id).await.unwrap().id,
+            draft.id
+        );
+        assert!(
+            harness
+                .service
+                .find_published(published.id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            harness
+                .service
+                .find_by_id_any_status(published.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            published.id
+        );
+        assert!(matches!(
+            harness.service.find_by_id(PassportId::new()).await,
+            Err(DppError::NotFound(_))
+        ));
+
+        assert_eq!(
+            harness
+                .service
+                .list(None, None, None, 100, 0)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(harness.service.count(None, None).await.unwrap(), 2);
+
+        let entry = PassportAuditEntry::new(
+            &draft.id.to_string(),
+            "created",
+            "test-user",
+            None,
+            Some("draft"),
+        );
+        harness.audit.append(entry.clone()).await.unwrap();
+        assert_eq!(
+            harness
+                .service
+                .history(draft.id)
+                .await
+                .unwrap()
+                .iter()
+                .map(|entry| entry.action.as_str())
+                .collect::<Vec<_>>(),
+            ["created"]
+        );
+        assert!(matches!(
+            harness.service.history(PassportId::new()).await,
+            Err(DppError::NotFound(_))
+        ));
+        assert!(matches!(
+            harness.service.versions(draft.id).await,
+            Err(DppError::Internal(_))
+        ));
+        assert!(matches!(
+            harness.service.versions(PassportId::new()).await,
+            Err(DppError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn identity_carrier_and_label_wrappers_delegate_to_the_stored_passport() {
+        let harness = service();
+        let mut passport = battery_draft();
+        passport.status = PassportStatus::Published;
+        passport.published_at = Some(Utc::now());
+        let stored = harness.store(passport).await;
+        let identity = ProductIdentity::from_passport(&stored).expect("the battery has a GTIN");
+        let product_identifier =
+            ProductIdentifier::gs1(Gtin::parse("09506000134352").expect("valid GTIN"));
+
+        assert_eq!(
+            harness
+                .service
+                .find_by_identity(&identity)
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            stored.id
+        );
+        assert!(
+            harness
+                .service
+                .carrier_serial_is_taken(&product_identifier, "SN-1", None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !harness
+                .service
+                .carrier_serial_is_taken(&product_identifier, "SN-2", None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !harness
+                .service
+                .carrier_serial_is_taken(&product_identifier, "SN-1", Some(stored.id))
+                .await
+                .unwrap()
+        );
+
+        let label = harness
+            .service
+            .resolve_label(Gtin::parse("09506000134352").unwrap(), None, Some("SN-1"))
+            .await
+            .unwrap()
+            .expect("the serial resolves to its passport");
+        assert_eq!(label.passport.id, stored.id);
+        assert_eq!(label.requested, CarrierLevel::Serial);
+        assert_eq!(label.resolved, CarrierLevel::Serial);
+    }
+
+    #[tokio::test]
+    async fn state_at_distinguishes_before_creation_at_creation_and_after_store_read() {
+        let mut harness = service();
+        let created_at = Utc::now() - Duration::seconds(30);
+        let mut passport = draft();
+        passport.created_at = created_at;
+        let passport = harness.store(passport).await;
+        let read_at = created_at + Duration::seconds(20);
+        attach_versions(&mut harness, &passport, read_at, None);
+
+        let before_creation = harness
+            .service
+            .state_at(passport.id, created_at - Duration::nanoseconds(1))
+            .await
+            .unwrap();
+        assert!(matches!(
+            before_creation,
+            StateAt::Known {
+                version: VersionAt::BeforeItExisted,
+                ..
+            }
+        ));
+
+        let at_creation = harness
+            .service
+            .state_at(passport.id, created_at)
+            .await
+            .unwrap();
+        assert!(matches!(
+            at_creation,
+            StateAt::Known {
+                version: VersionAt::Live,
+                ..
+            }
+        ));
+
+        let at_read = harness
+            .service
+            .state_at(passport.id, read_at)
+            .await
+            .unwrap();
+        assert!(matches!(
+            at_read,
+            StateAt::Known {
+                version: VersionAt::Live,
+                ..
+            }
+        ));
+
+        assert!(matches!(
+            harness
+                .service
+                .state_at(passport.id, read_at + Duration::nanoseconds(1))
+                .await
+                .unwrap(),
+            StateAt::NotYet
+        ));
+    }
+
+    #[tokio::test]
+    async fn state_at_returns_the_archived_record_selected_by_the_store() {
+        let mut harness = service();
+        let created_at = Utc::now() - Duration::seconds(30);
+        let mut passport = draft();
+        passport.created_at = created_at;
+        let passport = harness.store(passport).await;
+        let archived = PassportVersion {
+            id: uuid::Uuid::now_v7(),
+            passport_id: passport.id.to_string(),
+            doc: serde_json::to_value(&passport).unwrap(),
+            superseded_at: created_at + Duration::seconds(10),
+        };
+        attach_versions(
+            &mut harness,
+            &passport,
+            created_at + Duration::seconds(20),
+            Some(archived.clone()),
+        );
+
+        let result = harness
+            .service
+            .state_at(passport.id, created_at + Duration::seconds(15))
+            .await
+            .unwrap();
+        let StateAt::Known { version, .. } = result else {
+            panic!("a moment before the store read is knowable");
+        };
+        let VersionAt::Found(version) = version else {
+            panic!("the store selected an archived version");
+        };
+        assert_eq!(version.id, archived.id);
+    }
+
+    #[tokio::test]
+    async fn a_draft_successor_does_not_take_over_a_superseded_passports_label() {
+        let harness = service();
+        let mut predecessor = draft();
+        predecessor.status = PassportStatus::Superseded;
+        predecessor.published_at = Some(Utc::now());
+        let mut successor = draft();
+        successor.supersedes_id = Some(predecessor.id);
+        harness.store(predecessor.clone()).await;
+        harness.store(successor).await;
+
+        let current = current_record(&*harness.repo, predecessor.clone())
+            .await
+            .expect("an unfinished amendment does not break the existing label");
+
+        assert_eq!(current.id, predecessor.id);
+    }
+
+    #[tokio::test]
+    async fn a_chain_at_the_hop_limit_returns_its_published_head() {
+        let harness = service();
+        let mut chain: Vec<_> = (0..=MAX_SUCCESSION_HOPS).map(|_| draft()).collect();
+        for index in 0..MAX_SUCCESSION_HOPS {
+            chain[index].status = PassportStatus::Superseded;
+            chain[index].published_at = Some(Utc::now());
+            chain[index + 1].supersedes_id = Some(chain[index].id);
+        }
+        chain[MAX_SUCCESSION_HOPS].status = PassportStatus::Published;
+        chain[MAX_SUCCESSION_HOPS].published_at = Some(Utc::now());
+        for passport in &chain {
+            harness.store(passport.clone()).await;
+        }
+
+        let current = current_record(&*harness.repo, chain[0].clone())
+            .await
+            .expect("the final permitted hop reaches the published head");
+
+        assert_eq!(current.id, chain[MAX_SUCCESSION_HOPS].id);
+        assert_eq!(current.status, PassportStatus::Published);
+    }
+}

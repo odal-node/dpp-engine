@@ -16,15 +16,20 @@ To **write** a plugin, use `dpp-plugin-sdk`; the ABI is defined in
 | WASI | A WASI preview 1 context with no preopened directories, no environment and no sockets. Wall and monotonic clocks are pinned to the moment the store was created |
 | Host functions | `odal::log` and `odal::now_ms` (the same pinned time) |
 
-The pinned clock makes a plugin's output a function of its input, so a compliance
-result can be reproduced by re-running the same input.
+The pinned clock keeps the time of day out of a plugin's result, so it can be reproduced by
+re-running the same input. Random numbers do come from the host: a plugin whose answer
+depends on them is a faulty plugin.
 
 ## Loading and signatures
 
-At start-up the node loads every `.wasm` file in `PLUGINS_DIR`; the product group key
-comes from the file. Each plugin must carry a detached Ed25519 signature
-(`<file>.sig`) that verifies against `PLUGIN_SIGNING_KEY`. Unsigned plugins load only
-with `ALLOW_UNSIGNED_PLUGINS=true`, and only under `NODE_PROFILE=development`.
+At start-up the node loads every `.wasm` and `.cwasm` file in `PLUGINS_DIR`; the product
+group key comes from the file's name. A `.cwasm` is compiled ahead of time for one major
+version of Wasmtime, and the node does not start with one for another: see [Upgrading
+with plugins
+installed](../../docs/ops/PRODUCTION-RUNBOOK.md#upgrading-with-plugins-installed). Each
+plugin must carry a detached Ed25519 signature (`<file>.sig`) that verifies against
+`PLUGIN_SIGNING_KEY`. Unsigned plugins load only with `ALLOW_UNSIGNED_PLUGINS=true`, and
+only under `NODE_PROFILE=development`.
 
 `POST /vault/api/v1/plugins` (`odal plugin install`) installs a signed plugin at
 runtime: it is verified, stored and swapped in without a restart.

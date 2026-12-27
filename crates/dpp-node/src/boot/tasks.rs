@@ -14,6 +14,47 @@ use dpp_types::scan::ScanTelemetryRepository;
 use dpp_types::seal::{SealOutbox, SealOutboxCounts};
 use dpp_types::snapshot::{SnapshotOutbox, SnapshotOutboxCounts, SnapshotStore};
 use dpp_types::webhook::{WebhookCounts, WebhookOutbox};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+/// The background loops that act on something outside this database: they register
+/// with the EU registry, deliver a webhook, buy a seal, write a snapshot. Cut off
+/// between doing that and recording it, a loop does it again after the restart, so
+/// a stopping node lets each finish the row it is on.
+///
+/// The other loops here run one statement or only read. Nothing is left half done
+/// when one of them is dropped at exit, so they are not tracked.
+pub struct Workers {
+    tasks: TaskTracker,
+    stop: CancellationToken,
+}
+
+impl Workers {
+    /// Workers that stop when `stop` is cancelled.
+    pub fn new(stop: CancellationToken) -> Self {
+        Self {
+            tasks: TaskTracker::new(),
+            stop,
+        }
+    }
+
+    /// Wait until every loop has ended, which each does once the token is cancelled.
+    pub async fn finished(&self) {
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+}
+
+/// Wait out `interval`. `false` when the node was asked to stop meanwhile, and
+/// there is to be no further pass.
+async fn next_pass(stop: &CancellationToken, interval: std::time::Duration) -> bool {
+    tokio::select! {
+        // The stop first: with both ready at once there is still to be no further pass.
+        biased;
+        () = stop.cancelled() => false,
+        () = tokio::time::sleep(interval) => true,
+    }
+}
 
 /// The scan-telemetry retention horizon: aggregate counters older than this are
 /// pruned daily. Rolling 24 months — long enough for year-over-year comparison,
@@ -111,6 +152,7 @@ fn set_registry_gauges(c: &RegistrySyncCounts) {
 /// port with backoff. A killed node loses nothing — rows persist and are
 /// retried here on restart.
 pub async fn spawn_registry_drain(
+    workers: &Workers,
     outbox: Arc<dyn RegistrySyncOutbox>,
     registry_sync: Arc<dyn RegistrySyncPort>,
     operator: Option<Arc<dyn dpp_types::operator::OperatorConfigRepository>>,
@@ -135,14 +177,15 @@ pub async fn spawn_registry_drain(
         Err(e) => tracing::warn!(error = %e, "registry outbox boot reconciliation failed"),
     }
 
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(DRAIN_INTERVAL).await;
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        while next_pass(&stop, DRAIN_INTERVAL).await {
             dpp_node::infra::registry_drain::drain_once(
                 &outbox,
                 &registry_sync,
                 operator.as_ref(),
                 DRAIN_BATCH,
+                &stop,
             )
             .await;
             if let Ok(c) = outbox.status_counts(STALL_THRESHOLD).await {
@@ -172,6 +215,7 @@ fn set_transfer_gauges(c: &RegistryTransferCounts) {
 /// with the chain write; this task drains due rows against the registry port
 /// with backoff, so a killed node never loses a handover the registry is owed.
 pub async fn spawn_transfer_drain(
+    workers: &Workers,
     outbox: Arc<dyn RegistryTransferOutbox>,
     registrations: Arc<dyn RegistrySyncOutbox>,
     registry_sync: Arc<dyn RegistrySyncPort>,
@@ -192,14 +236,15 @@ pub async fn spawn_transfer_drain(
         }
     }
 
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(DRAIN_INTERVAL).await;
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        while next_pass(&stop, DRAIN_INTERVAL).await {
             dpp_node::infra::transfer_drain::drain_once(
                 &outbox,
                 &registrations,
                 &registry_sync,
                 DRAIN_BATCH,
+                &stop,
             )
             .await;
             if let Ok(c) = outbox.status_counts(STALL_THRESHOLD).await {
@@ -227,7 +272,11 @@ fn set_webhook_gauges(c: &WebhookCounts) {
 /// periodic drain loop. Each emitted event fans out to matching subscriptions
 /// (after-commit, in the vault service); this task performs the signed HTTP POST
 /// with backoff. A killed node loses nothing — `pending` rows redeliver on boot.
-pub async fn spawn_webhook_drain(outbox: Arc<dyn WebhookOutbox>, allow_private_targets: bool) {
+pub async fn spawn_webhook_drain(
+    workers: &Workers,
+    outbox: Arc<dyn WebhookOutbox>,
+    allow_private_targets: bool,
+) {
     match outbox.status_counts().await {
         Ok(c) => {
             tracing::info!(
@@ -244,14 +293,15 @@ pub async fn spawn_webhook_drain(outbox: Arc<dyn WebhookOutbox>, allow_private_t
     // Built where a test can reach it: it must not follow redirects.
     let client = dpp_node::infra::webhook_drain::delivery_client();
 
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(DRAIN_INTERVAL).await;
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        while next_pass(&stop, DRAIN_INTERVAL).await {
             dpp_node::infra::webhook_drain::drain_once(
                 &outbox,
                 &client,
                 DRAIN_BATCH,
                 allow_private_targets,
+                &stop,
             )
             .await;
             if let Ok(c) = outbox.status_counts().await {
@@ -284,6 +334,7 @@ fn set_snapshot_gauges(c: &SnapshotOutboxCounts) {
 ///
 /// [`DRAIN_INTERVAL`] bounds the suspend lag — see its docs before changing it.
 pub async fn spawn_snapshot_drain(
+    workers: &Workers,
     outbox: Arc<dyn SnapshotOutbox>,
     repo: Arc<dyn PassportRepository>,
     store: Arc<dyn SnapshotStore>,
@@ -303,9 +354,9 @@ pub async fn spawn_snapshot_drain(
         Err(e) => tracing::warn!(error = %e, "snapshot outbox boot reconciliation failed"),
     }
 
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(DRAIN_INTERVAL).await;
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        while next_pass(&stop, DRAIN_INTERVAL).await {
             dpp_node::infra::snapshot_drain::drain_once(
                 &outbox,
                 &repo,
@@ -313,6 +364,7 @@ pub async fn spawn_snapshot_drain(
                 &identity,
                 &resolver_base_url,
                 DRAIN_BATCH,
+                &stop,
             )
             .await;
             if let Ok(c) = outbox.status_counts().await {
@@ -344,6 +396,7 @@ fn set_seal_gauges(c: &SealOutboxCounts) {
 /// `main`, which is also what stops the vault enqueueing rows nothing would
 /// drain.
 pub async fn spawn_seal_drain(
+    workers: &Workers,
     outbox: Arc<dyn SealOutbox>,
     seal: Arc<dyn SealPort>,
     key_ref: dpp_domain::seal::SealCredentialRef,
@@ -363,9 +416,9 @@ pub async fn spawn_seal_drain(
         Err(e) => tracing::warn!(error = %e, "seal outbox boot reconciliation failed"),
     }
 
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(DRAIN_INTERVAL).await;
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        while next_pass(&stop, DRAIN_INTERVAL).await {
             dpp_node::infra::seal_drain::drain_once(
                 &outbox,
                 &seal,
@@ -373,6 +426,7 @@ pub async fn spawn_seal_drain(
                 mode.clone(),
                 conformance_level,
                 DRAIN_BATCH,
+                &stop,
             )
             .await;
             if let Ok(c) = outbox.status_counts().await {
@@ -633,6 +687,7 @@ fn projected_wrap(sealed: i64, batch: i64, interval: std::time::Duration) -> std
 /// An unusable `SEAL_AUDIT_BATCH` / `SEAL_AUDIT_INTERVAL_SECS` — see
 /// [`seal_audit_cadence`].
 pub fn spawn_seal_audit(
+    workers: &Workers,
     outbox: Arc<dyn SealOutbox>,
     inspector: Arc<dpp_seal::CadesInspector>,
     renewer: Option<Arc<dpp_node::infra::seal_renewal::ArchivalRenewer>>,
@@ -640,7 +695,8 @@ pub fn spawn_seal_audit(
     store: Option<Arc<dyn dpp_types::SealAuditStore>>,
 ) -> anyhow::Result<()> {
     let (batch_size, interval) = seal_audit_cadence()?;
-    tokio::spawn(async move {
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
         let mut cursor = None;
         // Accumulated across the whole walk, not per batch. The gauge has to
         // answer "how many broken seals does this node hold", and a value set
@@ -721,8 +777,7 @@ pub fn spawn_seal_audit(
             }
         }
 
-        loop {
-            tokio::time::sleep(interval).await;
+        while next_pass(&stop, interval).await {
             let Some((audit, next)) = dpp_node::infra::seal_drain::audit_seals_once(
                 &outbox,
                 inspector.as_ref(),
@@ -730,6 +785,7 @@ pub fn spawn_seal_audit(
                 cursor,
                 Some(started_at),
                 renewer.as_deref(),
+                &stop,
             )
             .await
             else {
@@ -1027,6 +1083,9 @@ const TRUSTED_LIST_REFRESH_INTERVAL: std::time::Duration =
 /// failed.
 const TRUSTED_LIST_WRITE_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
+/// How often the gauge for the anchor's freshness is set.
+const TRUSTED_LIST_ANCHOR_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Spawn the periodic trusted-list refresh, if this node was asked for one.
 ///
 /// ✅ COMPLIANCE-PIN: Reg. (EU) No 910/2014 Art. 22 — Member States publish
@@ -1051,6 +1110,20 @@ pub fn spawn_trusted_list_refresh(
     store: Arc<dyn dpp_types::trust::TrustedListStore>,
     inspector: Arc<dpp_seal::CadesInspector>,
 ) {
+    // On its own clock, not the pass's. A pass publishes the anchor's freshness
+    // before it reads thirty-odd lists, and a `current` answer ages out between
+    // passes; set only when a pass ends, the gauge would disagree with the seal
+    // route for as long as either takes. The first sample is at boot, so the series
+    // reads `unknown` rather than being absent.
+    let sampled = inspector.clone();
+    tokio::spawn(async move {
+        loop {
+            let anchor = dpp_types::seal::SealInspector::trusted_list_anchor(sampled.as_ref());
+            metrics::gauge!("trusted_list_anchor_freshness").set(anchor.freshness.gauge_value());
+            tokio::time::sleep(TRUSTED_LIST_ANCHOR_SAMPLE_INTERVAL).await;
+        }
+    });
+
     tokio::spawn(async move {
         tokio::time::sleep(TRUSTED_LIST_FIRST_PASS_DELAY).await;
         loop {
@@ -1058,93 +1131,27 @@ pub fn spawn_trusted_list_refresh(
             // and an abandoned pass (`None`) leaves it false so the cadence
             // stays daily rather than spinning on a Union that cannot be reached.
             let mut unwritten = false;
-            if let Some(stats) = dpp_node::infra::trusted_list_refresh::refresh_once(&store).await {
-                // 🚨 Publish into the running inspector, and only here — after a
-                // pass that **completed**.
-                //
-                // `refresh_once` returns `None` when it abandoned the pass, so
-                // this is never reached with a set that cannot describe its own
-                // width. A set from half the Union reads exactly like a set from
-                // all of it — the rule the seal audit already took in migration
-                // `ops/pg/0038_seal_audit_state.sql`, which keeps its report
-                // NULL until a walk reaches the end of the estate. The
-                // difference is that here the cache is re-read rather
-                // than assembled from `stats`, so what reaches the verdicts is
-                // the same thing a restart would have loaded.
-                //
-                // Without this the set is whatever boot read, and on a fresh
-                // node that is the empty one — the first pass runs a minute
-                // after boot, so every verdict would answer `consulted: 0` until
-                // an unrelated restart.
-                match store.load().await {
-                    Ok(cached) => {
-                        let (mut lists, mut unchecked) = dpp_seal::trustlist::from_cache(&cached);
-
-                        // 🚨 **A territory this pass could not write is admitted
-                        // as unchecked, whatever the cache says about it.**
-                        //
-                        // Without this the fix above makes the hole worse rather
-                        // than better. A list that verified last week and failed
-                        // to verify today keeps its old `Verified` row when the
-                        // `Unavailable` write fails — and this step re-reads the
-                        // cache, so that stale row would be published straight
-                        // into the served verdict, with nothing in `unchecked`
-                        // naming it. The verdict would then answer `notListed`
-                        // for a provider on the strength of a list this node
-                        // knows it could not refresh, which is exactly the
-                        // overclaim the two counts exist to prevent.
-                        //
-                        // Dropped from `lists` as well as added to `unchecked`,
-                        // because leaving it in both would let the stale copy
-                        // answer while the verdict merely admitted doubt about
-                        // it. Narrow and honest beats wide and wrong.
-                        for territory in &stats.unwritten_territories {
-                            lists.retain(|l| l.territory() != Some(territory.as_str()));
-                            unchecked.retain(|u| &u.territory != territory);
-                            unchecked.push(dpp_types::qualification::UncheckedTerritory {
-                                territory: territory.clone(),
-                                reason: "this node could not write the result of its last pass \
-                                         for this territory, so what the cache holds is not \
-                                         what the pass found"
-                                    .to_owned(),
-                            });
-                        }
-
-                        tracing::info!(
-                            consulted = lists.len(),
-                            unchecked = unchecked.len(),
-                            unwritten = stats.unwritten,
-                            "trusted lists published to the running node's seal verdicts"
-                        );
-                        inspector.publish(lists, unchecked);
-                        // 🚨 Set **after** the publish, and only on this branch.
-                        //
-                        // These are gauges about the set the node is answering
-                        // from, not about the pass — the second one is
-                        // documented as the width of every `notListed` verdict
-                        // until the next pass, and that is only true of a set
-                        // the inspector actually holds. Moving them ahead of the
-                        // publish, or setting them on the branch below, would
-                        // describe a set no verdict is using: the same shape as
-                        // counting a cache write that did not land (#362).
-                        //
-                        // On the `Err` arm they are deliberately left at their
-                        // previous values, because the previous set is what is
-                        // still being served.
-                        metrics::gauge!("trusted_list_verified").set(f64::from(stats.verified));
-                        metrics::gauge!("trusted_list_unavailable")
-                            .set(f64::from(stats.unavailable));
-                    }
-                    // The cache was written and cannot be read back. The
-                    // previous set stays in place rather than being replaced by
-                    // an empty one: stale and wide beats fresh and vacuous, and
-                    // the next pass tries again.
-                    Err(e) => tracing::warn!(
-                        error = %e,
-                        "a trusted-list pass completed and the cache could not be read back; \
-                         seal verdicts keep the set they had"
-                    ),
-                }
+            if let Some(stats) =
+                dpp_node::infra::trusted_list_refresh::refresh_once(&store, &inspector).await
+            {
+                // 🚨 The gauges describe the set the node is **answering from**,
+                // not the pass: the second is documented as the width of every
+                // `notListed` verdict until the next pass, which is only true of
+                // a set the inspector holds. So they are read back from what was
+                // published. A pass whose cache could not be read published
+                // nothing, and the gauges then keep describing the set still
+                // being served.
+                let served =
+                    dpp_types::seal::SealInspector::trusted_list_coverage(inspector.as_ref());
+                tracing::info!(
+                    verified = served.verified.len(),
+                    unavailable = served.unavailable.len(),
+                    not_yet_read = served.not_yet_read.len(),
+                    unwritten = stats.unwritten,
+                    "trusted-list refresh pass published to seal verdicts"
+                );
+                metrics::gauge!("trusted_list_verified").set(served.verified.len() as f64);
+                metrics::gauge!("trusted_list_unavailable").set(served.unavailable.len() as f64);
                 if stats.unavailable > 0 {
                     tracing::warn!(
                         unavailable = stats.unavailable,
@@ -1154,7 +1161,7 @@ pub fn spawn_trusted_list_refresh(
                          one listed nowhere. The verdict reports the territories by name"
                     );
                 }
-                unwritten = stats.unwritten > 0;
+                unwritten = stats.wrote_short();
             }
 
             // 🚨 A pass that could not write comes back sooner than a day.
@@ -1178,7 +1185,10 @@ pub fn spawn_trusted_list_refresh(
 }
 
 /// How long a node waits before its first obligation-notice pass.
-const OBLIGATION_NOTICE_FIRST_PASS_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+///
+/// Only long enough to keep out of the way of the boot. Unlike the trusted-list
+/// refresh, a pass fetches nothing: it is one read and a few inserts.
+const OBLIGATION_NOTICE_FIRST_PASS_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How often the obligation-notice pass runs.
 ///
@@ -1200,13 +1210,16 @@ const OBLIGATION_NOTICE_INTERVAL: std::time::Duration = std::time::Duration::fro
 /// The one wall clock in this feature is here: the pass asks what takes effect on
 /// today's UTC date, and nothing else.
 pub fn spawn_obligation_notices(
+    workers: &Workers,
     store: Arc<dyn dpp_types::ObligationNoticeStore>,
     events: Arc<dyn dpp_common::event::EventBus>,
     schedule: Arc<dyn dpp_vault::state::ObligationSchedule>,
 ) {
-    tokio::spawn(async move {
-        tokio::time::sleep(OBLIGATION_NOTICE_FIRST_PASS_DELAY).await;
-        loop {
+    let stop = workers.stop.clone();
+    workers.tasks.spawn(async move {
+        let mut wait = OBLIGATION_NOTICE_FIRST_PASS_DELAY;
+        while next_pass(&stop, wait).await {
+            wait = OBLIGATION_NOTICE_INTERVAL;
             let today = chrono::Utc::now().date_naive();
             let calendar = schedule.calendar();
             match dpp_node::infra::obligation_notices::run_pass(
@@ -1229,9 +1242,34 @@ pub fn spawn_obligation_notices(
                     "an obligation-notice pass failed; the next one covers the same days"
                 ),
             }
-            tokio::time::sleep(OBLIGATION_NOTICE_INTERVAL).await;
         }
     });
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+
+    /// The interval ends and the stop arrives while the worker is not being polled, so
+    /// it finds both at once when it next is.
+    #[tokio::test]
+    async fn a_stop_wins_over_an_interval_that_has_also_ended() {
+        let stop = CancellationToken::new();
+        let interval = std::time::Duration::from_millis(5);
+        let mut pass = std::pin::pin!(next_pass(&stop, interval));
+        assert!(futures::poll!(pass.as_mut()).is_pending());
+
+        tokio::time::sleep(interval * 4).await;
+        stop.cancel();
+
+        assert!(!pass.await, "a pass was started after the stop");
+    }
+
+    #[tokio::test]
+    async fn a_pass_follows_an_interval_that_ends_without_a_stop() {
+        let stop = CancellationToken::new();
+        assert!(next_pass(&stop, std::time::Duration::from_millis(1)).await);
+    }
 }
 
 #[cfg(test)]

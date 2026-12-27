@@ -46,9 +46,12 @@ MSYS_NO_PATHCONV=1 docker run -d --rm \
 # Poll rather than sleep a fixed interval: the fixed 1500ms every copy of the
 # old harness carried was a guess that had to be right on the slowest machine
 # and was wasted on every other one.
+#
+# Over TCP: the image first runs a temporary server that listens on its socket
+# only, then stops it, so a socket check can pass just before the port goes away.
 ready=false
 for _ in $(seq 1 60); do
-    if MSYS_NO_PATHCONV=1 docker exec "$container" pg_isready -U postgres > /dev/null 2>&1; then
+    if MSYS_NO_PATHCONV=1 docker exec "$container" pg_isready -h 127.0.0.1 -U postgres > /dev/null 2>&1; then
         ready=true
         break
     fi

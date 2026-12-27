@@ -1,7 +1,7 @@
 //! Draft an Art. 24 disclosure from the records and documents the node holds.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet, btree_map::Entry},
     sync::OnceLock,
 };
 
@@ -12,14 +12,14 @@ use axum::{
 use base64::Engine as _;
 use chrono::{NaiveDate, Utc};
 use dpp_domain::{
-    FieldError, LintFinding,
+    FieldError, LintFinding, ValidationErrors,
     passport::PassportId,
     schemas::VersionedSchemaRegistry,
     unsold_goods::{
-        CitedDocument, CnCategory, DeliveryComparison, DiscardRecord, DisclosingEntity,
-        EvidenceKind, ExcludedRecord, ExclusionReason, FigureComparison, FinancialYear,
-        LineDescriptions, UndocumentedDerogation, UnsoldGoodsReport, aggregate, compare_deliveries,
-        derogations_missing_documents,
+        CitedDocument, CnCategory, DeliveryComparison, DiscardRecord, DiscardedProductLine,
+        DisclosingEntity, EvidenceKind, EvidenceRequirement, ExcludedRecord, ExclusionReason,
+        FigureComparison, FinancialYear, LineDescriptions, UnsoldGoodsReport, aggregate,
+        compare_deliveries, derogations_missing_documents,
         schemas::{DISCLOSURE_SCHEMA_KEY, document_schemas},
     },
 };
@@ -27,20 +27,51 @@ use dpp_types::{
     NewUnsoldGoodsDisclosure, StoredUnsoldGoodsDisclosure, UnsoldGoodsDisclosureForm,
     UnsoldGoodsDisclosurePublishError,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use uuid::Uuid;
 
+use dpp_common::extract::Json;
+
 use crate::{
-    extract::Json,
-    handlers::error::{conflict_error, internal_error, validation_error},
+    handlers::error::{conflict_error, field_validation_error, internal_error, validation_error},
     middleware::scope::RequireAdmin,
     state::AppState,
 };
 
+/// The first member of `sent` that `read` has no place for, at any depth.
+fn unknown_member<'a>(sent: &'a Value, read: &Value) -> Option<&'a str> {
+    sent.as_object()?.iter().find_map(|(name, value)| {
+        read.get(name)
+            .map_or(Some(name.as_str()), |read| unknown_member(value, read))
+    })
+}
+
+/// Read one of core's types out of a request, and refuse a member it does not have.
+///
+/// Core reads such a member as if it were not there. In a request it is a mistake, and
+/// what the caller meant by it would be missing from the report.
+fn core_type<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Serialize,
+{
+    use serde::de::Error as _;
+    let sent = Value::deserialize(deserializer)?;
+    let read = T::deserialize(&sent).map_err(D::Error::custom)?;
+    let known = serde_json::to_value(&read).map_err(D::Error::custom)?;
+    match unknown_member(&sent, &known) {
+        Some(name) => Err(D::Error::custom(format!("unknown field `{name}`"))),
+        None => Ok(read),
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DraftUnsoldGoodsRequest {
+    #[serde(deserialize_with = "core_type")]
     pub financial_year: FinancialYear,
+    #[serde(deserialize_with = "core_type")]
     pub entity: DisclosingEntity,
     pub line_descriptions: Vec<LineDescriptionInput>,
     pub measures_taken: String,
@@ -61,7 +92,7 @@ pub struct UnsoldGoodsDraftResponse {
     pub excluded: Vec<ExcludedRecordView>,
     pub lint: Vec<LintFinding>,
     pub schema_errors: Vec<FieldError>,
-    pub undocumented_derogations: Vec<UndocumentedDerogation>,
+    pub undocumented_derogations: Vec<UndocumentedLineView>,
     pub delivery_comparison: DeliveryComparisonView,
     pub exempt: bool,
     pub disclosure_due_by: Option<chrono::NaiveDate>,
@@ -72,6 +103,23 @@ pub struct UnsoldGoodsDraftResponse {
 pub struct ExcludedRecordView {
     pub id: Uuid,
     pub why: ExclusionReason,
+}
+
+/// A line that cites a derogation, and its records that lack a document for it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndocumentedLineView {
+    pub line: DiscardedProductLine,
+    pub records: Vec<UndocumentedRecordView>,
+}
+
+/// Core names a record by its place in the list it was given; the caller knows it by
+/// its id.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndocumentedRecordView {
+    pub id: Uuid,
+    pub missing: Vec<EvidenceRequirement>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,7 +146,9 @@ pub struct FigureComparisonView {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportPublishRequest {
+    #[serde(deserialize_with = "core_type")]
     pub financial_year: FinancialYear,
+    #[serde(deserialize_with = "core_type")]
     pub entity: DisclosingEntity,
     pub line_descriptions: Vec<LineDescriptionInput>,
     pub measures_taken: String,
@@ -129,17 +179,33 @@ pub struct SustainabilityReportReference {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SustainabilityPublishRequest {
+    #[serde(deserialize_with = "core_type")]
     pub financial_year: FinancialYear,
     pub sustainability_report: SustainabilityReportReference,
     #[serde(default)]
     pub supersedes: Option<Uuid>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
+/// One of the two forms, told apart by `sustainabilityReport`.
+///
+/// Read by hand, and not as an untagged enum: a mistake in either form would then be
+/// answered with "did not match any variant", which names nothing to correct.
+#[derive(Debug)]
 pub enum PublishUnsoldGoodsDisclosureRequest {
     Report(ReportPublishRequest),
     SustainabilityReport(SustainabilityPublishRequest),
+}
+
+impl<'de> Deserialize<'de> for PublishUnsoldGoodsDisclosureRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let body = Value::deserialize(deserializer)?;
+        if body.get("sustainabilityReport").is_some() {
+            SustainabilityPublishRequest::deserialize(body).map(Self::SustainabilityReport)
+        } else {
+            ReportPublishRequest::deserialize(body).map(Self::Report)
+        }
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -283,8 +349,24 @@ async fn compute_draft(
         .await
         .map_err(|error| Box::new(internal_error(error)))?;
     let undocumented_derogations =
-        derogations_missing_documents(&records, &held, &year, size, &descriptions);
+        derogations_missing_documents(&records, &held, &year, size, &descriptions)
+            .into_iter()
+            .map(|undocumented| UndocumentedLineView {
+                line: undocumented.line,
+                records: undocumented
+                    .records
+                    .into_iter()
+                    .map(|record| UndocumentedRecordView {
+                        id: stored[record.index].id,
+                        missing: record.missing,
+                    })
+                    .collect(),
+            })
+            .collect();
 
+    // One reading of each document, however many records cite it: a figure stated
+    // between two readings would look like two figures for one document.
+    let mut figures = BTreeMap::new();
     let mut documents = Vec::new();
     for record in &stored {
         let citations = state
@@ -298,12 +380,17 @@ async fn compute_draft(
                 EvidenceKind::DeliveryDocumentation | EvidenceKind::TreatmentStatement
             )
         }) {
-            let figure = state
-                .evidence_store
-                .figure(&citation.sha256)
-                .await
-                .map_err(|error| Box::new(internal_error(error)))?
-                .unwrap_or_default();
+            let figure = match figures.entry(citation.sha256.clone()) {
+                Entry::Occupied(read) => *read.get(),
+                Entry::Vacant(unread) => {
+                    let figure = state
+                        .evidence_store
+                        .figure(&citation.sha256)
+                        .await
+                        .map_err(|error| Box::new(internal_error(error)))?;
+                    *unread.insert(figure.unwrap_or_default())
+                }
+            };
             documents.push(CitedDocument {
                 id: citation.sha256,
                 figure,
@@ -426,6 +513,17 @@ fn normalized_report_url(url: &str) -> Result<String, Box<Response>> {
     Ok(parsed.to_string())
 }
 
+/// A year that ends before it starts holds no record. A draft reports it as a finding,
+/// and a publication, which can never be changed, is refused.
+fn check_year(year: FinancialYear) -> Result<(), Box<Response>> {
+    if year.start > year.end {
+        return Err(Box::new(validation_error(
+            "`financialYear.start` must be on or before `financialYear.end`.",
+        )));
+    }
+    Ok(())
+}
+
 /// Publish a signed report or a link to the operator's sustainability report.
 pub async fn unsold_goods_disclosure_publish_handler(
     State(state): State<AppState>,
@@ -434,16 +532,18 @@ pub async fn unsold_goods_disclosure_publish_handler(
 ) -> Response {
     match request {
         PublishUnsoldGoodsDisclosureRequest::Report(request) => {
+            if let Err(response) = check_year(request.financial_year) {
+                return *response;
+            }
             let supersedes = request.supersedes;
             let computed = match compute_draft(&state, request.into()).await {
                 Ok(computed) => computed,
                 Err(response) => return *response,
             };
             if !computed.response.schema_errors.is_empty() {
-                return validation_error(&format!(
-                    "the disclosure has {} core schema error(s)",
-                    computed.response.schema_errors.len()
-                ));
+                return field_validation_error(&ValidationErrors {
+                    errors: computed.response.schema_errors,
+                });
             }
             let schema_version = match disclosure_schemas().latest(DISCLOSURE_SCHEMA_KEY) {
                 Some((version, _)) => version.to_string(),
@@ -494,6 +594,9 @@ pub async fn unsold_goods_disclosure_publish_handler(
                 Err(response) => return *response,
             };
             let year = request.financial_year;
+            if let Err(response) = check_year(year) {
+                return *response;
+            }
             let records = match state.discard_records.list_for_year(year).await {
                 Ok(records) => records,
                 Err(error) => return internal_error(error),
@@ -533,33 +636,18 @@ pub async fn unsold_goods_disclosure_list_handler(
         Ok(publications) => publications,
         Err(error) => return internal_error(error),
     };
-    let mut latest_years = HashSet::new();
-    let mut current_ids_by_year = HashMap::new();
+    let mut seen_years = HashSet::new();
     let mut views = Vec::with_capacity(publications.len());
     for publication in publications {
         let year = publication.financial_year;
-        let year_key = (year.start, year.end);
-        let changed_since_publication = if latest_years.insert(year_key) {
-            if let std::collections::hash_map::Entry::Vacant(entry) =
-                current_ids_by_year.entry(year_key)
-            {
-                let current = match state.discard_records.list_for_year(year).await {
-                    Ok(current) => current,
-                    Err(error) => return internal_error(error),
-                };
-                entry.insert(
-                    current
-                        .into_iter()
-                        .map(|record| record.id)
-                        .collect::<HashSet<_>>(),
-                );
-            }
-            let published_ids: HashSet<_> = publication.record_ids.iter().copied().collect();
-            Some(
-                current_ids_by_year[&year_key]
-                    .iter()
-                    .any(|id| !published_ids.contains(id)),
-            )
+        // The first of a year is its latest version.
+        let changed_since_publication = if seen_years.insert((year.start, year.end)) {
+            let current = match state.discard_records.list_for_year(year).await {
+                Ok(current) => current,
+                Err(error) => return internal_error(error),
+            };
+            let published: HashSet<_> = publication.record_ids.iter().collect();
+            Some(current.iter().any(|record| !published.contains(&record.id)))
         } else {
             None
         };

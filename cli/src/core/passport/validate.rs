@@ -4,28 +4,14 @@ use anyhow::{Context, Result};
 use dpp_domain::product_group::ProductGroupData;
 
 use super::super::types::{DryRunVerdict, ValidationRecord, ValidationReport};
+use super::list::every_passport;
 use crate::{
     config::Config,
     http::{OdalClient, describe_error},
 };
 
 pub async fn action_validate(client: &OdalClient, cfg: &Config) -> Result<ValidationReport> {
-    let url = format!("{}/api/v1/dpps?status=draft", cfg.vault_url);
-    let (http_status, body) = client.get(&url).await?;
-    if !http_status.is_success() {
-        anyhow::bail!(
-            "Failed to fetch draft DPPs: {}",
-            describe_error(http_status, &body)
-        );
-    }
-
-    let envelope: serde_json::Value =
-        serde_json::from_str(&body).context("Failed to parse vault response")?;
-    let records: Vec<serde_json::Value> = envelope
-        .get("dpps")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+    let records = every_passport(client, &cfg.vault_url, Some("draft")).await?;
 
     Ok(ValidationReport {
         records: records
