@@ -69,10 +69,12 @@ use serde_json::Value;
 
 use crate::url_guard;
 
-/// Per-request timeout for a guarded fetch.
+/// How long a guarded fetch may take, from resolving the name to the last byte of the
+/// body, unless its caller says otherwise.
 ///
 /// Short on purpose: every caller treats a failure as "unverifiable" and fails
-/// closed, so waiting longer buys nothing and costs a held task.
+/// closed, so waiting longer buys nothing and costs a held task. That holds for the
+/// small documents [`fetch_json`] reads. [`fetch_text`] takes its own deadline.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Default response cap. Generous for a DID document or a published passport's
@@ -158,7 +160,7 @@ pub async fn fetch_json(client: &Client, url: &str, max_bytes: usize) -> Result<
     // the client to resolve the name a second time, and a zero-TTL record
     // alternating a public and an internal answer passes the first resolution
     // and connects on the second.
-    let resp = guarded_get(client, url).await?;
+    let resp = guarded_get(client, url, DEFAULT_TIMEOUT).await?;
     read_capped_json(resp, max_bytes).await
 }
 
@@ -211,14 +213,14 @@ pub async fn pinned_client_for(shared: &Client, url: &str) -> Result<Client, Fet
 /// where a fresh connection is not the expensive part. IP-literal targets skip
 /// this entirely and keep the shared pool, since there is no name to rebind.
 fn pinned_client(target: &url_guard::CheckedTarget) -> Result<Client, FetchError> {
-    let mut builder = Client::builder()
+    Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .timeout(DEFAULT_TIMEOUT);
-    for addr in &target.addrs {
-        builder = builder.resolve(&target.host, *addr);
-    }
-    builder
+        .timeout(DEFAULT_TIMEOUT)
+        // All of them in one call: `resolve` replaces the entry for the host, so
+        // calling it per address would keep the last one only. That one is IPv6 for
+        // a host with both kinds, and unreachable where there is no IPv6 route.
+        .resolve_to_addrs(&target.host, &target.addrs)
         .build()
         .map_err(|e| FetchError::Unreachable(format!("could not build a pinned client: {e}")))
 }
@@ -268,16 +270,23 @@ async fn read_capped(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8
 /// documents allow — it is the only bound on how much memory a hostile response
 /// can make this process allocate.
 ///
+/// # `deadline` is the caller's too
+///
+/// It covers the whole fetch, resolving the name included, so it has to follow from
+/// the cap: [`DEFAULT_TIMEOUT`] is not long enough for a document of several megabytes
+/// on an ordinary connection, and one cut off partway is reported as unreachable.
+///
 /// # Errors
-/// [`FetchError`] — refused by the guard, unreachable/non-2xx, over the cap, or
-/// not valid UTF-8. Every variant is fail-closed: a caller must never treat any
-/// of them as a pass.
+/// [`FetchError`] — refused by the guard, unreachable/non-2xx, over the cap or the
+/// deadline, or not valid UTF-8. Every variant is fail-closed: a caller must never
+/// treat any of them as a pass.
 pub async fn fetch_text(
     client: &Client,
     url: &str,
     max_bytes: usize,
+    deadline: Duration,
 ) -> Result<String, FetchError> {
-    let resp = guarded_get(client, url).await?;
+    let resp = guarded_get(client, url, deadline).await?;
     let buf = read_capped(resp, max_bytes).await?;
     String::from_utf8(buf).map_err(|e| FetchError::Body(format!("body is not UTF-8: {e}")))
 }
@@ -288,12 +297,14 @@ pub async fn fetch_text(
 /// guard-then-pin sequence has one implementation: the whole point of pinning is
 /// that the address checked is the address connected to, and a second copy of
 /// that sequence is a second chance to get it subtly wrong.
-async fn guarded_get(_client: &Client, url: &str) -> Result<reqwest::Response, FetchError> {
+async fn guarded_get(
+    _client: &Client,
+    url: &str,
+    deadline: Duration,
+) -> Result<reqwest::Response, FetchError> {
     // Guard before the request, not after — and before any DNS the client would
     // do, so a refusal costs nothing.
-    let target = url_guard::resolve_public_target(url)
-        .await
-        .map_err(FetchError::Refused)?;
+    let (target, remaining) = guard_within(deadline, url_guard::resolve_public_target(url)).await?;
 
     // Neither branch uses the caller's client. A named host gets one pinned to the
     // approved addresses, and an address literal gets the shared client. Both refuse
@@ -308,9 +319,36 @@ async fn guarded_get(_client: &Client, url: &str) -> Result<reqwest::Response, F
         pinned = pinned_client(&target)?;
         &pinned
     };
+    get_within(client, url, remaining).await
+}
 
+/// Run the guard on the caller's time: what it approved, and what is left of
+/// `deadline` for the request.
+///
+/// The guard resolves the name. A resolver that does not answer would otherwise hold
+/// the fetch open before the request's own timeout had started.
+async fn guard_within<T>(
+    deadline: Duration,
+    guard: impl Future<Output = Result<T, String>>,
+) -> Result<(T, Duration), FetchError> {
+    let started = tokio::time::Instant::now();
+    let approved = tokio::time::timeout(deadline, guard)
+        .await
+        .map_err(|_| FetchError::Unreachable("the name did not resolve in time".to_owned()))?
+        .map_err(FetchError::Refused)?;
+    Ok((approved, deadline.saturating_sub(started.elapsed())))
+}
+
+/// `GET` a target the guard has approved. `deadline` replaces the client's own
+/// timeout, and runs until the body has been read.
+async fn get_within(
+    client: &Client,
+    url: &str,
+    deadline: Duration,
+) -> Result<reqwest::Response, FetchError> {
     let resp = client
         .get(url)
+        .timeout(deadline)
         .send()
         .await
         .map_err(|e| FetchError::Unreachable(e.to_string()))?;
@@ -365,10 +403,78 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// **The caller's deadline is the one that counts, up to the last byte.**
+    ///
+    /// Both directions, on a body that arrives after 300 ms: a client whose own
+    /// timeout is shorter must not cut it off, and a shorter deadline must.
+    #[tokio::test]
+    async fn the_callers_deadline_replaces_the_clients_and_covers_the_body() {
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                axum::body::Body::from_stream(futures::stream::once(async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    Ok::<_, std::convert::Infallible>("slow")
+                }))
+            }),
+        );
+        let base = spawn(app).await;
+        let client = Client::builder()
+            .timeout(Duration::from_millis(50))
+            .build()
+            .expect("client");
+
+        let resp = get_within(&client, &base, Duration::from_secs(10))
+            .await
+            .expect("the deadline allows for it");
+        let body = read_capped(resp, 1024).await.expect("the body as well");
+        assert_eq!(body, b"slow");
+
+        let cut_off = match get_within(&client, &base, Duration::from_millis(100)).await {
+            Ok(resp) => read_capped(resp, 1024).await.map(|_| ()),
+            Err(e) => Err(e),
+        };
+        assert!(
+            matches!(cut_off, Err(FetchError::Unreachable(_))),
+            "a deadline that has passed must end the fetch: {cut_off:?}"
+        );
+    }
+
+    /// **Resolving the name is part of the deadline.** A resolver that never answers
+    /// ends the fetch, one that is slow leaves the request that much less, and a
+    /// refusal is still reported as one.
+    #[tokio::test]
+    async fn resolving_the_name_is_on_the_callers_time() {
+        let limit = Duration::from_millis(400);
+
+        let never = guard_within(limit, std::future::pending::<Result<(), String>>()).await;
+        assert!(
+            matches!(never, Err(FetchError::Unreachable(_))),
+            "{never:?}"
+        );
+
+        let (_, remaining) = guard_within(limit, async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Ok(())
+        })
+        .await
+        .expect("it answers in time");
+        assert!(
+            remaining <= Duration::from_millis(300),
+            "the lookup's time was not counted: {remaining:?} left"
+        );
+
+        let refused = guard_within(limit, async { Err::<(), _>("not public".to_owned()) }).await;
+        assert!(
+            matches!(refused, Err(FetchError::Refused(_))),
+            "{refused:?}"
+        );
+    }
+
     /// The control a redirect defeats. Without it the guard is a first-hop
     /// check, and a public host answering `302` walks the node into its own
     /// network — which is why this asserts the client surfaces the 302 rather
-    /// than resolving it.
+    /// than resolving it. Every client this module hands out is one of these three.
     #[tokio::test]
     async fn a_redirect_is_not_followed() {
         use axum::response::IntoResponse as _;
@@ -391,41 +497,82 @@ mod tests {
         // The guard is bypassed deliberately here: the target is loopback, which
         // `fetch_json` would (correctly) refuse, and the behaviour under test is
         // the client policy that applies *after* a target has been approved.
-        let resp = build_guarded_client()
-            .get(&base)
-            .send()
-            .await
-            .expect("the redirect response itself arrives");
-        assert_eq!(
-            resp.status(),
-            302,
-            "the client must surface the redirect, not follow it"
-        );
+        let pinned = pinned_client(&url_guard::CheckedTarget {
+            host: "pinned.example".into(),
+            port: 443,
+            addrs: vec!["127.0.0.1:443".parse().expect("addr")],
+        })
+        .expect("a client");
+        for client in [build_guarded_client(), guarded_client(), pinned] {
+            let resp = client
+                .get(&base)
+                .send()
+                .await
+                .expect("the redirect response itself arrives");
+            assert_eq!(
+                resp.status(),
+                302,
+                "the client must surface the redirect, not follow it"
+            );
+        }
     }
 
     #[tokio::test]
     async fn a_body_over_the_cap_is_refused() {
-        let app = axum::Router::new().route("/", axum::routing::get(|| async { "a".repeat(4096) }));
+        // The second route sends its body in two parts, each of them under the cap.
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(|| async { "a".repeat(513) }))
+            .route(
+                "/parts",
+                axum::routing::get(|| async {
+                    axum::body::Body::from_stream(futures::stream::iter([
+                        Ok::<_, std::convert::Infallible>("a".repeat(256)),
+                        Ok("a".repeat(257)),
+                    ]))
+                }),
+            )
+            .route("/full", axum::routing::get(|| async { "a".repeat(512) }));
         let base = spawn(app).await;
+        let read = async |path: &str| {
+            let resp = build_guarded_client()
+                .get(format!("{base}{path}"))
+                .send()
+                .await
+                .expect("response");
+            read_capped(resp, 512).await
+        };
 
-        let resp = build_guarded_client()
-            .get(&base)
-            .send()
-            .await
-            .expect("response");
-        let err = read_capped_json(resp, 512)
-            .await
-            .expect_err("a 4 KiB body must not pass a 512-byte cap");
-        assert!(matches!(err, FetchError::Body(_)), "got {err:?}");
+        for path in ["/", "/parts"] {
+            let err = read(path)
+                .await
+                .expect_err("513 bytes must not pass a cap of 512");
+            assert_eq!(
+                err,
+                FetchError::Body("response exceeded the 512-byte cap".into()),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            read("/full")
+                .await
+                .expect("the cap itself is allowed")
+                .len(),
+            512
+        );
     }
 
     /// A body inside the cap parses normally — so the cap is a cap, not a
-    /// blanket refusal.
+    /// blanket refusal. A passport of 200 KiB is one of them.
     #[tokio::test]
     async fn a_body_within_the_cap_parses() {
         let app = axum::Router::new().route(
             "/",
-            axum::routing::get(|| async { axum::Json(serde_json::json!({ "id": "did:web:x" })) }),
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "id": "did:web:x",
+                    "text": "a".repeat(200 * 1024),
+                }))
+            }),
         );
         let base = spawn(app).await;
 
@@ -436,7 +583,7 @@ mod tests {
             .expect("response");
         let doc = read_capped_json(resp, DEFAULT_MAX_BODY)
             .await
-            .expect("a small JSON body parses");
+            .expect("a body under the cap parses");
         assert_eq!(doc["id"], "did:web:x");
     }
 
@@ -467,6 +614,16 @@ mod tests {
                 url_guard::resolve_public_target(url).await.is_err(),
                 "{url} must be refused"
             );
+            let client = pinned_client_for(&guarded_client(), url).await;
+            assert!(
+                matches!(client, Err(FetchError::Refused(_))),
+                "{url} must not get a client: {client:?}"
+            );
+            let text = fetch_text(&guarded_client(), url, 512, DEFAULT_TIMEOUT).await;
+            assert!(
+                matches!(text, Err(FetchError::Refused(_))),
+                "{url}: {text:?}"
+            );
         }
     }
 
@@ -484,6 +641,35 @@ mod tests {
         };
         assert!(!named.is_literal());
         assert!(pinned_client(&named).is_ok(), "a named host must pin");
+    }
+
+    /// The guard approves every address of a host, and the client may use every one
+    /// of them. A host with an IPv4 and an IPv6 address has to stay reachable from a
+    /// machine that has a route to only one of the two.
+    #[tokio::test]
+    async fn a_pinned_client_can_connect_to_any_approved_address() {
+        let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+        let live: std::net::SocketAddr = spawn(app)
+            .await
+            .trim_start_matches("http://")
+            .parse()
+            .expect("the test server's address");
+        // Loopback too, so nothing leaves the machine, and nothing listens on it.
+        let dead = std::net::SocketAddr::new([127, 0, 0, 2].into(), live.port());
+
+        for addrs in [vec![live, dead], vec![dead, live]] {
+            let target = url_guard::CheckedTarget {
+                host: "pinned.example".into(),
+                port: live.port(),
+                addrs: addrs.clone(),
+            };
+            let answer = pinned_client(&target)
+                .expect("a client")
+                .get(format!("http://pinned.example:{}/", live.port()))
+                .send()
+                .await;
+            assert!(answer.is_ok(), "approved {addrs:?}: {answer:?}");
+        }
     }
 
     #[test]

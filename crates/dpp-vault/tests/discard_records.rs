@@ -594,11 +594,56 @@ async fn a_figure_can_be_stated_after_the_file_was_attached() {
     assert_eq!(body["figure"], serde_json::json!({"grams": 8600}));
 }
 
+/// The figure left out of an attachment can be stated by sending the document again.
+/// Sent again with nothing new it is refused, and the refusal states no figure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_attachment_is_accepted_only_for_the_figure_it_adds() {
+    let s = setup(None).await;
+    let record = store(&s, discard("2026-08-01", None)).await;
+    let id = record["id"].as_str().expect("an id");
+
+    for (units, status) in [
+        (None, 201),
+        (None, 409),
+        (Some("12"), 201),
+        (Some("12"), 409),
+        (Some("13"), 409),
+    ] {
+        let resp = attach(
+            &s,
+            id,
+            evidence_form_with_figure(
+                "deliveryDocumentation",
+                b"repeated note".to_vec(),
+                units,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(resp.status(), status, "units {units:?}");
+        if status == 201 {
+            let body: serde_json::Value = resp.json().await.expect("the attachment");
+            assert_eq!(
+                body["figure"]["units"].as_u64(),
+                units.map(|units| units.parse().expect("a count"))
+            );
+        }
+    }
+
+    let held: Vec<i64> =
+        dpp_dal::pg::sqlx::query_scalar("SELECT units FROM odal.evidence_file_figure")
+            .fetch_all(s.dal.pool())
+            .await
+            .expect("the figures held");
+    assert_eq!(held, [12]);
+}
+
 /// A figure count must be a non-negative integer, and the error names its field.
 #[tokio::test(flavor = "multi_thread")]
 async fn invalid_delivery_figure_units_are_refused_with_the_field_named() {
     let s = setup(None).await;
-    for (index, units) in ["-1", "x", " 12 "].into_iter().enumerate() {
+    let one_too_many = (i64::MAX as u64 + 1).to_string();
+    for (index, units) in ["-1", "x", " 12 ", &one_too_many].into_iter().enumerate() {
         let record = store(&s, discard("2026-08-01", None)).await;
         let id = record["id"].as_str().expect("an id");
         let resp = attach(

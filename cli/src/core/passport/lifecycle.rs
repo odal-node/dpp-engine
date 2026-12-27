@@ -77,7 +77,7 @@ pub async fn action_amend(
     if let Some(r) = reason {
         body["reason"] = json!(r);
     }
-    let (status, response) = client.post_json(&url, &body).await?;
+    let (status, response) = client.post_json_creating(&url, &body).await?;
     if !status.is_success() {
         anyhow::bail!("amend failed: {}", describe_error(status, &response));
     }

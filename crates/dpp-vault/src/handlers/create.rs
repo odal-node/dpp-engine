@@ -20,7 +20,7 @@ use dpp_types::has_unsafe_text;
 use crate::{middleware::scope::RequireWrite, state::AppState};
 
 use super::error::{api_error, field_conflict_error, field_validation_error, internal_error};
-use crate::extract::Json;
+use dpp_common::extract::Json;
 
 /// Request body for passport creation.
 ///
@@ -851,6 +851,17 @@ pub fn validate_create_request(body: &CreatePassportRequest) -> Option<axum::res
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "VALIDATION_ERROR",
                 &errs.to_display(),
+            );
+        }
+
+        if let ProductGroupData::Battery(battery) = sd
+            && let Some(message) =
+                dpp_types::battery_status_waste_problem(battery.battery_status.as_ref())
+        {
+            return api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "VALIDATION_ERROR",
+                message,
             );
         }
 

@@ -198,6 +198,8 @@ async fn main() -> anyhow::Result<()> {
         // The standalone vault has no composition root, so it spawns no audit
         // and reports none — rather than reporting a clean one it never ran.
         seal_audit: None,
+        // Signs through the identity service, which rotates its own key.
+        signing_key_admin: None,
         ruleset_admin: None,
         // The standalone vault has a database, so it *could* carry keys — but
         // nothing here spawns the purge task the fused node runs, and a store

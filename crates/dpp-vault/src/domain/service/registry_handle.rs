@@ -200,3 +200,88 @@ impl PassportService {
         Ok(recorded(Some(report)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use dpp_domain::passport::PassportId;
+    use dpp_types::registry_sync::{RegistrySyncRow, RegistrySyncStatus};
+
+    use super::{RecordHandleError, RowState, state_of};
+    use crate::domain::service::test_support::{
+        RacedRegistryOutbox, auth, raced_registry_service, registry_row,
+    };
+
+    /// The row awaited a handle when read, and another request recorded a
+    /// different one before the write landed: the answer is that handle's
+    /// refusal, read afresh, and nothing is audited as recorded.
+    #[tokio::test]
+    async fn a_handle_that_loses_the_race_reports_the_rows_current_state() {
+        let id = PassportId::new();
+        let outbox = std::sync::Arc::new(RacedRegistryOutbox::new(
+            registry_row(id, RegistrySyncStatus::Submitted, None),
+            registry_row(id, RegistrySyncStatus::Submitted, Some("task-8")),
+        ));
+        let harness = raced_registry_service(std::sync::Arc::clone(&outbox));
+
+        let answer = harness
+            .service
+            .record_registry_handle(id, "task-7", &auth())
+            .await;
+
+        assert!(
+            matches!(answer, Err(RecordHandleError::HoldsAnotherHandle)),
+            "the answer is the row's state after the lost write, got {answer:?}"
+        );
+        assert_eq!(*outbox.reads.lock().unwrap(), 2, "the row is read again");
+        assert!(
+            harness.audit.entries.lock().unwrap().is_empty(),
+            "a write that took nothing is not recorded as a handle"
+        );
+    }
+
+    fn row(status: RegistrySyncStatus, registry_id: Option<&str>) -> RegistrySyncRow {
+        RegistrySyncRow {
+            passport_id: PassportId::new(),
+            status,
+            status_intent: None,
+            registry_id: registry_id.map(str::to_owned),
+            payload: None,
+            message: None,
+            attempts: 1,
+            next_attempt_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn only_a_submitted_row_without_another_handle_is_open() {
+        assert!(matches!(
+            state_of(&row(RegistrySyncStatus::Submitted, None), "task-7"),
+            RowState::Open
+        ));
+        assert!(matches!(
+            state_of(&row(RegistrySyncStatus::Submitted, Some("  ")), "task-7"),
+            RowState::Open
+        ));
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Submitted, Some(" task-7 ")),
+                "task-7"
+            ),
+            RowState::Recorded
+        ));
+        assert!(matches!(
+            state_of(
+                &row(RegistrySyncStatus::Submitted, Some("task-8")),
+                "task-7"
+            ),
+            RowState::Refused(RecordHandleError::HoldsAnotherHandle)
+        ));
+        assert!(matches!(
+            state_of(&row(RegistrySyncStatus::Pending, None), "task-7"),
+            RowState::Refused(RecordHandleError::NotAwaitingAHandle(
+                RegistrySyncStatus::Pending
+            ))
+        ));
+    }
+}

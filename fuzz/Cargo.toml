@@ -11,10 +11,12 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
+arbitrary = { version = "1", features = ["derive"] }
 libfuzzer-sys = "0.4"
 dpp-common = { path = "../crates/dpp-common" }
 dpp-integrator = { path = "../crates/dpp-integrator" }
 dpp-render = { path = "../crates/dpp-render" }
+dpp-resolver = { path = "../crates/dpp-resolver" }
 dpp-types = { path = "../crates/dpp-types" }
 dpp-vault = { path = "../crates/dpp-vault" }
 # The `SealInspector` the verify target hands to `verify_dossier_json`. dpp-vault
@@ -24,13 +26,21 @@ dpp-seal = { path = "../crates/dpp-seal" }
 # Core, at the version the workspace pins in its root `Cargo.toml`. A repin moves
 # these with it: the credential target implements dpp-vault's traits over
 # dpp-vc's types, and two versions of one crate do not share a type.
+dpp-digital-link = "0.25.0"
 dpp-domain = "0.25.0"
 dpp-vc = "0.25.0"
 async-trait = "0.1"
 base64 = "0.23"
 chrono = "0.4"
 http = "1"
+# The resolver target drives the whole router, with a vault of its own behind it.
+axum = "0.8"
+reqwest = { version = "0.13", default-features = false }
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }
+serde = "1"
 serde_json = "1"
+uuid = "1"
 # Writes the workbook the XLSX target wraps its input in, as the integrator's own
 # tests build one: stored entries only, so no compression feature is needed.
 zip = { version = "9", default-features = false }
@@ -101,6 +111,27 @@ bench = false
 [[bin]]
 name = "url_guard"
 path = "fuzz_targets/url_guard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "resolver_request"
+path = "fuzz_targets/resolver_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_body"
+path = "fuzz_targets/json_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audit_chain"
+path = "fuzz_targets/audit_chain.rs"
 test = false
 doc = false
 bench = false

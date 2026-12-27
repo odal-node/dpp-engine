@@ -54,6 +54,11 @@ properties:
     description: >-
       Optional at create; an explicit `null` is accepted and equivalent to
       omitting it. Publish validates it only when present.
+
+      For a battery, `batteryStatus: waste` is refused. This node release does
+      not expose the versioned `lifeStatus` waste-transition route. The transfer
+      route accepts reason `wasteHandover` to record the responsibility handover,
+      but does not change either status.
     anyOf:
       - $ref: ../passport/ProductGroupData.yaml
       - type: 'null'
@@ -117,7 +122,7 @@ properties:
       for another product group is refused.
 
 
-      **This is the only way to set it.** `lifeStatus` is protected from
+      **This is the only way to set it in this release.** `lifeStatus` is protected from
       patching, because it is part of a body that gets signed and rewriting it
       after publication would change what a proof covers.
 
@@ -128,13 +133,14 @@ properties:
       happens to a record which continues, and under that article's second
       subparagraph it moves responsibility as well, so it belongs to a versioning
       event on the passport becoming waste rather than to the creation of a new
-      one.
+      one. This release does not yet expose that versioning operation.
 
 
       Omitting it is lawful everywhere. For a battery it reads as *not stated*
-      rather than *not applicable*, and publish does not refuse it: the lint
-      result says so instead, because a default would put a claim about a unit
-      onto a record that is about to be signed.
+      rather than *not applicable*. If `productGroupData.batteryStatus` is
+      stated, lint reports the mismatch, including when `lifeStatus` is omitted;
+      the node does not infer a value that would make a claim about a unit it is
+      about to sign.
   responsibility:
     allOf:
       - $ref: ../operator/OperatorResponsibility.yaml

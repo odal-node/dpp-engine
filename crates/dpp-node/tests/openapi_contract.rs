@@ -640,6 +640,8 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("SealOrigin", fixtures::seal_origin());
     case!("SealBinding", fixtures::seal_binding());
     case!("SealQualification", fixtures::seal_qualification());
+    case!("TrustedListCoverage", fixtures::trusted_list_coverage());
+    case!("TrustedListAnchor", fixtures::trusted_list_anchor());
     case!(
         "UncheckedTerritory",
         dpp_types::qualification::UncheckedTerritory {
@@ -659,6 +661,11 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("SealSummaryResponse", fixtures::seal_summary_response());
     case!("InstalledPlugin", fixtures::installed_plugin());
     case!("RulesetReload", fixtures::ruleset_reload());
+    case!("RotatedSigningKey", fixtures::rotated_signing_key());
+    case!(
+        "RotateSigningKeyRequest",
+        fixtures::rotate_signing_key_request()
+    );
     case!("WebhookSubscription", fixtures::webhook_subscription());
     case!("CreateWebhookRequest", fixtures::new_webhook_subscription());
     case!(
@@ -830,6 +837,22 @@ fn enum_cases() -> Vec<EnumCase> {
         EnumCase {
             name: "SealCoverage",
             variants: wire(&fixtures::all_coverages()),
+        },
+        EnumCase {
+            name: "TrustedListCoverageState",
+            variants: wire(&[
+                dpp_types::TrustedListCoverageState::Unknown,
+                dpp_types::TrustedListCoverageState::Filling,
+                dpp_types::TrustedListCoverageState::Settled,
+            ]),
+        },
+        EnumCase {
+            name: "TrustedListAnchorFreshness",
+            variants: wire(&[
+                dpp_types::TrustedListAnchorFreshness::Unknown,
+                dpp_types::TrustedListAnchorFreshness::Current,
+                dpp_types::TrustedListAnchorFreshness::Superseded,
+            ]),
         },
         // `DateBasis` and `RetentionBasis` match variant for variant today and
         // are checked separately on purpose. They are two enumerations in core
@@ -1285,6 +1308,85 @@ fn enum_schemas_list_every_variant_the_server_can_emit() {
         "OpenAPI enum schemas disagree with the Rust enums behind them:\n  {}",
         failures.join("\n  ")
     );
+}
+
+/// Every seal status the node can answer is one the published schema lists.
+///
+/// The schema listed two sub-indications while the code answered eight, and the
+/// commonest answer for a sound seal was among the six missing. So the statuses
+/// are not listed here either: they are computed from every combination of what a
+/// seal and its certificate can show, and a new one cannot be forgotten.
+#[test]
+fn seal_validation_status_lists_every_status_the_node_can_answer() {
+    use dpp_types::{
+        CertificateStanding, JudgedTime, RevocationStanding, SealBinding, SealValidationStatus,
+        ValidityWindow, WindowStanding,
+    };
+
+    let at = chrono::Utc::now();
+    let day = chrono::Duration::days(1);
+    let mut certificates = vec![None];
+    for standing in [
+        WindowStanding::Inside,
+        WindowStanding::Expired,
+        WindowStanding::NotYetValid,
+    ] {
+        for attested in [true, false] {
+            for revocation in [
+                RevocationStanding::NotRevoked { as_of: at },
+                RevocationStanding::Revoked { at: at - day },
+                RevocationStanding::Revoked { at: at + day },
+                RevocationStanding::NotAvailable,
+                RevocationStanding::Unusable {
+                    reason: "unparseable".into(),
+                },
+            ] {
+                certificates.push(Some(CertificateStanding {
+                    validity: ValidityWindow {
+                        not_before: at,
+                        not_after: at,
+                        standing,
+                    },
+                    judged_at: JudgedTime { at, attested },
+                    revocation,
+                }));
+            }
+        }
+    }
+
+    let mut answered = [BTreeSet::new(), BTreeSet::new()];
+    for binding in [
+        SealBinding::CoversThisSignature,
+        SealBinding::CoversAnotherDigest {
+            covered: "7".repeat(64),
+        },
+        SealBinding::NotIntact,
+        SealBinding::Unknown,
+    ] {
+        for certificate in &certificates {
+            let status =
+                serde_json::to_value(SealValidationStatus::of(&binding, certificate.as_ref()))
+                    .expect("a status serialises");
+            for (values, field) in answered.iter_mut().zip(["indication", "subIndication"]) {
+                values.insert(status[field].to_string());
+            }
+        }
+    }
+
+    let spec = spec();
+    let properties = &schemas(&spec)["SealValidationStatus"]["properties"];
+    for (values, field) in answered.iter().zip(["indication", "subIndication"]) {
+        let listed: BTreeSet<String> = properties[field]["enum"]
+            .as_array()
+            .expect("an enum")
+            .iter()
+            .map(Value::to_string)
+            .collect();
+        assert_eq!(
+            *values, listed,
+            "{field}: what the node answers, then the schema"
+        );
+    }
 }
 
 #[test]
@@ -2702,6 +2804,7 @@ mod handler_sources {
         include_str!("../../dpp-vault/src/handlers/ruleset.rs"),
         include_str!("../../dpp-vault/src/handlers/scan_ingest.rs"),
         include_str!("../../dpp-vault/src/handlers/seal.rs"),
+        include_str!("../../dpp-vault/src/handlers/signing_key.rs"),
         include_str!("../../dpp-vault/src/handlers/stats.rs"),
         include_str!("../../dpp-vault/src/handlers/supersede.rs"),
         include_str!("../../dpp-vault/src/handlers/suspend.rs"),
@@ -3138,6 +3241,7 @@ mod fixtures {
         plugin_admin::InstalledPlugin,
         ruleset_admin::RulesetReload,
         scan::{QrRenderBatchEntry, ScanBatch, ScanBatchEntry, ScanVariant},
+        signing_key_admin::RotatedSigningKey,
     };
     use dpp_domain::{
         compliance::{ComplianceFinding, ComplianceResult, ComplianceStatus},
@@ -3947,6 +4051,7 @@ mod fixtures {
             did_documents,
             audit_entries: vec![audit_entry()],
             transfer_chain: Some(transfer_chain()),
+            earlier_transfer_chains: vec![transfer_chain()],
             eol_event: Some(json!({ "kind": "recycled" })),
             checkpoint: Some(json!({})),
             calc_receipts: vec![json!({})],
@@ -4264,7 +4369,7 @@ mod fixtures {
             operator_id: "standalone".into(),
             passport_id: "019723f4-1a2b-7c3d-8e4f-5a6b7c8d9e0f".into(),
             payload: "eyJpZCI6IngifQ==".into(),
-            algorithm: Some(dpp_crypto::jws::KeyAlgorithm::EcdsaP256),
+            algorithm: Some("ES256".to_owned()),
         }
     }
 
@@ -4290,6 +4395,7 @@ mod fixtures {
         InternalRotateKeyRequest {
             operator_id: "standalone".into(),
             algorithm: Some(dpp_crypto::jws::KeyAlgorithm::EcdsaP256),
+            compromised: false,
         }
     }
 
@@ -4444,6 +4550,29 @@ mod fixtures {
         }
     }
 
+    /// Superseded, the one state in which every field is set.
+    pub fn trusted_list_anchor() -> dpp_types::TrustedListAnchor {
+        dpp_types::TrustedListAnchor {
+            freshness: dpp_types::TrustedListAnchorFreshness::Superseded,
+            pinned_to: Some("https://eur-lex.europa.eu/eli/C/2026/1944/oj".into()),
+            superseded_by: Some("https://eur-lex.europa.eu/eli/C/2027/1/oj".into()),
+            checked_at: Some(ts()),
+        }
+    }
+
+    pub fn trusted_list_coverage() -> dpp_types::TrustedListCoverage {
+        dpp_types::TrustedListCoverage {
+            state: dpp_types::TrustedListCoverageState::Settled,
+            verified: (0..26).map(|i| format!("T{i:02}")).collect(),
+            unavailable: vec![dpp_types::qualification::UncheckedTerritory {
+                territory: "DE".into(),
+                reason: "did not verify against the certificates the list of trusted lists names"
+                    .into(),
+            }],
+            not_yet_read: vec![],
+        }
+    }
+
     /// The Art. 32(1) verdict, in the state a client most has to reason about.
     ///
     /// `notListed` with **both** counts non-zero: some lists were consulted and
@@ -4465,6 +4594,7 @@ mod fixtures {
                 reason: "did not verify against the certificates the list of trusted lists names"
                     .into(),
             }],
+            trusted_list_coverage: trusted_list_coverage(),
         }
     }
 
@@ -4632,6 +4762,8 @@ mod fixtures {
             exhausted: 0,
             sealing_configured: true,
             trust_mode: Some("live"),
+            trusted_list_coverage: trusted_list_coverage(),
+            trusted_list_anchor: trusted_list_anchor(),
             audit: Some(seal_audit_report()),
         }
     }
@@ -4937,6 +5069,26 @@ mod fixtures {
         RulesetReload {
             ruleset_version: "2026-Q3.2".into(),
             changed: true,
+        }
+    }
+
+    pub fn rotated_signing_key() -> RotatedSigningKey {
+        RotatedSigningKey {
+            key_id: "did:web:node.example.com#urn:ietf:params:oauth:jwk-thumbprint:sha-256:new"
+                .into(),
+            algorithm: "ES256".into(),
+            previous_key_id:
+                "did:web:node.example.com#urn:ietf:params:oauth:jwk-thumbprint:sha-256:old".into(),
+            previous_algorithm: "EdDSA".into(),
+            key_store_holds_ec_key: true,
+        }
+    }
+
+    pub fn rotate_signing_key_request() -> dpp_vault::handlers::signing_key::RotateSigningKeyRequest
+    {
+        dpp_vault::handlers::signing_key::RotateSigningKeyRequest {
+            algorithm: Some("ES256".into()),
+            compromised: false,
         }
     }
 

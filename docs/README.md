@@ -29,6 +29,7 @@ for operators and integrators are on [docs.odal-node.io](https://docs.odal-node.
 | How do I set up and onboard an operator? | [guides/OPERATOR-SETUP.md](guides/OPERATOR-SETUP.md) |
 | How do I run the demonstration? | [guides/DEMO-RUNBOOK.md](guides/DEMO-RUNBOOK.md) |
 | How are generated API responses checked? | [guides/SCHEMATHESIS.md](guides/SCHEMATHESIS.md) |
+| How is untested domain logic measured? | [ops/MUTATION-TESTING.md](ops/MUTATION-TESTING.md) |
 | How do outbound webhooks work? | [guides/WEBHOOKS.md](guides/WEBHOOKS.md) |
 | How do I operate this in production? | [ops/PRODUCTION-RUNBOOK.md](ops/PRODUCTION-RUNBOOK.md), [ops/METRICS-PLAN.md](ops/METRICS-PLAN.md) |
 | What are the licence terms? | [legal/LICENSING.md](legal/LICENSING.md), [legal/DPP-RETENTION.md](legal/DPP-RETENTION.md) |
@@ -49,6 +50,7 @@ backoff. **Verifiable evidence:** a signed evidence dossier is generated and sto
 call, then checked against its own signatures and hash chains with `odal verify` or the
 evidence API. Tests enforce each of these.
 
-The signed ruleset channel verifies Ed25519-signed bundles and refuses forged or stale
-ones, but today a swap changes only the version the node reports: the rules that run are
-compiled in. See `crates/dpp-node/src/infra/ruleset.rs`.
+The signed ruleset channel verifies each bundle against the publisher's pinned key,
+Ed25519 or the one a JWK states, and refuses forged or stale ones, but today a swap
+changes only the version the node reports: the rules that run are compiled in. See
+`crates/dpp-node/src/infra/ruleset.rs`.

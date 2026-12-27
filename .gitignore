@@ -70,10 +70,11 @@ crates/*/tests/fixtures/*/target/
 # updates arrive as reviewed lockfile diffs, which is the point.
 # (dpp-core ignores its lockfile — correct, it is a published library.)
 #
-# The workspace-detached test fixtures are the exception: they path-depend on a
-# sibling ../dpp-core checkout that does not exist in a CI checkout of this
-# repo alone, so their lockfiles are machine-local by construction.
-crates/*/tests/fixtures/*/Cargo.lock
+# The workspace-detached test fixtures commit theirs too, for the same reason:
+# CI compiles them, and an unlocked fixture resolved whatever crate versions
+# were newest at that minute and ran their build scripts on the runner. (They
+# were ignored while they path-depended on a sibling ../dpp-core checkout; they
+# depend on the published crates now.)
 **/*.rs.bak
 # Local dev override: [patch.crates-io] pointing core deps at the sibling
 # dpp-core checkout. Absent in CI/release, so published versions are used.

@@ -13,7 +13,7 @@ and a response schema the node did not keep. The defects it found are
 findings](#open-findings). That is enough to keep the check. It also means the
 nightly cannot gate yet: it is **report-only** (the Schemathesis step has
 `continue-on-error`), so the job stays green, the step shows as failed, and the
-findings are in the uploaded reports. Once the open findings are fixed, or the
+findings are in the encrypted artifact. Once the open findings are fixed, or the
 checks it gates on are narrowed, remove that line and the job fails on a finding.
 
 ## The nightly run
@@ -23,8 +23,11 @@ checks it gates on are narrowed, remove that line and the job fails on a finding
 to publish, and runs Schemathesis from its Docker image, pinned to `4.34.4`. The
 seeding and the run are `scripts/schemathesis.sh seed` and `run`, which a local
 run calls too, so the image, the scope and the flags have one home. No Python
-environment or dependency is added to the repository. The reports
-(JUnit and NDJSON) are uploaded as an artifact and kept for 30 days.
+environment or dependency is added to the repository. When it finds something, its
+output and reports (JUnit and NDJSON) are uploaded as an encrypted artifact and kept
+for 30 days: the log is public, and a finding may not be fixed yet.
+[`fuzz/README.md`](../../fuzz/README.md#read-what-a-nightly-run-found) says how the
+maintainer reads it. A local run shows everything.
 
 The run covers 82 of the description's 104 operations, for 120 seconds, with a
 fixed seed (`$GITHUB_RUN_NUMBER`) so a failure can be replayed.
@@ -143,15 +146,17 @@ were found and not a baseline for the nightly.
 6. The `415` every JSON route answers for another media type was missing from
    fourteen operations, and the `422` for JSON of the wrong shape from two
    (#744). JSON that does not parse is a `400`, which all of them listed.
+7. A NUL byte in a JSON body answered `500` on the routes that do not check their own
+   text. The JSON extractor that the vault and the identity service share refuses it with
+   a `400` before any handler runs (#747). The table above was measured before this.
 
 Each has a test that fails without it: the first two and the API-key and
 operator ones against a real PostgreSQL in `crates/dpp-node/tests/smoke.rs`, the
-plugin one in the plugin host's own tests.
+plugin one in the plugin host's own tests, and the last in
+`crates/dpp-vault/tests/json_nul_rejection.rs`.
 
 ### Open findings
 
-- **#747.** A NUL byte in a JSON body answers `500` on the routes that do not
-  check their own text. The fix is one check in the vault's `Json` extractor.
 - **#745.** The run cannot reach the routes that take a passport, and three
   findings are not looked into (above).
 - **Schema-valid request rejected.** Mostly rules a schema cannot state: the
@@ -164,8 +169,8 @@ plugin one in the plugin host's own tests.
   `secretAlreadyDelivered` in its place, which the operation's text says and the
   response schema does not yet.
 
-#746 decides when the run gates. The reports artifact lists every failure with a
-command that reproduces it.
+#746 decides when the run gates. The reports list every failure with a command that
+reproduces it.
 
 ### Not covered
 

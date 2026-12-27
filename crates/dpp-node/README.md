@@ -47,9 +47,10 @@ Prometheus metrics are served on a separate private listener, `METRICS_ADDR`
 
 1. Read configuration from the environment. A missing required variable stops
    the process.
-2. Connect to PostgreSQL. If `DATABASE_MIGRATE_URL` is set, apply the migrations in
-   `ops/pg/` with that privileged role first; otherwise they must already be
-   applied.
+2. Connect to PostgreSQL, and refuse a schema that is not exactly this build's. If
+   `DATABASE_MIGRATE_URL` is set, apply the migrations in `ops/pg/` with that
+   privileged role first. That is for development: a deployment runs `dpp-node
+   migrate`, which applies them and exits, and gives the node no such login.
 3. Load and verify the Wasm plugins in `PLUGINS_DIR`.
 4. Open the encrypted key store at `KEY_STORE_PATH`.
 5. Resolve each trust adapter (compliance plugins, EU registry, seal, credential
@@ -65,6 +66,18 @@ Prometheus metrics are served on a separate private listener, `METRICS_ADDR`
    jobs for import jobs, idempotency keys and scan counts. Drainers for an
    unconfigured backend are not started.
 8. Serve the router and the metrics listener.
+
+## Stopping
+
+On SIGTERM, or Ctrl-C, the node accepts no new connection, answers the requests it
+has, lets each outbox drainer finish the row it is on, and exits 0. After 8 seconds
+(`dpp_common::shutdown::STOP_LIMIT`) it exits with whatever is left unfinished and
+logs that it did. That is below the 10 seconds Docker waits before it kills a
+container; give a service manager with a shorter timeout at least as long.
+
+A signal that arrives while the node is still starting ends it at once.
+
+A running import job is not waited for.
 
 ## Modules
 

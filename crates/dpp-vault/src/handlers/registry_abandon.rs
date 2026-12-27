@@ -34,10 +34,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::service::registry_abandon::{AbandonError, Abandoned},
-    extract::Json,
     middleware::scope::RequireAdmin,
     state::AppState,
 };
+use dpp_common::extract::Json;
 
 use super::error::{
     api_error, conflict_error, internal_error, not_found_error, parse_passport_id, validation_error,

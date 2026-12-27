@@ -346,6 +346,170 @@ async fn concurrent_appends_to_one_passport_keep_one_chain() {
     );
 }
 
+/// A publish signs between its read and its write. What was committed in between
+/// is not overwritten, and the refusal leaves nothing behind.
+#[tokio::test]
+async fn a_replace_is_refused_when_the_passport_changed_since_it_was_read() {
+    let pg = start_pg().await;
+    let repo = PgPassportRepo::new(pg.dal.clone());
+    let log = PgStateChangeLog::new(pg.dal.clone());
+    let publish = |read: &Passport| {
+        let mut published = read.clone();
+        published.status = PassportStatus::Published;
+        published.published_at = Some(Utc::now());
+        change_to(
+            PassportWrite::Replace {
+                passport: published,
+                read: Box::new(read.clone()),
+            },
+            read.id,
+        )
+    };
+
+    let retired = repo
+        .create(passport(PassportStatus::Draft))
+        .await
+        .expect("create");
+    log.commit(change_to(
+        PassportWrite::Status(retired.id, PassportStatus::Retired),
+        retired.id,
+    ))
+    .await
+    .expect("retire");
+    let refused = log.commit(publish(&retired)).await;
+    assert!(
+        matches!(refused, Err(DppError::InvalidTransition { .. })),
+        "{refused:?}"
+    );
+
+    let edited = repo
+        .create(passport(PassportStatus::Draft))
+        .await
+        .expect("create");
+    repo.patch_fields(edited.id, serde_json::json!({ "productName": "After" }))
+        .await
+        .expect("edit");
+    let refused = log.commit(publish(&edited)).await;
+    assert!(
+        matches!(refused, Err(DppError::InvalidTransition { .. })),
+        "{refused:?}"
+    );
+
+    let audit = PgAuditRepo::new(pg.dal.clone());
+    for (id, status, changes) in [
+        (retired.id, PassportStatus::Retired, 1),
+        (edited.id, PassportStatus::Draft, 0),
+    ] {
+        let stored = repo.find_by_id(id).await.expect("read").expect("exists");
+        assert_eq!(stored.status, status);
+        assert!(stored.published_at.is_none());
+        let entries = audit.list_by_passport(&id.to_string()).await;
+        assert_eq!(entries.expect("audit").len(), changes);
+    }
+
+    // Read again, the edited draft publishes, with the edit.
+    let current = repo
+        .find_by_id(edited.id)
+        .await
+        .expect("read")
+        .expect("exists");
+    let published = log.commit(publish(&current)).await.expect("publish");
+    assert_eq!(published.expect("written").product_name, "After");
+}
+
+/// The lint result is written beside a passport's content, by the node and at any
+/// time. A publish that ran meanwhile does not have to be asked for again.
+#[tokio::test]
+async fn a_replace_is_not_refused_for_a_lint_result_written_since_the_read() {
+    let pg = start_pg().await;
+    let repo = PgPassportRepo::new(pg.dal.clone());
+    let draft = repo
+        .create(passport(PassportStatus::Draft))
+        .await
+        .expect("create");
+    repo.patch_fields(
+        draft.id,
+        serde_json::json!({ "lintResult": {
+            "packVersion": "1", "findings": [], "assessedAt": Utc::now()
+        }}),
+    )
+    .await
+    .expect("lint");
+
+    let mut published = draft.clone();
+    published.status = PassportStatus::Published;
+    PgStateChangeLog::new(pg.dal.clone())
+        .commit(change_to(
+            PassportWrite::Replace {
+                passport: published,
+                read: Box::new(draft.clone()),
+            },
+            draft.id,
+        ))
+        .await
+        .expect("the content is the one that was read");
+}
+
+/// An entry's time and its place in the trail are one decision, made when it is
+/// appended, whenever it was built.
+#[tokio::test]
+async fn an_entry_built_first_and_appended_second_keeps_the_trail_whole() {
+    let pg = start_pg().await;
+    let audit = PgAuditRepo::new(pg.dal.clone());
+    let id = PassportId::new().to_string();
+    let entry =
+        |action: &str| PassportAuditEntry::new(&id, action, "state-change-test", None, None);
+    audit.append(entry("created")).await.expect("genesis");
+    let built_first = entry("transferred");
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let built_second = entry("updated");
+    audit.append(built_second).await.expect("appended first");
+    audit.append(built_first).await.expect("appended second");
+    // And one after them, which links to whichever entry is read as the newest.
+    audit.append(entry("suspended")).await.expect("the next");
+
+    assert_eq!(audit.verify_chain(&id).await.expect("verify"), None);
+    let order: Vec<String> = audit
+        .list_by_passport(&id)
+        .await
+        .expect("audit")
+        .into_iter()
+        .map(|e| e.action)
+        .collect();
+    assert_eq!(order, ["created", "updated", "transferred", "suspended"]);
+}
+
+/// The same without arranging the order: as many requests as a busy passport may
+/// see at once, each with an entry of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn many_appends_at_once_keep_the_trail_whole() {
+    let pg = start_pg().await;
+    let id = PassportId::new().to_string();
+    let appends: Vec<_> = (0..40)
+        .map(|_| {
+            let (audit, id) = (PgAuditRepo::new(pg.dal.clone()), id.clone());
+            tokio::spawn(async move {
+                audit
+                    .append(PassportAuditEntry::new(
+                        &id,
+                        "updated",
+                        "state-change-test",
+                        None,
+                        None,
+                    ))
+                    .await
+            })
+        })
+        .collect();
+    for append in appends {
+        append.await.expect("join").expect("append");
+    }
+
+    let audit = PgAuditRepo::new(pg.dal.clone());
+    assert_eq!(audit.list_by_passport(&id).await.expect("audit").len(), 40);
+    assert_eq!(audit.verify_chain(&id).await.expect("verify"), None);
+}
+
 /// A failure after the passport write rolls the whole change back.
 ///
 /// A transfer notice with no chain to accept it is refused after the passport
@@ -442,7 +606,10 @@ async fn published_and_registered(pg: &TestPg) -> PassportId {
                 None,
                 Some("active"),
             ))
-            .with_passport(PassportWrite::Replace(published))
+            .with_passport(PassportWrite::Replace {
+                passport: published,
+                read: Box::new(draft.clone()),
+            })
             .with_registration(serde_json::json!({ "registration": "payload" })),
         )
         .await
@@ -857,7 +1024,13 @@ async fn a_replace_that_carries_no_determination_removes_the_stored_one() {
     let mut next = draft.clone();
     next.compliance_result = None;
     PgStateChangeLog::new(pg.dal.clone())
-        .commit(change_to(PassportWrite::Replace(next), draft.id))
+        .commit(change_to(
+            PassportWrite::Replace {
+                passport: next,
+                read: Box::new(draft.clone()),
+            },
+            draft.id,
+        ))
         .await
         .expect("replace");
 
@@ -925,7 +1098,13 @@ async fn a_replace_stores_the_determination_it_carries_and_no_other_columns() {
     let mut replaced = draft.clone();
     replaced.compliance_result = Some(next);
     PgStateChangeLog::new(pg.dal.clone())
-        .commit(change_to(PassportWrite::Replace(replaced), draft.id))
+        .commit(change_to(
+            PassportWrite::Replace {
+                passport: replaced,
+                read: Box::new(draft.clone()),
+            },
+            draft.id,
+        ))
         .await
         .expect("replace");
 
@@ -1131,7 +1310,13 @@ async fn a_locked_row_keeps_its_determination() {
         let mut replaced = current.clone();
         replaced.compliance_result = compliance_result;
         let refused = log
-            .commit(change_to(PassportWrite::Replace(replaced), locked.id))
+            .commit(change_to(
+                PassportWrite::Replace {
+                    passport: replaced,
+                    read: Box::new(current.clone()),
+                },
+                locked.id,
+            ))
             .await
             .expect_err("a published passport's determination is frozen");
         assert!(matches!(refused, DppError::RetentionLocked), "{refused:?}");

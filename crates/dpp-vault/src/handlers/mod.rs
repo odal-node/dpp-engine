@@ -32,6 +32,7 @@ pub mod retire;
 pub mod ruleset;
 pub mod scan_ingest;
 pub mod seal;
+pub mod signing_key;
 pub mod stats;
 pub mod supersede;
 pub mod suspend;

@@ -432,6 +432,10 @@ mod tests {
         assert!(note.contains("voluntary"), "{note}");
         assert!(note.contains("portable"), "{note}");
 
+        let sli = battery_data(BatteryType::Sli, None);
+        let note = scope_note(Some(PassportScope::NotCovered), Some(&sli)).expect("note");
+        assert!(note.contains("starting, lighting and ignition"), "{note}");
+
         let small = battery_data(BatteryType::Industrial, Some(1.0));
         for scope in [
             PassportScope::NotCovered,

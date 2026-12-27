@@ -54,9 +54,14 @@ fn attach_sends_delivery_figure_multipart_fields() {
         "/vault/api/v1/discard-records/0198f000-0000-7000-8000-000000000001/evidence"
     );
     let body = String::from_utf8_lossy(&request.body);
-    for (field, value) in [("units", "12"), ("grams", "8600")] {
-        assert!(body.contains(&format!("name=\"{field}\"")), "{body}");
-        assert!(body.contains(value), "{body}");
+    for (field, value) in [
+        ("kind", "deliveryDocumentation"),
+        ("units", "12"),
+        ("grams", "8600"),
+    ] {
+        // The value is the whole of its own field: up to the boundary that ends it.
+        let part = format!("name=\"{field}\"\r\n\r\n{value}\r\n--");
+        assert!(body.contains(&part), "`{field}` is not {value}: {body}");
     }
 }
 

@@ -3,9 +3,9 @@
 //!
 //! Accessible only behind the mTLS middleware (`CN=odal-vault`).
 
-use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
+use axum::{extract::State, http::StatusCode, response::IntoResponse};
 use base64::Engine;
-use dpp_common::http_problem;
+use dpp_common::{extract::Json, http_problem};
 use serde::{Deserialize, Serialize};
 
 use dpp_crypto::jws::signer;
@@ -104,6 +104,8 @@ mod tests {
     use serde_json::json;
     use tower::ServiceExt;
 
+    use crate::test_support::temp_keystore_passphrase;
+
     use super::*;
 
     /// A throwaway keystore in a directory that is removed when the returned
@@ -115,9 +117,9 @@ mod tests {
     /// restrictive permissions, which `env::temp_dir()` does not — this holds
     /// Ed25519 private keys, throwaway or not.
     fn temp_store() -> (dpp_crypto::keystore::KeyStore, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let (dir, passphrase) = temp_keystore_passphrase();
         let store =
-            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test")
+            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), &passphrase)
                 .expect("open store");
         (store, dir)
     }
@@ -193,6 +195,33 @@ mod tests {
             !store.has_key("a b"),
             "a refused operator id must not provision a key"
         );
+    }
+
+    /// A body the extractor cannot read never reaches the handler, and is refused
+    /// in the same RFC 9457 shape as the handler's own refusals, not as text.
+    #[tokio::test]
+    async fn a_body_that_is_not_the_request_is_refused_as_a_problem_document() {
+        let (store, _dir) = temp_store();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/internal/verify")
+            .header("content-type", "application/json")
+            .body(Body::from(json!("not an object").to_string()))
+            .unwrap();
+        let resp = app(store).oneshot(req).await.unwrap();
+
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), 10_000)
+            .await
+            .unwrap();
+        let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(problem["status"], 422, "{problem}");
     }
 
     #[tokio::test]

@@ -14,8 +14,8 @@ use super::error::{
     conflict_error, field_validation_error, internal_error, not_found_error, parse_passport_id,
     validation_error,
 };
-use crate::extract::Json;
 use crate::middleware::scope::RequireWrite;
+use dpp_common::extract::Json;
 
 /// EOL request body: the typed reason plus optional circularity data. The
 /// passport id comes from the path; `declaredAt` is server-stamped.

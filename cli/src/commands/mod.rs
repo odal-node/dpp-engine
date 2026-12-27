@@ -3,6 +3,7 @@
 pub mod bootstrap;
 pub mod catalog;
 pub mod credential;
+pub mod document;
 pub mod down;
 pub mod evidence;
 pub mod export;
@@ -13,8 +14,10 @@ pub mod inspect;
 pub mod key;
 pub mod lifecycle;
 pub mod list;
+pub mod obligations;
 pub mod operator;
 pub mod operator_id;
+pub mod personal_data;
 pub mod plugin;
 pub mod profile;
 pub mod publish;

@@ -46,9 +46,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use dpp_dal::pg::{PgAuditRepo, PgPassportRepo, PgSealOutboxRepo};
-use dpp_dal::test_harness::start_pg;
+use dpp_dal::test_harness::{start_pg, temp_keystore_passphrase};
 use dpp_domain::passport::{ManufacturerInfo, Passport, PassportId};
 use dpp_domain::ports::compliance::ComplianceRegistry;
 use dpp_domain::ports::passport_repo::PassportRepository;
@@ -318,9 +319,9 @@ async fn publish_then_drain_seals_the_passport_end_to_end() {
     // Real signing. The keystore holds an Ed25519 private key even in a test, so
     // it goes in a `tempfile` directory — created with restrictive permissions
     // and removed on drop — rather than a predictable path in the shared temp dir.
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let key_path = key_dir.path().join("keystore.json");
-    let store = dpp_crypto::keystore::KeyStore::create(&key_path, "test-pass").expect("keystore");
+    let store = dpp_crypto::keystore::KeyStore::create(&key_path, &passphrase).expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
         Arc::new(store),
@@ -389,6 +390,7 @@ async fn publish_then_drain_seals_the_passport_end_to_end() {
         SealMode::ProviderSeal,
         TEST_LEVEL,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(stats.sealed, 1, "the drain must seal the queued row");
@@ -467,6 +469,7 @@ async fn publish_then_drain_seals_the_passport_end_to_end() {
         SealMode::ProviderSeal,
         TEST_LEVEL,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(stats2.sealed, 0, "a closed row must not be re-sealed");
@@ -487,9 +490,9 @@ async fn a_republish_needs_and_gets_its_own_seal() {
     let mock = Arc::new(MockState::default());
     let base_url = spawn_mock(mock.clone()).await;
 
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let key_path = key_dir.path().join("keystore.json");
-    let store = dpp_crypto::keystore::KeyStore::create(&key_path, "test-pass").expect("keystore");
+    let store = dpp_crypto::keystore::KeyStore::create(&key_path, &passphrase).expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
         Arc::new(store),
@@ -531,6 +534,7 @@ async fn a_republish_needs_and_gets_its_own_seal() {
         SealMode::ProviderSeal,
         TEST_LEVEL,
         10,
+        &CancellationToken::new(),
     )
     .await;
 
@@ -565,6 +569,7 @@ async fn a_republish_needs_and_gets_its_own_seal() {
         SealMode::ProviderSeal,
         TEST_LEVEL,
         10,
+        &CancellationToken::new(),
     )
     .await;
     let counts = seal_outbox.status_counts().await.expect("counts");
@@ -626,6 +631,7 @@ async fn a_wrong_key_is_rejected_and_the_row_stays_pending() {
         SealMode::ProviderSeal,
         TEST_LEVEL,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(stats.sealed, 0);
@@ -666,9 +672,9 @@ async fn a_locally_sealed_passport_reports_that_no_provider_issued_it() {
     let _pg = start_pg().await;
     let dal = _pg.dal.clone();
 
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let key_path = key_dir.path().join("keystore.json");
-    let store = dpp_crypto::keystore::KeyStore::create(&key_path, "test-pass").expect("keystore");
+    let store = dpp_crypto::keystore::KeyStore::create(&key_path, &passphrase).expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
         Arc::new(store),
@@ -727,6 +733,7 @@ async fn a_locally_sealed_passport_reports_that_no_provider_issued_it() {
         SealMode::OperatorSeal,
         SealConformanceLevel::BaselineLta,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(stats.sealed, 1, "the drain must seal the queued row");
@@ -1026,9 +1033,9 @@ async fn a_seal_corrupted_at_rest_is_found_and_repaired() {
     let _pg = start_pg().await;
     let dal = _pg.dal.clone();
 
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let store =
-        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), &passphrase)
             .expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
@@ -1080,6 +1087,7 @@ async fn a_seal_corrupted_at_rest_is_found_and_repaired() {
         SealMode::OperatorSeal,
         SealConformanceLevel::BaselineLta,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(drained.sealed, 1);
@@ -1147,6 +1155,7 @@ async fn a_seal_corrupted_at_rest_is_found_and_repaired() {
         None,
         None,
         None,
+        &CancellationToken::new(),
     )
     .await
     .expect("the batch is readable");
@@ -1182,6 +1191,7 @@ async fn a_seal_corrupted_at_rest_is_found_and_repaired() {
         SealMode::OperatorSeal,
         SealConformanceLevel::BaselineLta,
         10,
+        &CancellationToken::new(),
     )
     .await;
     assert_eq!(repaired.sealed, 1, "the replacement was bought");
@@ -1210,6 +1220,7 @@ async fn a_seal_corrupted_at_rest_is_found_and_repaired() {
         None,
         None,
         None,
+        &CancellationToken::new(),
     )
     .await
     .expect("the batch is readable");
@@ -1543,9 +1554,9 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
     let _pg = start_pg().await;
     let dal = _pg.dal.clone();
 
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let store =
-        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), &passphrase)
             .expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
@@ -1601,6 +1612,7 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
             SealMode::OperatorSeal,
             SealConformanceLevel::BaselineLta,
             10,
+            &CancellationToken::new()
         )
         .await
         .sealed,
@@ -1673,6 +1685,7 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
             None,
             None,
             None,
+            &CancellationToken::new(),
         )
         .await
         .expect("the batch is readable");
@@ -1754,6 +1767,7 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
         None,
         None,
         None,
+        &CancellationToken::new(),
     )
     .await
     .expect("the batch is readable");
@@ -1804,9 +1818,9 @@ async fn the_audit_renews_a_due_archive_timestamp_in_the_database() {
     let _pg = start_pg().await;
     let dal = _pg.dal.clone();
 
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let store =
-        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), &passphrase)
             .expect("keystore");
     store.generate_key("root").expect("generate key");
     let identity = Arc::new(dpp_vc::LocalIdentityService::new(
@@ -1884,6 +1898,7 @@ async fn the_audit_renews_a_due_archive_timestamp_in_the_database() {
             SealMode::OperatorSeal,
             SealConformanceLevel::BaselineLta,
             10,
+            &CancellationToken::new()
         )
         .await
         .sealed,
@@ -1925,6 +1940,7 @@ async fn the_audit_renews_a_due_archive_timestamp_in_the_database() {
         None,
         None,
         Some(&renewer),
+        &CancellationToken::new(),
     )
     .await
     .expect("the batch is readable");

@@ -49,6 +49,11 @@ fn the_same_seal_read_later_reports_that_it_lapsed() {
     };
     let after = renew_by + Duration::seconds(1);
 
+    // At the very second it ends it is over.
+    assert_eq!(
+        archival_freshness(&der, renew_by).expect("readable"),
+        ArchivalFreshness::Lapsed { expires: renew_by },
+    );
     assert_eq!(
         archival_freshness(&der, after).expect("readable"),
         ArchivalFreshness::Lapsed { expires: renew_by },
@@ -271,4 +276,45 @@ fn an_archive_timestamp_from_another_seal_does_not_archive_this_one() {
          seal as archived — it is present and unreadable *as this seal's*, which is what \
          Unknown means and is deliberately not Current"
     );
+}
+
+/// The imprint covers everything the signer wrote, as it stands in the seal.
+///
+/// Read from the seal's own bytes. The local authority and the check compute the
+/// imprint with one function, so a part both left out would go unnoticed by every
+/// test that only compares the two.
+#[test]
+fn the_imprint_covers_the_whole_signer_info_as_it_stands_in_the_seal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = crate::local::LocalIdentity::load_or_create(dir.path()).expect("identity");
+    let der = id.sign_detached(&[0x11; 32]).expect("sign");
+    let info = ContentInfo::from_der(&der).expect("CMS");
+    let sd: SignedData = info.content.decode_as().expect("SignedData");
+    let signer = &sd.signer_infos.0.as_slice()[0];
+
+    let enclosing = crate::cades::ats::Enclosing::of(&sd);
+    let index = crate::cades::ats::hash_index(enclosing, signer).expect("an index");
+    // The hash of the sealed data is read from the seal too.
+    assert_eq!(
+        crate::cades::ats::signed_data_hash(signer, &signer.digest_alg),
+        Some(vec![0x11; 32])
+    );
+    let data_hash = [0x22; 32];
+    let input = crate::cades::ats::imprint_input(enclosing, signer, &data_hash, &index)
+        .expect("an imprint");
+
+    let mut before = sd.encap_content_info.econtent_type.to_der().expect("DER");
+    before.extend_from_slice(&data_hash);
+    let after = index.to_der().expect("DER");
+    let covered = input
+        .strip_prefix(before.as_slice())
+        .and_then(|rest| rest.strip_suffix(after.as_slice()))
+        .expect("the content type and hash first, the index last");
+
+    // Without unsigned attributes, the signer's part is the end of the seal.
+    assert!(signer.unsigned_attrs.is_none());
+    let signer_info = signer.to_der().expect("DER");
+    assert!(der.ends_with(&signer_info));
+    let fields = der::asn1::AnyRef::from_der(&signer_info).expect("a SEQUENCE");
+    assert_eq!(covered, fields.value());
 }
