@@ -695,7 +695,8 @@ async fn record_a_discard(walk: &Walk) {
         "weight": { "grams": 860500 },
         "packagingIncluded": false,
         "treatment": "recycling",
-        "receiver": { "name": "Nord Recycling GmbH" }
+        "receiver": { "name": "Nord Recycling GmbH" },
+        "reason": "damagedOrContaminated"
     });
     let file = odal.file("discard.json", record.to_string());
     odal.ok(&["unsold-goods", "record", &file]);
@@ -716,6 +717,44 @@ async fn record_a_discard(walk: &Walk) {
         &note,
     ]);
     odal.ok(&["unsold-goods", "missing", id]);
+
+    let header = json!({
+        "entity": {
+            "name": "Operator Paths GmbH",
+            "identifier": { "type": "euid", "value": "DE-TEST-123" },
+            "scope": { "type": "standalone" }
+        },
+        "lineDescriptions": [{ "cnCategories": ["42"], "description": "Clothing" }],
+        "measuresTaken": "Repair and resale options were prioritised.",
+        "measuresPlanned": "Forecast demand more closely."
+    });
+    let header = odal.file("disclosure.json", header.to_string());
+    let disclosure = ["unsold-goods", "disclosure"];
+    let of_the_year = [
+        "--financial-year-start",
+        "2026-01-01",
+        "--financial-year-end",
+        "2026-12-31",
+        "--input",
+        &header,
+    ];
+    let draft = odal.ok(&[&disclosure[..], &["draft", "--json"], &of_the_year].concat());
+    let draft: Value = serde_json::from_str(&draft).expect("JSON");
+    let lines = draft["report"]["lines"].as_array().map(Vec::len);
+    assert_eq!(lines, Some(1), "{draft}");
+    let published = odal.ok(&[&disclosure[..], &["publish"], &of_the_year].concat());
+    assert!(
+        published.contains("Published version 1 (report)"),
+        "{published}"
+    );
+    let versions = odal.ok(&[&disclosure[..], &["list"]].concat());
+    assert!(versions.contains("1 version(s)."), "{versions}");
+
+    let period = ["--from", "2026-01-01", "--to", "2026-12-31"];
+    let export = ["unsold-goods", "export", "--out", "discards.zip"];
+    odal.ok(&[&export[..], &period].concat());
+    let archive = std::fs::read(odal.home.path().join("discards.zip")).expect("the archive");
+    assert!(archive.starts_with(b"PK"), "not a ZIP archive");
 }
 
 fn ask_what_the_node_knows(walk: &Walk) {
