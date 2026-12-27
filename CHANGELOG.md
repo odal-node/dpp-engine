@@ -10,6 +10,25 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ## [Unreleased]
 
+### Breaking
+
+- **The resolver's plain JSON answer is the signed payload itself, and the signature can
+  be asked for (#853).** `GET /dpp/{dppId}` with `Accept: application/json`, `*/*` or no
+  header answers `application/json`, with the bytes the operator signed. It answered
+  JSON-LD, whose `@context` and `publicJwsSignature` no signature covers.
+  `application/ld+json` answers that document as before, and `application/jose`, which is
+  new, answers the compact JWS whose payload is the plain JSON answer. Between these three
+  the header's weights decide. At equal weight a type given by name goes before a
+  wildcard, and then the one written first. The resolver also no longer takes fields out
+  of a signed view: one that holds a field it does not know to be public is refused in
+  all three with `502`, where the document served before did not match its own signature.
+  **Migration:** a client that reads `publicJwsSignature` or `@context` out of a plain
+  JSON answer has to ask for `application/ld+json`, which every release answers alike. An
+  earlier node reads a component passport's signature that way, so it reports a component
+  behind a resolver of this release as not published until it is upgraded itself. Upgrade
+  a resolver no later than its node, as the Compose file does: a node with newer schemas
+  can publish a field that an older resolver does not know.
+
 ## [0.18.0] - 2026-12-27
 
 ### Breaking
