@@ -27,11 +27,8 @@ use dpp_types::obligation_notice::{notice_id, notice_slots};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{
-    extract::{Json, Query},
-    middleware::auth::AuthContext,
-    state::AppState,
-};
+use crate::{middleware::auth::AuthContext, state::AppState};
+use dpp_common::extract::{Json, Query};
 
 use super::error::{internal_error, validation_error};
 

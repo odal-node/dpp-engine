@@ -29,7 +29,9 @@ pub const DEFAULT_LEASE: Duration = Duration::from_secs(60);
 /// `path` is the matched **route template** (`/dpp/{dppId}/evidence`), not the
 /// concrete URI. Two reasons: the template is the identity of the *operation*,
 /// and it is drawn from a bounded set, so a caller cannot mint unbounded
-/// distinct rows by varying a path parameter.
+/// distinct rows by varying a path parameter. The concrete path is part of the
+/// [`fingerprint`] instead, so a key that comes back on another passport is
+/// refused as a reuse.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestKey {
     /// Which caller. The API key's `user_id`, or `mtls:<CN>` for the internal
@@ -186,7 +188,12 @@ pub trait IdempotencyStore: Send + Sync {
     async fn purge_expired(&self) -> Result<u64, IdempotencyError>;
 }
 
-/// Hex SHA-256 of the raw request body bytes.
+/// Hex SHA-256 of where a request went and the raw bytes it carried.
+///
+/// `target` is the concrete path and query. [`RequestKey`] names the route
+/// template, which is the same for every passport, so without the target one key
+/// sent to two passports would read as a retry, and the second would be answered
+/// with the first one's outcome.
 ///
 /// **Raw, not canonicalised.** Canonicalising the JSON would invent a
 /// normalisation this API does not otherwise have, and a client that
@@ -195,9 +202,14 @@ pub trait IdempotencyStore: Send + Sync {
 /// convenience. The API description states that retries must resend
 /// byte-identical bodies.
 #[must_use]
-pub fn fingerprint(body: &[u8]) -> String {
+pub fn fingerprint(target: &str, body: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(body))
+    let mut digest = Sha256::new();
+    digest.update(target.as_bytes());
+    // No request target holds a line feed, so it cannot run into the body.
+    digest.update(b"\n");
+    digest.update(body);
+    hex::encode(digest.finalize())
 }
 
 #[cfg(test)]
@@ -206,10 +218,11 @@ mod tests {
 
     #[test]
     fn fingerprint_is_lowercase_hex_sha256() {
-        let f = fingerprint(b"");
+        let f = fingerprint("", b"");
+        // Of the separator alone.
         assert_eq!(
             f,
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
         );
         // The migration pins the column to this shape; a digest that did not
         // match would be refused at the database rather than here.
@@ -225,9 +238,12 @@ mod tests {
     #[test]
     fn re_serialised_json_is_a_different_request() {
         assert_ne!(
-            fingerprint(br#"{"a":1,"b":2}"#),
-            fingerprint(br#"{"b":2,"a":1}"#)
+            fingerprint("/dpp", br#"{"a":1,"b":2}"#),
+            fingerprint("/dpp", br#"{"b":2,"a":1}"#)
         );
-        assert_ne!(fingerprint(br#"{"a":1}"#), fingerprint(br#"{ "a": 1 }"#));
+        assert_ne!(
+            fingerprint("/dpp", br#"{"a":1}"#),
+            fingerprint("/dpp", br#"{ "a": 1 }"#)
+        );
     }
 }

@@ -169,6 +169,7 @@ impl LoadedPlugin {
             // as a case where it did not). wasmtime additionally validates its
             // embedded engine/target/config header and returns an error, not UB,
             // when this node's engine cannot load it.
+            #[allow(unsafe_code, reason = "wasmtime cannot check native code; see SAFETY")]
             unsafe {
                 Module::deserialize(engine, &artifact).map_err(|e| {
                     anyhow::anyhow!("incompatible precompiled artifact {}: {e}", path.display())

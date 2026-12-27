@@ -1,19 +1,20 @@
-//! The two paths an operator takes that no other suite walks: installing a fresh
-//! node and onboarding it with `odal`, and upgrading a node that already holds
-//! passports to this build.
+//! The paths an operator takes that no other suite walks: installing a fresh node
+//! and onboarding it with `odal`, upgrading a node that already holds passports to
+//! this build, and stopping a node.
 //!
 //! # Why the real binaries
 //!
-//! Every other suite here builds the router with injected state, and neither
-//! path survives that. An upgrade is the boot sequence running migrations over a
+//! Every other suite here builds the router with injected state, and none of
+//! these paths survives that. An upgrade is the boot sequence running migrations over a
 //! database an older build wrote, then this build reading and writing what it
 //! finds. Onboarding is the `odal` binary talking to a running node with the
-//! credentials a deployment gives it. So both start the `dpp-node` binary this
-//! package builds, with nothing but the variables a deployment sets, from an
-//! empty directory so no `.env` leaks in.
+//! credentials a deployment gives it. Stopping is a signal, which only a process
+//! can be sent. So each starts the `dpp-node` binary this package builds, with
+//! nothing but the variables a deployment sets, from an empty directory so no
+//! `.env` leaks in.
 //!
-//! Both used to be release checklist items done by hand, and the last time they
-//! were done the upgrade found a defect: 0.15.0 refused every status change on a
+//! The first two used to be release checklist items done by hand, and the last
+//! time they were done the upgrade found a defect: 0.15.0 refused every status change on a
 //! passport published under 0.14.0, a 500 at the route. It had been on `main`
 //! since the dpp-core repin two and a half weeks earlier. A check somebody has to
 //! remember is skipped in exactly the release where it matters.
@@ -37,304 +38,201 @@
 //! release. One test over every fixture grew by a node boot per release and went
 //! over the budget at the second. `upgrade_fixture_coverage.rs` fails when a
 //! fixture has no test here.
-//!
-//! # 🚨 `odal` is another package's binary
-//!
-//! Cargo only exposes a package's own binaries to its tests, so the onboarding
-//! test looks for `odal` beside `dpp-node` and fails, saying so, when it is not
-//! there. Build it first: `cargo build -p dpp-cli --bin odal`.
-//! `just test-integration` and CI do.
 
 #![cfg(feature = "integration-tests")]
+
+mod node_process;
+mod odal_cli;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-use dpp_dal::test_harness::{RawPg, start_pg_raw};
+use dpp_dal::test_harness::{empty_database, start_pg, start_pg_raw};
+use node_process::{ADMIN_USER, FixtureIdentity, Node, Settings, migrate, printed};
+use odal_cli::{Odal, bootstrap_args};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-
-const ADMIN_USER: &str = "operator-paths-admin";
-
-/// A `dpp-node` process started the way a deployment starts one.
-struct Node {
-    child: Child,
-    base: String,
-    admin_password: String,
-    dir: tempfile::TempDir,
-    http: reqwest::Client,
-}
-
-impl Node {
-    /// Start the binary against `pg` and wait until it reports ready. With
-    /// `DATABASE_MIGRATE_URL` set it applies its migrations at boot, as a
-    /// deployment does.
-    async fn start(pg: &RawPg) -> Node {
-        Node::start_with(pg, None).await
-    }
-
-    /// As `start`, with the key store and DID of an earlier release when given.
-    /// The store is copied into the node's own temporary directory first, so
-    /// nothing a node does can rewrite the committed file.
-    async fn start_with(pg: &RawPg, identity: Option<&FixtureIdentity>) -> Node {
-        let dir = tempfile::tempdir().expect("node dir");
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("a free port")
-            .port();
-        let base = format!("http://127.0.0.1:{port}");
-        let admin_password = uuid::Uuid::new_v4().to_string();
-        fs::create_dir(dir.path().join("plugins")).expect("plugins dir");
-        let log = fs::File::create(dir.path().join("node.log")).expect("node log");
-        let key_store = dir.path().join("keystore.enc");
-        let (passphrase, did_web_base_url) = match identity {
-            Some(identity) => {
-                fs::copy(&identity.store, &key_store).expect("copy the fixture's key store");
-                (
-                    identity.passphrase.clone(),
-                    identity.did_web_base_url.clone(),
-                )
-            }
-            None => (uuid::Uuid::new_v4().to_string(), base.clone()),
-        };
-        let child = Command::new(env!("CARGO_BIN_EXE_dpp-node"))
-            .current_dir(dir.path())
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("DATABASE_URL", &pg.app_url)
-            .env("DATABASE_MIGRATE_URL", &pg.admin_url)
-            .env("KEY_STORE_PATH", &key_store)
-            .env("KEY_STORE_PASSPHRASE", passphrase)
-            .env("DID_WEB_BASE_URL", did_web_base_url)
-            .env("RESOLVER_BASE_URL", "http://127.0.0.1:1")
-            .env("PORT", port.to_string())
-            .env("NODE_PORT", port.to_string())
-            .env("METRICS_ADDR", "")
-            .env("PLUGINS_DIR", dir.path().join("plugins"))
-            .env("ADMIN_USERNAME", ADMIN_USER)
-            .env("ADMIN_PASSWORD", &admin_password)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().expect("node log"))
-            .stderr(log)
-            .spawn()
-            .expect("spawn dpp-node");
-        let mut node = Node {
-            child,
-            base,
-            admin_password,
-            dir,
-            http: reqwest::Client::new(),
-        };
-        node.wait_ready().await;
-        node
-    }
-
-    async fn wait_ready(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            if let Some(status) = self.child.try_wait().expect("poll dpp-node") {
-                panic!("dpp-node exited during boot ({status}):\n{}", self.log());
-            }
-            // Each probe is bounded, so a connection that hangs cannot carry the
-            // loop past its deadline.
-            if let Ok(resp) = self
-                .http
-                .get(self.url("/vault/ready"))
-                .timeout(Duration::from_secs(5))
-                .send()
-                .await
-                && resp.status().is_success()
-            {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "dpp-node was not ready within 60s:\n{}",
-                self.log()
-            );
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    }
-
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base)
-    }
-
-    /// The tail of the node's own output, for a failure message.
-    fn log(&self) -> String {
-        let log = fs::read_to_string(self.dir.path().join("node.log")).unwrap_or_default();
-        let lines: Vec<&str> = log.lines().collect();
-        lines[lines.len().saturating_sub(40)..].join("\n")
-    }
-
-    /// A request as the local admin.
-    async fn admin(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let request = self
-            .http
-            .request(method.clone(), self.url(path))
-            .basic_auth(ADMIN_USER, Some(&self.admin_password));
-        self.send(request, &method, path, body).await
-    }
-
-    /// A request with an API key.
-    async fn with_key(
-        &self,
-        key: &str,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> (StatusCode, Value) {
-        let request = self
-            .http
-            .request(method.clone(), self.url(path))
-            .bearer_auth(key);
-        self.send(request, &method, path, body).await
-    }
-
-    /// Whatever else an upgrade may legitimately change, a server error is
-    /// never one of them, so every request here fails on a 5xx.
-    async fn send(
-        &self,
-        request: reqwest::RequestBuilder,
-        method: &Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> (StatusCode, Value) {
-        let request = match body {
-            Some(body) => request.json(&body),
-            None => request,
-        };
-        let response = request.send().await.expect("request reaches the node");
-        let status = response.status();
-        let text = response.text().await.expect("response body");
-        assert!(
-            !status.is_server_error(),
-            "{method} {path} returned {status}: {text}\n--- node log ---\n{}",
-            self.log()
-        );
-        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
-    }
-}
-
-impl Drop for Node {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-// ── Onboarding a fresh node ─────────────────────────────────────────────────
+// ── Migrating before the node ───────────────────────────────────────────────
 
-/// The `odal` binary this workspace builds, beside `dpp-node`.
-fn odal_binary() -> PathBuf {
-    let path = Path::new(env!("CARGO_BIN_EXE_dpp-node"))
-        .with_file_name(format!("odal{}", std::env::consts::EXE_SUFFIX));
+/// The node cannot repair a schema, so it says what is missing and ends, where it
+/// would otherwise fail at whichever query first met the difference. Once the
+/// command has run the same node starts, and a second run changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_refuses_an_unmigrated_database_and_starts_once_it_is_migrated() {
+    let server = start_pg().await;
+    let pg = empty_database(&server).await;
+
+    let mut node = Node::spawn(&pg.app_url, Settings::default());
+    let status = node.child.wait().expect("dpp-node ends");
+    assert!(!status.success(), "{}", node.log());
+    assert!(node.log().contains("`dpp-node migrate`"), "{}", node.log());
+
+    let first = printed(&migrate(&pg.admin_url));
+    assert!(first.contains("schema migrations applied"), "{first}");
+    let mut node = Node::spawn(&pg.app_url, Settings::default());
+    node.wait_ready().await;
+
+    let second = printed(&migrate(&pg.admin_url));
+    assert!(second.contains("the schema is current"), "{second}");
+}
+
+/// An installation keeps the Compose file it was set up with, and an older one gives
+/// the node the privileged login and has no `migrate` service.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_given_the_privileged_login_migrates_when_it_starts() {
+    let server = start_pg().await;
+    let pg = empty_database(&server).await;
+    let mut node = Node::spawn(
+        &pg.app_url,
+        Settings {
+            env: vec![("DATABASE_MIGRATE_URL", pg.admin_url.clone())],
+            ..Settings::default()
+        },
+    );
+    node.wait_ready().await;
+
+    let after = printed(&migrate(&pg.admin_url));
+    assert!(after.contains("the schema is current"), "{after}");
+}
+
+// ── Stopping a node ─────────────────────────────────────────────────────────
+
+/// Send SIGTERM, as `docker stop` and a service manager do.
+#[cfg(unix)]
+fn terminate(node: &Node) {
+    let signalled = Command::new("kill")
+        .args(["-TERM", &node.child.id().to_string()])
+        .status()
+        .expect("run kill");
+    assert!(signalled.success());
+}
+
+/// The node's exit status, or a failure when it has not ended within `limit`.
+#[cfg(unix)]
+async fn ended_within(node: &mut Node, limit: Duration) -> std::process::ExitStatus {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = node.child.try_wait().expect("poll dpp-node") {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "still running:\n{}", node.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A client in the middle of a request when the node is upgraded or its host
+/// reboots. The client waits to be asked for the body (`100 Continue`) before the
+/// signal is sent, so the handler is running and waiting for certain.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_asked_to_stop_answers_the_request_it_has_and_exits_cleanly() {
+    use base64::Engine as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let pg = start_pg().await;
+    let mut node = Node::spawn(&pg.app_url, Settings::default());
+    node.wait_ready().await;
+    let address = node.base.trim_start_matches("http://").to_owned();
+    let credential = base64::engine::general_purpose::STANDARD
+        .encode(format!("{ADMIN_USER}:{}", node.admin_password));
+    let body = r#"{"productName":"Stopped halfway"}"#;
+
+    let mut client = tokio::net::TcpStream::connect(&address)
+        .await
+        .expect("connect");
+    let head = format!(
+        "POST /vault/api/v1/dpp/validate HTTP/1.1\r\nHost: {address}\r\n\
+         Authorization: Basic {credential}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nExpect: 100-continue\r\n\r\n",
+        body.len()
+    );
+    client
+        .write_all(head.as_bytes())
+        .await
+        .expect("send the head");
+    let mut asked_for_the_body = [0u8; 25];
+    client
+        .read_exact(&mut asked_for_the_body)
+        .await
+        .expect("the node asks for the body");
+    assert_eq!(&asked_for_the_body, b"HTTP/1.1 100 Continue\r\n\r\n");
+
+    terminate(&node);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while tokio::net::TcpStream::connect(&address).await.is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the node still takes connections:\n{}",
+            node.log()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    client
+        .write_all(body.as_bytes())
+        .await
+        .expect("send the body");
+    let mut answer = String::new();
+    tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut answer))
+        .await
+        .expect("answered in time")
+        .expect("the answer arrives whole");
+    // An incomplete passport is refused, by the handler and with a full body.
     assert!(
-        path.is_file(),
-        "{} is not built. This test drives the real CLI, which is another package's \
-         binary that cargo does not build for this one: run \
-         `cargo build -p dpp-cli --bin odal` first (`just test-integration` and CI do).",
-        path.display()
+        answer.starts_with("HTTP/1.1 422 ") && answer.contains("application/problem+json"),
+        "{answer}\n--- node log ---\n{}",
+        node.log()
     );
-    let version = Command::new(&path)
-        .arg("--version")
-        .output()
-        .expect("run odal --version");
-    assert_eq!(
-        String::from_utf8_lossy(&version.stdout).trim(),
-        format!("odal {}", env!("CARGO_PKG_VERSION")),
-        "{} is from another version of this workspace; rebuild it",
-        path.display()
-    );
-    path
+
+    let status = ended_within(&mut node, Duration::from_secs(10)).await;
+    assert_eq!(status.code(), Some(0), "{}", node.log());
 }
 
-/// `odal`, run as an operator runs it: its own home, the admin password from
-/// the environment, and no terminal.
-struct Odal {
-    bin: PathBuf,
-    home: tempfile::TempDir,
-    admin_password: String,
-}
+/// A database that has stopped answering must not also keep the node from being
+/// stopped. A lock on the first table the node reads stands in for it, so the node is
+/// held in its start-up for as long as the test wants.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_waiting_for_its_database_at_start_can_still_be_stopped() {
+    use dpp_dal::test_harness::sessions_waiting_for_a_lock;
 
-impl Odal {
-    fn run(&self, args: &[&str]) -> Output {
-        Command::new(&self.bin)
-            .args(args)
-            .current_dir(self.home.path())
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", self.home.path())
-            .env("ADMIN_PASSWORD", &self.admin_password)
-            .stdin(Stdio::null())
-            .output()
-            .expect("run odal")
+    let pg = start_pg().await;
+    let admin = sqlx::PgPool::connect(&pg.admin_url)
+        .await
+        .expect("admin connect");
+    let mut held = admin.begin().await.expect("begin");
+    sqlx::query("LOCK TABLE odal.registry_sync IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .expect("lock the table");
+
+    let mut node = Node::spawn(&pg.app_url, Settings::default());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while sessions_waiting_for_a_lock(&pg).await == 0 {
+        assert!(Instant::now() < deadline, "never waited:\n{}", node.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    /// Run `args` and return everything it printed; fail unless it succeeded.
-    fn ok(&self, args: &[&str]) -> String {
-        let output = self.run(args);
-        let printed = printed(&output);
-        assert!(output.status.success(), "odal {args:?} failed:\n{printed}");
-        printed
-    }
-
-    /// The API key `odal bootstrap` saved for the default profile.
-    fn saved_key(&self) -> String {
-        let credentials =
-            fs::read_to_string(self.home.path().join(".config/odal/credentials.toml"))
-                .expect("bootstrap saves the key to ~/.config/odal/credentials.toml");
-        credentials
-            .lines()
-            .find_map(|line| line.strip_prefix("default = \""))
-            .and_then(|rest| rest.strip_suffix('"'))
-            .expect("a default key in credentials.toml")
-            .to_owned()
-    }
+    terminate(&node);
+    ended_within(&mut node, Duration::from_secs(5)).await;
 }
 
-fn printed(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
-fn bootstrap_args() -> Vec<&'static str> {
-    vec![
-        "bootstrap",
-        "--legal-name",
-        "Operator Paths GmbH",
-        "--country",
-        "DE",
-        "--address",
-        "Musterstrasse 1, 10115 Berlin",
-        "--contact-email",
-        "ops@example.com",
-        "--admin-user",
-        ADMIN_USER,
-    ]
-}
+// ── Onboarding a fresh node ─────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_node_is_onboarded_with_odal() {
-    let bin = odal_binary();
     // A node that has never run: the schema comes from its own first boot.
     let pg = start_pg_raw().await;
-    let node = Node::start(&pg).await;
-    let odal = Odal {
-        bin,
-        home: tempfile::tempdir().expect("odal home"),
-        admin_password: node.admin_password.clone(),
-    };
+    let node = Node::start(&pg.app_url, &pg.admin_url).await;
+    let odal = Odal::new(&node.admin_password);
 
     let (_, state) = node
         .admin(Method::GET, "/vault/api/v1/node/state", None)
@@ -344,13 +242,7 @@ async fn a_fresh_node_is_onboarded_with_odal() {
         "a fresh node is not bootstrapped: {state}"
     );
 
-    odal.ok(&[
-        "init",
-        "--node-url",
-        &node.base,
-        "--resolver-url",
-        "http://127.0.0.1:1",
-    ]);
+    odal.init(&node.base);
     let out = odal.ok(&bootstrap_args());
     assert!(
         out.contains("API key minted"),
@@ -457,22 +349,11 @@ async fn a_fresh_node_is_onboarded_with_odal() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_admin_credential_is_named_as_the_thing_to_check() {
-    let bin = odal_binary();
     let pg = start_pg_raw().await;
-    let node = Node::start(&pg).await;
-    let odal = Odal {
-        bin,
-        home: tempfile::tempdir().expect("odal home"),
-        // Not the password the node was started with.
-        admin_password: "not-the-node-password".to_owned(),
-    };
-    odal.ok(&[
-        "init",
-        "--node-url",
-        &node.base,
-        "--resolver-url",
-        "http://127.0.0.1:1",
-    ]);
+    let node = Node::start(&pg.app_url, &pg.admin_url).await;
+    // Not the password the node was started with.
+    let odal = Odal::new("not-the-node-password");
+    odal.init(&node.base);
 
     let refused = odal.run(&bootstrap_args());
     let text = printed(&refused);
@@ -492,19 +373,9 @@ async fn a_refused_admin_credential_is_named_as_the_thing_to_check() {
 
 #[test]
 fn a_node_that_does_not_answer_is_still_reported_as_unreachable() {
-    let odal = Odal {
-        bin: odal_binary(),
-        home: tempfile::tempdir().expect("odal home"),
-        admin_password: "unused".to_owned(),
-    };
+    let odal = Odal::new("unused");
     // Nothing listens on port 1, so the connection is refused rather than answered.
-    odal.ok(&[
-        "init",
-        "--node-url",
-        "http://127.0.0.1:1",
-        "--resolver-url",
-        "http://127.0.0.1:1",
-    ]);
+    odal.init("http://127.0.0.1:1");
 
     let unreachable = odal.run(&bootstrap_args());
     let text = printed(&unreachable);
@@ -536,19 +407,6 @@ fn latest_migration() -> i64 {
         })
         .max()
         .expect("ops/pg holds migrations")
-}
-
-/// The key store a release left beside its dump, and the DID its signatures name.
-///
-/// Releases captured before the script kept the store have none. The DID is
-/// read from the stored signatures rather than recorded a second time: a
-/// signature's `kid` is `<did>#<key id>`, and a DID document is only found for
-/// it when the upgraded node is configured with the same `did:web` host, as an
-/// operator upgrading in place is.
-struct FixtureIdentity {
-    store: PathBuf,
-    passphrase: String,
-    did_web_base_url: String,
 }
 
 impl FixtureIdentity {
@@ -679,6 +537,11 @@ async fn v0_17_0_upgrades_to_this_build() {
     upgrade_from(&fixture("v0.17.0")).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn v0_18_0_upgrades_to_this_build() {
+    upgrade_from(&fixture("v0.18.0")).await;
+}
+
 async fn upgrade_from(fixture: &Path) {
     let release = fixture
         .file_name()
@@ -733,7 +596,15 @@ async fn upgrade_from(fixture: &Path) {
     // A release that kept its key store has it opened by the upgraded node, as an
     // operator's own would be. One that did not is upgraded with a fresh store.
     let identity = FixtureIdentity::of(fixture, &stored_signatures);
-    let node = Node::start_with(&pg, identity.as_ref()).await;
+    let node = Node::start_with(
+        &pg.app_url,
+        &pg.admin_url,
+        Settings {
+            identity: identity.as_ref(),
+            ..Settings::default()
+        },
+    )
+    .await;
     let signer = match &identity {
         Some(_) => Some(StoredSigner::of(&node, release, &stored_signatures).await),
         None => None,

@@ -306,6 +306,15 @@ pub fn validate_battery_row(
         }
     };
 
+    let battery_status = parse_battery_status(row);
+    if let Some(message) = dpp_types::battery_status_waste_problem(battery_status.as_ref()) {
+        errors.push(RowError {
+            row: row_num,
+            field: "batteryStatus".to_owned(),
+            message: message.to_owned(),
+        });
+    }
+
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -387,7 +396,7 @@ pub fn validate_battery_row(
         // required and closed. That means a future Annex field cannot slip into
         // an import as an unnoticed `None`: it breaks this literal, and someone
         // has to decide whether the template should carry it.
-        battery_status: parse_battery_status(row),
+        battery_status,
         capacity_threshold_for_exhaustion_pct: capacity_threshold,
         component_part_numbers: parse_component_part_numbers(row),
         cycle_life_test_c_rate: cycle_life_c_rate,
@@ -525,6 +534,22 @@ mod tests {
             }
             _ => panic!("expected battery product_group data"),
         }
+    }
+
+    #[test]
+    fn waste_battery_status_is_refused_at_import() {
+        let mut row = battery_row();
+        row.insert("batteryStatus".into(), "waste".into());
+
+        let errors = validate_battery_row(&row, 4).expect_err("waste status must be refused");
+        let error = errors
+            .iter()
+            .find(|error| error.row == 4 && error.field == "batteryStatus")
+            .expect("the import error must identify the waste batteryStatus");
+        assert!(
+            error.message.contains("lifeStatus") && error.message.contains("wasteHandover"),
+            "{error:?}"
+        );
     }
 
     #[test]

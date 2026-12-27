@@ -2,8 +2,8 @@ get:
   operationId: listErasableEvidenceFiles
   summary: List evidence files eligible for erasure
   description: >-
-    Returns files eligible under core's keep-until calculation or the seven-day
-    grace period for uncited files. Every citation source is considered; a source
+    Returns files eligible under core's keep-until calculation, and files that
+    nothing has cited for more than seven days since they were stored. Every citation source is considered; a source
     other than a discard record is not erasable.
   tags:
     - Unsold goods

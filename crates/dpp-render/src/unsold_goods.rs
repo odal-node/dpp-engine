@@ -1,7 +1,5 @@
 //! Public rendering of core's yearly unsold-goods disclosures.
 
-use std::fmt::Write as _;
-
 use chrono::NaiveDate;
 use dpp_domain::unsold_goods::{FinancialYear, UnsoldGoodsReport, annex_i_table};
 
@@ -29,13 +27,13 @@ pub struct DisclosurePagePublication {
 pub fn disclosure_table(header_cells: &[String], rows: &[Vec<String>]) -> String {
     let mut html = String::from(r#"<table aria-label="Unsold-goods disclosure"><thead><tr>"#);
     for cell in header_cells {
-        let _ = write!(html, "<th scope=\"col\">{}</th>", esc(cell));
+        html.push_str(&format!("<th scope=\"col\">{}</th>", esc(cell)));
     }
     html.push_str("</tr></thead><tbody>");
     for row in rows {
         html.push_str("<tr>");
         for cell in row {
-            let _ = write!(html, "<td>{}</td>", esc(cell));
+            html.push_str(&format!("<td>{}</td>", esc(cell)));
         }
         html.push_str("</tr>");
     }
@@ -85,51 +83,45 @@ pub fn disclosure_page(publications: &[DisclosurePagePublication]) -> String {
                 html.push_str("</section>");
             }
             current_year = Some(year);
-            let _ = write!(
-                html,
+            html.push_str(&format!(
                 "<section><h2>Financial year {} to {}</h2>",
                 esc(&year.0.to_string()),
                 esc(&year.1.to_string())
-            );
+            ));
         }
 
         let id = esc(&publication.id);
         let date = esc(&publication.published_on.to_string());
         if publication.latest {
-            let _ = write!(
-                html,
+            html.push_str(&format!(
                 "<p>Version {} published on {date}.</p>",
                 publication.version
-            );
+            ));
             if let Some(report) = &publication.report {
                 render_report(&mut html, report);
             } else if let Some(url) = &publication.sustainability_report_url {
                 let url = esc(url);
-                let _ = write!(
-                    html,
+                html.push_str(&format!(
                     "<p>This year's disclosure appears in the sustainability report: <a href=\"{url}\" rel=\"noopener noreferrer\">Read the report</a>.</p>"
-                );
+                ));
             }
         } else {
-            let _ = write!(
-                html,
+            html.push_str(&format!(
                 "<p>Earlier version {} published on {date}.</p>",
                 publication.version
-            );
+            ));
             if let Some(url) = &publication.sustainability_report_url {
                 let url = esc(url);
-                let _ = write!(
-                    html,
+                html.push_str(&format!(
                     "<p><a href=\"{url}\" rel=\"noopener noreferrer\">Read the sustainability report</a>.</p>"
-                );
+                ));
             }
         }
 
         if publication.report.is_some() {
-            let _ = write!(
-                html,
+            html.push_str(&format!(
                 "<nav class=\"publication-links\" aria-label=\"Version links\"><a href=\"./disclosures/{id}\">JSON</a><a href=\"./disclosures/{id}/table\">Embeddable table</a><a href=\"./disclosures/{id}/jws\">Detached JWS</a></nav>"
-            );
+            ));
         }
     }
     if current_year.is_some() {
@@ -150,18 +142,17 @@ fn render_report(html: &mut String, report: &UnsoldGoodsReport) {
         &table.header.financial_year_start,
         &table.header.financial_year_end,
     ] {
-        let _ = write!(
-            html,
+        html.push_str(&format!(
             "<tr><th scope=\"row\">{}</th><td>{}</td></tr>",
             esc(&field.label),
             esc(&field.value)
-        );
+        ));
     }
     html.push_str("</tbody></table>");
     if !table.header.undertakings.is_empty() {
         html.push_str("<h3>Included undertakings</h3><ul>");
         for undertaking in &table.header.undertakings {
-            let _ = write!(html, "<li>{}</li>", esc(undertaking));
+            html.push_str(&format!("<li>{}</li>", esc(undertaking)));
         }
         html.push_str("</ul>");
     }
@@ -178,12 +169,11 @@ fn render_report(html: &mut String, report: &UnsoldGoodsReport) {
         .collect();
     html.push_str(&disclosure_table(&headers, &rows));
     for field in [&table.measures_taken, &table.measures_planned] {
-        let _ = write!(
-            html,
+        html.push_str(&format!(
             "<h3>{}</h3><p>{}</p>",
             esc(&field.label),
             esc(&field.value)
-        );
+        ));
     }
 }
 

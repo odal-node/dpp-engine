@@ -16,6 +16,10 @@ while breaking the checksum, and that is exactly what happened to
 `0015_audit_hash_chain.sql`: a formatting commit stripped an internal tag from a
 header line. It is the only migration in the set with two commits.
 
+`PgDal::migrate` also lets `odal_app` read `_sqlx_migrations`, which is how a node that
+cannot migrate knows that it has to refuse. That grant is made there and not in a
+migration, because the table is the one sqlx makes and not one of this set.
+
 `just reset-db` exists as the development workaround. There is no production
 equivalent: the remedy on a live node is a manual `_sqlx_migrations` update.
 
@@ -32,7 +36,7 @@ odal.import_job       (granted 0010) — expired-job cleanup, every 6 hours
 odal.scan_telemetry   (granted 0025) — rolling retention horizon
 odal.qr_render        (granted 0025) — rolling retention horizon
 odal.idempotency_key  (granted 0036) — retry window expiry, hourly
-odal.evidence_file_content (granted 0057) — evidence bytes after their keep-until has passed
+odal.evidence_file_content (granted 0058) — evidence bytes after their keep-until has passed
 ```
 
 Two more were granted and correctly **revoked** when the retire-not-delete policy

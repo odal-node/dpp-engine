@@ -258,6 +258,10 @@ fn a_published_set_reaches_a_verdict_through_a_clone_of_the_inspector() {
         "a node that has not refreshed admits no territories: {:?}",
         before.unchecked
     );
+    assert_eq!(
+        before.trusted_list_coverage.state,
+        dpp_types::TrustedListCoverageState::Unknown
+    );
 
     assert_eq!(
         read_path.held_counts(),
@@ -272,15 +276,27 @@ fn a_published_set_reaches_a_verdict_through_a_clone_of_the_inspector() {
     let parsed: crate::trustlist::UnverifiedTrustedList =
         serde_json::from_value(serde_json::json!({ "territory": "FI", "providers": [] }))
             .expect("a minimal parsed list");
-    let fi = crate::trustlist::VerifiedTrustedList::from_store(parsed, "a digest".to_owned());
-
-    refresher.publish(
-        vec![fi],
-        vec![dpp_types::qualification::UncheckedTerritory {
-            territory: "DE".to_owned(),
-            reason: "over the parser ceiling".to_owned(),
-        }],
+    let fi = crate::trustlist::VerifiedTrustedList::from_store(
+        parsed,
+        "a digest".to_owned(),
+        chrono::Utc::now(),
+        "FI",
     );
+
+    let unavailable = dpp_types::qualification::UncheckedTerritory {
+        territory: "DE".to_owned(),
+        reason: "over the parser ceiling".to_owned(),
+    };
+    refresher.publish(crate::trustlist::TrustedListSnapshot {
+        lists: vec![fi],
+        unchecked: vec![unavailable.clone()],
+        coverage: dpp_types::TrustedListCoverage {
+            state: dpp_types::TrustedListCoverageState::Settled,
+            verified: vec!["FI".to_owned()],
+            unavailable: vec![unavailable],
+            not_yet_read: vec![],
+        },
+    });
 
     assert_eq!(
         read_path.held_counts(),
@@ -301,4 +317,175 @@ fn a_published_set_reaches_a_verdict_through_a_clone_of_the_inspector() {
         after.unchecked[0].reason, "over the parser ceiling",
         "and the reason travels with it, so the verdict can say why it is narrow"
     );
+    assert_eq!(
+        after.trusted_list_coverage,
+        read_path.trusted_list_coverage(),
+        "the per-seal verdict and operator-wide source report the same snapshot"
+    );
+    assert_eq!(
+        after.trusted_list_coverage.state,
+        dpp_types::TrustedListCoverageState::Settled
+    );
+}
+
+/// The published LOTL, which names the notice this build pins.
+const EU_LOTL: &str = include_str!("../tests/fixtures/eu-lotl.xml");
+
+fn anchor_checked_at() -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(1_790_000_000, 0).expect("a representable instant")
+}
+
+/// **An anchor nobody has checked is `unknown`, never `current`.**
+///
+/// The state of a node that has just started, or that does not refresh trusted
+/// lists at all.
+#[test]
+fn an_anchor_no_list_has_verified_against_is_unknown() {
+    let anchor = CadesInspector::new().trusted_list_anchor();
+
+    assert_eq!(
+        anchor.freshness,
+        dpp_types::TrustedListAnchorFreshness::Unknown
+    );
+    assert_eq!(anchor.checked_at, None);
+    assert_eq!(anchor.superseded_by, None);
+    assert_eq!(
+        anchor.pinned_to.as_deref(),
+        Some("https://eur-lex.europa.eu/eli/C/2026/1944/oj"),
+        "what this build pins is known without asking anybody"
+    );
+}
+
+/// A verified LOTL that names the pinned notice makes the anchor current, through
+/// the clone the read path holds, and only for as long as a verified list is
+/// relied on.
+#[test]
+fn a_current_anchor_reaches_the_read_path_and_ages_back_to_unknown() {
+    let read_path = CadesInspector::new();
+    let refresher = read_path.clone();
+    let lotl = crate::trustlist::verify_lotl(EU_LOTL).expect("the LOTL verifies");
+    let at = anchor_checked_at();
+
+    refresher.publish_anchor(&lotl, at);
+
+    let limit = at + crate::trustlist::MAX_CACHED_LIST_AGE;
+    let within = read_path.trusted_list_anchor_at(limit);
+    assert_eq!(
+        within.freshness,
+        dpp_types::TrustedListAnchorFreshness::Current
+    );
+    assert_eq!(within.checked_at, Some(at));
+
+    let past = read_path.trusted_list_anchor_at(limit + chrono::Duration::seconds(1));
+    assert_eq!(
+        past.freshness,
+        dpp_types::TrustedListAnchorFreshness::Unknown,
+        "a refresh that keeps failing must not leave the anchor reading as current"
+    );
+    assert_eq!(past.checked_at, Some(at), "and says how old the answer is");
+}
+
+/// A superseded anchor names the notice that replaced it, and stays superseded:
+/// the pin is compiled in, so time cannot bring it back into force.
+#[test]
+fn a_superseded_anchor_names_its_replacement_and_does_not_age_out() {
+    let older = crate::trustlist::EU_LOTL_ANCHOR
+        .with_publication_uri_for_test("https://eur-lex.europa.eu/eli/C/2019/276/oj");
+    let lotl = crate::trustlist::verify_lotl_with(EU_LOTL, &older).expect("the LOTL verifies");
+    let inspector = CadesInspector::new();
+    let at = anchor_checked_at();
+    inspector.publish_anchor(&lotl, at);
+
+    for now in [at, at + chrono::Duration::days(365)] {
+        let anchor = inspector.trusted_list_anchor_at(now);
+        assert_eq!(
+            anchor.freshness,
+            dpp_types::TrustedListAnchorFreshness::Superseded,
+            "at {now}"
+        );
+        assert_eq!(
+            anchor.superseded_by.as_deref(),
+            Some("https://eur-lex.europa.eu/eli/C/2026/1944/oj")
+        );
+    }
+}
+
+/// **A known supersession is not withdrawn by an older list of trusted lists.**
+///
+/// Verification has no sequence to compare: a copy published before the change
+/// still carries a good signature. Whatever it says, the pin is as out of date as
+/// it was, and only the time of the check moves on.
+#[test]
+fn a_known_supersession_survives_a_later_check_that_does_not_report_it() {
+    let older = crate::trustlist::EU_LOTL_ANCHOR
+        .with_publication_uri_for_test("https://eur-lex.europa.eu/eli/C/2019/276/oj");
+    let superseded =
+        crate::trustlist::verify_lotl_with(EU_LOTL, &older).expect("the LOTL verifies");
+    let current = crate::trustlist::verify_lotl(EU_LOTL).expect("the LOTL verifies");
+    let names_nothing = current
+        .clone()
+        .with_freshness_for_test(crate::trustlist::AnchorFreshness::Unknown);
+
+    for later in [current, names_nothing] {
+        let inspector = CadesInspector::new();
+        let first = anchor_checked_at();
+        let second = first + chrono::Duration::days(1);
+        inspector.publish_anchor(&superseded, first);
+        inspector.publish_anchor(&later, second);
+
+        let anchor = inspector.trusted_list_anchor_at(second);
+        assert_eq!(
+            anchor.freshness,
+            dpp_types::TrustedListAnchorFreshness::Superseded,
+            "after {:?}",
+            later.anchor_freshness()
+        );
+        assert!(
+            anchor.superseded_by.is_some(),
+            "and still names what did it"
+        );
+        assert_eq!(anchor.checked_at, Some(second));
+    }
+}
+
+/// A second supersession is news: the operator is sent to the newest notice.
+#[test]
+fn a_later_supersession_names_the_later_notice() {
+    let lotl = crate::trustlist::verify_lotl(EU_LOTL).expect("the LOTL verifies");
+    let inspector = CadesInspector::new();
+    for named in ["the first notice", "the second notice"] {
+        let lotl =
+            lotl.clone()
+                .with_freshness_for_test(crate::trustlist::AnchorFreshness::Superseded {
+                    lotl_names: named.to_owned(),
+                });
+        inspector.publish_anchor(&lotl, anchor_checked_at());
+        let anchor = inspector.trusted_list_anchor_at(anchor_checked_at());
+        assert_eq!(anchor.superseded_by.as_deref(), Some(named));
+    }
+}
+
+/// What the seal's own bytes show, whatever the envelope says about itself.
+#[test]
+fn the_level_is_read_from_the_seal_and_not_from_its_envelope() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = crate::local::LocalIdentity::load_or_create(dir.path()).expect("identity");
+    let der = id.sign_detached(&[0x11; 32]).expect("sign");
+    let value = base64::engine::general_purpose::STANDARD.encode(&der);
+    let mut seal = envelope(value, SealFormat::Cades, false);
+    seal.conformance_level = Some(SealConformanceLevel::BaselineLta);
+
+    assert_eq!(
+        CadesInspector::new().evidenced_level(&seal),
+        Some(SealConformanceLevel::BaselineB)
+    );
+
+    // The very same bytes, called a placeholder or another format, are not read.
+    let mut placeholder = seal.clone();
+    placeholder.placeholder = true;
+    let mut other_format = seal;
+    other_format.format = SealFormat::Jades;
+    for unread in [placeholder, other_format] {
+        assert_eq!(CadesInspector::new().evidenced_level(&unread), None);
+    }
 }

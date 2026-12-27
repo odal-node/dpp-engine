@@ -300,3 +300,58 @@ fn the_identity_is_stable_across_loads() {
         "reloading must not mint a new certificate"
     );
 }
+
+/// A key without its certificate, or the other way round, is no identity. Both are made
+/// anew, so that what signs and what is named still belong together.
+#[test]
+fn half_an_identity_is_replaced_by_a_whole_one() {
+    for lost in [
+        "seal-key.pkcs8.der",
+        "seal-cert.der",
+        "tsa-key.pkcs8.der",
+        "tsa-cert.der",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        LocalIdentity::load_or_create(dir.path()).expect("first");
+        std::fs::remove_file(dir.path().join(lost)).expect("the file was written");
+
+        let id = LocalIdentity::load_or_create(dir.path()).expect(lost);
+        let seal = id
+            .sign_detached_at(&[0x42; 32], SealConformanceLevel::BaselineT)
+            .expect("sign");
+        assert!(
+            crate::cades::verify_against_embedded_certificate(&seal).expect(lost),
+            "{lost}"
+        );
+        let time = crate::cades::attested_sealing_time(&seal).expect(lost);
+        assert!(time.is_some(), "{lost}");
+    }
+}
+
+/// A seal that carries a timestamp carries the certificate that timestamp is checked with,
+/// and one that carries none has no other certificate to explain.
+#[test]
+fn the_timestamp_s_certificate_travels_with_every_level_that_has_one() {
+    let (id, _dir) = identity();
+    for (level, certificates) in [
+        (SealConformanceLevel::BaselineB, 1),
+        (SealConformanceLevel::BaselineT, 2),
+        (SealConformanceLevel::BaselineLt, 2),
+        (SealConformanceLevel::BaselineLta, 2),
+    ] {
+        let seal = id.sign_detached_at(&[0x42; 32], level).expect("sign");
+        let info = ContentInfo::from_der(&seal).expect("a CMS ContentInfo");
+        let sd: cms::signed_data::SignedData = info.content.decode_as().expect("SignedData");
+        let carried = sd.certificates.expect("certificates").0.len();
+        assert_eq!(carried, certificates, "{level:?}");
+    }
+}
+
+#[test]
+fn the_local_timestamp_source_says_that_it_is_local() {
+    use crate::timestamp::TimestampSource as _;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = crate::local::LocalTimestampSource::load_or_create(dir.path()).expect("source");
+    assert_eq!(source.name(), "local");
+}

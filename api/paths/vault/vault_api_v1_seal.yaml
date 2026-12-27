@@ -28,6 +28,18 @@ get:
     When `sealingConfigured` is `false` no seal provider is selected, so
     every count is `0` because this node has no outbox, not because it has
     nothing outstanding.
+
+    `trustedListCoverage` reports the trusted-list scope used by per-passport
+    issuer qualification. It is returned even when sealing is not configured:
+    externally issued seals may still be held and inspected. Its `state` is
+    defined on `TrustedListCoverageState`. Per-passport qualification returns
+    the same coverage object.
+
+    `trustedListAnchor` says whether the trust anchor those lists are verified
+    through is still up to date. Watch it: the anchor is part of the software,
+    so when `freshness` is `superseded` the remedy is a newer release, installed
+    before the old certificates stop being used. That can be 15 days after the
+    change.
   tags:
     - DPP Management
   security:

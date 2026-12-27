@@ -16,6 +16,11 @@
 name: odal-node
 
 services:
+  migrate:
+    build:
+      args:
+        BUILD_MODE: local
+
   node:
     build:
       args:

@@ -197,17 +197,19 @@ get:
             description: Consumer-facing withdrawal page.
     '500':
       description: |
-        The HTML view could not be rendered. Only the HTML door produces this;
-        the data doors have no rendering step to fail.
+        The Asset Administration Shell environment could not be built from this
+        passport. Only that representation produces this; the others need no
+        projection.
       content:
-        text/html:
+        application/problem+json:
           schema:
-            type: string
+            $ref: ../../components/schemas/errors/Problem.yaml
     '502':
       description: |
-        The vault this resolver fronts could not be read. Deliberately not
-        `404`: the identifier may be perfectly good, so a consumer should
-        retry rather than conclude the product has no passport.
+        The vault this resolver fronts could not be reached, failed, or gave an
+        answer that could not be read. Deliberately not `404`: the identifier
+        may be perfectly good, so a consumer should retry rather than conclude
+        the product has no passport.
       content:
         application/problem+json:
           schema:

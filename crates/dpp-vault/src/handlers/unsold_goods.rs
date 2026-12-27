@@ -19,19 +19,11 @@
 //! subject is an operator over a financial year, so these sit beside the other
 //! operator-scoped routes rather than under `/dpp/{dppId}`.
 
-use std::{
-    collections::BTreeMap,
-    io::{Cursor, Write as _},
-    sync::OnceLock,
-};
+use std::sync::OnceLock;
 
 use axum::{
-    body::Body,
     extract::{DefaultBodyLimit, Multipart, Path, State, multipart::MultipartRejection},
-    http::{
-        HeaderValue, StatusCode,
-        header::{CONTENT_DISPOSITION, CONTENT_TYPE},
-    },
+    http::StatusCode,
     response::{IntoResponse as _, Response},
 };
 use chrono::{DateTime, NaiveDate, Utc};
@@ -43,18 +35,18 @@ use dpp_domain::{
         FinancialYear, RECORD_SCHEMA_KEY, document_schemas,
     },
 };
-use dpp_types::{EVIDENCE_FILE_MAX_BYTES, FigureStated, StoredDiscardRecord};
+use dpp_types::{AttachOutcome, EVIDENCE_FILE_MAX_BYTES, StoredDiscardRecord};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
-use crate::extract::{Json, Query};
 use crate::handlers::error::{
     api_error, conflict_error, field_validation_error, internal_error, not_found_error,
     validation_error,
 };
 use crate::middleware::scope::{RequireAdmin, RequireWrite};
 use crate::state::AppState;
+use dpp_common::extract::{Json, Query};
 
 /// Head-room for the multipart framing around a file of the largest allowed size.
 /// The per-file cap is checked on the file itself; this only stops an upload
@@ -69,45 +61,6 @@ pub struct ListQuery {
     pub financial_year_start: NaiveDate,
     /// Last day of the financial year.
     pub financial_year_end: NaiveDate,
-}
-
-/// Inclusive discard-date range for an authority export.
-#[derive(Debug, Deserialize, Serialize)]
-pub struct ExportQuery {
-    /// First discard date to include.
-    pub from: NaiveDate,
-    /// Last discard date to include.
-    pub to: NaiveDate,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExportManifest {
-    from: NaiveDate,
-    to: NaiveDate,
-    generated_at: DateTime<Utc>,
-    records: Vec<ExportRecord>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExportRecord {
-    id: Uuid,
-    schema_version: String,
-    record: DiscardRecord,
-    passport_ids: Vec<Uuid>,
-    evidence: Vec<ExportEvidence>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExportEvidence {
-    sha256: String,
-    kind: EvidenceKind,
-    attached_at: DateTime<Utc>,
-    figure: Option<DeliveryFigure>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    erased_on: Option<DateTime<Utc>>,
 }
 
 /// The body of `POST /discard-records`.
@@ -253,123 +206,6 @@ pub async fn discard_record_list_handler(
     }
 }
 
-/// Export the inclusive discard-date range and its distinct evidence files.
-pub async fn discard_record_export_handler(
-    State(state): State<AppState>,
-    RequireAdmin(_auth): RequireAdmin,
-    Query(query): Query<ExportQuery>,
-) -> Response {
-    if query.from > query.to {
-        return validation_error("`from` must be on or before `to`.");
-    }
-    let records = match state
-        .discard_records
-        .list_between(query.from, query.to)
-        .await
-    {
-        Ok(records) => records,
-        Err(error) => return internal_error(error),
-    };
-
-    let mut files = BTreeMap::new();
-    let mut manifest_records = Vec::with_capacity(records.len());
-    for record in records {
-        let citations = match state.discard_records.evidence_citations(record.id).await {
-            Ok(citations) => citations,
-            Err(error) => return internal_error(error),
-        };
-        let mut evidence = Vec::with_capacity(citations.len());
-        for citation in citations {
-            let figure = match state.evidence_store.figure(&citation.sha256).await {
-                Ok(figure) => figure,
-                Err(error) => return internal_error(error),
-            };
-            let erased_on = match state.evidence_store.erasure(&citation.sha256).await {
-                Ok(Some(erasure)) => Some(erasure.erased_at),
-                Ok(None) => {
-                    if !files.contains_key(&citation.sha256) {
-                        let bytes = match state.evidence_store.get(&citation.sha256).await {
-                            Ok(Some(bytes)) => bytes,
-                            Ok(None) => {
-                                return internal_error(format!(
-                                    "evidence file {} cited by discard {} is missing",
-                                    citation.sha256, record.id
-                                ));
-                            }
-                            Err(error) => return internal_error(error),
-                        };
-                        files.insert(citation.sha256.clone(), bytes);
-                    }
-                    None
-                }
-                Err(error) => return internal_error(error),
-            };
-            evidence.push(ExportEvidence {
-                sha256: citation.sha256,
-                kind: citation.kind,
-                attached_at: citation.attached_at,
-                figure,
-                erased_on,
-            });
-        }
-        manifest_records.push(ExportRecord {
-            id: record.id,
-            schema_version: record.schema_version,
-            record: record.record,
-            passport_ids: record.passport_ids,
-            evidence,
-        });
-    }
-
-    let manifest = ExportManifest {
-        from: query.from,
-        to: query.to,
-        generated_at: Utc::now(),
-        records: manifest_records,
-    };
-    let manifest_bytes = match serde_json::to_vec(&manifest) {
-        Ok(bytes) => bytes,
-        Err(error) => return internal_error(error),
-    };
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    if let Err(error) = archive.start_file("manifest.json", options) {
-        return internal_error(error);
-    }
-    if let Err(error) = archive.write_all(&manifest_bytes) {
-        return internal_error(error);
-    }
-    for (sha256, bytes) in files {
-        if let Err(error) = archive.start_file(format!("files/{sha256}"), options) {
-            return internal_error(error);
-        }
-        if let Err(error) = archive.write_all(&bytes) {
-            return internal_error(error);
-        }
-    }
-    let archive = match archive.finish() {
-        Ok(archive) => archive.into_inner(),
-        Err(error) => return internal_error(error),
-    };
-    let disposition = format!(
-        "attachment; filename=\"discard-records-{}-{}.zip\"",
-        query.from, query.to
-    );
-    let disposition = match HeaderValue::from_str(&disposition) {
-        Ok(value) => value,
-        Err(error) => return internal_error(error),
-    };
-    let mut response = Response::new(Body::from(archive));
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/zip"));
-    response
-        .headers_mut()
-        .insert(CONTENT_DISPOSITION, disposition);
-    response
-}
-
 /// Attach a document to a record under an evidence kind.
 ///
 /// The form has `kind`, the evidence kind as core names it, `file`, the document,
@@ -483,32 +319,18 @@ pub async fn discard_record_attach_handler(
         Ok(None) => {}
         Err(error) => return internal_error(error),
     }
-    let held_figure = match state.evidence_store.figure(&sha256).await {
-        Ok(figure) => figure,
-        Err(e) => return internal_error(e),
-    };
-    if let (Some(submitted), Some(held)) = (&submitted_figure, &held_figure)
-        && submitted != held
-    {
-        return delivery_figure_conflict(held);
-    }
     if let Err(e) = state.evidence_store.put(&sha256, &bytes).await {
         if let Some(response) = erased_document_conflict_from_store(&state, &sha256).await {
             return response;
         }
         return internal_error(e);
     }
-    let figure = if let Some(submitted) = submitted_figure {
-        match state.evidence_store.state_figure(&sha256, submitted).await {
-            Ok(FigureStated::Stored | FigureStated::Same) => Some(submitted),
-            Ok(FigureStated::Differs(held)) => return delivery_figure_conflict(&held),
-            Err(e) => return internal_error(e),
-        }
-    } else {
-        held_figure
-    };
-    match state.discard_records.attach(id, kind, &sha256).await {
-        Ok(true) => (
+    match state
+        .discard_records
+        .attach(id, kind, &sha256, submitted_figure)
+        .await
+    {
+        Ok(AttachOutcome::Attached(figure)) => (
             StatusCode::CREATED,
             Json(AttachedEvidence {
                 discard_record_id: id,
@@ -519,7 +341,10 @@ pub async fn discard_record_attach_handler(
             }),
         )
             .into_response(),
-        Ok(false) => conflict_error("This record already holds this document under this kind."),
+        Ok(AttachOutcome::AlreadyAttached) => {
+            conflict_error("This record already holds this document under this kind.")
+        }
+        Ok(AttachOutcome::FigureDiffers(held)) => delivery_figure_conflict(&held),
         Err(e) => match erased_document_conflict_from_store(&state, &sha256).await {
             Some(response) => response,
             None => internal_error(e),
@@ -550,7 +375,8 @@ fn parse_figure_count(field: &str, value: &str) -> Result<u64, Response> {
         .and_then(Result::ok)
         .ok_or_else(|| {
             validation_error(&format!(
-                "`{field}` must be a non-negative integer no larger than BIGINT."
+                "`{field}` must be a whole number from 0 to {}.",
+                i64::MAX
             ))
         })
 }

@@ -13,11 +13,14 @@ use uuid::Uuid;
 
 use dpp_domain::{
     DppError, FieldError, ValidationErrors,
-    unsold_goods::{DiscardRecord, EvidenceKind, FinancialYear},
+    unsold_goods::{DeliveryFigure, DiscardRecord, EvidenceKind, FinancialYear},
 };
-use dpp_types::{DiscardRecordStore, EvidenceCitation, StoredDiscardRecord};
+use dpp_types::{AttachOutcome, DiscardRecordStore, EvidenceCitation, StoredDiscardRecord};
 
-use super::{PgDal, db_err};
+use super::{
+    PgDal, db_err,
+    repo_evidence_file::{figure_of, state_first_figure},
+};
 
 /// PostgreSQL implementation of the discard-record store.
 pub struct PgDiscardRecordRepo {
@@ -274,7 +277,10 @@ impl DiscardRecordStore for PgDiscardRecordRepo {
         record_id: Uuid,
         kind: EvidenceKind,
         sha256: &str,
-    ) -> Result<bool, DppError> {
+        figure: Option<DeliveryFigure>,
+    ) -> Result<AttachOutcome, DppError> {
+        // Dropped without a commit, which every refusal below does, it leaves
+        // nothing behind.
         let mut tx = self.dal.pool().begin().await.map_err(db_err)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(sha256)
@@ -300,12 +306,11 @@ impl DiscardRecordStore for PgDiscardRecordRepo {
         .await
         .map_err(db_err)?;
         if let Some(erased_at) = erased_at {
-            tx.rollback().await.map_err(db_err)?;
             return Err(DppError::Internal(format!(
                 "evidence file was erased on {erased_at}"
             )));
         }
-        let result = sqlx::query(
+        let cited = sqlx::query(
             "INSERT INTO odal.discard_record_evidence (discard_record_id, evidence_sha256, kind)
              VALUES ($1, $2, $3)
              ON CONFLICT DO NOTHING",
@@ -315,9 +320,24 @@ impl DiscardRecordStore for PgDiscardRecordRepo {
         .bind(kind_name(kind)?)
         .execute(&mut *tx)
         .await
-        .map_err(db_err)?;
+        .map_err(db_err)?
+        .rows_affected()
+            == 1;
+        let stated = match figure {
+            Some(figure) => state_first_figure(&mut tx, sha256, figure).await?,
+            None => false,
+        };
+        let held = figure_of(&mut *tx, sha256).await?;
+        if let (Some(held), Some(figure)) = (held, figure)
+            && held != figure
+        {
+            return Ok(AttachOutcome::FigureDiffers(held));
+        }
+        if !cited && !stated {
+            return Ok(AttachOutcome::AlreadyAttached);
+        }
         tx.commit().await.map_err(db_err)?;
-        Ok(result.rows_affected() == 1)
+        Ok(AttachOutcome::Attached(held))
     }
 
     async fn held_kinds(&self, record_id: Uuid) -> Result<Vec<EvidenceKind>, DppError> {

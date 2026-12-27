@@ -2,6 +2,7 @@
 
 use base64::Engine as _;
 use roxmltree::{Document, Node};
+use xml_sec::policy::VerificationPolicy;
 use xml_sec::xmldsig::{DefaultKeyResolver, DsigStatus, KeyResolverConfig, VerifyContext};
 
 use super::anchor::{EU_LOTL_ANCHOR, LotlAnchor};
@@ -99,12 +100,15 @@ impl std::error::Error for LotlRejected {}
 
 /// Whether the pinned anchor is still the notice the LOTL itself names.
 ///
-/// **Not part of the verdict.** A superseded pin keeps verifying until the
-/// Commission actually rotates the signing certificates, which is exactly why
-/// this is worth reporting: the window between "a newer notice exists" and "the
-/// old certificates stop being used" is the only chance to refresh without an
-/// outage. Folding it into [`LotlRejected`] would refuse documents that verify
-/// perfectly today.
+/// **Not part of the verdict.** A superseded pin keeps verifying until the old
+/// certificates stop being used, which is exactly why this is worth reporting:
+/// that window is the only chance to refresh without an outage. Folding it into
+/// [`LotlRejected`] would refuse documents that verify perfectly today.
+///
+/// The window is short. The Commission normally changes the certificates in a
+/// *pivot* LOTL, with no new notice, and undertakes to keep the former ones usable
+/// for 15 days after it (notice C/2026/1944, section 2.2). A new notice is its
+/// exceptional route (section 2.3).
 ///
 /// The failure it exists to pre-empt is unpleasant: a pin nobody refreshes
 /// eventually meets a LOTL signed by a certificate the notice no longer names,
@@ -114,12 +118,13 @@ impl std::error::Error for LotlRejected {}
 pub enum AnchorFreshness {
     /// The LOTL names the notice this build is pinned to.
     Current,
-    /// The LOTL names a different notice, so the Commission has republished.
+    /// The LOTL names something newer than the pinned notice: a pivot LOTL issued
+    /// since, or another notice.
     ///
     /// Carries what the document named so an operator can go and read it,
     /// rather than being told only that their pin is wrong.
     Superseded {
-        /// The notice the LOTL names as currently in force.
+        /// The pivot LOTL or notice the LOTL lists first.
         lotl_names: String,
     },
     /// The document names no notice at all, so the question cannot be answered.
@@ -137,9 +142,9 @@ impl std::fmt::Display for AnchorFreshness {
             Self::Current => f.write_str("the pinned notice is the one in force"),
             Self::Superseded { lotl_names } => write!(
                 f,
-                "the list of lists names {lotl_names} as the notice in force, which is not the \
-                 one this build pins — refresh the anchor from it before the signing \
-                 certificates rotate"
+                "the list of lists names {lotl_names} ahead of the notice this build pins, so \
+                 what it pins has changed — refresh the anchor from it; after a pivot list the \
+                 old signing certificates are kept usable for 15 days"
             ),
             Self::Unknown => {
                 f.write_str("the list of lists names no notice, so the pin cannot be checked")
@@ -148,13 +153,14 @@ impl std::fmt::Display for AnchorFreshness {
     }
 }
 
-/// The notice a LOTL names as currently in force, compared against `pinned`.
+/// What a LOTL names as its latest publication, compared against `pinned`.
 ///
-/// The document lists its notice **first** in `SchemeInformationURI`, ahead of
-/// the pivot chain and the per-language legal notices. That ordering is what
-/// makes this cheap; it is also the only thing this reads, so a document that
-/// reorders those entries would report `Superseded` rather than silently
-/// comparing the wrong one.
+/// `SchemeInformationURI` opens with the publications about the LOTL itself,
+/// **newest first**: any pivot LOTLs issued since the latest notice, then that
+/// notice, then the older ones (notice C/2026/1944, section 2.1). So the pinned
+/// notice comes first exactly when nothing has changed since it was published. It
+/// is the only entry this reads, so a document that reorders them would report
+/// `Superseded` rather than silently comparing the wrong one.
 pub(super) fn anchor_freshness(xml: &str, pinned: &str) -> AnchorFreshness {
     let Ok(doc) = Document::parse(xml) else {
         return AnchorFreshness::Unknown;
@@ -210,6 +216,14 @@ impl VerifiedLotl {
     #[must_use]
     pub fn anchor_freshness(&self) -> &AnchorFreshness {
         &self.anchor_freshness
+    }
+
+    /// The same document reporting another freshness, for this crate's own tests:
+    /// no published LOTL names no notice.
+    #[cfg(test)]
+    pub(crate) fn with_freshness_for_test(mut self, freshness: AnchorFreshness) -> Self {
+        self.anchor_freshness = freshness;
+        self
     }
 
     /// Base64 SHA-256 of the anchored certificate that signed it.
@@ -298,7 +312,7 @@ pub fn verify_lotl_with(xml: &str, anchor: &LotlAnchor) -> Result<VerifiedLotl, 
     // Computed after the verdict, never as part of it — see `AnchorFreshness`.
     // Logged as well as returned because the caller that most needs to act on it
     // is an operator reading logs, not the code holding the `VerifiedLotl`.
-    let freshness = anchor_freshness(xml, anchor.notice_uri());
+    let freshness = anchor_freshness(xml, anchor.publication_uri());
     match &freshness {
         AnchorFreshness::Current => {}
         other => tracing::warn!(
@@ -413,6 +427,12 @@ impl std::error::Error for TrustedListRejected {}
 pub struct VerifiedTrustedList {
     content: super::model::UnverifiedTrustedList,
     signed_by: String,
+    verified_at: chrono::DateTime<chrono::Utc>,
+    /// The territory the list was read for: the pointer's `SchemeTerritory` when
+    /// it was verified here, the cache key when it was restored. Kept apart from
+    /// the content because a list need not name its own territory, and an
+    /// expired list still has to be reported under one.
+    named_as: Option<String>,
 }
 
 impl VerifiedTrustedList {
@@ -420,8 +440,8 @@ impl VerifiedTrustedList {
     ///
     /// The counterpart to [`Self::from_store`]. Deliberately the **parsed** form
     /// rather than the document: the Union's lists are roughly 40 MB of XML and
-    /// Germany alone is 5.11 MiB, which reduces to providers, services,
-    /// histories and certificates. `MAX_TRUSTED_LIST_BYTES` is 8 MiB per
+    /// Germany alone is over 6 MiB, which reduces to providers, services,
+    /// histories and certificates. `MAX_TRUSTED_LIST_BYTES` is a cap per
     /// document and exists to bound a hostile *fetch*, not to size retention.
     #[must_use]
     pub fn content(&self) -> &super::model::UnverifiedTrustedList {
@@ -442,8 +462,9 @@ impl VerifiedTrustedList {
     /// territory it could not verify is recorded as unverifiable rather than
     /// written with content — so a row carrying content is a verification that
     /// happened. What the row cannot tell you is whether it would still verify
-    /// *now*: a list is re-fetched and re-verified on its own `NextUpdate`, and
-    /// the freshness policy is the store's business, not this type's.
+    /// *now*: a list is re-fetched and re-verified on its own `NextUpdate`. The
+    /// verification time is carried with the parsed result so a caller can stop
+    /// relying on it after the cache freshness limit.
     ///
     /// The alternative was re-verifying on every read, which means canonicalising
     /// and checking an XAdES signature over a multi-megabyte document each time a
@@ -452,13 +473,24 @@ impl VerifiedTrustedList {
     ///
     /// `signed_by` is carried through rather than recomputed for the same
     /// reason — it is part of the record, not something to re-derive from
-    /// content the signature no longer accompanies.
+    /// content the signature no longer accompanies. `territory` is the key the
+    /// store keeps the row under.
     #[must_use]
-    pub fn from_store(content: super::model::UnverifiedTrustedList, signed_by: String) -> Self {
-        Self { content, signed_by }
+    pub fn from_store(
+        content: super::model::UnverifiedTrustedList,
+        signed_by: String,
+        verified_at: chrono::DateTime<chrono::Utc>,
+        territory: &str,
+    ) -> Self {
+        Self {
+            content,
+            signed_by,
+            verified_at,
+            named_as: Some(territory.to_owned()),
+        }
     }
 
-    /// Assert verification, for tests only.
+    /// Assert verification, for tests only, at a chosen instant.
     ///
     /// The type has no public constructor so that nothing outside this module
     /// can claim a list was verified when it was not, and that stays true: this
@@ -473,14 +505,53 @@ impl VerifiedTrustedList {
     /// a test can generate its own certificate authority and check that a
     /// genuinely issued certificate is genuinely recognised.
     #[cfg(test)]
-    pub(crate) fn asserted_for_tests(
+    pub(crate) fn asserted_for_tests_at(
         content: super::model::UnverifiedTrustedList,
         signed_by: impl Into<String>,
+        verified_at: chrono::DateTime<chrono::Utc>,
     ) -> Self {
         Self {
             content,
             signed_by: signed_by.into(),
+            verified_at,
+            named_as: None,
         }
+    }
+
+    /// When this node verified the list it carries.
+    #[must_use]
+    pub fn verified_at(&self) -> chrono::DateTime<chrono::Utc> {
+        self.verified_at
+    }
+
+    /// Whether this verification is still within the cache freshness limit.
+    pub(crate) fn is_fresh_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        super::is_fresh(self.verified_at, now)
+    }
+
+    /// The unchecked territory to report once this verification has expired.
+    ///
+    /// `Some` for every expired list. Dropping one whose content names no
+    /// territory would take it out of both the consulted and the unchecked
+    /// counts, and the verdict would overclaim. It is reported under the
+    /// territory it was read for, else the one its content names, and as
+    /// `unnamed` only when neither exists.
+    pub(crate) fn unchecked_at(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<dpp_types::qualification::UncheckedTerritory> {
+        if self.is_fresh_at(now) {
+            return None;
+        }
+        let territory = self
+            .named_as
+            .as_deref()
+            .or_else(|| self.territory())
+            .unwrap_or("unnamed");
+        Some(dpp_types::qualification::UncheckedTerritory {
+            territory: territory.to_owned(),
+            reason: super::stale_reason(self.verified_at),
+        })
     }
 
     /// The `SchemeTerritory`, where the list gives one.
@@ -580,6 +651,8 @@ pub fn verify_trusted_list(
         content,
         signed_by: base64::engine::general_purpose::STANDARD
             .encode(<sha2::Sha256 as sha2::Digest>::digest(&der)),
+        verified_at: chrono::Utc::now(),
+        named_as: pointer.territory.clone(),
     })
 }
 
@@ -603,6 +676,7 @@ pub(super) fn verify_signature_with(xml: &str, certificate_der: Vec<u8>) -> Resu
         ..KeyResolverConfig::default()
     });
     let outcome = VerifyContext::new()
+        .policy(verification_policy())
         .key_resolver(&resolver)
         .verify(xml)
         .map_err(|e| e.to_string())?;
@@ -610,6 +684,21 @@ pub(super) fn verify_signature_with(xml: &str, certificate_der: Vec<u8>) -> Resu
         return Err(format!("{:?}", outcome.status));
     }
     Ok(())
+}
+
+/// `xml-sec`'s default policy, with room for the largest published lists.
+///
+/// A node-set entry is a node, an attribute, or a namespace in scope on an
+/// element, so a list that declares eight namespaces at its root has several times
+/// more entries than nodes. The default allows 262 144. Italy's list uses 190 438
+/// of them, and Germany's needs 434 108 (measured 2026-12-22).
+///
+/// 524 288 is the most `xml-sec` accepts. The document's size is already bounded by
+/// `MAX_TRUSTED_LIST_BYTES`, and verifying Germany's list took 55 MB at its peak.
+fn verification_policy() -> VerificationPolicy {
+    let mut policy = VerificationPolicy::default();
+    policy.resources.max_node_set_entries = 524_288;
+    policy
 }
 
 /// The enveloped-signature transform, the first of the two the profile mandates.

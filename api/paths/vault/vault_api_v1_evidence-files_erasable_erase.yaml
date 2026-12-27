@@ -4,8 +4,9 @@ post:
   description: >-
     Recomputes the eligibility list, deletes each eligible content row and
     appends its immutable erasure record. The hash and all citations remain.
-    Files with citations that changed during the request are left untouched; a
-    second call has nothing to erase.
+    A file is left untouched if a record was attached to it or a year was
+    published or corrected during the request; a second call has nothing to
+    erase.
   tags:
     - Unsold goods
   security:

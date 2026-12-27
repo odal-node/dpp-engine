@@ -49,8 +49,8 @@ KEY=$(curl -s -u "$ADMIN_USERNAME:$ADMIN_PASSWORD" -H 'content-type: application
   -d '{"name":"demo-passports","scope":"write"}' \
   http://localhost:8001/vault/api/v1/api-keys | sed 's/.*"secret":"//;s/".*//')
 
-ODAL_API_KEY=$KEY ./ops/demo/passports/load.sh          # create + publish
-ODAL_API_KEY=$KEY ./ops/demo/passports/load.sh --draft  # create only
+ODAL_API_KEY=$KEY bash ops/demo/passports/load.sh          # create + publish
+ODAL_API_KEY=$KEY bash ops/demo/passports/load.sh --draft  # create only
 ```
 
 Override the node with `ODAL_VAULT_URL` (default `http://localhost:8001/vault`).

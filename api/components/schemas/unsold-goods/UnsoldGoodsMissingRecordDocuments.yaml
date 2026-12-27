@@ -1,13 +1,13 @@
 type: object
-description: Core's record index and evidence requirements missing for its derogation.
+description: A stored discard record and the documents its derogation still lacks.
 required:
-  - index
+  - id
   - missing
 additionalProperties: false
 properties:
-  index:
-    type: integer
-    minimum: 0
+  id:
+    type: string
+    format: uuid
   missing:
     type: array
     items:

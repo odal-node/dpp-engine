@@ -1,0 +1,33 @@
+type: object
+description: >-
+  The territories the verified EU list of trusted lists names, and what this
+  node holds for each, as it stands when the response is given. A list that has
+  aged past the freshness limit is reported in `unavailable`. This describes the
+  qualification data the node holds; it is distinct from a seal's digest
+  `coverage`.
+required:
+  - state
+  - verified
+  - unavailable
+  - notYetRead
+properties:
+  state:
+    $ref: ./TrustedListCoverageState.yaml
+  verified:
+    type: array
+    items:
+      type: string
+    description: Territories with a verified national trusted list available to consult.
+  unavailable:
+    type: array
+    items:
+      $ref: ./UncheckedTerritory.yaml
+    description: >-
+      Named territories that were attempted and whose national trusted list
+      cannot be consulted, with the reason: it did not verify, could not be
+      fetched or stored, or has aged past the freshness limit.
+  notYetRead:
+    type: array
+    items:
+      type: string
+    description: Named territories not attempted since the list of trusted lists named them.

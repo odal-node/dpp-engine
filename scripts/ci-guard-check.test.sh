@@ -26,6 +26,7 @@ scaffold() {
         "$root/scripts/ci-timing.sh" \
         "$root/scripts/coderabbit-check.sh" \
         "$root/scripts/coverage-gaps.sh" "$root/scripts/coverage.sh" \
+        "$root/scripts/lotl-anchor.sh" \
         "$root/scripts/shared-test-pg.sh" \
         "$root/scripts/test-changed.sh"
     cat > "$root/.github/workflows/ci.yml" <<'EOF'

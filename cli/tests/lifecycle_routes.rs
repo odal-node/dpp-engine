@@ -11,8 +11,9 @@
 //! router separately, by the node's OpenAPI contract test.
 
 mod helpers;
-use helpers::{odal, static_server};
+use helpers::{odal, odal_env, recording_server, static_server};
 
+use std::time::Duration;
 use tempfile::TempDir;
 
 const ID: &str = "0198f000-0000-7000-8000-000000000000";
@@ -61,6 +62,38 @@ fn each_lifecycle_command_posts_to_the_route_the_api_description_names() {
             run.output()
         );
     }
+}
+
+#[test]
+fn amend_sends_the_idempotency_key_to_the_described_route() {
+    let path = described_path("amendDpp");
+    let (origin, received) = recording_server("201 Created", r#"{"id":"successor-id"}"#);
+    let home = configured_home(&origin);
+    let patch_file = home.path().join("patch.json");
+    std::fs::write(&patch_file, r#"{"productName":"Corrected battery"}"#).unwrap();
+    let patch_file = patch_file.to_str().expect("patch file path");
+
+    let run = odal_env(
+        home.path(),
+        &[
+            "--idempotency-key",
+            "amend-retry",
+            "passport",
+            "amend",
+            ID,
+            "--patch",
+            patch_file,
+        ],
+        &[("ODAL_API_KEY", "odal_sk_test")],
+    );
+    let sent = received
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_else(|_| panic!("the node was never asked: {}", run.output()));
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    assert_eq!(sent.method, "POST");
+    assert_eq!(sent.path, path);
+    assert_eq!(sent.idempotency_key.as_deref(), Some("amend-retry"));
 }
 
 /// `odal registry handle` posts to the route the description names, with the

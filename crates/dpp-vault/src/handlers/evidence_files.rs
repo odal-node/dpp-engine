@@ -1,30 +1,21 @@
 //! Explicit retention checks and erasure of evidence bytes.
 
 use axum::{extract::State, response::IntoResponse as _};
-use chrono::{Days, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use dpp_domain::{DppError, unsold_goods::EnterpriseSize};
 use dpp_types::{
-    DiscardRecordStore, EvidenceErasureBasis, EvidenceFileCitation, EvidenceStore,
+    DiscardRecordStore, ErasableFile, EvidenceErasureBasis, EvidenceFileCitation, EvidenceStore,
     StoredUnsoldGoodsDisclosure, UnsoldGoodsDisclosureStore,
 };
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::{
-    extract::Json, handlers::error::internal_error, middleware::scope::RequireAdmin,
-    state::AppState,
-};
+use dpp_common::extract::Json;
 
-/// A candidate plus the exact citations used to decide it, rechecked on erase.
-#[derive(Debug, Clone)]
-pub struct ErasableFile {
-    /// Content-addressed hash whose bytes may be removed.
-    pub sha256: String,
-    /// Why the file is eligible for erasure.
-    pub basis: EvidenceErasureBasis,
-    /// Citations observed while calculating eligibility.
-    pub citations: Vec<EvidenceFileCitation>,
-}
+use crate::{handlers::error::internal_error, middleware::scope::RequireAdmin, state::AppState};
+
+/// How long a file nothing cites is kept, for whoever is about to attach it.
+const UNCITED_GRACE: TimeDelta = TimeDelta::days(7);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,22 +50,20 @@ pub struct ErasedEvidenceFileView {
     pub erased_at: chrono::DateTime<Utc>,
 }
 
-/// Determine which files may be erased on `today`, using core's retention calculation.
+/// Determine which files may be erased at `now`, using core's retention calculation.
 ///
-/// The function takes its date explicitly so retention boundaries can be tested
+/// The function takes its time explicitly so retention boundaries can be tested
 /// without changing the node clock.
 pub async fn find_erasable_files(
     evidence_store: &dyn EvidenceStore,
     discard_records: &dyn DiscardRecordStore,
     disclosures: &dyn UnsoldGoodsDisclosureStore,
     size: EnterpriseSize,
-    today: NaiveDate,
+    now: DateTime<Utc>,
 ) -> Result<Vec<ErasableFile>, DppError> {
+    let today = now.date_naive();
     let files = evidence_store.list_files().await?;
     let publications = disclosures.list().await?;
-    let uncited_cutoff = today
-        .checked_sub_days(Days::new(7))
-        .unwrap_or(NaiveDate::MIN);
     let mut erasable = Vec::new();
 
     for file in files {
@@ -83,7 +72,7 @@ pub async fn find_erasable_files(
         }
         let citations = evidence_store.citations(&file.sha256).await?;
         let basis = if citations.is_empty() {
-            (file.created_at.date_naive() < uncited_cutoff).then_some(EvidenceErasureBasis::Uncited)
+            (now - file.created_at > UNCITED_GRACE).then_some(EvidenceErasureBasis::Uncited)
         } else if citations
             .iter()
             .all(|citation| citation.source == "discardRecord")
@@ -120,6 +109,7 @@ pub async fn find_erasable_files(
                 sha256: file.sha256,
                 basis,
                 citations,
+                publications: publications.len(),
             });
         }
     }
@@ -164,7 +154,7 @@ pub async fn evidence_files_erasable_handler(
         state.discard_records.as_ref(),
         state.unsold_goods_disclosures.as_ref(),
         size,
-        Utc::now().date_naive(),
+        Utc::now(),
     )
     .await
     {
@@ -198,7 +188,7 @@ pub async fn evidence_files_erase_handler(
         state.discard_records.as_ref(),
         state.unsold_goods_disclosures.as_ref(),
         size,
-        Utc::now().date_naive(),
+        Utc::now(),
     )
     .await
     {
@@ -207,11 +197,7 @@ pub async fn evidence_files_erase_handler(
     };
     let mut erased = Vec::new();
     for file in files {
-        let erasure = match state
-            .evidence_store
-            .erase(&file.sha256, file.basis, &file.citations)
-            .await
-        {
+        let erasure = match state.evidence_store.erase(&file).await {
             Ok(Some(erasure)) => erasure,
             Ok(None) => continue,
             Err(error) => return internal_error(error),

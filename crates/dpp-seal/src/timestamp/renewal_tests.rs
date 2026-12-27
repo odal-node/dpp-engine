@@ -256,6 +256,19 @@ async fn a_stamp_from_a_skewed_clock_is_refused() {
     assert!(err.to_string().contains("clock"), "{err}");
 }
 
+/// Ten minutes apart are accepted, and a second more is not.
+#[tokio::test]
+async fn a_stamp_ten_minutes_from_this_node_s_clock_is_the_last_accepted() {
+    // A token states whole seconds.
+    let now = DateTime::from_timestamp(Utc::now().timestamp() + 3_600, 0).expect("a time");
+    let (old, _old_dir) = seal_ending_in(30);
+    for (apart, accepted) in [(600, true), (601, false)] {
+        let (source, _src) = source_ending_in(5 * 365, now + Duration::seconds(apart));
+        let renewed = renew_archive_timestamp(&old, &source, now, accept_anyone).await;
+        assert_eq!(renewed.is_ok(), accepted, "{apart} seconds");
+    }
+}
+
 /// **An authority the policy refuses is refused, and the seal is not returned.**
 ///
 /// The caller's policy decides who is acceptable — a production node must not

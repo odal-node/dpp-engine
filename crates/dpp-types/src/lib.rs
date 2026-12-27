@@ -66,8 +66,13 @@ pub use operator::{
     OperatorConfig, OperatorConfigRepository, OperatorResponsibility, STANDALONE_OPERATOR_ID,
     UpdateOperatorConfig,
 };
-pub use passport_request::{CreatePassportRequest, carrier_serial_problem};
-pub use qualification::{IssuerStanding, SealQualification, TimestampStanding, UncheckedTerritory};
+pub use passport_request::{
+    CreatePassportRequest, battery_status_waste_problem, carrier_serial_problem,
+};
+pub use qualification::{
+    IssuerStanding, SealQualification, TimestampStanding, TrustedListAnchor,
+    TrustedListAnchorFreshness, TrustedListCoverage, TrustedListCoverageState, UncheckedTerritory,
+};
 pub use registry_identity::{
     CreateFacilityRequest, CreateOperatorIdentifierRequest, Facility, OperatorIdentifierRecord,
     RegistryIdentityRepository,
@@ -100,10 +105,11 @@ pub use text::has_unsafe_text;
 pub use transfer::{TransferStore, VersionedChain};
 pub use trust::{NodeProfile, NodeTrustReport, TrustMode, TrustPort};
 pub use unsold_goods::{
-    DiscardRecordStore, EVIDENCE_FILE_MAX_BYTES, EvidenceCitation, EvidenceErasureBasis,
-    EvidenceFileCitation, EvidenceFileErasure, EvidenceFileRecord, EvidenceStore, FigureStated,
-    NewUnsoldGoodsDisclosure, StoredDiscardRecord, StoredUnsoldGoodsDisclosure,
-    UnsoldGoodsDisclosureForm, UnsoldGoodsDisclosurePublishError, UnsoldGoodsDisclosureStore,
+    AttachOutcome, DiscardRecordStore, EVIDENCE_FILE_MAX_BYTES, ErasableFile, EvidenceCitation,
+    EvidenceContent, EvidenceErasureBasis, EvidenceFileCitation, EvidenceFileErasure,
+    EvidenceFileRecord, EvidenceStore, NewUnsoldGoodsDisclosure, StoredDiscardRecord,
+    StoredUnsoldGoodsDisclosure, UnsoldGoodsDisclosureForm, UnsoldGoodsDisclosurePublishError,
+    UnsoldGoodsDisclosureStore,
 };
 pub use webhook::{
     CreateWebhookRequest, WebhookCounts, WebhookDeliveryRow, WebhookDeliveryStatus, WebhookOutbox,

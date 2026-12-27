@@ -43,12 +43,15 @@ pub struct SignedLayer {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DossierManifest {
-    /// Dossier wire format version, `"1"`.
+    /// Dossier wire format version: `"1"`, or `"2"` for a dossier that carries
+    /// `earlierTransferChains`, which a verifier that knows only `"1"` refuses.
+    /// Reading any other is refused.
+    #[serde(deserialize_with = "known_format_version")]
     pub format_version: String,
     pub passport_id: String,
     /// The DID that signed the manifest, `full_view`, and `public_view` —
-    /// the node operator's own identity. Transfer-chain signatures carry
-    /// their own signer DIDs on each record instead.
+    /// the node operator's own identity. It also signed both halves of every
+    /// transfer record: the parties a record names signed neither.
     pub issuer_did: String,
     pub created_at: DateTime<Utc>,
     pub node_version: String,
@@ -71,6 +74,30 @@ pub struct DossierManifest {
     pub content_hashes: BTreeMap<String, String>,
 }
 
+impl DossierManifest {
+    /// The format version of a dossier that carries `earlier_transfer_chains`.
+    #[must_use]
+    pub fn format_version_of(earlier_transfer_chains: &[TransferChain]) -> &'static str {
+        if earlier_transfer_chains.is_empty() {
+            "1"
+        } else {
+            "2"
+        }
+    }
+}
+
+fn known_format_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let version = String::deserialize(deserializer)?;
+    match version.as_str() {
+        "1" | "2" => Ok(version),
+        _ => Err(serde::de::Error::custom(format!(
+            "dossier format version {version:?} is not one this build knows (1 and 2)"
+        ))),
+    }
+}
+
 /// A complete evidence dossier: a self-contained, signed snapshot of a
 /// passport's full proof chain.
 ///
@@ -87,8 +114,8 @@ pub struct DossierV1 {
     #[serde(serialize_with = "serialize_in_signed_key_order")]
     pub public_view: SignedLayer,
     /// DID document snapshots, keyed by DID. Always contains at least
-    /// `manifest.issuer_did`; may contain other operators' DIDs when a
-    /// transfer chain is present.
+    /// `manifest.issuer_did`, the one every check uses; may contain other
+    /// operators' DIDs when a transfer chain is present.
     #[serde(serialize_with = "serialize_in_signed_key_order")]
     pub did_documents: BTreeMap<String, serde_json::Value>,
     /// Ordered ascending by timestamp (chain order).
@@ -100,6 +127,16 @@ pub struct DossierV1 {
         serialize_with = "serialize_in_signed_key_order"
     )]
     pub transfer_chain: Option<TransferChain>,
+    /// The transfer chains of the passports this one replaced, oldest first, each
+    /// naming its own passport. Present iff the passport corrects one whose
+    /// responsible operator had changed: a correction gets a new id and starts a
+    /// chain of its own, and the handovers before it happened to the same product.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "serialize_in_signed_key_order"
+    )]
+    pub earlier_transfer_chains: Vec<TransferChain>,
     /// Present iff the passport was deactivated (End-of-Life declared).
     #[serde(
         default,
@@ -253,6 +290,12 @@ pub fn compute_content_hashes(
             content_hash(&serde_json::to_value(chain)?)?,
         );
     }
+    if !dossier.earlier_transfer_chains.is_empty() {
+        hashes.insert(
+            "earlierTransferChains".to_string(),
+            content_hash(&serde_json::to_value(&dossier.earlier_transfer_chains)?)?,
+        );
+    }
     if let Some(eol) = &dossier.eol_event {
         hashes.insert("eolEvent".to_string(), content_hash(eol)?);
     }
@@ -274,12 +317,20 @@ pub enum CheckStatus {
     /// Not a failure — the layer is legitimately absent in v1 (checkpoint,
     /// calc receipts) or not applicable to this passport (no transfer chain).
     Absent(String),
+    /// Not a failure and not a pass — the check could not be made, and the
+    /// verdict depends on it. The dossier is not verified without it.
+    Unconfirmed(String),
 }
 
 impl CheckStatus {
     #[must_use]
     pub fn is_failure(&self) -> bool {
         matches!(self, CheckStatus::Fail(_))
+    }
+
+    #[must_use]
+    pub fn is_unconfirmed(&self) -> bool {
+        matches!(self, CheckStatus::Unconfirmed(_))
     }
 }
 
@@ -298,6 +349,10 @@ impl CheckResult {
     }
 }
 
+/// The check that says who signed a dossier. A report without it comes from a
+/// release that did not ask, so nothing in it speaks for the signer.
+pub const ISSUER_KEY_CHECK: &str = "issuer_key";
+
 /// The full result of verifying a dossier.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -308,19 +363,32 @@ pub struct VerificationReport {
 
 impl VerificationReport {
     /// `true` iff every check passed (informational `Absent` checks don't
-    /// count against this).
+    /// count against this, an `Unconfirmed` one does).
     #[must_use]
     pub fn all_verified(&self) -> bool {
-        !self.checks.iter().any(CheckResult::is_failure)
+        !self.any_failed() && !self.checks.iter().any(|c| c.status.is_unconfirmed())
+    }
+
+    /// `true` iff a check failed, as opposed to one that could not be made.
+    #[must_use]
+    pub fn any_failed(&self) -> bool {
+        self.checks.iter().any(CheckResult::is_failure)
     }
 
     /// Exit-code convention: `0` verified, `1` any tamper, `2` never
     /// returned from here — malformed/incomplete input (including an
     /// unrecognised field) is a hard parse error before a report can even be
-    /// built; see `dpp-vault`'s `verify_dossier_json`.
+    /// built; see `dpp-vault`'s `verify_dossier_json`. `3`: nothing failed, and
+    /// a check the verdict depends on could not be made.
     #[must_use]
     pub fn exit_code(&self) -> i32 {
-        if self.all_verified() { 0 } else { 1 }
+        if self.any_failed() {
+            1
+        } else if self.all_verified() {
+            0
+        } else {
+            3
+        }
     }
 }
 
@@ -379,6 +447,34 @@ mod tests {
 
     use super::*;
 
+    /// One failed check fails the report. A check that could not be made does not.
+    #[test]
+    fn a_report_is_verified_unless_a_check_failed() {
+        let report = |statuses: &[CheckStatus]| VerificationReport {
+            trust_anchor_note: String::new(),
+            checks: statuses
+                .iter()
+                .map(|status| CheckResult {
+                    name: "check".into(),
+                    status: status.clone(),
+                })
+                .collect(),
+        };
+        let (absent, failed) = (
+            CheckStatus::Absent("no seal".into()),
+            CheckStatus::Fail("changed".into()),
+        );
+        for (statuses, verified) in [
+            (vec![CheckStatus::Pass], true),
+            (vec![CheckStatus::Pass, absent.clone()], true),
+            (vec![CheckStatus::Pass, absent, failed], false),
+        ] {
+            let report = report(&statuses);
+            assert_eq!(report.all_verified(), verified, "{statuses:?}");
+            assert_eq!(report.exit_code(), i32::from(!verified), "{statuses:?}");
+        }
+    }
+
     fn layer(payload: serde_json::Value) -> SignedLayer {
         SignedLayer {
             payload,
@@ -413,6 +509,7 @@ mod tests {
             did_documents: BTreeMap::new(),
             audit_entries: Vec::new(),
             transfer_chain: None,
+            earlier_transfer_chains: Vec::new(),
             eol_event: None,
             checkpoint: None,
             calc_receipts: Vec::new(),

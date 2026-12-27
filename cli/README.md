@@ -77,9 +77,15 @@ The kind controls the start-up checks, not what is started:
 | `odal` with no arguments, in a terminal | Interactive console: a menu of grouped actions with guided forms |
 | `odal <command> [flags]` | Scripting: one command, a meaningful exit code, no prompts |
 
-Both modes call the same functions, so behaviour and output match. In the console:
+Both modes call the same functions, so behaviour and output match. The console reaches
+everything the commands do, from the guided setup to the end of life of a passport. In it:
 
-- Suspend, retire and bulk publish ask for confirmation and state the consequence first.
+- Choose a passport under Passports › Browse / search. Its menu offers what the state it
+  is in allows: edit, publish, correct, hand over, suspend, replace, end of life, retire.
+- New passports, changes and corrections are filled in one field at a time. The form comes
+  from the product group's schema. When the node refuses, what was typed is still there.
+- Everything that is public or final asks for confirmation and states the consequence
+  first. Enter alone is a no.
 - After each action the console prints the equivalent command (`≡ odal passport import …`).
 - When the active profile points at a non-local node, the start, stop and update
   actions are hidden: the CLI cannot manage containers on another host.
@@ -154,6 +160,7 @@ directory and each parent, so they work from anywhere inside the deployment.
 | `odal key create <name> [--scope read\|write\|admin] [--use]` | Mint an API key. The secret is printed once. Without `--scope` the key is an admin key | admin |
 | `odal key list` | List API keys by prefix | admin |
 | `odal key revoke <id>` | Revoke an API key | admin |
+| `odal key rotate [--algorithm eddsa\|es256\|es384\|es512] [--compromised]` | Rotate the key the **node signs passports with**, not an API key (no API key is touched). By default the old key stays published and earlier signatures verify. `--compromised` atomically revokes the old key and removes it from the current DID document; it cannot be combined with `--algorithm`. An evidence file signed with the old key then fails; an offline check needs the current DID document to see that. Without `--algorithm`, the new key keeps the current algorithm. Choosing any EC algorithm (`es256`, `es384` or `es512`) is one-way for this release: a key store holding an EC key does not open in a build from before dpp-core 0.25.0. Pass `--idempotency-key` on the first run, so a retry under the same key within 24 hours is safe; after that, check the DID document first | admin |
 | `odal key use [<secret> \| -]` | Save an existing `odal_sk_…` secret as this profile's key. Reads stdin for `-`, else `ODAL_API_SECRET`, else prompts | none |
 
 ### Facilities and operator identifiers
@@ -181,14 +188,17 @@ keeps an append-only history.
 | Command | What it does | Scope |
 |---|---|---|
 | `odal passport list [--status] [--q] [--facility-id] [--limit] [--json]` | List or search passports | read |
+| `odal passport show <id> [--json]` | Show one passport: a summary, or with `--json` the whole of it | read |
+| `odal passport update <id> --patch <file>` | Change a draft: `productName`, `co2ePerUnit`, `repairabilityScore`, `productGroupData`, `componentRefs` or `personalData`. Each one replaces the stored one as a whole. A member the node does not change is named, and the command fails. A published passport is corrected with `amend` | write |
+| `odal passport versions <id> [--as-of <instant>] [--json]` | How the passport stood before each change, or the version that was current at an instant | read |
 | `odal passport import <file> [--product-group]` | Create drafts from CSV, TSV or JSON. Results are reported per row. A CSV is imported under the product group in its `productGroup` column, or under `--product-group` when it has none, as a file from `odal template` does. A JSON record states its own | write |
 | `odal passport validate` | Check the stored drafts' product-group data against the same rule the node's publish applies first. It does not check everything publish does | read |
 | `odal passport validate <file>` | Dry-run one JSON body through the create and publish checks. Creates nothing | write |
-| `odal passport publish [id]` | Sign and publish one draft, or every draft. Given the id of a suspended passport, it publishes that passport again | write |
+| `odal passport publish [id]` | Sign and publish one draft, or every draft. Given a suspended passport it republishes it; do not use this alone to reinstate one flagged in a compromise inventory before its new-key successor is verified | write |
 | `odal passport suspend <id>` | Suspend a published passport. Its public URL answers `410 Gone` | write |
 | `odal passport retire <id>` | Move a passport to the terminal `retired` state. The public page keeps serving. Refused until the product group's retention period, counted from publication, has passed; the refusal names the date. The operator's `--retention-policy-days` setting does not change it | write |
 | `odal passport eol <id> --reason [--unsold true\|false] [--derogation <point>] [--discard-record <id>]` | Declare end of life (terminal). `--reason destroyed` requires `--unsold`; the node then asks for a `--derogation`, a point of Art. 2 of Delegated Regulation (EU) 2026/296 such as `damagedOrContaminated`, only where the ESPR Art. 25(1) ban reaches the product (unsold, Annex VII, an operator that is not exempt). `--discard-record` names the discard record that documents the destruction; it is accepted only with `--reason destroyed`, and the record must cite the same derogation point as `--derogation`, or both must cite none. The passport is then joined to the record | write |
-| `odal passport amend <id> --patch <file> [--reason]` | Correct a published passport by issuing a successor. Returns the successor, which has a new id; the original moves to `superseded` | write |
+| `odal passport amend <id> --patch <file> [--reason]` | Correct a published passport by issuing a successor. Returns the successor, which has a new id; the original moves to `superseded`, while its public URL resolves to the successor | write |
 | `odal passport supersede <id> --superseded-by <id>` | Supersede a passport with one that already exists and already names it in `supersedesId` | write |
 | `odal passport lint <id>` | Re-run the advisory plausibility checks and store the findings. Also reports publish readiness | write |
 | `odal passport history <id>` | Show the hash-chained audit trail | read |
@@ -200,7 +210,8 @@ keeps an append-only history.
 
 `export` neutralises spreadsheet formulas in CSV cells. A bare file name
 (`-o report.csv`) is written to `~/.config/odal/exports/`; a path with a directory
-(`-o ./report.csv`) is written exactly there.
+(`-o ./report.csv`) is written exactly there. `odal verify report.json` finds a bare
+name in either place.
 
 ### Transfer of responsibility
 
@@ -218,14 +229,16 @@ be transferred.
 
 | Command | What it does | Scope |
 |---|---|---|
-| `odal verify <dossier-id \| file>` | Verify an evidence dossier's signatures and hash chains. The file is a dossier, or the record `odal passport evidence -o` wrote. Exit 0 verified, 1 a check failed, 2 the dossier could not be read. VERIFIED means the dossier is consistent with the DID document snapshot embedded in it; it does not show that snapshot is the issuer's current DID document | read |
-| `odal snapshot verify <path \| url> (--key <base64> \| --did-url <url>)` | Check a continuity snapshot's signed freshness bound. Needs no node and no key. Exit 0 proven and current, 1 expired, stripped or unproven, 2 the check could not be made | none |
+| `odal verify <dossier-id \| file>` | Verify an evidence dossier: its signatures, its hash chains, and that the issuer publishes the key that signed it. The node does it and looks the issuer up. Exit 0 verified, 1 a check failed, 2 the dossier could not be read, 3 intact and the signer not confirmed | read |
+| `odal verify --offline [--did-file <file> \| --did-url <url>] <file>` | The same without a node or profile. Exit 2 also when the file given with `--did-file` could not be read. The issuer's DID document has to come from the issuer, not together with the dossier: without it the answer is exit 3, because anybody can sign a changed dossier again with a key of their own | none |
+| `odal snapshot verify <path \| url> (--key <key> \| --did-url <url>)` | Check a continuity snapshot's signed freshness bound. Needs no node; `--key` accepts a base64url Ed25519 key or a JWK carrying its curve. Exit 0 proven and current, 1 expired, stripped or unproven, 2 the check could not be made | none |
 | `odal seal status [id]` | Sealing state, operator-wide or for one passport | read |
 | `odal seal repair <id>` | Queue a replacement for a stored seal that no longer verifies. Refused unless the seal is broken, because a replacement costs a seal | admin |
 
 `snapshot verify` takes the key as an argument because it is meant for the case
 where the node is down, and on a single-binary deployment the node also serves the
-DID document. Use `--did-url` only when the DID document is hosted elsewhere; it
+DID document. `--key` accepts a bare base64url Ed25519 public key or a JWK, which
+carries its curve. Use `--did-url` only when the DID document is hosted elsewhere; it
 must be HTTPS on every redirect, or loopback. A snapshot with no
 `snapshotJwsSignature` is reported as unverifiable, never as current. The command
 checks the outer snapshot proof only; the passport's own `publicJwsSignature` is a
@@ -237,6 +250,7 @@ separate check.
 |---|---|---|
 | `odal registry [id] [--json]` | EU registry submission status: the rollup, or one passport | read |
 | `odal stats [--days 30] [--json]` | Operator-wide scan counts | read |
+| `odal obligations [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--json]` | The dated obligations that take effect from today on, for five years unless told otherwise, each with the act it comes from | read |
 | `odal product-group list [--required] [--json]` | Every product group an act reaches: whether a passport is required, and from when | none |
 | `odal product-group show <group>` | One product group, with the acts behind it and their status | none |
 | `odal schema list` | Product groups with a schema, the current version, and the older versions still readable | none |
@@ -246,6 +260,17 @@ separate check.
 
 The catalog commands need no key because "does my product need a passport?" is
 asked before anyone runs a node.
+
+### Personal data
+
+A published passport is signed and copied, so nothing can be taken out of it. Data that
+may have to be erased is held outside it, in a record the passport names.
+
+| Command | What it does | Scope |
+|---|---|---|
+| `odal personal-data add <id> --field <field> --basis <basis> --file <file \| ->` | Hold the content for one field of a draft, and state in the draft that it is held and on which basis of GDPR Art. 6(1). The content is JSON, from a file or stdin, never an argument | admin |
+| `odal personal-data list <id> [--json]` | The records held for a passport, present or erased, never their content | admin |
+| `odal personal-data erase <record>` | Erase a record's content for good. The passport keeps naming the record, so a reader learns that it was erased | admin |
 
 ### Access credentials and unsold goods
 
@@ -258,8 +283,8 @@ asked before anyone runs a node.
 | `odal unsold-goods erasable` | List evidence files whose retention has passed, including their erasure basis and citations | admin |
 | `odal unsold-goods erase --yes` | Explicitly erase all currently eligible evidence bytes; refuses without `--yes` | admin |
 | `odal unsold-goods disclosure draft --financial-year-start <date> --financial-year-end <date> --input <file> [--json]` | Draft a disclosure from stored discard records; the input file holds the entity, line descriptions and measures | admin |
-| `odal unsold-goods disclosure publish --financial-year-start <date> --financial-year-end <date> (--input <file> | --sustainability-report-url <url> --published-on <date>) [--supersedes <id>]` | Publish an immutable report version; use global `--idempotency-key` for retries | admin |
-| `odal unsold-goods disclosure list [--json]` | List every published version and flag the latest year changed since publication | admin |
+| `odal unsold-goods disclosure publish --financial-year-start <date> --financial-year-end <date> (--input <file> \| --sustainability-report-url <url> --published-on <date>) [--supersedes <id>]` | Publish an immutable report version; use global `--idempotency-key` for retries | admin |
+| `odal unsold-goods disclosure list [--json]` | List every published version; a year's latest one is marked when a discard record was added after it | admin |
 | `odal unsold-goods attach <record-id> --kind <kind> --file <path> [--units <count>] [--grams <grams>]` | Attach a document (at most 25 MiB) and optionally state its delivery figure | write |
 | `odal unsold-goods missing <record-id>` | Show the evidence a discard record still lacks, read against the operator's enterprise size | admin |
 
@@ -299,12 +324,12 @@ and signature check.
 | Option | Effect |
 |---|---|
 | `--profile <name>` | Run one command against another profile |
-| `--idempotency-key <key>` | Sent as `Idempotency-Key` on commands that create something. Re-running the same command with the same key returns the first result instead of creating a second resource. Use it when retrying after a network error |
+| `--idempotency-key <key>` | Sent as `Idempotency-Key` on commands that create something. Re-running the same command with the same key within 24 hours returns the first result instead of creating a second resource; after that the key starts a new request. Use it when retrying after a network error |
 | `--reconfigure` | Reopen guided setup |
 
 ## See also
 
 - [`docs/guides/OPERATOR-SETUP.md`](../docs/guides/OPERATOR-SETUP.md): production
   setup, environment variables, key management, backups and troubleshooting.
-- The node applies database migrations on every start; there is no separate
-  migration command.
+- `odal up` migrates the database before it starts the node. `dpp-node migrate` does
+  only that; see [`crates/dpp-node/README.md`](../crates/dpp-node/README.md).

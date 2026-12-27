@@ -1,5 +1,5 @@
 -- ============================================================================
--- 0054 — the delivery figure stated by an evidence file.
+-- 0055 — the delivery figure stated by an evidence file.
 --
 -- A figure belongs to the content-addressed file, not to one of the discard
 -- records that cites it. The first figure stated for a hash is immutable.

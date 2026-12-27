@@ -15,6 +15,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
+use tokio_util::sync::CancellationToken;
+
+use super::drain::recorded;
 
 use dpp_types::WebhookOutbox;
 
@@ -89,13 +92,18 @@ async fn back_off_or_exhaust(
     stats: &mut DrainStats,
 ) {
     if attempts + 1 >= MAX_ATTEMPTS {
-        let _ = outbox
+        let write = outbox
             .mark_exhausted(delivery_id, format!("max attempts reached: {reason}"))
             .await;
+        recorded(delivery_id, "exhausted", write);
         metrics::counter!("webhook_delivery_total", "outcome" => "exhausted").increment(1);
         stats.exhausted += 1;
     } else {
-        let _ = outbox.mark_attempt_failed(delivery_id, reason).await;
+        recorded(
+            delivery_id,
+            "failed attempt",
+            outbox.mark_attempt_failed(delivery_id, reason).await,
+        );
         metrics::counter!("webhook_delivery_total", "outcome" => "retried").increment(1);
         stats.retried += 1;
     }
@@ -140,6 +148,7 @@ pub async fn drain_once(
     client: &reqwest::Client,
     batch: i64,
     allow_private: bool,
+    stop: &CancellationToken,
 ) -> DrainStats {
     let mut stats = DrainStats::default();
     let due = match outbox.due(batch).await {
@@ -150,6 +159,10 @@ pub async fn drain_once(
         }
     };
     for row in due {
+        // Between two rows, so that a stop does not leave one done and unrecorded.
+        if stop.is_cancelled() {
+            break;
+        }
         let id = row.delivery_id;
 
         // The delivery uses the client this returns, never the shared one: it is
@@ -158,9 +171,10 @@ pub async fn drain_once(
             Ok(c) => c,
             Err(reason) => {
                 tracing::warn!(delivery_id = %id, reason = %reason, "webhook target blocked");
-                let _ = outbox
+                let write = outbox
                     .mark_exhausted(id, format!("blocked target: {reason}"))
                     .await;
+                recorded(id, "exhausted", write);
                 metrics::counter!("webhook_delivery_total", "outcome" => "blocked").increment(1);
                 stats.exhausted += 1;
                 continue;
@@ -187,7 +201,7 @@ pub async fn drain_once(
 
         match resp {
             Ok(r) if r.status().is_success() => {
-                let _ = outbox.mark_delivered(id).await;
+                recorded(id, "delivered", outbox.mark_delivered(id).await);
                 metrics::counter!("webhook_delivery_total", "outcome" => "delivered").increment(1);
                 stats.delivered += 1;
             }

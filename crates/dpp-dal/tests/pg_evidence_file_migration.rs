@@ -1,12 +1,12 @@
 #![cfg(feature = "integration-tests")]
-//! Migration 0057 moves bytes without losing them, and keeps only bytes deletable.
+//! Migration 0058 moves bytes without losing them, and keeps only bytes deletable.
 
 use dpp_dal::test_harness::start_pg_before;
 use sqlx::Row as _;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn migration_0057_moves_existing_bytes_and_limits_the_delete_grant() {
-    let pg = start_pg_before("0057_").await;
+async fn migration_0058_moves_existing_bytes_and_limits_the_delete_grant() {
+    let pg = start_pg_before("0058_").await;
     let admin = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect(&pg.admin_url)
@@ -23,13 +23,13 @@ async fn migration_0057_moves_existing_bytes_and_limits_the_delete_grant() {
 
     let sql = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../ops/pg/0057_evidence_file_content.sql"
+        "/../../ops/pg/0058_evidence_file_content.sql"
     ))
-    .expect("read migration 0057");
+    .expect("read migration 0058");
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
         .execute(&admin)
         .await
-        .expect("apply migration 0057");
+        .expect("apply migration 0058");
 
     let metadata_exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM odal.evidence_file WHERE sha256 = $1)")
@@ -50,7 +50,7 @@ async fn migration_0057_moves_existing_bytes_and_limits_the_delete_grant() {
             .get("content");
     assert_eq!(
         copied, bytes,
-        "migration 0057 must move every original byte"
+        "migration 0058 must move every original byte"
     );
 
     let app = dpp_dal::pg::PgDal::connect(&pg.app_url)

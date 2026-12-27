@@ -29,7 +29,7 @@
 use anyhow::{Context, Result, anyhow};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use dpp_crypto::jws::{KeyAlgorithm, PublicKey};
+use dpp_crypto::jws::{HeaderRefusal, KeyAlgorithm, PublicKey};
 use dpp_vc::SnapshotBound;
 
 /// Read the snapshot, resolve the key, and check the bound.
@@ -46,7 +46,7 @@ pub async fn action_snapshot_verify(
     target: &str,
     key: Option<&str>,
     did_url: Option<&str>,
-    now: DateTime<Utc>,
+    now: impl FnOnce() -> DateTime<Utc>,
 ) -> Result<SnapshotBound> {
     let document = load_document(target).await?;
     // No outer proof is the verdict `Absent` whatever key would have checked it,
@@ -66,7 +66,8 @@ pub async fn action_snapshot_verify(
         return Ok(SnapshotBound::Absent);
     }
     let key = resolve_key(&document, key, did_url).await?;
-    Ok(dpp_vc::verify_snapshot_bound(&document, &key, now))
+    // Read now and not before the two fetches: the bound can pass while they run.
+    Ok(dpp_vc::verify_snapshot_bound(&document, &key, now()))
 }
 
 /// The client both fetches use.
@@ -175,7 +176,7 @@ fn require_authenticated_transport(url: &url::Url) -> Result<()> {
     Err(anyhow!(
         "refusing to take a trust anchor from {url} over {}: the DID document supplies the key \
          this check relies on, so anyone able to rewrite that response can forge a passing \
-         verdict. Use https, or pass the key directly with --key.",
+         verdict. Use https, or give the key yourself (--key, or --did-file for a dossier).",
         url.scheme()
     ))
 }
@@ -224,8 +225,9 @@ async fn load_document(target: &str) -> Result<serde_json::Value> {
 
 /// The public key to check the snapshot's proof under.
 ///
-/// `--key` is a base64url Ed25519 public key. A key of another algorithm comes
-/// from `--did-url`, where the document's JWK carries it.
+/// `--key` is a base64url Ed25519 public key or a JWK for Ed25519 or EC on
+/// P-256, P-384 or P-521. A key supplied through `--did-url` comes from the
+/// document's JWK.
 ///
 /// With `--did-url`, the proof's own `kid` picks the verification method, and a
 /// proof that names none resolves to no key. That matters across a key
@@ -238,35 +240,39 @@ async fn resolve_key(
     did_url: Option<&str>,
 ) -> Result<PublicKey> {
     if let Some(key) = key {
+        let key = key.trim();
+        if key.starts_with('{') {
+            let jwk: serde_json::Value = serde_json::from_str(key).map_err(|_| {
+                anyhow!("--key must be a JWK for OKP/Ed25519 or EC on P-256, P-384 or P-521")
+            })?;
+            return PublicKey::from_jwk(&jwk).ok_or_else(|| {
+                anyhow!("--key must be a JWK for OKP/Ed25519 or EC on P-256, P-384 or P-521")
+            });
+        }
+        // A bare key is Ed25519. A proof made under another algorithm cannot verify
+        // under it, and "does not verify" would read as a tampered copy, so the
+        // mismatch is named before anything is checked.
+        let signed_with = document
+            .get("snapshotJwsSignature")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|proof| dpp_crypto::jws::header_refusal(proof, KeyAlgorithm::Ed25519));
+        if let Some(HeaderRefusal::Algorithm { found: Some(alg) }) = signed_with
+            && KeyAlgorithm::from_jose_alg(&alg).is_some()
+        {
+            return Err(anyhow!(
+                "the snapshot's proof is signed with {alg}, and a bare --key is read as an \
+                 Ed25519 key: pass the operator's key as a JWK (the `publicKeyJwk` in its DID \
+                 document)"
+            ));
+        }
         let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(key.trim())
+            .decode(key)
             .context("--key is not base64url")?;
         return PublicKey::from_bytes(KeyAlgorithm::Ed25519, &raw)
             .map_err(|e| anyhow!("--key is not an Ed25519 public key: {e}"));
     }
     let did_url = did_url.ok_or_else(|| anyhow!("no key source given: pass --key or --did-url"))?;
-    let parsed = url::Url::parse(did_url).with_context(|| format!("{did_url} is not a URL"))?;
-    require_authenticated_transport(&parsed)?;
-
-    let response = did_client()?
-        .get(parsed.clone())
-        .send()
-        .await
-        .with_context(|| format!("fetching DID document from {did_url}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(anyhow!(
-            "fetching DID document from {did_url}: HTTP {status}"
-        ));
-    }
-    let body = bounded_body(
-        response,
-        MAX_DID_DOCUMENT_BYTES,
-        &format!("the DID document from {did_url}"),
-    )
-    .await?;
-    let did_document: serde_json::Value = serde_json::from_slice(&body)
-        .with_context(|| format!("{did_url} did not return a JSON DID document"))?;
+    let did_document = fetch_did_document(did_url).await?;
 
     // The key the proof's `kid` names in the document. A proof that names none is
     // not checked against a key chosen for it.
@@ -286,6 +292,44 @@ async fn resolve_key(
              keys were named by thumbprint, or by a key since removed, names none)"
         )
     })
+}
+
+/// `did_url` as an address a trust anchor may come from.
+///
+/// # Errors
+/// It is not a URL, or not one that [`require_authenticated_transport`] takes.
+pub(crate) fn did_document_address(did_url: &str) -> Result<url::Url> {
+    let address = url::Url::parse(did_url).with_context(|| format!("{did_url} is not a URL"))?;
+    require_authenticated_transport(&address)?;
+    Ok(address)
+}
+
+/// Fetch the DID document a check takes its keys from.
+///
+/// # Errors
+/// As [`did_document_address`], or the address does not answer with JSON.
+pub(crate) async fn fetch_did_document(did_url: &str) -> Result<serde_json::Value> {
+    let address = did_document_address(did_url)?;
+
+    let response = did_client()?
+        .get(address)
+        .send()
+        .await
+        .with_context(|| format!("fetching DID document from {did_url}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(anyhow!(
+            "fetching DID document from {did_url}: HTTP {status}"
+        ));
+    }
+    let body = bounded_body(
+        response,
+        MAX_DID_DOCUMENT_BYTES,
+        &format!("the DID document from {did_url}"),
+    )
+    .await?;
+    serde_json::from_slice(&body)
+        .with_context(|| format!("{did_url} did not return a JSON DID document"))
 }
 
 /// True for a target this command should fetch rather than open.
@@ -362,9 +406,18 @@ mod tests {
     /// permissions and removes it on drop. The `TempDir` is returned so it
     /// outlives the store.
     fn keystore() -> (tempfile::TempDir, dpp_crypto::keystore::KeyStore, String) {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = tempfile::Builder::new()
+            .rand_bytes(24)
+            .tempdir()
+            .expect("temp dir");
+        let passphrase = dir
+            .path()
+            .file_name()
+            .expect("a named directory")
+            .to_string_lossy()
+            .into_owned();
         let store =
-            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test-pass")
+            dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), &passphrase)
                 .expect("create keystore");
         store.generate_key("root").expect("generate key");
         let did = dpp_vc::build_did_document(&store, "snapshot-test.example.com", "root")
@@ -423,7 +476,7 @@ mod tests {
         let path = dir.path().join("public.json");
         std::fs::write(&path, serde_json::to_vec(document).expect("serialise")).expect("write");
         let bound =
-            action_snapshot_verify(path.to_str().expect("utf-8 path"), Some(key), None, now)
+            action_snapshot_verify(path.to_str().expect("utf-8 path"), Some(key), None, || now)
                 .await
                 .expect("the document is readable");
         (dir, bound)
@@ -523,7 +576,7 @@ mod tests {
     #[tokio::test]
     async fn an_unreadable_target_is_an_error_not_a_verdict() {
         let (_dir, _store, key) = keystore();
-        let err = action_snapshot_verify("no/such/snapshot.json", Some(&key), None, Utc::now())
+        let err = action_snapshot_verify("no/such/snapshot.json", Some(&key), None, Utc::now)
             .await
             .expect_err("a missing file cannot produce a verdict");
         assert!(
@@ -543,7 +596,7 @@ mod tests {
 
         // clap enforces this too, but the action is callable on its own and a
         // key source that silently defaulted would be the wrong kind of helpful.
-        let err = action_snapshot_verify(path.to_str().expect("utf-8"), None, None, as_of)
+        let err = action_snapshot_verify(path.to_str().expect("utf-8"), None, None, || as_of)
             .await
             .expect_err("no key source");
         assert!(format!("{err:?}").contains("--key"), "got: {err:?}");
@@ -640,7 +693,7 @@ mod tests {
             path.to_str().expect("utf-8"),
             None,
             Some("https://identity.invalid/.well-known/did.json"),
-            as_of,
+            || as_of,
         )
         .await
         .expect("a stripped proof is a verdict, not a check that did not happen");
@@ -663,7 +716,7 @@ mod tests {
                 path.to_str().expect("utf-8"),
                 None,
                 Some("https://identity.invalid/.well-known/did.json"),
-                Utc::now(),
+                Utc::now,
             )
             .await
             .expect("a value that is not a snapshot is a verdict");
@@ -691,7 +744,7 @@ mod tests {
             // A host that does not resolve: if this were reached, the error
             // would be a DNS failure rather than the refusal under test.
             Some("http://identity.invalid/.well-known/did.json"),
-            as_of,
+            || as_of,
         )
         .await
         .expect_err("a plaintext trust anchor is refused");

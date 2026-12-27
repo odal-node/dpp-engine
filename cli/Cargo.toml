@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 dpp-types   = { workspace = true }
+dpp-vault   = { path = "../crates/dpp-vault" }
 # `odal passport validate` asks the same function the node's publish asks, so it
 # cannot keep a second list of what a product group requires. Already linked:
 # `dpp-types` carries it.
@@ -29,6 +30,9 @@ dpp-crypto  = { workspace = true }
 # gets treated as loopback.
 url         = { workspace = true }
 futures     = { workspace = true }
+# The name of an additional bootstrap key: a v5 hash of the idempotency key, so a
+# keyed retry sends the same name, or a v7 when no key was given.
+uuid        = { workspace = true }
 clap        = { workspace = true }
 reqwest     = { workspace = true }
 serde       = { workspace = true }

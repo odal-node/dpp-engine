@@ -144,3 +144,29 @@ impl<'a> Claim<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use dpp_domain::{Gtin, ProductIdentifier, passport::CarrierQualifier};
+
+    use super::Claim;
+
+    #[test]
+    fn a_label_lock_key_includes_the_qualifier_that_can_collide() {
+        let identifier = ProductIdentifier::gs1(Gtin::parse("09506000134352").expect("valid GTIN"));
+        let serial = Claim::Label {
+            identifier: &identifier,
+            qualifier: CarrierQualifier::Serial("SN-1".into()),
+        };
+        let model = Claim::Label {
+            identifier: &identifier,
+            qualifier: CarrierQualifier::Model,
+        };
+
+        assert_eq!(
+            serial.key(),
+            format!("{}|Serial(\"SN-1\")", identifier.as_str())
+        );
+        assert_ne!(serial.key(), model.key());
+    }
+}

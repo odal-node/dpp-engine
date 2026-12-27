@@ -119,13 +119,13 @@ use dpp_domain::status::PassportStatus;
 use dpp_types::audit::PassportAuditEntry;
 
 use crate::domain::service::{StateAt, VersionAt, archived_passport};
-use crate::extract::Query;
 use crate::middleware::credential::{
     CredentialOutcome, OutOfScope, VerifiedCredential, credential_required,
     out_of_scope_header_name, read_and_verify,
 };
 use crate::public_view::{never_published, signed_audience_view, signed_public_view};
 use crate::state::AppState;
+use dpp_common::extract::Query;
 
 use super::error::{
     api_error, internal_error, not_found_error, parse_passport_id, validation_error,

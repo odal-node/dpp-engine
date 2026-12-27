@@ -20,6 +20,7 @@ use dpp_dal::pg::{
     PgRegistrySyncRepo, PgRegistryTransferRepo, PgScanTelemetryRepo, PgSealOutboxRepo,
     PgTransferRepo, PgWebhookRepo,
 };
+use dpp_dal::test_harness::temp_keystore_passphrase;
 use dpp_domain::{
     DppError, GhostBackup, GhostRegistrySync, PassthroughRegistry,
     credential::{PassportCredential, PassportCredentialSubject, SignedCredential},
@@ -110,6 +111,13 @@ pub struct PgContainer {
     /// Held so the database outlives the test. On the shared-server path this
     /// owns nothing; on the fallback path it owns the container.
     _pg: dpp_dal::test_harness::TestPg,
+}
+
+impl PgContainer {
+    /// The superuser's connection, for what the app role is not allowed to do.
+    pub fn admin_url(&self) -> &str {
+        &self._pg.admin_url
+    }
 }
 
 /// A migrated database with an app-role `PgDal` connected to it.
@@ -303,9 +311,9 @@ pub struct RealSigner {
 }
 
 pub async fn real_signer() -> RealSigner {
-    let key_dir = tempfile::tempdir().expect("temp dir");
+    let (key_dir, passphrase) = temp_keystore_passphrase();
     let store =
-        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(key_dir.path().join("keystore.json"), &passphrase)
             .expect("open keystore");
     store.generate_key("root").expect("generate key");
     let did_document = dpp_vc::build_did_document(&store, "signer-test.example.com", "root")
@@ -577,6 +585,12 @@ type CredentialWiring = (
 pub struct OptionalPorts {
     /// The runtime plugin installer. `None` is a node with no plugin host.
     pub plugin_admin: Option<Arc<dyn dpp_common::plugin_admin::PluginAdmin>>,
+    /// The records a passport's personal-data statement names. `None` is the
+    /// real PostgreSQL store; a test that wants to observe reads supplies one.
+    pub personal_data: Option<Arc<dyn dpp_domain::PersonalDataPort>>,
+    /// The rotator of the node's own signing key. `None` is a deployment that
+    /// holds no key of its own.
+    pub signing_key_admin: Option<Arc<dyn dpp_common::signing_key_admin::SigningKeyAdmin>>,
     /// The signer of access credentials. `None` is a node with no key in reach.
     pub credential_issuer: Option<Arc<dyn dpp_vault::state::CredentialIssuer>>,
     /// What the service reads the operator's configuration, facility and
@@ -724,7 +738,9 @@ async fn start_vault_wired(
     let evidence_store = Arc::new(dpp_dal::pg::PgEvidenceFileRepo::new(dal.clone()));
     let unsold_goods_disclosures =
         Arc::new(dpp_dal::pg::PgUnsoldGoodsDisclosureRepo::new(dal.clone()));
-    let personal_data = Arc::new(dpp_dal::pg::PgPersonalDataRepo::new(dal.clone()));
+    let personal_data: Arc<dyn dpp_domain::PersonalDataPort> = ports
+        .personal_data
+        .unwrap_or_else(|| Arc::new(dpp_dal::pg::PgPersonalDataRepo::new(dal.clone())));
     let obligation_notices = Arc::new(dpp_dal::pg::PgObligationNoticeRepo::new(dal.clone()));
     let idempotency = with_idempotency.then(|| {
         Arc::new(dpp_dal::pg::PgIdempotencyRepo::new(dal.clone()))
@@ -759,6 +775,7 @@ async fn start_vault_wired(
         // honest answer rather than a clean one nothing produced.
         seal_audit: None,
         ruleset_admin: None,
+        signing_key_admin: ports.signing_key_admin,
         // Off by default: these suites exercise handlers, not retry semantics.
         // `dpp-common`'s `idempotency_flow` suite drives the middleware itself.
         idempotency,

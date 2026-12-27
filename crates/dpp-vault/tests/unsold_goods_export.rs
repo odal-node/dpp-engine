@@ -211,3 +211,33 @@ async fn export_requires_both_dates_to_be_valid() {
         .expect("export request");
     assert_eq!(response.status().as_u16(), 400);
 }
+
+/// A document larger than everything that may wait for the reader arrives whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_document_arrives_as_it_was_attached() {
+    let setup = setup().await;
+    let id = store_record(&setup, "2026-06-01").await;
+    // Hashes, so that compression does not make it small again.
+    let document: Vec<u8> = (0_u32..160_000)
+        .flat_map(|n| Sha256::digest(n.to_le_bytes()))
+        .collect();
+    attach_file(&setup, &id, &document).await;
+
+    let response = export(&setup, "2026-06-01", "2026-06-01", &setup.admin).await;
+    assert_eq!(response.status().as_u16(), 200);
+    let bytes = response.bytes().await.expect("the whole archive");
+    let mut archive = ZipArchive::new(std::io::Cursor::new(bytes)).expect("open ZIP archive");
+    let name = format!("files/{}", hex::encode(Sha256::digest(&document)));
+    let mut held = Vec::new();
+    archive
+        .by_name(&name)
+        .expect("the document")
+        .read_to_end(&mut held)
+        .expect("read it");
+    assert!(
+        held == document,
+        "{} of {} bytes",
+        held.len(),
+        document.len()
+    );
+}

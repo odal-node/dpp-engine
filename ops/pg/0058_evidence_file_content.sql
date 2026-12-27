@@ -1,5 +1,5 @@
 -- ============================================================================
--- 0057 — evidence bytes have their own, erasable table; hashes, citations and
+-- 0058 — evidence bytes have their own, erasable table; hashes, citations and
 -- the record of an erasure remain append-only.
 -- ============================================================================
 

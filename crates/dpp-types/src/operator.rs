@@ -877,6 +877,31 @@ mod responsibility_tests {
 mod tests {
     use super::*;
 
+    /// The operator is the node's, and what the statement says of it wins.
+    #[test]
+    fn a_statement_gives_the_operator_its_own_role() {
+        let operator = ResponsibleOperator {
+            did: "did:web:acme.example".into(),
+            name: "Acme GmbH".into(),
+            role: OperatorRole::Manufacturer,
+            eu_operator_id: None,
+            eu_operator_id_scheme: None,
+            identifier: None,
+            country: "DE".into(),
+            registered_trade_name: None,
+            postal_address: None,
+            electronic_address: None,
+        };
+        let statement = OperatorResponsibility {
+            role: OperatorRole::Importer,
+            basis: ResponsibilityBasis::MarketSurveillanceArt4,
+        };
+        let stated = statement.of(operator);
+        assert_eq!(stated.operator.role, OperatorRole::Importer);
+        assert_eq!(stated.operator.did, "did:web:acme.example");
+        assert_eq!(stated.basis, ResponsibilityBasis::MarketSurveillanceArt4);
+    }
+
     #[test]
     fn empty_operator_is_incomplete_with_all_fields_missing() {
         let cfg = OperatorConfig::empty(STANDALONE_OPERATOR_ID);
@@ -885,6 +910,23 @@ mod tests {
             cfg.missing_fields(),
             vec!["legalName", "address", "country", "contactEmail"]
         );
+    }
+
+    /// What a fresh node starts from passes its own checks, and a config that leaves the two
+    /// out reads as the same.
+    #[test]
+    fn a_fresh_node_keeps_data_in_the_union_for_the_shortest_allowed_time() {
+        let fresh = OperatorConfig::empty(STANDALONE_OPERATOR_ID);
+        assert_eq!(fresh.data_residency, "EU");
+        assert_eq!(fresh.retention_policy_days, MIN_RETENTION_DAYS);
+
+        let mut sent = serde_json::to_value(&fresh).unwrap();
+        for left_out in ["dataResidency", "retentionPolicyDays"] {
+            sent.as_object_mut().unwrap().remove(left_out).unwrap();
+        }
+        let read: OperatorConfig = serde_json::from_value(sent).unwrap();
+        assert_eq!(read.data_residency, "EU");
+        assert_eq!(read.retention_policy_days, MIN_RETENTION_DAYS);
     }
 
     #[test]

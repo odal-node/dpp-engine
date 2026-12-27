@@ -85,15 +85,39 @@ pub struct EvidenceFileErasure {
     pub basis: EvidenceErasureBasis,
 }
 
-/// What happened when a delivery figure was first stated for an evidence file.
+/// What the store has for a content hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvidenceContent {
+    /// The bytes.
+    Held(Vec<u8>),
+    /// The record of their erasure.
+    Erased(EvidenceFileErasure),
+}
+
+/// A file whose bytes may be erased, and what that was judged from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErasableFile {
+    /// Content-addressed hash whose bytes may be removed.
+    pub sha256: String,
+    /// Why the file is eligible for erasure.
+    pub basis: EvidenceErasureBasis,
+    /// Its citations at that time.
+    pub citations: Vec<EvidenceFileCitation>,
+    /// How many disclosures were published at that time. None is ever changed or
+    /// removed, so the same number means the same disclosures.
+    pub publications: usize,
+}
+
+/// What became of a request to attach a document to a discard record.
 #[derive(Debug, Clone, PartialEq)]
-pub enum FigureStated {
-    /// This call set the file's figure.
-    Stored,
-    /// The file already held this same figure.
-    Same,
-    /// The file already held a different figure.
-    Differs(DeliveryFigure),
+pub enum AttachOutcome {
+    /// The record cites the document, which holds this figure, if any.
+    Attached(Option<DeliveryFigure>),
+    /// The record cited the document under this kind before, and the request
+    /// stated no figure the document did not hold. Nothing was stored.
+    AlreadyAttached,
+    /// The document holds this other figure. Nothing was stored.
+    FigureDiffers(DeliveryFigure),
 }
 
 /// A stored discard record, with the passports it names.
@@ -249,17 +273,21 @@ pub trait DiscardRecordStore: Send + Sync {
         to: NaiveDate,
     ) -> Result<Vec<StoredDiscardRecord>, DppError>;
 
-    /// Attach a stored document to a record under `kind`. `false` when the record
-    /// already holds that document under that kind.
+    /// Attach a stored document to a record under `kind`, with the delivery figure
+    /// it states, if any.
+    ///
+    /// The document keeps the first figure stated for it. The citation and the
+    /// figure are stored together or not at all.
     ///
     /// # Errors
-    /// Database failures.
+    /// Database failures or a figure that cannot be represented in the store.
     async fn attach(
         &self,
         record_id: Uuid,
         kind: EvidenceKind,
         sha256: &str,
-    ) -> Result<bool, DppError>;
+        figure: Option<DeliveryFigure>,
+    ) -> Result<AttachOutcome, DppError>;
 
     /// The kinds of the documents attached to a record.
     ///
@@ -284,11 +312,12 @@ pub trait EvidenceStore: Send + Sync {
     /// Database failures, or an erasure record for this hash.
     async fn put(&self, sha256: &str, bytes: &[u8]) -> Result<bool, DppError>;
 
-    /// Retrieve the content-addressed bytes, or `None` when the hash is unknown.
+    /// The bytes of a hash or the record of their erasure, read at one moment.
+    /// `None` when the hash is unknown.
     ///
     /// # Errors
-    /// Database failures.
-    async fn get(&self, sha256: &str) -> Result<Option<Vec<u8>>, DppError>;
+    /// Database failures or an unknown stored erasure basis.
+    async fn get(&self, sha256: &str) -> Result<Option<EvidenceContent>, DppError>;
 
     /// Every file hash, creation time, and whether its bytes were erased.
     ///
@@ -308,34 +337,20 @@ pub trait EvidenceStore: Send + Sync {
     /// Database failures or an unknown stored erasure basis.
     async fn erasure(&self, sha256: &str) -> Result<Option<EvidenceFileErasure>, DppError>;
 
-    /// Remove bytes and append the erasure record if the citation set still matches.
-    /// A changed citation set or absent content is a no-op, so a concurrent attach
-    /// cannot make a previously listed file erasable after the fact.
+    /// Remove the bytes and append the erasure record, if what `file` was judged from
+    /// still holds. `None` when it does not, or the bytes are gone, and then nothing
+    /// is changed.
+    ///
+    /// A document attached to another record in the meantime has a citation more. A year
+    /// published or corrected in the meantime keeps its documents for longer.
     ///
     /// # Errors
     /// Database failures or an unknown stored erasure basis.
-    async fn erase(
-        &self,
-        sha256: &str,
-        basis: EvidenceErasureBasis,
-        expected_citations: &[EvidenceFileCitation],
-    ) -> Result<Option<EvidenceFileErasure>, DppError>;
+    async fn erase(&self, file: &ErasableFile) -> Result<Option<EvidenceFileErasure>, DppError>;
 
     /// The delivery figure stated for this content hash, if any.
     ///
     /// # Errors
     /// Database failures or a stored figure that cannot be read as core models it.
     async fn figure(&self, sha256: &str) -> Result<Option<DeliveryFigure>, DppError>;
-
-    /// Set a file's delivery figure once. A later call with the same figure is
-    /// `Same`; one with a different figure returns the figure already held.
-    /// Figures that state nothing are never stored.
-    ///
-    /// # Errors
-    /// Database failures or a figure that cannot be represented in the store.
-    async fn state_figure(
-        &self,
-        sha256: &str,
-        figure: DeliveryFigure,
-    ) -> Result<FigureStated, DppError>;
 }

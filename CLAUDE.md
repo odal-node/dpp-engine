@@ -299,7 +299,7 @@ development, copy `.cargo/config.toml.example` to `.cargo/config.toml` (or run
 at the sibling `../dpp-core` working tree. That file is git-ignored, so it never
 reaches CI; `just core-published` removes it to build against the registry again.
 - `dpp-domain` — domain types (`Passport`, `ProductGroupData`), port traits (`PassportRepository`, `IdentityPort`, `ComplianceRegistry`), schema validation, per-field disclosure policy (`access`)
-- `dpp-crypto` — Ed25519, JWS compact serialisation, encrypted key store
+- `dpp-crypto` — signing keys (Ed25519, P-256, P-384, P-521), JWS compact serialisation, encrypted key store
 - `dpp-vc` — W3C Verifiable Credentials, `did:web` document builder, status lists, `LocalIdentityService`, JSON-LD context
 - `dpp-digital-link` — GS1 Digital Link parser and link-type negotiation
 - `dpp-aas` — Asset Administration Shell projection, served by the resolver's
@@ -323,7 +323,7 @@ cp .env.example .env
 just check          # THE gate: fmt-check, clippy over every target (the Docker-gated
                     # suites included), the guard scripts (debug/subject/mod-rs,
                     # vocabulary, outbound, grants, migrations, harness, the RSA
-                    # claim, ci-guard, core-shadows (skipped without a nightly
+                    # claim, ci-guard, toolchain pins, core-shadows (skipped without a nightly
                     # toolchain; CI always runs it)), spec-version check, unit
                     # tests, security audit
 just openapi-check  # lints the bundle; needs Node, so NOT in `just check` — CI
@@ -365,9 +365,9 @@ Router nesting:
 
 ### Database
 
-**PostgreSQL** accessed via `sqlx` through `PgDal` (connection pool). The app role (`odal_app`) cannot run DDL, and can DELETE only from the tables listed under "The DELETE set" in `ops/pg/README.md` — read the set there rather than a count restated here, which is how this line came to claim "one sanctioned exception" while three tables carried the grant. The README is the one home because `just grants-check` gates it against the actual grants; a migration cannot be, since the set spans several (`0010`, `0025`, `0036` and `0057` today) and an applied migration cannot be edited when a grant changes. Single-tenant: no Row-Level Security — one operator per node, so there is no in-process isolation boundary to enforce.
+**PostgreSQL** accessed via `sqlx` through `PgDal` (connection pool). The app role (`odal_app`) cannot run DDL, and can DELETE only from the tables listed under "The DELETE set" in `ops/pg/README.md` — read the set there rather than a count restated here, which is how this line came to claim "one sanctioned exception" while three tables carried the grant. The README is the one home because `just grants-check` gates it against the actual grants; a migration cannot be, since the set spans several (`0010`, `0025`, `0036` and `0058` today) and an applied migration cannot be edited when a grant changes. Single-tenant: no Row-Level Security — one operator per node, so there is no in-process isolation boundary to enforce.
 
-**Schema:** `ops/pg/*.sql` — a clean, FK-ordered, append-only migration set (see the directory for the current range; new migrations are only ever added, never renumbered), applied via `PgDal::migrate(url)` at boot using a privileged role, or pre-applied by ops tooling. No RLS (single-tenant).
+**Schema:** `ops/pg/*.sql` — a clean, FK-ordered, append-only migration set (see the directory for the current range; new migrations are only ever added, never renumbered), applied via `PgDal::migrate(url)` with a privileged role, by `dpp-node migrate` or at boot. No RLS (single-tenant).
 
 **Repos:** `pg::PgPassportRepo`, `pg::PgAuditRepo`, `pg::PgApiKeyRepo`, `pg::PgOperatorConfigRepo` in `crates/dpp-dal/src/pg/`.
 
@@ -377,7 +377,7 @@ DATABASE_URL=postgres://odal_app:<pass>@host:5432/odal      # app role (no DDL/D
 DATABASE_MIGRATE_URL=postgres://postgres:<pass>@host:5432/odal  # migration role (optional)
 ```
 
-If `DATABASE_MIGRATE_URL` is unset, migrations are assumed pre-applied.
+`dpp-node migrate` (`just migrate`) applies the migrations and exits; the Compose file runs it before the node, which is given no privileged login. Set on the node itself, `DATABASE_MIGRATE_URL` makes it migrate at boot, which is for development. Either way a node refuses to start on a schema that is not exactly its own (`PgDal::check_schema`).
 
 **Serde-driven repos**: All DAL repos serialise structs to JSONB for the `doc` column. Field mapping is handled by `#[serde(rename_all = "camelCase")]` on the structs. The `api_key` repo uses an internal `ApiKeyRow` struct for deserialisation because the DB row contains `keyHash` which is not part of the public `ApiKey` type.
 
@@ -463,7 +463,7 @@ unprotected one. Read the table in the code.
 | GET | `/vault/api/v1/dpps` | Bearer | List passports |
 | GET | `/vault/api/v1/dpp/{dppId}` | Bearer | Read passport |
 | PUT | `/vault/api/v1/dpp/{dppId}` | Bearer | Update passport (draft only) |
-| POST | `/vault/api/v1/dpp/{dppId}/publish` | Bearer | Publish (signs with Ed25519) |
+| POST | `/vault/api/v1/dpp/{dppId}/publish` | Bearer | Publish (signs with the node's key: Ed25519 unless the operator chose ES256, ES384 or ES512) |
 | POST | `/vault/api/v1/dpp/{dppId}/amend` | Bearer **(write)** | Correct a published passport by publishing a **successor** (`supersedesId` → this id, `version` + 1) and moving this one to the terminal `superseded` state. Returns `201` with the successor — **a different record from the one in the path**. The superseded passport keeps its signatures and stays readable here and in the audit trail; its **public** by-id URL keeps serving (the frozen signed view, so `status` reads as it did at publish), while the product's printed label resolves on past it to the successor |
 | POST | `/vault/api/v1/dpp/{dppId}/supersede` | Bearer **(write)** | Supersede this passport in favour of an **already-published** successor named in `supersededBy`, which must already carry `supersedesId` back to this id (declared on `POST /dpp`; this route only checks it). Returns `200` with **the superseded passport** — the opposite subject from `amend`, which mints its successor and returns that. Use this when the replacement was created independently: a newer schema version, an imported record, a successor issued after a transfer |
 | POST | `/vault/api/v1/dpp/{dppId}/suspend` | Bearer | Suspend |
@@ -503,11 +503,11 @@ unprotected one. Read the table in the code.
 | DELETE | `/vault/api/v1/api-keys/{id}` | Bearer (admin) | Revoke API key |
 | POST | `/vault/api/v1/discard-records` | Bearer **(write)** | Record one discard of unsold consumer products, with the passports of the units it discards. Checked as sent against dpp-core's discard-record schema; not a passport. Keyed (`Idempotency-Key`), no `DELETE` |
 | GET | `/vault/api/v1/discard-records?financialYearStart&financialYearEnd` | Bearer (admin) | The discard records whose day of discard falls in the year, both days included, earliest first |
-| GET | `/vault/api/v1/discard-records/export?from&to` | Bearer (admin) | ZIP with period records, evidence citations and one `files/<sha256>` entry per distinct live file; erased files remain in the manifest with `erasedOn` |
+| GET | `/vault/api/v1/discard-records/export?from&to` | Bearer (admin) | ZIP with period records, evidence citations and one `files/<sha256>` entry per distinct file; both dates inclusive. An erased file has no entry and stays in the manifest with `erasedOn` |
 | GET | `/vault/api/v1/evidence-files/erasable` | Bearer (admin) | Evidence hashes, citations and basis currently eligible for explicit erasure |
 | POST | `/vault/api/v1/evidence-files/erasable/erase` | Bearer (admin) | Erase currently eligible file bytes and append immutable erasure records; a second call erases nothing |
 | POST | `/vault/api/v1/unsold-goods/disclosures/draft` | Bearer (admin) | Compute a non-persisted disclosure draft for a financial year from stored discard records; returns core lint, schema errors, exclusions, undocumented derogations and delivery comparisons |
-| POST | `/vault/api/v1/unsold-goods/disclosures` | Bearer (admin) | Publish a signed report or sustainability-report link as an immutable version; requires `Idempotency-Key`, later versions name the latest `supersedes` id |
+| POST | `/vault/api/v1/unsold-goods/disclosures` | Bearer (admin) | Publish a signed report or sustainability-report link as an immutable version. Keyed. Later versions name the latest `supersedes` id |
 | GET | `/vault/api/v1/unsold-goods/disclosures` | Bearer (admin) | List every published version, newest year and version first; report payloads are decoded from their JWS, and each latest version marks records added since publication |
 | POST | `/vault/api/v1/discard-records/{id}/evidence` | Bearer **(write)** | Attach a document (multipart: `kind`, `file` of at most 25 MiB, optional `units`/`grams`). Its first stated figure is stored once with the file; a different later figure is `409` |
 | GET | `/vault/api/v1/discard-records/{id}/missing-evidence` | Bearer (admin) | The evidence a record still lacks, read against the operator's enterprise size |
@@ -518,6 +518,7 @@ unprotected one. Read the table in the code.
 | DELETE | `/vault/api/v1/personal-data/{record}` | Bearer (admin) | Erase a record a passport's `personalData` statement names, keeping a tombstone, and answer the receipt. Idempotent: a retry gets the first receipt; `404` for a record this node never held. Touches neither the passport nor its statement. **No route returns a record's content** — it is in `odal.personal_data_record` (migration 0043) only, never in the passport, archive or back-up copy |
 | POST | `/vault/api/v1/plugins` | Bearer (admin) | Install a **signed** product group plugin and hot-swap it |
 | POST | `/vault/api/v1/ruleset/reload` | Bearer (admin) | Re-read the **signed** compliance-ruleset channel and hot-swap a verified bundle |
+| POST | `/vault/api/v1/signing-key/rotate` | Bearer (admin) | Rotate **the node's own signing key** (not an API key), in process. By default, archive the current key and install a new one; `{"compromised":true}` instead atomically revokes it and installs a replacement, omitting the old key from the DID document. Compromise mode cannot set `algorithm`; routine mode accepts `EdDSA`, `ES256`, `ES384` or `ES512`, with absent keeping the current algorithm. Other invalid requests are refused with `422`. The answer's `keyStoreHoldsEcKey` says whether a build from before dpp-core 0.25.0 can still open the store. Keyed (`Idempotency-Key`): a retry would rotate again. `501` on the standalone vault. The identity service's `/internal/keys/rotate` is not mounted on the node |
 | GET | `/vault/api/v1/webhooks` | Bearer (admin) | List webhook subscriptions |
 | POST | `/vault/api/v1/webhooks` | Bearer (admin) | Create one (SSRF-guarded URL) |
 | DELETE | `/vault/api/v1/webhooks/{id}` | Bearer (admin) | Remove one |
@@ -537,7 +538,9 @@ unprotected one. Read the table in the code.
 | GET | `/identity/.well-known/did.json` | None | DID document |
 | GET | `/.well-known/did.json` | None | The same DID document, at the path the did:web method resolves the node's pathless DID to |
 | GET | `/integrator/health` | None | Integrator health |
-| GET | `/integrator/api/v1/templates/{productGroup}` | None | CSV template download |
+| GET | `/integrator/api/v1/templates/{productGroup}` | None | CSV template download; any `format` but `csv` is `406` |
+| GET | `/integrator/api/v1/product-groups[/{productGroup}]` | None | Product groups and their passport obligations |
+| GET | `/integrator/api/v1/schemas[/{productGroup}[/{version}]]` | None | JSON Schemas, current or pinned to a version |
 | POST | `/integrator/api/v1/import/{productGroup}` | Bearer (forwarded) | File upload import |
 | GET | `/integrator/api/v1/imports/{job_id}` | Bearer | Poll job status |
 

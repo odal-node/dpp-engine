@@ -5,10 +5,10 @@ mod helpers;
 
 use std::io::Read as _;
 
-use chrono::{Duration, Months, NaiveDate, Utc};
+use chrono::{DateTime, Duration, Months, NaiveDate, NaiveTime, Utc};
 use dpp_dal::pg::{PgDiscardRecordRepo, PgEvidenceFileRepo, PgUnsoldGoodsDisclosureRepo};
 use dpp_domain::unsold_goods::EnterpriseSize;
-use dpp_types::{EvidenceErasureBasis, EvidenceStore};
+use dpp_types::{ErasableFile, EvidenceContent, EvidenceErasureBasis, EvidenceStore};
 use helpers::{
     PgContainer, TestClient, make_jwt, make_jwt_scoped, real_signer, seed_complete_operator,
     start_postgres, start_vault_with_signer_and_idempotency,
@@ -180,17 +180,18 @@ async fn publish_2016_in_a_sustainability_report(
         .to_owned()
 }
 
-async fn find_erasable(
-    setup: &Setup,
-    today: NaiveDate,
-) -> Vec<dpp_vault::handlers::evidence_files::ErasableFile> {
+async fn find_erasable(setup: &Setup, today: NaiveDate) -> Vec<ErasableFile> {
+    find_erasable_at(setup, today.and_time(NaiveTime::MIN).and_utc()).await
+}
+
+async fn find_erasable_at(setup: &Setup, now: DateTime<Utc>) -> Vec<ErasableFile> {
     let dal = setup._pg.dal.clone();
     dpp_vault::handlers::evidence_files::find_erasable_files(
         &PgEvidenceFileRepo::new(dal.clone()),
         &PgDiscardRecordRepo::new(dal.clone()),
         &PgUnsoldGoodsDisclosureRepo::new(dal),
         EnterpriseSize::Large,
-        today,
+        now,
     )
     .await
     .expect("compute eligibility for the supplied test date")
@@ -215,16 +216,15 @@ async fn published_expired_evidence_is_erased_and_export_keeps_only_its_erasure_
 
     let evidence = PgEvidenceFileRepo::new(setup._pg.dal.clone());
     let erasure = evidence
-        .erase(
-            &candidates[0].sha256,
-            candidates[0].basis,
-            &candidates[0].citations,
-        )
+        .erase(&candidates[0])
         .await
         .expect("erase bytes and append ledger")
         .expect("bytes were erased");
     assert_eq!(erasure.basis, EvidenceErasureBasis::KeepUntilPassed);
-    assert!(evidence.get(&sha256).await.expect("read bytes").is_none());
+    assert_eq!(
+        evidence.get(&sha256).await.expect("read the file"),
+        Some(EvidenceContent::Erased(erasure))
+    );
     assert!(
         evidence
             .erasure(&sha256)
@@ -368,18 +368,22 @@ async fn uncited_files_need_more_than_seven_days_and_erasure_is_idempotent() {
         (&old_sha, old_bytes.as_slice(), 8_i64),
         (&recent_sha, recent_bytes.as_slice(), 6_i64),
     ] {
-        sqlx::query("INSERT INTO odal.evidence_file (sha256, created_at) VALUES ($1, $2)")
-            .bind(sha256)
-            .bind(now - Duration::days(age_days))
-            .execute(setup._pg.dal.pool())
-            .await
-            .expect("seed a file hash with the chosen age");
-        sqlx::query("INSERT INTO odal.evidence_file_content (sha256, content) VALUES ($1, $2)")
-            .bind(sha256)
-            .bind(bytes)
-            .execute(setup._pg.dal.pool())
-            .await
-            .expect("seed uncited bytes");
+        dpp_dal::pg::sqlx::query(
+            "INSERT INTO odal.evidence_file (sha256, created_at) VALUES ($1, $2)",
+        )
+        .bind(sha256)
+        .bind(now - Duration::days(age_days))
+        .execute(setup._pg.dal.pool())
+        .await
+        .expect("seed a file hash with the chosen age");
+        dpp_dal::pg::sqlx::query(
+            "INSERT INTO odal.evidence_file_content (sha256, content) VALUES ($1, $2)",
+        )
+        .bind(sha256)
+        .bind(bytes)
+        .execute(setup._pg.dal.pool())
+        .await
+        .expect("seed uncited bytes");
     }
 
     let erased = reqwest::Client::new()
@@ -420,13 +424,10 @@ async fn uncited_files_need_more_than_seven_days_and_erasure_is_idempotent() {
     assert_eq!(erased[0]["sha256"], old_sha);
     assert_eq!(erased[0]["basis"], "uncited");
     let evidence = PgEvidenceFileRepo::new(setup._pg.dal.clone());
-    assert!(
-        evidence
-            .get(&old_sha)
-            .await
-            .expect("read erased bytes")
-            .is_none()
-    );
+    assert!(matches!(
+        evidence.get(&old_sha).await.expect("read the erased file"),
+        Some(EvidenceContent::Erased(_))
+    ));
     assert!(
         evidence
             .erasure(&old_sha)
@@ -448,5 +449,139 @@ async fn uncited_files_need_more_than_seven_days_and_erasure_is_idempotent() {
     assert_eq!(
         repeated.json::<Value>().await.expect("empty result"),
         json!([])
+    );
+}
+
+/// The seven days are counted from the hour the file was stored. By calendar days, a file
+/// stored late in the evening would have hours less.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_uncited_file_has_its_seven_days_to_the_hour() {
+    let setup = setup().await;
+    let stored_at: DateTime<Utc> = "2026-03-01T23:00:00Z".parse().expect("a time");
+    dpp_dal::pg::sqlx::query("INSERT INTO odal.evidence_file (sha256, created_at) VALUES ($1, $2)")
+        .bind("a".repeat(64))
+        .bind(stored_at)
+        .execute(setup._pg.dal.pool())
+        .await
+        .expect("seed an uncited file");
+
+    let seven_days = stored_at + Duration::days(7);
+    for (now, erasable) in [
+        (seven_days - Duration::hours(1), 0),
+        (seven_days, 0),
+        (seven_days + Duration::hours(1), 1),
+        (seven_days + Duration::hours(2), 1),
+    ] {
+        assert_eq!(
+            find_erasable_at(&setup, now).await.len(),
+            erasable,
+            "at {now}"
+        );
+    }
+}
+
+/// A year corrected after the list was made keeps its documents for longer. What was
+/// listed before is then not erased.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_published_after_the_list_keeps_the_document() {
+    let setup = setup().await;
+    let record_id = store_record(&setup, "2016-02-01").await;
+    let bytes = b"evidence of a year that is corrected in between";
+    assert_eq!(
+        attach_file(&setup, &record_id, bytes)
+            .await
+            .status()
+            .as_u16(),
+        201
+    );
+    let first =
+        publish_2016_in_a_sustainability_report(&setup, "2017-03-01", None, "race-first").await;
+    let today = NaiveDate::from_ymd_opt(2023, 1, 1).expect("a date");
+    let listed = find_erasable(&setup, today).await;
+    assert_eq!(listed.len(), 1, "the first publication's five years passed");
+
+    publish_2016_in_a_sustainability_report(&setup, "2020-03-01", Some(&first), "race-second")
+        .await;
+
+    let evidence = PgEvidenceFileRepo::new(setup._pg.dal.clone());
+    assert_eq!(evidence.erase(&listed[0]).await.expect("an answer"), None);
+    assert_eq!(
+        evidence.get(&listed[0].sha256).await.expect("read it"),
+        Some(EvidenceContent::Held(bytes.to_vec()))
+    );
+}
+
+/// A document something else cites as well is not this rule's to erase, however old the
+/// discard is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_citation_from_anything_but_a_discard_record_keeps_the_document() {
+    let setup = setup().await;
+    let record_id = store_record(&setup, "2016-02-01").await;
+    assert_eq!(
+        attach_file(&setup, &record_id, b"evidence of two kinds of record")
+            .await
+            .status()
+            .as_u16(),
+        201
+    );
+    publish_2016_in_a_sustainability_report(&setup, "2017-03-01", None, "two-sources").await;
+    let today = NaiveDate::from_ymd_opt(2023, 1, 1).expect("a date");
+    assert_eq!(find_erasable(&setup, today).await.len(), 1);
+
+    // A second source is a second part of the citation view.
+    let admin = dpp_dal::pg::sqlx::PgPool::connect(setup._pg.admin_url())
+        .await
+        .expect("admin connect");
+    dpp_dal::pg::sqlx::raw_sql(
+        "CREATE OR REPLACE VIEW odal.evidence_file_citation AS
+         SELECT evidence_sha256 AS sha256, 'discardRecord' AS source, discard_record_id AS cited_by
+           FROM odal.discard_record_evidence
+         UNION ALL
+         SELECT sha256, 'somethingElse', '00000000-0000-4000-8000-000000000001'::uuid
+           FROM odal.evidence_file",
+    )
+    .execute(&admin)
+    .await
+    .expect("add a source of citations");
+    assert_eq!(find_erasable(&setup, today).await, []);
+}
+
+/// A document that is gone without a record of its erasure is a fault. The download breaks
+/// off, so that nobody takes the archive for a complete one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_export_that_cannot_read_a_document_breaks_off() {
+    let setup = setup().await;
+    let record_id = store_record(&setup, "2026-02-01").await;
+    assert_eq!(
+        attach_file(&setup, &record_id, b"a document lost by a fault")
+            .await
+            .status()
+            .as_u16(),
+        201
+    );
+    dpp_dal::pg::sqlx::query("DELETE FROM odal.evidence_file_content")
+        .execute(setup._pg.dal.pool())
+        .await
+        .expect("lose the bytes");
+
+    let export = reqwest::Client::new()
+        .get(format!(
+            "{}/api/v1/discard-records/export?from=2026-01-01&to=2026-12-31",
+            setup.base
+        ))
+        .bearer_auth(&setup.admin)
+        .send()
+        .await;
+    // The fault may come before the first bytes of the answer have left the node.
+    let whole = match export {
+        Ok(export) => {
+            assert_eq!(export.status().as_u16(), 200);
+            export.bytes().await.map(drop)
+        }
+        Err(broken_off) => Err(broken_off),
+    };
+    assert!(
+        whole.is_err(),
+        "the client has to see that the archive is not whole"
     );
 }

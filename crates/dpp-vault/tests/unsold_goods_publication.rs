@@ -346,6 +346,69 @@ async fn sustainability_links_are_one_of_the_two_strict_publication_forms() {
     assert_eq!(publications[0]["changedSincePublication"], false);
 }
 
+/// What is refused is named. Two forms share one route, and a mistake in either has to
+/// say which member it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_publication_says_what_to_correct() {
+    let setup = setup().await;
+    let report = report_body("2026-01-01", "2026-12-31");
+    let link = json!({
+        "financialYear": { "start": "2026-01-01", "end": "2026-12-31" },
+        "sustainabilityReport": {
+            "url": "https://reports.example.test/2026",
+            "publishedOn": "2027-03-04"
+        }
+    });
+    let changed = |body: &Value, place: &str, value: Value| {
+        let mut body = body.clone();
+        let (parent, member) = place.rsplit_once('/').expect("a pointer");
+        body.pointer_mut(parent).expect("an object")[member] = value;
+        body
+    };
+
+    for (body, named) in [
+        (
+            changed(&report, "/measureTaken", json!("x")),
+            "measureTaken",
+        ),
+        (changed(&report, "/entity/alias", json!("x")), "alias"),
+        (changed(&report, "/financialYear/ends", json!("x")), "ends"),
+        (changed(&link, "/financialYear/ends", json!("x")), "ends"),
+        (
+            changed(&link, "/sustainabilityReport/link", json!("x")),
+            "link",
+        ),
+        (
+            changed(&link, "/entity", report["entity"].clone()),
+            "entity",
+        ),
+        (
+            changed(&report, "/financialYear/end", json!("2025-12-31")),
+            "financialYear.end",
+        ),
+        (
+            changed(&link, "/financialYear/end", json!("2025-12-31")),
+            "financialYear.end",
+        ),
+        // No record in the year: core's schema asks for at least one line.
+        (report.clone(), "lines"),
+    ] {
+        let refused = publish(&setup, &body, &uuid::Uuid::now_v7().to_string()).await;
+        assert_eq!(refused.status().as_u16(), 422, "{named}: {body}");
+        let problem: Value = refused.json().await.expect("a problem document");
+        assert!(
+            problem["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains(named)),
+            "`{named}` is not in {problem}"
+        );
+    }
+
+    let published = list(&setup, &setup.admin).await;
+    let published: Value = published.json().await.expect("the list");
+    assert_eq!(published, json!([]), "a refusal publishes nothing");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn public_json_is_the_exact_payload_and_validates_against_core_schema() {
     let setup = setup().await;
@@ -557,5 +620,44 @@ async fn unknown_public_disclosure_id_is_404_for_each_report_artifact() {
     ] {
         let response = public_get(&setup, &path).await;
         assert_eq!(response.status().as_u16(), 404, "{path}");
+    }
+}
+
+/// A stored JWS that cannot be read is a fault of the node, whichever part of it is asked
+/// for. None of the routes answers `200` with a piece of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_report_that_cannot_be_read_is_an_error_on_every_public_route() {
+    let setup = setup().await;
+    let repo = dpp_dal::pg::PgUnsoldGoodsDisclosureRepo::new(setup._pg.dal.clone());
+    let not_json = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("not JSON");
+    for (year, jws) in [
+        (2021, "header..signature".to_owned()),
+        (2022, "header.$$$.signature".to_owned()),
+        (2023, format!("header.{not_json}.signature")),
+        (2024, format!("header.{not_json}")),
+    ] {
+        let stored = repo
+            .publish(dpp_types::NewUnsoldGoodsDisclosure {
+                id: uuid::Uuid::now_v7(),
+                financial_year: serde_json::from_value(json!({
+                    "start": format!("{year}-01-01"),
+                    "end": format!("{year}-12-31"),
+                }))
+                .expect("a financial year"),
+                supersedes: None,
+                published_on: "2025-02-01".parse().expect("a date"),
+                form: dpp_types::UnsoldGoodsDisclosureForm::Report,
+                schema_version: Some("2.1.0".to_owned()),
+                jws: Some(jws.clone()),
+                report_url: None,
+                record_ids: Vec::new(),
+            })
+            .await
+            .expect("store the report");
+        for part in ["", "/table", "/jws"] {
+            let path = format!("/public/unsold-goods/disclosures/{}{part}", stored.id);
+            let answer = public_get(&setup, &path).await;
+            assert_eq!(answer.status().as_u16(), 500, "`{jws}` at {path}");
+        }
     }
 }
