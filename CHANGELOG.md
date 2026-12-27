@@ -45,6 +45,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   the resolver's rate limit answered `429` in plain text. All three are
   `application/problem+json` now. The `429` keeps its `Retry-After`, and the API
   description lists it on the resolver's routes.
+- **The public passport page has no HTML error (#856).** The box around the QR code had a
+  label and no role to go with it, on every page, and so did each fibre on a textile page.
+  A screen reader may pass over such a label. The box has a role now, and the bar of
+  fibres is read out as one picture with the whole composition in its label.
+- **The public passport page no longer has a link that opens itself (#856).** The footer's
+  "JSON-LD" led to the passport's own address, where a browser is given HTML again. A
+  client that wants the JSON asks for it in its `Accept` header, as before.
 
 ## [0.18.0] - 2026-12-27
 
