@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse as _, Response},
 };
 use base64::Engine as _;
-use chrono::{NaiveDate, Utc};
+use chrono::{NaiveDate, TimeDelta, Utc};
 use dpp_domain::{
     FieldError, LintFinding, ValidationErrors,
     passport::PassportId,
@@ -597,6 +597,14 @@ pub async fn unsold_goods_disclosure_publish_handler(
             if let Err(response) = check_year(year) {
                 return *response;
             }
+            let published_on = request.sustainability_report.published_on;
+            // One day more, for an operator whose day has begun before that of UTC.
+            if published_on > Utc::now().date_naive() + TimeDelta::days(1) {
+                return validation_error(
+                    "`sustainabilityReport.publishedOn` is in the future: a report is \
+                     published here once it is public.",
+                );
+            }
             let records = match state.discard_records.list_for_year(year).await {
                 Ok(records) => records,
                 Err(error) => return internal_error(error),
@@ -607,7 +615,7 @@ pub async fn unsold_goods_disclosure_publish_handler(
                     id: Uuid::now_v7(),
                     financial_year: year,
                     supersedes: request.supersedes,
-                    published_on: request.sustainability_report.published_on,
+                    published_on,
                     form: UnsoldGoodsDisclosureForm::SustainabilityReport,
                     schema_version: None,
                     jws: None,

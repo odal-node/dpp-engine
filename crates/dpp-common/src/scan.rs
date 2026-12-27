@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 pub enum ScanVariant {
     /// A human-readable passport page (`GET /dpp/{id}` negotiated to HTML).
     Html,
-    /// A machine read of the passport (`GET /dpp/{id}` negotiated to JSON-LD).
+    /// A machine read of the passport (`GET /dpp/{id}` negotiated to anything else).
     Json,
 }
 

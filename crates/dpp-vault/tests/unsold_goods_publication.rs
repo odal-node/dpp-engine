@@ -315,7 +315,7 @@ async fn a_refused_publication_says_what_to_correct() {
         "financialYear": { "start": "2026-01-01", "end": "2026-12-31" },
         "sustainabilityReport": {
             "url": "https://reports.example.test/2026",
-            "publishedOn": "2027-03-04"
+            "publishedOn": "2026-03-04"
         }
     });
     let changed = |body: &Value, place: &str, value: Value| {
@@ -336,6 +336,14 @@ async fn a_refused_publication_says_what_to_correct() {
         (
             changed(&link, "/sustainabilityReport/link", json!("x")),
             "link",
+        ),
+        (
+            changed(
+                &link,
+                "/sustainabilityReport/publishedOn",
+                json!(chrono::Utc::now().date_naive() + chrono::Days::new(3)),
+            ),
+            "publishedOn",
         ),
         (
             changed(&link, "/entity", report["entity"].clone()),
