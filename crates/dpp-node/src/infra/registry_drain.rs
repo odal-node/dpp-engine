@@ -29,6 +29,8 @@ use dpp_domain::ports::registry_sync::{
 use dpp_types::{RegistrySyncOutbox, RegistrySyncStatus};
 use tokio_util::sync::CancellationToken;
 
+use super::drain::recorded;
+
 /// What a row's message says to do once a person has found the submission's
 /// correlation identifier by other means. The registry's own interface lists each
 /// submission with one.
@@ -45,7 +47,8 @@ pub struct DrainStats {
     pub submitted: u32,
     /// Rows the registry terminally `rejected`.
     pub rejected: u32,
-    /// Rows that failed transiently and were backed off for retry.
+    /// Rows that failed transiently, and rows whose outcome could not be written down. Both
+    /// are taken up again.
     pub retried: u32,
     /// Rows dropped from draining because their payload was missing, corrupt, or
     /// refused by the adapter's own checks before it was sent.
@@ -134,18 +137,20 @@ pub async fn drain_once(
         let Some(payload) = row.payload else {
             // A pending row with no payload can never be registered — mark it
             // rejected so it stops draining and a human notices.
-            let _ = outbox
+            let write = outbox
                 .mark_rejected(pid, "missing registration payload".into())
                 .await;
+            recorded(pid, "rejected", write);
             stats.skipped += 1;
             continue;
         };
         let req: RegistrationRequest = match serde_json::from_value(payload) {
             Ok(r) => r,
             Err(e) => {
-                let _ = outbox
+                let write = outbox
                     .mark_rejected(pid, format!("corrupt payload: {e}"))
                     .await;
+                recorded(pid, "rejected", write);
                 stats.skipped += 1;
                 continue;
             }
@@ -196,16 +201,21 @@ async fn apply_acknowledgement(
         // whatever the row held and never to record `''`. Then the handle is
         // looked for straight away, rather than a pass later.
         Ok(SubmissionAcknowledgement::AlreadyHeld) => {
-            let _ = outbox.mark_submitted(pid, String::new()).await;
+            recorded(
+                pid,
+                "submitted",
+                outbox.mark_submitted(pid, String::new()).await,
+            );
             recover_with_request(outbox, registry_sync, pid, request, stats).await;
         }
         // An answer this node has no name for is not an acceptance: record it as
         // a failed attempt, so the retry carries the same idempotency key and the
         // registry says what it holds.
         Ok(other) => {
-            let _ = outbox
+            let write = outbox
                 .mark_attempt_failed(pid, format!("unrecognised acknowledgement: {other:?}"))
                 .await;
+            recorded(pid, "failed attempt", write);
             stats.retried += 1;
         }
         // The adapter's own checks refused the payload before sending it. The
@@ -223,7 +233,11 @@ async fn apply_acknowledgement(
                     error = %write,
                     "a refused registration could not be recorded as rejected"
                 );
-                let _ = outbox.mark_attempt_failed(pid, reason).await;
+                recorded(
+                    pid,
+                    "failed attempt",
+                    outbox.mark_attempt_failed(pid, reason).await,
+                );
                 stats.retried += 1;
             } else {
                 stats.skipped += 1;
@@ -231,7 +245,11 @@ async fn apply_acknowledgement(
         }
         Err(e) => {
             // Transient/unreachable — back off and retry. The row stays.
-            let _ = outbox.mark_attempt_failed(pid, e.to_string()).await;
+            recorded(
+                pid,
+                "failed attempt",
+                outbox.mark_attempt_failed(pid, e.to_string()).await,
+            );
             stats.retried += 1;
         }
     }
@@ -246,14 +264,26 @@ async fn apply_report(
 ) {
     match outcome {
         Ok(SubmissionReport::Registered { registration_id }) => {
-            let _ = outbox.mark_registered(pid, registration_id).await;
-            stats.registered += 1;
+            // Counted once it is written down: until then the row stays `submitted`, and a
+            // later pass asks again and is told the same.
+            if recorded(
+                pid,
+                "registered",
+                outbox.mark_registered(pid, registration_id).await,
+            ) {
+                stats.registered += 1;
+            } else {
+                stats.retried += 1;
+            }
         }
         Ok(SubmissionReport::Refused { reason }) => {
             tracing::warn!(passport_id = %pid, reason = %reason, "registry rejected registration");
-            metrics::counter!("registry_outbox_rejected_total").increment(1);
-            let _ = outbox.mark_rejected(pid, reason).await;
-            stats.rejected += 1;
+            if recorded(pid, "rejected", outbox.mark_rejected(pid, reason).await) {
+                metrics::counter!("registry_outbox_rejected_total").increment(1);
+                stats.rejected += 1;
+            } else {
+                stats.retried += 1;
+            }
         }
         // A state this node has no name for is not a verdict. Reading it as a
         // refusal would discard a submission that may have succeeded, and as a
@@ -267,24 +297,33 @@ async fn apply_report(
                 state = %state,
                 "registry reported a submission state this node has no name for — polling on"
             );
-            let _ = outbox
+            let write = outbox
                 .mark_submitted_noting(
                     pid,
                     format!("the registry reported a submission state this node has no name for: {state}"),
                 )
                 .await;
+            recorded(pid, "submitted", write);
             stats.submitted += 1;
         }
         // Still being checked: the expected answer to a fresh submission, not an
         // edge case. Anything the report type grows later is read the same way,
         // as not yet ruled on, and backed off the same way.
         Ok(_) => {
-            let _ = outbox.mark_submitted(pid, String::new()).await;
+            recorded(
+                pid,
+                "submitted",
+                outbox.mark_submitted(pid, String::new()).await,
+            );
             stats.submitted += 1;
         }
         Err(e) => {
             // Transient/unreachable — back off and retry. The row stays.
-            let _ = outbox.mark_attempt_failed(pid, e.to_string()).await;
+            recorded(
+                pid,
+                "failed attempt",
+                outbox.mark_attempt_failed(pid, e.to_string()).await,
+            );
             stats.retried += 1;
         }
     }
@@ -315,7 +354,7 @@ async fn recover_handle(
                  not have, and the row's payload cannot say what was submitted — it needs \
                  reconciling by hand"
             );
-            let _ = outbox
+            let write = outbox
                 .mark_submitted_noting(
                     pid,
                     format!(
@@ -325,6 +364,7 @@ async fn recover_handle(
                     ),
                 )
                 .await;
+            recorded(pid, "submitted", write);
             stats.submitted += 1;
         }
     }
@@ -366,12 +406,13 @@ async fn recover_with_request(
                     "found the correlation identifier of a submission the registry held and \
                      could not record it — looking again on the next pass"
                 );
-                let _ = outbox
+                let write = outbox
                     .mark_attempt_failed(
                         pid,
                         format!("could not record correlation identifier {correlation_id}: {e}"),
                     )
                     .await;
+                recorded(pid, "failed attempt", write);
                 stats.retried += 1;
                 return;
             }
@@ -397,7 +438,7 @@ async fn recover_with_request(
                 "more than one registry submission reports this passport's unique product \
                  identifier — the handle was not chosen and needs reconciling by hand"
             );
-            let _ = outbox
+            let write = outbox
                 .mark_submitted_noting(
                     pid,
                     format!(
@@ -408,6 +449,7 @@ async fn recover_with_request(
                     ),
                 )
                 .await;
+            recorded(pid, "submitted", write);
             stats.submitted += 1;
         }
         Ok(SubmissionLookup::NotFound { exhaustive }) => {
@@ -423,7 +465,7 @@ async fn recover_with_request(
                 "only part of the registry's task list was read, or a task is still being \
                  checked, so absence proves nothing"
             };
-            let _ = outbox
+            let write = outbox
                 .mark_submitted_noting(
                     pid,
                     format!(
@@ -433,6 +475,7 @@ async fn recover_with_request(
                     ),
                 )
                 .await;
+            recorded(pid, "submitted", write);
             stats.submitted += 1;
         }
         // An adapter that cannot look a submission up, and anything the lookup
@@ -443,7 +486,7 @@ async fn recover_with_request(
                 "this registry adapter cannot look a submission up without its handle — it \
                  needs reconciling by hand"
             );
-            let _ = outbox
+            let write = outbox
                 .mark_submitted_noting(
                     pid,
                     format!(
@@ -452,11 +495,16 @@ async fn recover_with_request(
                     ),
                 )
                 .await;
+            recorded(pid, "submitted", write);
             stats.submitted += 1;
         }
         Err(e) => {
             // Transient/unreachable — back off and retry. The row stays.
-            let _ = outbox.mark_attempt_failed(pid, e.to_string()).await;
+            recorded(
+                pid,
+                "failed attempt",
+                outbox.mark_attempt_failed(pid, e.to_string()).await,
+            );
             stats.retried += 1;
         }
     }

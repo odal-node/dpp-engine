@@ -44,7 +44,7 @@ it the same way JAdES or XAdES would.
 |---|---|
 | `inspect` | What certificate is behind a stored seal, and does the seal still cover the passport's current signature? |
 | `qualification` | Was that certificate issued by a qualified trust service provider when the seal was made, or signed by the node itself? |
-| `trustlist` | Fetches and parses the EU list of trusted lists and each Member State's list (eIDAS Art. 22), anchored to the Official Journal. Refreshed daily with `TRUSTED_LIST_REFRESH=on` |
+| `trustlist` | Fetches and parses the EU list of trusted lists and each Member State's list (eIDAS Art. 22), anchored to the Official Journal. Refreshed daily with `TRUSTED_LIST_REFRESH=on`. A list that was last verified more than 14 days ago no longer qualifies a seal. `GET /vault/api/v1/seal` says how many of the lists are read (`trustedListCoverage`) and whether the certificates built into this release are still the current ones (`trustedListAnchor`) |
 | `timestamp` | RFC 3161 timestamps from any authority (`SEAL_TIMESTAMP_SOURCE=rfc3161`), and archive-timestamp renewal for stored seals |
 
 The local sealer's seals verify cryptographically, because they claim nothing beyond

@@ -367,6 +367,10 @@ fn parse_env(content: &str) -> HashMap<String, String> {
 /// The `#`-needs-preceding-whitespace rule is what keeps a password containing
 /// `#` intact — truncating at the first `#` would replace one silent failure
 /// with another.
+#[allow(
+    clippy::string_slice,
+    reason = "each cut is at a position `char_indices` gave"
+)]
 fn parse_env_value(raw: &str) -> String {
     let v = raw.trim_start();
 
@@ -374,9 +378,9 @@ fn parse_env_value(raw: &str) -> String {
     // and a `#` inside the quotes is part of the value.
     for quote in ['"', '\''] {
         if let Some(rest) = v.strip_prefix(quote)
-            && let Some(end) = rest.find(quote)
+            && let Some((value, _)) = rest.split_once(quote)
         {
-            return rest[..end].to_owned();
+            return value.to_owned();
         }
     }
 

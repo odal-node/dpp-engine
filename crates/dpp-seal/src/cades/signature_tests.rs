@@ -257,3 +257,120 @@ fn a_different_signer_yields_a_different_thumbprint() {
     assert!(a.is_some() && b.is_some());
     assert_ne!(a, b, "two certificates must not report the same thumbprint");
 }
+
+/// An RSA key that leaves out the NULL its algorithm must carry is read all the same, as
+/// one listed authority publishes its key. A field that is there and wrong is not excused.
+#[test]
+fn an_rsa_key_without_its_null_is_read_and_one_with_a_wrong_field_is_not() {
+    let der = include_bytes!("../../tests/fixtures/eu-lotl-signing-cert.der");
+    let with = |parameters: Option<der::Any>| {
+        let mut certificate = Certificate::from_der(der).expect("a certificate");
+        let key = &mut certificate.tbs_certificate.subject_public_key_info;
+        assert_eq!(key.algorithm.oid, RSA_ENCRYPTION);
+        key.algorithm.parameters = parameters;
+        certificate.to_der().expect("DER")
+    };
+
+    assert!(can_verify_signatures_of(der), "as it is published");
+    assert!(can_verify_signatures_of(&with(None)));
+    let wrong = der::Any::encode_from(&7u8).expect("an INTEGER");
+    assert!(!can_verify_signatures_of(&with(Some(wrong))));
+    assert!(!can_verify_signatures_of(b"not a certificate"));
+}
+
+/// A signer that names bare RSA is checked under the hash it names beside it, and every
+/// other signer under exactly the algorithm it names.
+#[test]
+fn a_bare_rsa_signer_is_checked_under_the_hash_it_names() {
+    use const_oid::db::rfc5912::{
+        ECDSA_WITH_SHA_256, ID_SHA_1, ID_SHA_256, ID_SHA_384, ID_SHA_512,
+        SHA_256_WITH_RSA_ENCRYPTION, SHA_384_WITH_RSA_ENCRYPTION, SHA_512_WITH_RSA_ENCRYPTION,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = crate::local::LocalIdentity::load_or_create(dir.path()).expect("identity");
+    let seal = id.sign_detached(&[0x11; 32]).expect("sign");
+    let mut signer = parse(&seal).expect("readable").signer;
+
+    for (named, digest, checked_under) in [
+        (RSA_ENCRYPTION, ID_SHA_256, SHA_256_WITH_RSA_ENCRYPTION),
+        (RSA_ENCRYPTION, ID_SHA_384, SHA_384_WITH_RSA_ENCRYPTION),
+        (RSA_ENCRYPTION, ID_SHA_512, SHA_512_WITH_RSA_ENCRYPTION),
+        (RSA_ENCRYPTION, ID_SHA_1, RSA_ENCRYPTION),
+        (ECDSA_WITH_SHA_256, ID_SHA_512, ECDSA_WITH_SHA_256),
+    ] {
+        signer.signature_algorithm.oid = named;
+        signer.digest_alg.oid = digest;
+        assert_eq!(verification_algorithm(&signer).oid, checked_under);
+    }
+}
+
+/// The published digests of "abc" (FIPS 180-4), and none for a hash this does not know.
+#[test]
+fn each_hash_is_the_one_its_name_says() {
+    use const_oid::db::rfc5912::{ID_SHA_1, ID_SHA_256, ID_SHA_384, ID_SHA_512};
+
+    for (oid, starts) in [
+        (ID_SHA_256, Some("ba7816bf8f01cfea")),
+        (ID_SHA_384, Some("cb00753f45a35e8b")),
+        (ID_SHA_512, Some("ddaf35a193617aba")),
+        (ID_SHA_1, None),
+    ] {
+        let hash = hash_under(&oid, b"abc").map(|h| hex::encode(&h[..8]));
+        assert_eq!(hash.as_deref(), starts, "{oid}");
+    }
+}
+
+/// The signer names one certificate, by its issuer and its number together or by its key,
+/// and it is found wherever it stands among the others.
+#[test]
+fn the_signer_s_certificate_is_the_one_it_names() {
+    use crate::cades::signed::signer_certificate_of;
+    use cms::signed_data::SignerIdentifier;
+
+    let certificate = |issuer: &str, serial: u64| {
+        let mut params = rcgen::CertificateParams::new(vec![issuer.to_owned()]).expect("params");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, issuer);
+        params.serial_number = Some(rcgen::SerialNumber::from(serial));
+        // An authority's certificate carries its key's identifier.
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
+        let der = params.self_signed(&key).expect("a certificate");
+        Certificate::from_der(der.der()).expect("the certificate parses")
+    };
+    let certificates = [
+        certificate("One CA", 1),
+        certificate("One CA", 2),
+        certificate("Other CA", 1),
+        certificate("Other CA", 2),
+    ];
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = crate::local::LocalIdentity::load_or_create(dir.path()).expect("identity");
+    let seal = id.sign_detached(&[0x11; 32]).expect("sign");
+    let mut signer = parse(&seal).expect("readable").signer;
+
+    for certificate in &certificates {
+        let tbs = &certificate.tbs_certificate;
+        signer.sid = SignerIdentifier::IssuerAndSerialNumber(cms::cert::IssuerAndSerialNumber {
+            issuer: tbs.issuer.clone(),
+            serial_number: tbs.serial_number.clone(),
+        });
+        assert_eq!(
+            signer_certificate_of(&signer, &certificates),
+            Some(certificate)
+        );
+
+        let (_, key) = tbs
+            .get::<x509_cert::ext::pkix::SubjectKeyIdentifier>()
+            .expect("readable")
+            .expect("a key identifier");
+        signer.sid = SignerIdentifier::SubjectKeyIdentifier(key);
+        assert_eq!(
+            signer_certificate_of(&signer, &certificates),
+            Some(certificate)
+        );
+    }
+}

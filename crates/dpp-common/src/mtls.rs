@@ -83,6 +83,10 @@ fn proxy_binding_ok(request: &Request) -> bool {
 
 /// Split an RFC 4514 DN string on unescaped commas — a `\,` inside a value
 /// (e.g. `CN=Doe\, Jane`) does not start a new RDN.
+#[allow(
+    clippy::string_slice,
+    reason = "each cut is beside a comma, a byte no character of several bytes holds"
+)]
 fn split_dn(subject_dn: &str) -> impl Iterator<Item = &str> {
     let mut parts = Vec::new();
     let mut start = 0;
@@ -245,6 +249,17 @@ mod tests {
         assert_eq!(extract_cn(r"CN=Doe\, Jane, O=Odal"), Some(r"Doe\, Jane"));
     }
 
+    /// Which component comes first is the proxy's choice.
+    #[test]
+    fn extracts_cn_wherever_it_stands() {
+        assert_eq!(extract_cn("C=EU,O=Odal,CN=odal-vault"), Some("odal-vault"));
+        assert_eq!(
+            extract_cn(r"O=Doe\, CN=odal-vault\, Inc, CN=other"),
+            Some("other"),
+            "a name inside another value is not the CN"
+        );
+    }
+
     #[test]
     fn ct_eq_matches_only_identical() {
         assert!(ct_eq(b"secret", b"secret"));
@@ -323,6 +338,46 @@ mod http_tests {
                     .uri("/test")
                     .header(CLIENT_CERT_SUBJECT_HEADER, "CN=odal-vault, O=Odal")
                     .header(CLIENT_CERT_ISSUER_HEADER, "CN=Odal Internal CA, O=Odal")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        unsafe { std::env::remove_var("MTLS_PROXY_SHARED_SECRET") };
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// A secret set to nothing is no secret: an empty `X-Proxy-Auth` would match it.
+    #[tokio::test]
+    #[serial]
+    async fn an_empty_proxy_secret_returns_401_even_when_the_header_is_empty_too() {
+        unsafe { std::env::set_var("MTLS_PROXY_SHARED_SECRET", "") };
+        let response = build_test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/test")
+                    .header(PROXY_AUTH_HEADER, "")
+                    .header(CLIENT_CERT_SUBJECT_HEADER, "CN=odal-vault, O=Odal")
+                    .header(CLIENT_CERT_ISSUER_HEADER, "CN=Odal Internal CA, O=Odal")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        unsafe { std::env::remove_var("MTLS_PROXY_SHARED_SECRET") };
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// The proxy vouches for the request, and no certificate came with it: refused.
+    #[tokio::test]
+    #[serial]
+    async fn a_request_through_the_proxy_without_a_certificate_returns_401() {
+        unsafe { std::env::set_var("MTLS_PROXY_SHARED_SECRET", "s3cr3t") };
+        let response = build_test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/test")
+                    .header(PROXY_AUTH_HEADER, "s3cr3t")
                     .body(Body::empty())
                     .unwrap(),
             )

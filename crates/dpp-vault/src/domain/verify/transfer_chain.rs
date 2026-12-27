@@ -5,8 +5,8 @@
 //! part of accepting a transfer. This is the "verify the whole chain
 //! after the fact" implementation, using the same JWS verification as
 //! everywhere else, applied per-record: `TransferRecord::signing_payload` for
-//! the outgoing operator's signature, and [`acceptance_payload`] for the
-//! hosting node's attestation.
+//! the authorisation, and [`acceptance_payload`] for the attestation. The hosting
+//! node signs both.
 
 use std::collections::BTreeMap;
 
@@ -17,9 +17,8 @@ use super::jws::{resolve_public_key, verify_jws_content};
 /// The bytes the hosting node signs to attest that it ran the acceptance step.
 ///
 /// Deliberately **not** `TransferRecord::signing_payload()`. That is the
-/// initiation payload, and the outgoing operator has already signed it — so
-/// re-signing it says nothing the record did not already carry, and on a node
-/// where the signer and the from-operator are the same key it produces a JWS
+/// initiation payload, and this node has already signed it — so re-signing it
+/// says nothing the record did not already carry, and produces a JWS
 /// byte-identical to `from_signature`. An attestation that can be produced by
 /// copying a field which existed *before* the step it attests is not evidence
 /// of that step.
@@ -50,8 +49,8 @@ pub fn acceptance_payload(record: &dpp_domain::transfer::TransferRecord) -> serd
 /// Which signature(s) on a transfer record failed to verify.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransferSignatureIssue {
-    /// The `from_operator`'s signature is missing, or failed to verify, or
-    /// their DID document was not available to check against.
+    /// The authorisation for the outgoing operator (`from_signature`) is missing,
+    /// or failed to verify against the hosting node's key.
     From(String),
     /// The hosting node's acceptance attestation is missing from a completed
     /// transfer, or failed to verify against that node's key.
@@ -75,28 +74,27 @@ pub struct TransferChainBreak {
 /// documents available in `did_documents` (keyed by DID).
 ///
 /// A **completed** record (has `completed_at`, not rejected/cancelled) must
-/// carry the outgoing operator's signature *and* the hosting node's acceptance
-/// attestation — an absent one fails closed rather than being treated as
-/// "nothing to verify", so a record a producing node marked completed without
-/// signing can never pass with zero checks.
+/// carry the authorisation *and* the acceptance attestation — an absent one
+/// fails closed rather than being treated as "nothing to verify", so a record a
+/// producing node marked completed without signing can never pass with zero
+/// checks.
 ///
-/// **Both signatures are verified, against different parties.** The outgoing
-/// operator's is checked against `from_operator.did`; the acceptance
-/// attestation is checked against `node_did` — the hosting node, which is what
-/// produces it. Checking the latter against `to_operator.did`, as this function
-/// once did, claimed a two-party proof nobody produced; checking it against the
-/// node claims only what is true, and the authority on who holds the
-/// obligations remains the EU registry.
+/// **Both signatures are the hosting node's**, and both are checked against
+/// `node_did`. A node serves one operator and holds no other party's key, so it
+/// signs the authorisation whoever the outgoing operator is. Checking that one
+/// against `from_operator.did`, as this function once did, worked only while the
+/// outgoing operator was the node's own, and reported every second handover as
+/// broken. Neither signature proves that the named party agreed: the authority
+/// on who holds the obligations remains the EU registry.
 ///
 /// `node_did` is the dossier's `issuer_did`, which an evidence dossier always
 /// carries — the generator inserts its own DID document before any
 /// counterparty's, so the key needed for this check is never the one that is
 /// missing.
 ///
-/// A still-`Initiated` record's not-yet-present signature is skipped. A record
-/// whose signer's DID document is missing from `did_documents` fails closed
-/// (reported, not silently skipped) so a verifier never reports false-green on
-/// an unresolvable cross-operator DID.
+/// A still-`Initiated` record's not-yet-present signature is skipped. A
+/// `node_did` whose document is missing from `did_documents` fails closed
+/// (reported, not silently skipped).
 ///
 /// # Errors
 /// [`TransferChainBreak`] at the first record with a missing (on a completed
@@ -107,7 +105,7 @@ pub fn verify_transfer_chain(
     node_did: &str,
 ) -> Result<(), TransferChainBreak> {
     for (index, record) in chain.records().iter().enumerate() {
-        // A completed transfer must be fully signed by both parties.
+        // A completed transfer must carry both signatures.
         let is_completed = record.completed_at.is_some()
             && record.rejected_at.is_none()
             && record.cancelled_at.is_none();
@@ -116,12 +114,12 @@ pub fn verify_transfer_chain(
 
         match &record.from_signature {
             Some(sig) => {
-                check_signature(&record.from_operator.did, sig, &payload, did_documents).map_err(
-                    |reason| TransferChainBreak {
+                check_signature(node_did, sig, &payload, did_documents).map_err(|reason| {
+                    TransferChainBreak {
                         index,
                         issue: TransferSignatureIssue::From(reason),
-                    },
-                )?;
+                    }
+                })?;
             }
             None if is_completed => {
                 return Err(TransferChainBreak {
@@ -142,9 +140,8 @@ pub fn verify_transfer_chain(
         //
         // What changed is that the bit it carries is now actually carried.
         // Presence alone was the check, and the value was
-        // `signing_payload()` — the *initiation* payload, which the outgoing
-        // operator has already signed. On a single-operator node the node key
-        // and the from-operator key are the same key, so the attestation came
+        // `signing_payload()` — the *initiation* payload, which this node has
+        // already signed. So the attestation came
         // out byte-identical to `from_signature`: 896 bytes, both, verified in
         // Postgres. Anything holding the initiated record could therefore
         // produce the "acceptance" by copying a field that existed before the
@@ -284,13 +281,11 @@ mod tests {
         format!("{signing_input}.{}", b64.encode(sig.to_bytes()))
     }
 
-    /// The DID of the node hosting the chain — the party whose key signs the
-    /// acceptance attestation. Distinct from `to_operator`, which signs nothing:
-    /// that separation is the whole point of `node_acceptance_attestation`.
+    /// The DID of the node hosting the chain, whose key makes both signatures.
+    /// Distinct from the two operators, who sign nothing.
     const NODE_DID: &str = "did:web:node.example";
 
     fn record_with_signatures(
-        from_key: &SigningKey,
         node_key: &SigningKey,
         from_did: &str,
         to_did: &str,
@@ -309,7 +304,7 @@ mod tests {
             cancelled_at: None,
             notes: None,
         };
-        record.from_signature = Some(sign(from_did, from_key, &record.signing_payload()));
+        record.from_signature = Some(sign(NODE_DID, node_key, &record.signing_payload()));
         record.node_acceptance_attestation =
             Some(sign(NODE_DID, node_key, &acceptance_payload(&record)));
         record
@@ -317,25 +312,16 @@ mod tests {
 
     #[test]
     fn core_refuses_completed_transfer_records_missing_either_signature() {
-        let from_key = SigningKey::from_bytes(&[1u8; 32]);
         let node_key = SigningKey::from_bytes(&[2u8; 32]);
 
-        let mut missing_from = record_with_signatures(
-            &from_key,
-            &node_key,
-            "did:web:from.example",
-            "did:web:to.example",
-        );
+        let mut missing_from =
+            record_with_signatures(&node_key, "did:web:from.example", "did:web:to.example");
         missing_from.completed_at = Some(Utc::now());
         missing_from.from_signature = None;
         assert_core_refuses(missing_from);
 
-        let mut missing_acceptance = record_with_signatures(
-            &from_key,
-            &node_key,
-            "did:web:from.example",
-            "did:web:to.example",
-        );
+        let mut missing_acceptance =
+            record_with_signatures(&node_key, "did:web:from.example", "did:web:to.example");
         missing_acceptance.completed_at = Some(Utc::now());
         missing_acceptance.node_acceptance_attestation = None;
         assert_core_refuses(missing_acceptance);
@@ -343,20 +329,11 @@ mod tests {
 
     #[test]
     fn intact_chain_verifies() {
-        let from_key = SigningKey::from_bytes(&[1u8; 32]);
         let node_key = SigningKey::from_bytes(&[2u8; 32]);
-        let record = record_with_signatures(
-            &from_key,
-            &node_key,
-            "did:web:from.example",
-            "did:web:to.example",
-        );
+        let record =
+            record_with_signatures(&node_key, "did:web:from.example", "did:web:to.example");
         let chain = chain_of(record);
         let mut docs = BTreeMap::new();
-        docs.insert(
-            "did:web:from.example".to_string(),
-            did_doc_for("did:web:from.example", &from_key),
-        );
         docs.insert(NODE_DID.to_string(), did_doc_for(NODE_DID, &node_key));
 
         assert!(verify_transfer_chain(&chain, &docs, NODE_DID).is_ok());
@@ -364,23 +341,14 @@ mod tests {
 
     #[test]
     fn a_tampered_acceptance_attestation_is_detected() {
-        let from_key = SigningKey::from_bytes(&[1u8; 32]);
         let node_key = SigningKey::from_bytes(&[2u8; 32]);
-        let mut record = record_with_signatures(
-            &from_key,
-            &node_key,
-            "did:web:from.example",
-            "did:web:to.example",
-        );
+        let mut record =
+            record_with_signatures(&node_key, "did:web:from.example", "did:web:to.example");
         record.node_acceptance_attestation = record
             .node_acceptance_attestation
             .map(|s| format!("{s}tampered"));
         let chain = chain_of(record);
         let mut docs = BTreeMap::new();
-        docs.insert(
-            "did:web:from.example".to_string(),
-            did_doc_for("did:web:from.example", &from_key),
-        );
         docs.insert(NODE_DID.to_string(), did_doc_for(NODE_DID, &node_key));
 
         // This assertion has now been both ways, and the previous comment asked
@@ -415,12 +383,7 @@ mod tests {
     #[test]
     fn the_attestation_differs_from_the_from_signature_under_one_key() {
         let one_key = SigningKey::from_bytes(&[3u8; 32]);
-        let record = record_with_signatures(
-            &one_key,
-            &one_key,
-            "did:web:solo.example",
-            "did:web:to.example",
-        );
+        let record = record_with_signatures(&one_key, "did:web:solo.example", "did:web:to.example");
 
         assert_ne!(
             record.from_signature, record.node_acceptance_attestation,
@@ -430,29 +393,85 @@ mod tests {
 
     #[test]
     fn missing_did_document_fails_closed() {
-        let from_key = SigningKey::from_bytes(&[1u8; 32]);
         let node_key = SigningKey::from_bytes(&[2u8; 32]);
-        let record = record_with_signatures(
-            &from_key,
-            &node_key,
-            "did:web:from.example",
-            "did:web:to.example",
-        );
+        let record =
+            record_with_signatures(&node_key, "did:web:from.example", "did:web:to.example");
         let chain = chain_of(record);
-        // Only the "to" DID document is available, so the outgoing operator's
-        // signature — the one signature actually verified here — cannot be
-        // checked. An unresolvable DID must be reported, never skipped into a
-        // false green.
-        //
-        // The case used to be the mirror of this: withhold the *to* document
-        // and expect a break. That stopped being a test of anything when the
-        // acceptance attestation stopped being verified against the incoming
-        // operator's DID — no `to` document is consulted at all now.
-        let mut docs = BTreeMap::new();
-        docs.insert(NODE_DID.to_string(), did_doc_for(NODE_DID, &node_key));
+        // Every document but the node's own, whose key made both signatures. An
+        // unresolvable DID must be reported, never skipped into a false green.
+        let other_key = SigningKey::from_bytes(&[1u8; 32]);
+        let docs = ["did:web:from.example", "did:web:to.example"]
+            .map(|did| (did.to_string(), did_doc_for(did, &other_key)))
+            .into();
 
         let brk = verify_transfer_chain(&chain, &docs, NODE_DID).expect_err("must fail closed");
         assert!(matches!(brk.issue, TransferSignatureIssue::From(_)));
+    }
+
+    /// From A to B, then from B to C. B is not this node, so B's document lists no
+    /// key this node signs with, and a check against it could never pass.
+    #[test]
+    fn a_second_handover_verifies() {
+        let node_key = SigningKey::from_bytes(&[2u8; 32]);
+        let first = record_with_signatures(&node_key, "did:web:from.example", "did:web:to.example");
+        let attestation = first.node_acceptance_attestation.clone().unwrap();
+        let mut second =
+            record_with_signatures(&node_key, "did:web:to.example", "did:web:third.example");
+        second.passport_id = first.passport_id;
+        second.from_signature = Some(sign(NODE_DID, &node_key, &second.signing_payload()));
+        second.node_acceptance_attestation = None;
+
+        let mut chain = chain_of(TransferRecord {
+            node_acceptance_attestation: None,
+            ..first
+        });
+        chain.complete_pending(attestation).expect("first handover");
+        let attestation = sign(NODE_DID, &node_key, &acceptance_payload(&second));
+        chain.initiate_transfer(second).expect("second handover");
+        chain.complete_pending(attestation).expect("accepted");
+
+        let buyer_key = SigningKey::from_bytes(&[1u8; 32]);
+        let docs = BTreeMap::from([
+            (NODE_DID.to_string(), did_doc_for(NODE_DID, &node_key)),
+            (
+                "did:web:to.example".to_string(),
+                did_doc_for("did:web:to.example", &buyer_key),
+            ),
+        ]);
+        assert_eq!(verify_transfer_chain(&chain, &docs, NODE_DID), Ok(()));
+    }
+
+    /// The authorisation is a check and not a formality: terms changed after they
+    /// were signed fail it, and so does a signature by a key that is not this node's.
+    #[test]
+    fn an_authorisation_that_this_node_did_not_give_is_detected() {
+        let node_key = SigningKey::from_bytes(&[2u8; 32]);
+        let other_key = SigningKey::from_bytes(&[1u8; 32]);
+        let intact =
+            record_with_signatures(&node_key, "did:web:from.example", "did:web:to.example");
+        let mut changed = intact.clone();
+        changed.to_operator = operator("did:web:somebody-else.example");
+        let mut foreign = intact.clone();
+        foreign.from_signature = Some(sign(NODE_DID, &other_key, &intact.signing_payload()));
+        let mut by_the_operator = intact;
+        by_the_operator.from_signature = Some(sign(
+            "did:web:from.example",
+            &other_key,
+            &by_the_operator.signing_payload(),
+        ));
+
+        let docs = BTreeMap::from([
+            (NODE_DID.to_string(), did_doc_for(NODE_DID, &node_key)),
+            (
+                "did:web:from.example".to_string(),
+                did_doc_for("did:web:from.example", &other_key),
+            ),
+        ]);
+        for record in [changed, foreign, by_the_operator] {
+            let brk = verify_transfer_chain(&chain_of(record), &docs, NODE_DID)
+                .expect_err("not this node's authorisation of these terms");
+            assert!(matches!(brk.issue, TransferSignatureIssue::From(_)));
+        }
     }
 
     #[test]
@@ -463,14 +482,9 @@ mod tests {
         // `completed_record_without_signatures_fails_closed` leaves both absent
         // and therefore stops at `From`, so it never exercised this branch —
         // which meant the acceptance check had no test at all.
-        let from_key = SigningKey::from_bytes(&[7u8; 32]);
         let node_key = SigningKey::from_bytes(&[8u8; 32]);
-        let mut record = record_with_signatures(
-            &from_key,
-            &node_key,
-            "did:web:from.example",
-            "did:web:to.example",
-        );
+        let mut record =
+            record_with_signatures(&node_key, "did:web:from.example", "did:web:to.example");
         record.completed_at = Some(Utc::now());
         record.node_acceptance_attestation = None;
 
@@ -485,22 +499,14 @@ mod tests {
     fn an_initiated_record_may_lack_the_attestation() {
         // The mirror of the above, and the reason the check is conditioned on
         // completion: a transfer awaiting acceptance legitimately has none.
-        let from_key = SigningKey::from_bytes(&[7u8; 32]);
         let node_key = SigningKey::from_bytes(&[8u8; 32]);
-        let mut record = record_with_signatures(
-            &from_key,
-            &node_key,
-            "did:web:from.example",
-            "did:web:to.example",
-        );
+        let mut record =
+            record_with_signatures(&node_key, "did:web:from.example", "did:web:to.example");
         record.node_acceptance_attestation = None;
 
         let chain = chain_of(record);
         let mut docs = BTreeMap::new();
-        docs.insert(
-            "did:web:from.example".to_string(),
-            did_doc_for("did:web:from.example", &from_key),
-        );
+        docs.insert(NODE_DID.to_string(), did_doc_for(NODE_DID, &node_key));
 
         assert!(verify_transfer_chain(&chain, &docs, NODE_DID).is_ok());
     }
@@ -531,7 +537,7 @@ mod tests {
     fn initiated_record_pending_countersignature_is_skipped() {
         // Still-Initiated (not completed): from signed, awaiting the to-operator.
         // The absent to-signature is skipped, not treated as a failure.
-        let from_key = SigningKey::from_bytes(&[1u8; 32]);
+        let node_key = SigningKey::from_bytes(&[2u8; 32]);
         let mut record = TransferRecord {
             transfer_id: Uuid::now_v7(),
             passport_id: PassportId::new(),
@@ -547,13 +553,10 @@ mod tests {
             notes: None,
         };
         let payload = record.signing_payload();
-        record.from_signature = Some(sign("did:web:from.example", &from_key, &payload));
+        record.from_signature = Some(sign(NODE_DID, &node_key, &payload));
         let chain = chain_of(record);
         let mut docs = BTreeMap::new();
-        docs.insert(
-            "did:web:from.example".to_string(),
-            did_doc_for("did:web:from.example", &from_key),
-        );
+        docs.insert(NODE_DID.to_string(), did_doc_for(NODE_DID, &node_key));
         assert!(
             verify_transfer_chain(&chain, &docs, NODE_DID).is_ok(),
             "an initiated (uncompleted) record must not fail on its pending countersignature"

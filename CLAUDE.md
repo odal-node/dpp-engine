@@ -299,7 +299,7 @@ development, copy `.cargo/config.toml.example` to `.cargo/config.toml` (or run
 at the sibling `../dpp-core` working tree. That file is git-ignored, so it never
 reaches CI; `just core-published` removes it to build against the registry again.
 - `dpp-domain` — domain types (`Passport`, `ProductGroupData`), port traits (`PassportRepository`, `IdentityPort`, `ComplianceRegistry`), schema validation, per-field disclosure policy (`access`)
-- `dpp-crypto` — Ed25519, JWS compact serialisation, encrypted key store
+- `dpp-crypto` — signing keys (Ed25519, P-256, P-384, P-521), JWS compact serialisation, encrypted key store
 - `dpp-vc` — W3C Verifiable Credentials, `did:web` document builder, status lists, `LocalIdentityService`, JSON-LD context
 - `dpp-digital-link` — GS1 Digital Link parser and link-type negotiation
 - `dpp-aas` — Asset Administration Shell projection, served by the resolver's
@@ -459,7 +459,7 @@ unprotected one. Read the table in the code.
 | GET | `/vault/api/v1/dpps` | Bearer | List passports |
 | GET | `/vault/api/v1/dpp/{dppId}` | Bearer | Read passport |
 | PUT | `/vault/api/v1/dpp/{dppId}` | Bearer | Update passport (draft only) |
-| POST | `/vault/api/v1/dpp/{dppId}/publish` | Bearer | Publish (signs with Ed25519) |
+| POST | `/vault/api/v1/dpp/{dppId}/publish` | Bearer | Publish (signs with the node's key: Ed25519 unless the operator chose ES256, ES384 or ES512) |
 | POST | `/vault/api/v1/dpp/{dppId}/amend` | Bearer **(write)** | Correct a published passport by publishing a **successor** (`supersedesId` → this id, `version` + 1) and moving this one to the terminal `superseded` state. Returns `201` with the successor — **a different record from the one in the path**. The superseded passport keeps its signatures and stays readable here and in the audit trail; its **public** by-id URL keeps serving (the frozen signed view, so `status` reads as it did at publish), while the product's printed label resolves on past it to the successor |
 | POST | `/vault/api/v1/dpp/{dppId}/supersede` | Bearer **(write)** | Supersede this passport in favour of an **already-published** successor named in `supersededBy`, which must already carry `supersedesId` back to this id (declared on `POST /dpp`; this route only checks it). Returns `200` with **the superseded passport** — the opposite subject from `amend`, which mints its successor and returns that. Use this when the replacement was created independently: a newer schema version, an imported record, a successor issued after a transfer |
 | POST | `/vault/api/v1/dpp/{dppId}/suspend` | Bearer | Suspend |
@@ -528,7 +528,9 @@ unprotected one. Read the table in the code.
 | GET | `/identity/.well-known/did.json` | None | DID document |
 | GET | `/.well-known/did.json` | None | The same DID document, at the path the did:web method resolves the node's pathless DID to |
 | GET | `/integrator/health` | None | Integrator health |
-| GET | `/integrator/api/v1/templates/{productGroup}` | None | CSV template download |
+| GET | `/integrator/api/v1/templates/{productGroup}` | None | CSV template download; any `format` but `csv` is `406` |
+| GET | `/integrator/api/v1/product-groups[/{productGroup}]` | None | Product groups and their passport obligations |
+| GET | `/integrator/api/v1/schemas[/{productGroup}[/{version}]]` | None | JSON Schemas, current or pinned to a version |
 | POST | `/integrator/api/v1/import/{productGroup}` | Bearer (forwarded) | File upload import |
 | GET | `/integrator/api/v1/imports/{job_id}` | Bearer | Poll job status |
 
