@@ -31,3 +31,6 @@ properties:
     description: dpp-core report decoded from its stored JWS; the JWS itself is not returned.
   changedSincePublication:
     type: boolean
+    description: >-
+      Whether a discard record of the year was added after this version. Only the
+      year's latest version has it.

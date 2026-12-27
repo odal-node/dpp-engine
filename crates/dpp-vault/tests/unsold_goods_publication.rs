@@ -111,14 +111,16 @@ async fn report_publication_is_signed_versioned_and_idempotent() {
     store_record(&setup, "2026-02-01").await;
 
     assert_eq!(list(&setup, &setup.write).await.status().as_u16(), 403);
-    let mut invalid = report_body("2025-01-01", "2025-12-31");
+    let mut invalid = report_body("2026-01-01", "2026-12-31");
     invalid["supersedes"] = json!("0198f000-0000-7000-8000-000000000001");
-    assert_eq!(
-        publish(&setup, &invalid, "invalid-first")
-            .await
-            .status()
-            .as_u16(),
-        422
+    let refused = publish(&setup, &invalid, "invalid-first").await;
+    assert_eq!(refused.status().as_u16(), 422);
+    let problem: Value = refused.json().await.expect("a problem document");
+    assert!(
+        problem["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("first publication")),
+        "{problem}"
     );
     let empty_year = report_body("2025-01-01", "2025-12-31");
     assert_eq!(
