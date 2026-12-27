@@ -88,7 +88,7 @@ pub async fn resolve_html_handler(
         Ok(v) => v,
         Err(_) => {
             return (
-                StatusCode::INTERNAL_SERVER_ERROR,
+                StatusCode::BAD_GATEWAY,
                 [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
                 error_page("Failed to parse passport data"),
             )

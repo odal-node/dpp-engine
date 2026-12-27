@@ -21,7 +21,7 @@ static IDEMPOTENCY_KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLoc
 
 /// Record the `--idempotency-key` flag. Called once, from `main`.
 pub fn set_idempotency_key(key: Option<String>) {
-    let _ = IDEMPOTENCY_KEY.set(key.filter(|s| !s.trim().is_empty()));
+    IDEMPOTENCY_KEY.get_or_init(|| key.filter(|s| !s.trim().is_empty()));
 }
 
 /// The key for this invocation, if one was given.
@@ -43,6 +43,30 @@ pub fn idempotency_key() -> Option<&'static str> {
 /// created in file order.
 fn indexed_idempotency_key(index: usize) -> Option<String> {
     idempotency_key().map(|k| format!("{k}#{index}"))
+}
+
+/// The node's definite no to a write. It stored nothing, so whoever sends something
+/// else next starts afresh. Any other failure leaves that open.
+#[derive(Debug)]
+pub struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The error for a write the node answered with `status`, which is no success.
+pub fn write_failed(what: &str, status: StatusCode, body: &str) -> anyhow::Error {
+    let said = format!("{what}: {}", describe_error(status, body));
+    // A conflict can be the same request, still running.
+    if status.is_client_error() && status != StatusCode::CONFLICT {
+        Refused(said).into()
+    } else {
+        anyhow::anyhow!(said)
+    }
 }
 
 /// A request that got no answer: nothing is listening, the name did not
@@ -276,6 +300,18 @@ impl OdalClient {
             .await
     }
 
+    /// As [`Self::post_json_creating`], under a key of the caller's own: the console
+    /// makes many things in one invocation.
+    pub async fn post_json_creating_as(
+        &self,
+        url: &str,
+        payload: &serde_json::Value,
+        key: &str,
+    ) -> Result<(StatusCode, String)> {
+        self.post_json_keyed(url, payload, Some(key.to_owned()))
+            .await
+    }
+
     /// As [`Self::post_json_creating`], for one item of a multi-item command —
     /// each row of a bulk import gets its own derived key.
     pub async fn post_json_creating_indexed(
@@ -363,6 +399,24 @@ impl OdalClient {
             request = request.header("Idempotency-Key", key);
         }
         let resp = request.send_to_node().await?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        Ok((status, body))
+    }
+
+    /// PUT JSON `payload` to `url` with the client's credential.
+    pub async fn put_json(
+        &self,
+        url: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(StatusCode, String)> {
+        let resp = self
+            .inner
+            .put(url)
+            .header(AUTHORIZATION, &self.authorization)
+            .json(payload)
+            .send_to_node()
+            .await?;
         let status = resp.status();
         let body = resp.text().await?;
         Ok((status, body))
@@ -604,8 +658,11 @@ struct ProblemFieldError {
 /// rendered one per line instead of as `detail`'s semicolon-joined sentence.
 /// The result is multi-line: callers embedding it inside a wider line should
 /// pass it through [`crate::stateless::render::indent_continuation`].
+///
+/// Whatever answered wrote these words, and every command prints them, so nothing in
+/// them but a new line steers the terminal.
 pub fn describe_error(status: StatusCode, body: &str) -> String {
-    match serde_json::from_str::<ProblemBody>(body) {
+    let said = match serde_json::from_str::<ProblemBody>(body) {
         Ok(p) if !p.errors.is_empty() => render_field_errors(&p),
         Ok(p) => match p.detail.filter(|d| !d.is_empty()) {
             Some(d) => format!("{} — {d}", p.title),
@@ -615,7 +672,12 @@ pub fn describe_error(status: StatusCode, body: &str) -> String {
             "HTTP {status}: {}",
             crate::stateless::render::truncate(body, 300)
         ),
-    }
+    };
+    let lines: Vec<String> = said
+        .split('\n')
+        .map(crate::stateless::render::plain)
+        .collect();
+    lines.join("\n")
 }
 
 /// One line per rejected field, with any clause every message repeats lifted
@@ -761,6 +823,25 @@ mod tests {
             describe_error(StatusCode::NOT_FOUND, body),
             "Not Found — passport abc123 does not exist"
         );
+    }
+
+    #[test]
+    fn describe_error_lets_no_answer_steer_the_terminal() {
+        let problem = r#"{"title":"No\u001b[2J","detail":"a\nb\u0007","status":400}"#;
+        let field =
+            r#"{"title":"No","status":422,"errors":[{"field":"x\u001b[H","message":"\u009bbad"}]}"#;
+        for (body, words) in [
+            (problem, "No[2J — a\nb"),
+            (field, "x[H  bad"),
+            ("\u{1b}]0;title\u{7}", "]0;title"),
+        ] {
+            let said = describe_error(StatusCode::BAD_REQUEST, body);
+            assert!(said.contains(words), "{said:?}");
+            assert!(
+                !said.chars().any(|c| c.is_control() && c != '\n'),
+                "{said:?}"
+            );
+        }
     }
 
     #[test]

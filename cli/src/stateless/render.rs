@@ -349,7 +349,12 @@ pub fn render_validation_report(report: &ValidationReport) {
         } else {
             rec.issues.join(", ")
         };
-        println!("{:<36} {:<30} {}", rec.id, rec.product_name, issues_str);
+        println!(
+            "{:<36} {:<30} {}",
+            plain(&rec.id),
+            plain(&rec.product_name),
+            plain(&issues_str)
+        );
     }
     if report.records.iter().all(|r| r.issues.is_empty()) {
         println!("\nAll draft DPPs pass validation.");
@@ -368,11 +373,17 @@ pub fn render_verification_report(report: &VerificationReport, target: &str) {
             CheckStatus::Pass => println!("  [PASS] {name}"),
             CheckStatus::Fail(reason) => println!("  [FAIL] {name} — {}", plain(reason)),
             CheckStatus::Absent(reason) => println!("  [N/A ] {name} — {}", plain(reason)),
+            CheckStatus::Unconfirmed(reason) => println!("  [ ?? ] {name} — {}", plain(reason)),
         }
     }
     println!();
     if report.all_verified() {
         println!("VERIFIED — every check passed.");
+    } else if !report.any_failed() {
+        println!(
+            "INTACT, SIGNER NOT CONFIRMED — nothing changed since it was signed, and nobody \
+             confirms who signed it. See the ?? line above."
+        );
     } else {
         println!("TAMPER DETECTED — one or more checks failed. See FAIL lines above.");
     }
@@ -449,23 +460,23 @@ pub fn render_publish_summary(summary: &PublishSummary, single: bool) {
         return;
     }
     for item in &summary.items {
+        let name = plain(&item.name);
         if item.success {
             if single {
-                println!("Published: {}", item.name);
+                println!("Published: {name}");
                 if let Some(qr) = &item.qr_url {
-                    println!("  QR URL: {qr}");
+                    println!("  QR URL: {}", plain(qr));
                 }
-                println!("  ID:     {}", item.id);
+                println!("  ID:     {}", plain(&item.id));
             } else {
-                println!("  OK    {}", item.name);
+                println!("  OK    {name}");
                 if let Some(qr) = &item.qr_url {
-                    println!("        {qr}");
+                    println!("        {}", plain(qr));
                 }
             }
         } else if !single {
             println!(
-                "  FAIL  {}\n        {}",
-                item.name,
+                "  FAIL  {name}\n        {}",
                 indent_continuation(item.error.as_deref().unwrap_or("-"), "        ")
             );
         }
@@ -730,8 +741,8 @@ pub fn render_signing_key_rotated(rotated: &SigningKeyRotation) {
     if rotated.compromised {
         println!(
             "The replaced key was revoked and removed from the current DID document. Its \
-             signatures fail against that document; older evidence files may still verify \
-             against the old DID snapshot they embed."
+             signatures fail against that document, and so do evidence files signed with it. \
+             Whoever checks them offline needs the current document."
         );
     } else {
         println!(
@@ -758,7 +769,10 @@ pub fn render_key_list(keys: &[ApiKeyEntry]) {
     for k in keys {
         println!(
             "{:<38}  {:<20}  {:<12}  {}",
-            k.id, k.name, k.prefix, k.is_active
+            plain(&k.id),
+            plain(&k.name),
+            plain(&k.prefix),
+            k.is_active
         );
     }
 }

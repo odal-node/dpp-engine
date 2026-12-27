@@ -20,7 +20,7 @@ use std::future::Future;
 use crate::{
     admission::Admitted,
     domain::{
-        batch_runner::{BatchResult, run_batch},
+        batch_runner::{BatchResult, RowError, run_batch},
         csv_parser,
         import_report::{FindingKind, ImportMode, ImportReport, ReportRow, RowFinding},
         matcher::{self, Classification},
@@ -91,7 +91,9 @@ async fn read_upload(multipart: &mut Multipart) -> Result<Upload, Response> {
                         };
                     }
                     _ => {
-                        // Unknown fields are silently ignored
+                        // An unknown field is read past, and its error let go: a body that was cut
+                        // short never reaches its closing boundary, and ends in an error above.
+                        #[allow(clippy::let_underscore_must_use, reason = "see above")]
                         let _ = field.bytes().await;
                     }
                 }
@@ -389,10 +391,14 @@ pub async fn import_file(
     // Dry run: return validation report without creating anything
     if mode == ImportMode::DryRun {
         let rejected_rows: BTreeSet<usize> = row_errors.iter().map(|e| e.row).collect();
-        let _ = state
+        // The answer below is complete without it; only the job would look unfinished.
+        if let Err(error) = state
             .job_store
             .set_status(job_id, JobStatus::Completed)
-            .await;
+            .await
+        {
+            tracing::warn!(%job_id, %error, "a finished dry run could not be marked completed");
+        }
         return (
             StatusCode::OK,
             Json(SyncImportResponse {
@@ -413,7 +419,14 @@ pub async fn import_file(
         product_group: product_group.clone(),
         total_rows,
     };
-    let rejected_before_the_batch: BTreeSet<usize> = row_errors.iter().map(|e| e.row).collect();
+    let rejected_before_the_batch: Vec<RowError> = row_errors
+        .iter()
+        .map(|e| RowError {
+            row: e.row,
+            field: e.field.clone(),
+            message: e.message.clone(),
+        })
+        .collect();
 
     // ── Sync path (≤ SYNC_THRESHOLD valid rows) ───────────────────────────────
     if valid_rows.len() <= SYNC_THRESHOLD {
@@ -462,7 +475,7 @@ pub async fn import_file(
             &*state.events,
             &summary,
             batch,
-            &rejected_before_the_batch,
+            rejected_before_the_batch,
         )
         .await;
 
@@ -510,7 +523,7 @@ pub async fn import_file(
                     &*events,
                     &summary,
                     batch,
-                    &rejected_before_the_batch,
+                    rejected_before_the_batch,
                 )
                 .await;
             }
@@ -585,19 +598,23 @@ async fn publish(events: &dyn EventBus, event: &DppEvent) {
 /// marked failed instead, and `dpp.import.failed` is sent.
 ///
 /// `rejected_before_the_batch` are the rows validation refused, which never
-/// reached the batch; the event counts them with the batch's own failures.
+/// reached the batch. The job's result lists them before the batch's own failures,
+/// and the event counts both: whoever polls a job sees every row that has no
+/// passport, as the direct answer to a small file shows them.
 async fn complete_job(
     job_store: &dyn JobStore,
     events: &dyn EventBus,
     summary: &JobSummary,
-    batch: BatchResult,
-    rejected_before_the_batch: &BTreeSet<usize>,
+    mut batch: BatchResult,
+    rejected_before_the_batch: Vec<RowError>,
 ) {
-    let failed_rows: BTreeSet<usize> = rejected_before_the_batch
-        .iter()
-        .copied()
-        .chain(batch.errors.iter().map(|e| e.row))
-        .collect();
+    batch.errors.splice(0..0, rejected_before_the_batch);
+    for error in &mut batch.errors {
+        // A message can quote the cell. PostgreSQL holds no NUL in JSON, and one here
+        // would lose the result of every other row with it.
+        error.message = error.message.replace('\0', "\\0");
+    }
+    let failed_rows: BTreeSet<usize> = batch.errors.iter().map(|e| e.row).collect();
     let event = DppEvent::v1(
         event::subjects::IMPORT_COMPLETED,
         STANDALONE_OPERATOR_ID,
@@ -1732,6 +1749,50 @@ mod tests {
         assert!(report.rows.iter().all(|r| r.valid));
     }
 
+    /// The answer is complete without the job, so the caller gets it, and the log says why the
+    /// job still looks unfinished.
+    #[tokio::test]
+    async fn a_dry_run_whose_job_cannot_be_completed_answers_and_says_so_in_the_log() {
+        let (mut state, _mock) = live_vault_state().await;
+        state.job_store = Arc::new(super::job_outcome_tests::CannotComplete(
+            InMemoryJobStore::new(),
+        ));
+        #[derive(Clone, Default)]
+        struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .finish();
+        let logging = tracing::subscriber::set_default(subscriber);
+
+        let body = multipart_body("X", "battery.csv", &battery_csv(2), Some("dry_run"));
+        let resp = build_router(state)
+            .oneshot(import_request("battery", body))
+            .await
+            .unwrap();
+        drop(logging);
+
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let json = response_json(resp).await;
+        assert_eq!(
+            (&json["totalRows"], &json["errorCount"]),
+            (&2.into(), &0.into())
+        );
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).expect("text");
+        assert!(log.contains("could not be marked completed"), "{log}");
+        assert!(log.contains("the database went away"), "{log}");
+    }
+
     #[tokio::test]
     async fn dry_run_surfaces_lint_findings_alongside_validation() {
         let (state, mock) = live_vault_state().await;
@@ -1957,6 +2018,47 @@ mod tests {
         let result = job.result.expect("completed job must carry a result");
         assert_eq!(result.created.len(), 101);
         assert_eq!(mock.create_hits.load(Ordering::SeqCst), 101);
+    }
+
+    /// A job's result is what `odal passport import` prints and counts. A row that
+    /// validation refused before the batch has to be in it, or a file with a bad
+    /// row reads as imported whole once it is large enough to run as a job.
+    #[tokio::test]
+    async fn a_job_result_lists_the_rows_refused_before_the_batch() {
+        let (state, mock) = live_vault_state().await;
+        let app = build_router(state.clone());
+
+        let mut csv = battery_csv(101);
+        csv.push_str(&battery_csv_row("123"));
+        csv.push('\n');
+        let body = multipart_body("X", "battery.csv", &csv, None);
+        let resp = app.oneshot(import_request("battery", body)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::ACCEPTED);
+        let json = response_json(resp).await;
+        let job_id = uuid::Uuid::parse_str(json["jobId"].as_str().unwrap()).unwrap();
+
+        let job = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(job) = state.job_store.get(job_id).await
+                    && matches!(job.status, JobStatus::Completed)
+                {
+                    return job;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("import job must complete within 10s");
+
+        let result = job.result.expect("completed job must carry a result");
+        assert_eq!(result.created.len(), 101);
+        assert_eq!(mock.create_hits.load(Ordering::SeqCst), 101);
+        assert!(!result.errors.is_empty(), "row 102 is not in the result");
+        assert!(
+            result.errors.iter().all(|e| e.row == 102),
+            "{:?}",
+            result.errors
+        );
     }
 
     /// 🚨 With every slot taken the import is refused before its body is read,
@@ -2610,7 +2712,7 @@ mod job_outcome_tests {
     use dpp_common::event::{DppEvent, EventBus, EventBusError, subjects};
 
     use super::*;
-    use crate::domain::batch_runner::{CreatedItem, RowError};
+    use crate::domain::batch_runner::CreatedItem;
     use crate::infra::job_store::{ImportJob, InMemoryJobStore, JobStatus, JobStore};
 
     #[derive(Default)]
@@ -2632,8 +2734,8 @@ mod job_outcome_tests {
         }
     }
 
-    /// Completes nothing: the store a recorded result cannot reach.
-    struct CannotComplete(InMemoryJobStore);
+    /// Completes nothing: the store a result, or the end of a job, cannot reach.
+    pub(super) struct CannotComplete(pub(super) InMemoryJobStore);
 
     #[async_trait]
     impl JobStore for CannotComplete {
@@ -2643,8 +2745,8 @@ mod job_outcome_tests {
         async fn get(&self, id: Uuid) -> Option<ImportJob> {
             self.0.get(id).await
         }
-        async fn set_status(&self, id: Uuid, status: JobStatus) -> anyhow::Result<()> {
-            self.0.set_status(id, status).await
+        async fn set_status(&self, _id: Uuid, _status: JobStatus) -> anyhow::Result<()> {
+            anyhow::bail!("the database went away")
         }
         async fn complete(
             &self,
@@ -2722,12 +2824,20 @@ mod job_outcome_tests {
         };
 
         // Row 2 was refused by validation and never reached the batch.
-        complete_job(&store, &bus, &summary, batch, &BTreeSet::from([2])).await;
+        let refused = vec![RowError {
+            row: 2,
+            field: "gtin".into(),
+            message: "\"12\0\" is not a GTIN".into(),
+        }];
+        complete_job(&store, &bus, &summary, batch, refused).await;
 
-        assert!(matches!(
-            store.get(summary.job_id).await.unwrap().status,
-            JobStatus::Completed
-        ));
+        let job = store.get(summary.job_id).await.unwrap();
+        assert!(matches!(job.status, JobStatus::Completed));
+        let errors = job.result.unwrap().errors;
+        let rows: Vec<usize> = errors.iter().map(|e| e.row).collect();
+        assert_eq!(rows, [2, 3], "each refused row once, in either place");
+        // PostgreSQL refuses a NUL in JSON, and the whole result with it.
+        assert_eq!(errors[0].message, "\"12\\0\" is not a GTIN");
         let event = bus.only();
         assert_eq!(event.event_type, subjects::IMPORT_COMPLETED);
         assert_eq!(event.data["productGroup"], "battery");
@@ -2748,7 +2858,7 @@ mod job_outcome_tests {
             errors: vec![],
         };
 
-        complete_job(&store, &bus, &summary, batch, &BTreeSet::new()).await;
+        complete_job(&store, &bus, &summary, batch, vec![]).await;
 
         assert!(matches!(
             store.get(summary.job_id).await.unwrap().status,

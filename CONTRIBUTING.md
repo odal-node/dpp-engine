@@ -85,16 +85,16 @@ Internal edges, from each crate's `[dependencies]` (core crates in parentheses):
 dpp-common       -> (none)
 dpp-types        -> (dpp-domain, dpp-rules)
 dpp-dal          -> dpp-common, dpp-types, (dpp-domain)
-dpp-render       -> (dpp-digital-link)
+dpp-render       -> (none)
 dpp-seal         -> dpp-common, dpp-types, (dpp-domain)
 dpp-plugin-host  -> dpp-common, (dpp-domain, dpp-plugin-traits)
 dpp-integrator   -> dpp-common, dpp-types, (dpp-domain, dpp-rules)
-dpp-identity     -> dpp-common, (dpp-crypto, dpp-domain, dpp-vc)
+dpp-identity     -> dpp-common, (dpp-crypto, dpp-vc)
 dpp-vault        -> dpp-common, dpp-dal, dpp-types, (dpp-calc, dpp-crypto, dpp-digital-link, dpp-domain, dpp-registry, dpp-rules, dpp-vc)
 dpp-resolver     -> dpp-common, dpp-render, (dpp-aas, dpp-crypto, dpp-digital-link, dpp-domain, dpp-vc)
 dpp-node         -> dpp-common, dpp-dal, dpp-identity, dpp-integrator, dpp-plugin-host, dpp-render, dpp-seal, dpp-types, dpp-vault, (dpp-crypto, dpp-domain, dpp-registry, dpp-rules, dpp-vc)
 dpp-factor-data  -> (dpp-calc)
-dpp-cli          -> dpp-types, (dpp-crypto, dpp-vc)
+dpp-cli          -> dpp-types, dpp-vault, (dpp-crypto, dpp-domain, dpp-vc)
 ```
 
 **The engine adapts to `dpp-core`, never the reverse.** No engine change modifies core
@@ -128,6 +128,11 @@ All crates use `tracing`. API keys, private keys and passphrases never appear in
 
 Code passes `just lint` (clippy with warnings as errors, over every target, with the
 Docker-gated suites' features on, as CI runs it) and `cargo fmt --all --check`.
+
+What the node and the CLI ship, tests aside, is held to more: no `unsafe`, no `todo!` or
+`unimplemented!`, no `mem::forget`, no `let _ =` on a result, and no text cut at a byte
+position. An exception is an `#[allow(…, reason = "…")]` at the place itself. The list and
+its reasons are at `SHIPPED_LINTS` in the `justfile`.
 
 ## 5. Tests
 
@@ -233,7 +238,8 @@ chore/upgrade-sqlx
 
 - **No hard-coded secrets**, including in tests. Use temporary files with random names;
   a test keystore uses `tempfile::tempdir()`.
-- **No `unsafe` code** without explicit justification.
+- **No `unsafe` code** in what ships; `just lint` refuses it. An exception needs its reason and
+  a `SAFETY` comment at the place itself.
 - **Never log API keys or private keys.**
 - **`just audit`** (`cargo audit` and `cargo deny`) passes before release.
 

@@ -22,7 +22,7 @@ pub async fn run_snapshot_verify(
     did_url: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    match action_snapshot_verify(target, key, did_url, Utc::now()).await {
+    match action_snapshot_verify(target, key, did_url, Utc::now).await {
         Ok(bound) => {
             if json {
                 println!("{}", serde_json::to_string_pretty(&verdict_json(&bound))?);

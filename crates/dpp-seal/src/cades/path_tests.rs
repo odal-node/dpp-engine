@@ -173,3 +173,103 @@ fn the_rotation_decoy_did_not_sign_the_leaf() {
         "the decoy must not verify the leaf, or the rotation case proves nothing"
     );
 }
+
+/// A root, one certificate it issued under `issuer`, and a leaf that one signed.
+fn chain_through(issuer: rcgen::CertificateParams) -> [Vec<u8>; 3] {
+    let key = || rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key pair");
+    let root = rcgen::CertifiedIssuer::self_signed(ca_params("Root CA"), key()).expect("a root");
+    let issuer =
+        rcgen::CertifiedIssuer::signed_by(issuer, key(), &root).expect("the certificate between");
+    let mut leaf = rcgen::CertificateParams::new(vec!["Leaf".to_owned()]).expect("params");
+    leaf.distinguished_name
+        .push(rcgen::DnType::CommonName, "Leaf");
+    let leaf = leaf.signed_by(&key(), &*issuer).expect("a leaf");
+    [
+        leaf.der().to_vec(),
+        issuer.der().to_vec(),
+        root.der().to_vec(),
+    ]
+}
+
+/// A certificate that may not issue others does not lead to a listed authority.
+///
+/// Every signature in these chains is good. Without the check, whoever holds an
+/// ordinary certificate from a listed authority could issue themselves one that
+/// passes for the authority's own.
+#[test]
+fn a_certificate_that_may_not_issue_others_is_no_link_to_the_anchor() {
+    let authority = ca_params("Between");
+    let mut end_entity = ca_params("Between");
+    end_entity.is_ca = rcgen::IsCa::NoCa;
+    end_entity.key_usages = Vec::new();
+    let mut may_only_sign_data = ca_params("Between");
+    may_only_sign_data.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+
+    for (issuer, may_issue) in [
+        (authority, true),
+        (end_entity, false),
+        (may_only_sign_data, false),
+    ] {
+        let [leaf, between, root] = chain_through(issuer);
+        let (seal, _dir) = seal_with(&[leaf, between, root.clone()], &[]);
+        match check_path_to(&seal, &root).expect("the seal parses") {
+            IssuerCheck::Verified => assert!(may_issue, "verified through no authority"),
+            IssuerCheck::Unverifiable(why) => {
+                assert!(!may_issue, "{why}");
+                assert!(why.contains("not a certificate authority"), "{why}");
+            }
+            IssuerCheck::NotSignedByThisIssuer => panic!("every link is signed"),
+        }
+    }
+}
+
+/// A certificate the seal carries that is not the next issuer is not climbed to: the
+/// chain is reported as cut off where it is, naming the issuer that is missing.
+#[test]
+fn a_chain_is_cut_off_where_its_next_issuer_is_missing() {
+    let [leaf, between, root] = chain_through(ca_params("Between"));
+
+    let (whole, _dir) = seal_with(&[leaf.clone(), between, root.clone()], &[]);
+    assert!(matches!(
+        chain_terminus(&whole).expect("the seal parses"),
+        ChainTerminus::SelfIssuedRoot { subject } if subject.contains("Root CA")
+    ));
+
+    let (cut, _dir) = seal_with(&[leaf, root.clone()], &[]);
+    assert!(matches!(
+        chain_terminus(&cut).expect("the seal parses"),
+        ChainTerminus::Truncated { missing_issuer } if missing_issuer.contains("Between")
+    ));
+    assert_eq!(
+        check_path_to(&cut, &root).expect("the seal parses"),
+        IssuerCheck::NotSignedByThisIssuer
+    );
+}
+
+/// A seal whose certificate signed itself is under no other anchor.
+#[test]
+fn a_self_signed_certificate_is_not_under_another_anchor() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = crate::local::LocalIdentity::load_or_create(dir.path()).expect("identity");
+    let seal = id.sign_detached(&[0x11; 32]).expect("sign");
+    let [_, _, root] = chain_through(ca_params("Between"));
+    assert_eq!(
+        check_path_to(&seal, &root).expect("the seal parses"),
+        IssuerCheck::NotSignedByThisIssuer
+    );
+}
+
+#[test]
+fn an_algorithm_belongs_to_its_family_and_an_unknown_one_to_none() {
+    for (oid, family) in [
+        ("1.2.840.113549.1.1.11", Some("RSA")),
+        ("1.2.840.10045.4.3.2", Some("ECDSA")),
+        ("1.3.101.112", Some("EdDSA")),
+        ("1.3.101.113", Some("EdDSA")),
+        // X25519, which signs nothing, and an arc that only begins like RSA's.
+        ("1.3.101.110", None),
+        ("1.2.840.113549.1.10", None),
+    ] {
+        assert_eq!(algorithm_family(oid), family, "{oid}");
+    }
+}

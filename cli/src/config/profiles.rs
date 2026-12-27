@@ -1,7 +1,12 @@
 //! On-disk profile file (`config.toml`): load/save, legacy migration, the
 //! active-profile override, and the `odal profile …` CRUD surface.
 
-use std::{collections::BTreeMap, fs, path::Path, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::{PoisonError, RwLock},
+};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -53,14 +58,16 @@ impl LegacyConfig {
 
 pub(super) const DEFAULT_PROFILE: &str = "default";
 
-/// Process-wide override for the active profile, set once from the `--profile`
-/// flag in `main()`. Takes precedence over `ODAL_PROFILE` and the file's
-/// `current_profile`.
-static PROFILE_OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
+/// Process-wide override for the active profile, set from the `--profile` flag in
+/// `main()`. Takes precedence over `ODAL_PROFILE` and the file's `current_profile`.
+static PROFILE_OVERRIDE: RwLock<Option<String>> = RwLock::new(None);
 
-/// Record the `--profile` flag value (if any). Call once, early in `main()`.
+/// Record the `--profile` flag value (if any), early in `main()`. The console calls it
+/// too, when the profile it works with is switched, renamed or removed under it.
 pub fn set_active_profile_override(name: Option<String>) {
-    let _ = PROFILE_OVERRIDE.set(name.filter(|s| !s.is_empty()));
+    *PROFILE_OVERRIDE
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = name.filter(|s| !s.is_empty());
 }
 
 /// Extract the `host:port` portion of an HTTP URL (no scheme, no path).
@@ -227,8 +234,12 @@ impl ConfigFile {
     /// Resolve the active profile name: `--profile` → `ODAL_PROFILE` →
     /// file `current_profile` → `default`.
     pub(super) fn active_name(&self) -> String {
-        if let Some(Some(name)) = PROFILE_OVERRIDE.get() {
-            return name.clone();
+        let flag = PROFILE_OVERRIDE
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(name) = flag {
+            return name;
         }
         if let Ok(env) = std::env::var("ODAL_PROFILE")
             && !env.is_empty()

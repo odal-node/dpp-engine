@@ -18,6 +18,11 @@ properties:
       `repairabilityScore`, `productGroupData`, `componentRefs`, `personalData`) take
       effect.
 
+      Each one replaces the predecessor's value as a whole. A `productGroupData`
+      with only the corrected fact is not merged into the old one: the successor
+      is published without everything it leaves out, and the predecessor is
+      superseded, which is final. Send all of it.
+
       Other keys are ignored rather than refused, so a client that sends a full
       create-shaped body still works and still cannot make a create-time field
       take effect. Fields fixed at issuance (the product group, the schema
@@ -33,10 +38,16 @@ properties:
     example:
       productName: Model X Battery Pack (rev B)
       productGroupData:
+        productGroup: battery
         productIdentifier:
           scheme: gs1
-          gtin: '01234567890128'
-        batteryType: industrial
+          gtin: '09506000134352'
+        batteryChemistry: NiMH
+        batteryType: portable
+        nominalVoltageV: 12
+        nominalCapacityAh: 40
+        expectedLifetimeCycles: 900
+        co2ePerUnitKg: 20
   reason:
     type: string
     description: |

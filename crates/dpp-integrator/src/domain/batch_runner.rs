@@ -65,7 +65,9 @@ pub struct BatchResult {
     pub created: Vec<CreatedItem>,
     /// Rows that matched an existing draft and were updated in place.
     pub updated: Vec<UpdatedItem>,
-    /// Rows that failed validation, auth, or vault creation/update.
+    /// Rows that failed validation, auth, or vault creation/update. As the runner
+    /// returns it, only those that reached the batch; a finished job's result holds
+    /// the ones refused before it too.
     pub errors: Vec<RowError>,
 }
 

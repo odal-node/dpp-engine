@@ -232,14 +232,14 @@ pub async fn pinned_client_for(shared: &Client, url: &str) -> Result<Client, Fet
 /// where a fresh connection is not the expensive part. IP-literal targets skip
 /// this entirely and keep the shared pool, since there is no name to rebind.
 fn pinned_client(target: &url_guard::CheckedTarget) -> Result<Client, FetchError> {
-    let mut builder = Client::builder()
+    Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .timeout(DEFAULT_TIMEOUT);
-    for addr in &target.addrs {
-        builder = builder.resolve(&target.host, *addr);
-    }
-    builder
+        .timeout(DEFAULT_TIMEOUT)
+        // All of them in one call: `resolve` replaces the entry for the host, so
+        // calling it per address would keep the last one only. That one is IPv6 for
+        // a host with both kinds, and unreachable where there is no IPv6 route.
+        .resolve_to_addrs(&target.host, &target.addrs)
         .build()
         .map_err(|e| FetchError::Unreachable(format!("could not build a pinned client: {e}")))
 }
@@ -497,7 +497,7 @@ mod tests {
     /// The control a redirect defeats. Without it the guard is a first-hop
     /// check, and a public host answering `302` walks the node into its own
     /// network — which is why this asserts the client surfaces the 302 rather
-    /// than resolving it.
+    /// than resolving it. Every client this module hands out is one of these three.
     #[tokio::test]
     async fn a_redirect_is_not_followed() {
         use axum::response::IntoResponse as _;
@@ -520,16 +520,24 @@ mod tests {
         // The guard is bypassed deliberately here: the target is loopback, which
         // `fetch_json` would (correctly) refuse, and the behaviour under test is
         // the client policy that applies *after* a target has been approved.
-        let resp = build_guarded_client()
-            .get(&base)
-            .send()
-            .await
-            .expect("the redirect response itself arrives");
-        assert_eq!(
-            resp.status(),
-            302,
-            "the client must surface the redirect, not follow it"
-        );
+        let pinned = pinned_client(&url_guard::CheckedTarget {
+            host: "pinned.example".into(),
+            port: 443,
+            addrs: vec!["127.0.0.1:443".parse().expect("addr")],
+        })
+        .expect("a client");
+        for client in [build_guarded_client(), guarded_client(), pinned] {
+            let resp = client
+                .get(&base)
+                .send()
+                .await
+                .expect("the redirect response itself arrives");
+            assert_eq!(
+                resp.status(),
+                302,
+                "the client must surface the redirect, not follow it"
+            );
+        }
     }
 
     /// The type a caller names is the one the server is asked for.
@@ -559,27 +567,60 @@ mod tests {
 
     #[tokio::test]
     async fn a_body_over_the_cap_is_refused() {
-        let app = axum::Router::new().route("/", axum::routing::get(|| async { "a".repeat(4096) }));
+        // The second route sends its body in two parts, each of them under the cap.
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(|| async { "a".repeat(513) }))
+            .route(
+                "/parts",
+                axum::routing::get(|| async {
+                    axum::body::Body::from_stream(futures::stream::iter([
+                        Ok::<_, std::convert::Infallible>("a".repeat(256)),
+                        Ok("a".repeat(257)),
+                    ]))
+                }),
+            )
+            .route("/full", axum::routing::get(|| async { "a".repeat(512) }));
         let base = spawn(app).await;
+        let read = async |path: &str| {
+            let resp = build_guarded_client()
+                .get(format!("{base}{path}"))
+                .send()
+                .await
+                .expect("response");
+            read_capped(resp, 512).await
+        };
 
-        let resp = build_guarded_client()
-            .get(&base)
-            .send()
-            .await
-            .expect("response");
-        let err = read_capped_json(resp, 512)
-            .await
-            .expect_err("a 4 KiB body must not pass a 512-byte cap");
-        assert!(matches!(err, FetchError::Body(_)), "got {err:?}");
+        for path in ["/", "/parts"] {
+            let err = read(path)
+                .await
+                .expect_err("513 bytes must not pass a cap of 512");
+            assert_eq!(
+                err,
+                FetchError::Body("response exceeded the 512-byte cap".into()),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            read("/full")
+                .await
+                .expect("the cap itself is allowed")
+                .len(),
+            512
+        );
     }
 
     /// A body inside the cap parses normally — so the cap is a cap, not a
-    /// blanket refusal.
+    /// blanket refusal. A passport of 200 KiB is one of them.
     #[tokio::test]
     async fn a_body_within_the_cap_parses() {
         let app = axum::Router::new().route(
             "/",
-            axum::routing::get(|| async { axum::Json(serde_json::json!({ "id": "did:web:x" })) }),
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "id": "did:web:x",
+                    "text": "a".repeat(200 * 1024),
+                }))
+            }),
         );
         let base = spawn(app).await;
 
@@ -590,7 +631,7 @@ mod tests {
             .expect("response");
         let doc = read_capped_json(resp, DEFAULT_MAX_BODY)
             .await
-            .expect("a small JSON body parses");
+            .expect("a body under the cap parses");
         assert_eq!(doc["id"], "did:web:x");
     }
 
@@ -621,6 +662,16 @@ mod tests {
                 url_guard::resolve_public_target(url).await.is_err(),
                 "{url} must be refused"
             );
+            let client = pinned_client_for(&guarded_client(), url).await;
+            assert!(
+                matches!(client, Err(FetchError::Refused(_))),
+                "{url} must not get a client: {client:?}"
+            );
+            let text = fetch_text(&guarded_client(), url, 512, DEFAULT_TIMEOUT).await;
+            assert!(
+                matches!(text, Err(FetchError::Refused(_))),
+                "{url}: {text:?}"
+            );
         }
     }
 
@@ -638,6 +689,35 @@ mod tests {
         };
         assert!(!named.is_literal());
         assert!(pinned_client(&named).is_ok(), "a named host must pin");
+    }
+
+    /// The guard approves every address of a host, and the client may use every one
+    /// of them. A host with an IPv4 and an IPv6 address has to stay reachable from a
+    /// machine that has a route to only one of the two.
+    #[tokio::test]
+    async fn a_pinned_client_can_connect_to_any_approved_address() {
+        let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+        let live: std::net::SocketAddr = spawn(app)
+            .await
+            .trim_start_matches("http://")
+            .parse()
+            .expect("the test server's address");
+        // Loopback too, so nothing leaves the machine, and nothing listens on it.
+        let dead = std::net::SocketAddr::new([127, 0, 0, 2].into(), live.port());
+
+        for addrs in [vec![live, dead], vec![dead, live]] {
+            let target = url_guard::CheckedTarget {
+                host: "pinned.example".into(),
+                port: live.port(),
+                addrs: addrs.clone(),
+            };
+            let answer = pinned_client(&target)
+                .expect("a client")
+                .get(format!("http://pinned.example:{}/", live.port()))
+                .send()
+                .await;
+            assert!(answer.is_ok(), "approved {addrs:?}: {answer:?}");
+        }
     }
 
     #[test]

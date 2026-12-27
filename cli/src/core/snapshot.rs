@@ -46,7 +46,7 @@ pub async fn action_snapshot_verify(
     target: &str,
     key: Option<&str>,
     did_url: Option<&str>,
-    now: DateTime<Utc>,
+    now: impl FnOnce() -> DateTime<Utc>,
 ) -> Result<SnapshotBound> {
     let document = load_document(target).await?;
     // No outer proof is the verdict `Absent` whatever key would have checked it,
@@ -66,7 +66,8 @@ pub async fn action_snapshot_verify(
         return Ok(SnapshotBound::Absent);
     }
     let key = resolve_key(&document, key, did_url).await?;
-    Ok(dpp_vc::verify_snapshot_bound(&document, &key, now))
+    // Read now and not before the two fetches: the bound can pass while they run.
+    Ok(dpp_vc::verify_snapshot_bound(&document, &key, now()))
 }
 
 /// The client both fetches use.
@@ -175,7 +176,7 @@ fn require_authenticated_transport(url: &url::Url) -> Result<()> {
     Err(anyhow!(
         "refusing to take a trust anchor from {url} over {}: the DID document supplies the key \
          this check relies on, so anyone able to rewrite that response can forge a passing \
-         verdict. Use https, or pass the key directly with --key.",
+         verdict. Use https, or give the key yourself (--key, or --did-file for a dossier).",
         url.scheme()
     ))
 }
@@ -271,28 +272,7 @@ async fn resolve_key(
             .map_err(|e| anyhow!("--key is not an Ed25519 public key: {e}"));
     }
     let did_url = did_url.ok_or_else(|| anyhow!("no key source given: pass --key or --did-url"))?;
-    let parsed = url::Url::parse(did_url).with_context(|| format!("{did_url} is not a URL"))?;
-    require_authenticated_transport(&parsed)?;
-
-    let response = did_client()?
-        .get(parsed.clone())
-        .send()
-        .await
-        .with_context(|| format!("fetching DID document from {did_url}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(anyhow!(
-            "fetching DID document from {did_url}: HTTP {status}"
-        ));
-    }
-    let body = bounded_body(
-        response,
-        MAX_DID_DOCUMENT_BYTES,
-        &format!("the DID document from {did_url}"),
-    )
-    .await?;
-    let did_document: serde_json::Value = serde_json::from_slice(&body)
-        .with_context(|| format!("{did_url} did not return a JSON DID document"))?;
+    let did_document = fetch_did_document(did_url).await?;
 
     // The key the proof's `kid` names in the document. A proof that names none is
     // not checked against a key chosen for it.
@@ -312,6 +292,44 @@ async fn resolve_key(
              keys were named by thumbprint, or by a key since removed, names none)"
         )
     })
+}
+
+/// `did_url` as an address a trust anchor may come from.
+///
+/// # Errors
+/// It is not a URL, or not one that [`require_authenticated_transport`] takes.
+pub(crate) fn did_document_address(did_url: &str) -> Result<url::Url> {
+    let address = url::Url::parse(did_url).with_context(|| format!("{did_url} is not a URL"))?;
+    require_authenticated_transport(&address)?;
+    Ok(address)
+}
+
+/// Fetch the DID document a check takes its keys from.
+///
+/// # Errors
+/// As [`did_document_address`], or the address does not answer with JSON.
+pub(crate) async fn fetch_did_document(did_url: &str) -> Result<serde_json::Value> {
+    let address = did_document_address(did_url)?;
+
+    let response = did_client()?
+        .get(address)
+        .send()
+        .await
+        .with_context(|| format!("fetching DID document from {did_url}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(anyhow!(
+            "fetching DID document from {did_url}: HTTP {status}"
+        ));
+    }
+    let body = bounded_body(
+        response,
+        MAX_DID_DOCUMENT_BYTES,
+        &format!("the DID document from {did_url}"),
+    )
+    .await?;
+    serde_json::from_slice(&body)
+        .with_context(|| format!("{did_url} did not return a JSON DID document"))
 }
 
 /// True for a target this command should fetch rather than open.
@@ -458,7 +476,7 @@ mod tests {
         let path = dir.path().join("public.json");
         std::fs::write(&path, serde_json::to_vec(document).expect("serialise")).expect("write");
         let bound =
-            action_snapshot_verify(path.to_str().expect("utf-8 path"), Some(key), None, now)
+            action_snapshot_verify(path.to_str().expect("utf-8 path"), Some(key), None, || now)
                 .await
                 .expect("the document is readable");
         (dir, bound)
@@ -558,7 +576,7 @@ mod tests {
     #[tokio::test]
     async fn an_unreadable_target_is_an_error_not_a_verdict() {
         let (_dir, _store, key) = keystore();
-        let err = action_snapshot_verify("no/such/snapshot.json", Some(&key), None, Utc::now())
+        let err = action_snapshot_verify("no/such/snapshot.json", Some(&key), None, Utc::now)
             .await
             .expect_err("a missing file cannot produce a verdict");
         assert!(
@@ -578,7 +596,7 @@ mod tests {
 
         // clap enforces this too, but the action is callable on its own and a
         // key source that silently defaulted would be the wrong kind of helpful.
-        let err = action_snapshot_verify(path.to_str().expect("utf-8"), None, None, as_of)
+        let err = action_snapshot_verify(path.to_str().expect("utf-8"), None, None, || as_of)
             .await
             .expect_err("no key source");
         assert!(format!("{err:?}").contains("--key"), "got: {err:?}");
@@ -675,7 +693,7 @@ mod tests {
             path.to_str().expect("utf-8"),
             None,
             Some("https://identity.invalid/.well-known/did.json"),
-            as_of,
+            || as_of,
         )
         .await
         .expect("a stripped proof is a verdict, not a check that did not happen");
@@ -698,7 +716,7 @@ mod tests {
                 path.to_str().expect("utf-8"),
                 None,
                 Some("https://identity.invalid/.well-known/did.json"),
-                Utc::now(),
+                Utc::now,
             )
             .await
             .expect("a value that is not a snapshot is a verdict");
@@ -726,7 +744,7 @@ mod tests {
             // A host that does not resolve: if this were reached, the error
             // would be a DNS failure rather than the refusal under test.
             Some("http://identity.invalid/.well-known/did.json"),
-            as_of,
+            || as_of,
         )
         .await
         .expect_err("a plaintext trust anchor is refused");
