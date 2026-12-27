@@ -3,7 +3,7 @@
 use anyhow::Result;
 use console::style;
 
-use super::{MenuItem, choose, confirm, file_path, run};
+use super::{MenuItem, argument, choose, confirm, file_path, run};
 use crate::commands::{
     plugin::run_plugin_install, registry::run_registry, ruleset::run_ruleset_reload,
     seal::run_seal_status,
@@ -42,7 +42,7 @@ pub(super) async fn node() -> Result<()> {
                     && confirm("Install it?")?
                 {
                     run(
-                        &format!("odal plugin install {file}"),
+                        &format!("odal plugin install {}", argument(&file)),
                         run_plugin_install(&file),
                     )
                     .await;

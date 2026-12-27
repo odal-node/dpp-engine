@@ -3,7 +3,7 @@
 use anyhow::Result;
 use console::style;
 
-use super::{MenuItem, choose, client_unchecked, print_err, run, save_as};
+use super::{MenuItem, argument, choose, client_unchecked, print_err, run, save_as};
 use crate::{
     commands::{
         catalog::{
@@ -95,7 +95,7 @@ async fn schemas() -> Result<()> {
         return Ok(());
     };
     run(
-        &format!("odal schema show {group} -o {file}"),
+        &format!("odal schema show {group} -o {}", argument(&file)),
         run_schema_show(&group, None, Some(&file)),
     )
     .await;
@@ -130,7 +130,7 @@ pub(super) async fn template() -> Result<()> {
         return Ok(());
     };
     if run(
-        &format!("odal template {key} -o {file}"),
+        &format!("odal template {key} -o {}", argument(&file)),
         run_template(&key, Some(&file)),
     )
     .await

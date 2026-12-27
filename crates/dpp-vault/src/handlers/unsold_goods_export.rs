@@ -134,11 +134,13 @@ async fn read_manifest(state: &AppState, query: &ExportQuery) -> Result<ExportMa
         .list_between(query.from, query.to)
         .await?;
     let mut records = Vec::with_capacity(stored.len());
+    let mut figures = HashMap::new();
     for record in stored {
         let mut evidence = Vec::new();
         for citation in state.discard_records.evidence_citations(record.id).await? {
+            let stated = state.evidence_store.figure(&citation.sha256);
             evidence.push(ExportEvidence {
-                figure: state.evidence_store.figure(&citation.sha256).await?,
+                figure: read_once(&mut figures, &citation.sha256, stated).await?,
                 sha256: citation.sha256,
                 kind: citation.kind,
                 attached_at: citation.attached_at,
@@ -159,6 +161,21 @@ async fn read_manifest(state: &AppState, query: &ExportQuery) -> Result<ExportMa
         generated_at: Utc::now(),
         records,
     })
+}
+
+/// The figure of a document, read for its first citation and known for the others. One can
+/// be stated while the manifest is put together, and a document has one figure in it.
+async fn read_once(
+    known: &mut HashMap<String, Option<DeliveryFigure>>,
+    sha256: &str,
+    stated: impl Future<Output = Result<Option<DeliveryFigure>, DppError>>,
+) -> Result<Option<DeliveryFigure>, DppError> {
+    if let Some(figure) = known.get(sha256) {
+        return Ok(*figure);
+    }
+    let figure = stated.await?;
+    known.insert(sha256.to_owned(), figure);
+    Ok(figure)
 }
 
 /// Write each distinct document under its SHA-256, and the manifest after them.
@@ -224,6 +241,24 @@ impl Write for ToReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A figure stated between two citations of a document is in neither, not in one.
+    #[tokio::test]
+    async fn every_citation_of_a_document_has_the_same_figure() {
+        let mut known = HashMap::new();
+        let stated = Some(DeliveryFigure::default());
+        for (sha256, now, expected) in [
+            ("a", None, None),
+            ("a", stated, None),
+            ("b", stated, stated),
+            ("b", None, stated),
+        ] {
+            let figure = read_once(&mut known, sha256, async { Ok(now) })
+                .await
+                .expect("a figure or none");
+            assert_eq!(figure, expected, "{sha256}");
+        }
+    }
 
     /// A document that is not there ends the archive with an error, and not with an
     /// archive that lacks it.
