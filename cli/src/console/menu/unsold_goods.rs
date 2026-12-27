@@ -14,7 +14,9 @@ use super::{
     skip_msg, wire_names,
 };
 use crate::{
-    commands::unsold_goods::{run_discard_attach, run_discard_list, run_discard_missing},
+    commands::unsold_goods::{
+        run_discard_attach, run_discard_list, run_discard_missing, run_disclosure_draft,
+    },
     console::{schema_form::fill, validators::valid_optional_amount},
     core::unsold_goods::{action_discard_list, action_discard_record, stored_record_id},
     stateless::render::plain,
@@ -25,6 +27,12 @@ const UNSOLD_GOODS: &[MenuItem] = &[
     MenuItem::new("List", "the discards of a year"),
     MenuItem::new("Attach", "add a document to a record"),
     MenuItem::new("Missing", "the evidence a record still lacks"),
+    MenuItem::new("Disclosure", "a year's report of its discards"),
+    MenuItem::new("← Back", ""),
+];
+
+const DISCLOSURE: &[MenuItem] = &[
+    MenuItem::new("Draft", "what the year adds up to; nothing is stored"),
     MenuItem::new("← Back", ""),
 ];
 
@@ -106,10 +114,41 @@ pub(super) async fn unsold_goods() -> Result<()> {
                     .await;
                 }
             }
+            "Disclosure" => disclosure().await?,
             _ => break,
         }
     }
     Ok(())
+}
+
+async fn disclosure() -> Result<()> {
+    while let Some(item) = choose("Disclosure of a year", DISCLOSURE.to_vec())? {
+        match item.label {
+            "Draft" => {
+                let Some((start, end)) = year()? else {
+                    continue;
+                };
+                let Some(file) = report_file()? else {
+                    continue;
+                };
+                run(
+                    &format!(
+                        "odal unsold-goods disclosure draft --financial-year-start {start} \
+                         --financial-year-end {end} --input {file}"
+                    ),
+                    run_disclosure_draft(&start, &end, Path::new(&file), false),
+                )
+                .await;
+            }
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+/// What the records do not say: who reports, how the lines are described, the measures.
+fn report_file() -> Result<Option<String>> {
+    file_path("Path to the JSON file with entity, lineDescriptions and measures:")
 }
 
 async fn record() -> Result<()> {
