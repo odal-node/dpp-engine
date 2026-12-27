@@ -79,9 +79,9 @@ fn fetch_locks() -> &'static Mutex<HashMap<String, Arc<AsyncMutex<()>>>> {
 /// - `Ok(view)` — signature valid; `view` is the verified public passport. With
 ///   verification disabled via an empty `operator_did_url` (dev/test only) it is
 ///   the proof's payload unverified, or the served value where there is no proof.
-/// - `Err(CONFLICT)` (409) — missing/invalid signature, a `kid` the operator's
-///   document does not name, or the proof's `id` does not match the requested
-///   passport.
+/// - `Err(CONFLICT)` (409) — missing/invalid signature, a proof whose payload cannot
+///   be read, a `kid` the operator's document does not name, or the proof's `id` does
+///   not match the requested passport.
 /// - `Err(SERVICE_UNAVAILABLE)` (503) — the operator DID document could not be
 ///   fetched/parsed, so the passport cannot be verified right now.
 #[tracing::instrument(skip(http, passport))]
@@ -95,16 +95,13 @@ pub async fn verify_passport_jws(
     // a check made on the object beside it would be a check of something else.
     if operator_did_url.is_empty() {
         metrics::counter!("jws_verify_total", "outcome" => "disabled").increment(1);
-        let proof = passport.get("publicJwsSignature").and_then(Value::as_str);
-        if let Some(view) = proof.and_then(decode_jws_payload) {
-            return Ok(view);
-        }
-        // Without the proof beside it, which is the shape a signed payload has.
-        let mut view = passport.clone();
-        if let Some(members) = view.as_object_mut() {
-            members.remove("publicJwsSignature");
-        }
-        return Ok(view);
+        return match passport.get("publicJwsSignature") {
+            None => Ok(passport.clone()),
+            Some(proof) => proof
+                .as_str()
+                .and_then(decode_jws_payload)
+                .ok_or(StatusCode::CONFLICT),
+        };
     }
 
     // The public passport carries a JWS over its *public (redacted) view*

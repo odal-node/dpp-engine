@@ -833,6 +833,26 @@ async fn a_signed_view_the_resolver_would_cut_is_refused_in_every_data_represent
 /// With verification switched off nothing compares the proof with the object it came
 /// in, and what is served comes out of the proof. So its payload is what is checked.
 #[tokio::test]
+async fn with_verification_off_a_proof_that_cannot_be_read_is_refused() {
+    let not_json = sign_jws_bytes(b"not JSON").0;
+    for (proof, expected) in [
+        (None, StatusCode::OK),
+        (Some(json!("no proof")), StatusCode::CONFLICT),
+        (Some(json!(not_json)), StatusCode::CONFLICT),
+        (Some(json!(7)), StatusCode::CONFLICT),
+    ] {
+        let mut served = battery_public_view();
+        if let Some(proof) = &proof {
+            served["publicJwsSignature"] = proof.clone();
+        }
+        let app = router::build(test_state(serve_vault(served).await));
+        let id = "00000000-0000-4000-8000-0000000000aa";
+        let (status, _, _, body) = read_as(&app, id, "application/json").await;
+        assert_eq!(status, expected, "{proof:?}: {body}");
+    }
+}
+
+#[tokio::test]
 async fn with_verification_off_a_payload_the_resolver_would_cut_is_refused_too() {
     let mut signed = battery_public_view();
     signed["productGroupData"]["cathodeMaterial"] =
