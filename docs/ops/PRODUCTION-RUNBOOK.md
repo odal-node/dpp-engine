@@ -286,7 +286,8 @@ leave them out.
 
 **Restore monthly** on a scratch VM: restore the dump, the key store and any
 plugins, start the node, and check that an old passport still resolves and verifies. Aim
-for under an hour. An untested backup is not a backup.
+for under an hour. An untested backup is not a backup. A real restore can bring erased
+evidence back: see [below](#erasing-evidence-past-its-retention).
 
 ### Erasing evidence past its retention
 
@@ -294,12 +295,20 @@ Evidence bytes are kept separately from their hashes, citations and delivery fig
 The node does not erase them automatically. Review the admin-only
 `GET /vault/api/v1/evidence-files/erasable` response or run
 `odal unsold-goods erasable`; it reports the basis and every citation considered.
-When the listed files are ready to erase, run `odal unsold-goods erase --yes`.
+To erase files on that list, name them: `odal unsold-goods erase <sha256>... --yes`. Only
+the files you name are erased. Each is checked again first, and the answer says which were
+kept. If the answer is lost, send the same command again: it also lists what the first one
+erased.
 
 The operation removes only eligible content bytes and appends an immutable erasure
 record. Hashes, record links and `missing-evidence` results remain; a later export
 keeps the citation in `manifest.json` with `erasedOn` and omits the corresponding
 `files/<sha256>` entry. Reattaching an erased hash is refused with `409`.
+
+A backup made before an erasure still holds the bytes, until its own retention ends.
+Restoring it brings them back, and the record of their erasure is gone. After such a
+restore, start the node and run `odal unsold-goods erasable` before anyone else uses it: the
+files are on the list once more, unless something new cites them, and can be erased again.
 
 ### Monitoring
 

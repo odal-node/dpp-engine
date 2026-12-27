@@ -21,8 +21,9 @@ migration.
   provenance.
 - **Least-privilege application role.** The node connects as `odal_app`, which cannot
   run DDL and can `DELETE` only from the tables in
-  [the DELETE set](../../ops/pg/README.md#the-delete-set): counters and queues, never
-  passport, audit, evidence, seal or registry-identity data.
+  [the DELETE set](../../ops/pg/README.md#the-delete-set): counters and queues, and the
+  bytes of evidence documents behind a discard. Never passport, audit, evidence dossier,
+  seal or registry-identity data.
 
 ## Invariants enforced by the database
 
@@ -31,6 +32,7 @@ migration.
 | A published passport's content cannot change | Retention trigger on `passport`: once `retention_locked` is set, an update may only touch an allow-list of keys (status, signatures, carrier URLs, lint result, seal) | `0004`, extended by `0011`, `0018`, `0027`, `0028` |
 | Audit trails and version history are append-only | Triggers refusing `UPDATE` and `DELETE` on `passport_audit`, `registry_identity_audit` and `passport_version` | `0005`, `0013`, `0040` |
 | Published unsold-goods disclosure versions cannot change or be removed | Append-only trigger on `unsold_goods_disclosure` | `0056` |
+| The bytes of an evidence document never change, and leave only with a record of their erasure | Trigger on `evidence_file_content` | `0058` |
 | The audit trail is tamper-evident | Each entry stores a SHA-256 hash over its canonical (JCS) content and the previous entry's hash | `0015` |
 | Facilities and operator identifiers are retired, never deleted | `retired_at` column, partial unique index on live rows, `DELETE` revoked | `0013`, `0014` |
 | Every past version of a live passport is kept | `passport_version` rows written on every change, readable with `GET /dpp/{id}/versions?asOf=` | `0040` |

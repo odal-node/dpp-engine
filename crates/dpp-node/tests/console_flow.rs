@@ -910,8 +910,8 @@ async fn record_a_discard(person: &mut Person) {
     c.pick(GOODS, "Erasable");
     c.said("No evidence files are");
     c.pick(GOODS, "Erase");
-    c.yes("Erase every document");
-    c.said("No evidence files were");
+    c.said("There is nothing to erase.");
+    c.said("≡ odal unsold-goods erase");
     c.leave(GOODS);
 }
 

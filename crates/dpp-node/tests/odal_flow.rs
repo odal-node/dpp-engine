@@ -759,8 +759,9 @@ async fn record_a_discard(walk: &Walk) {
     // The year was published just now, so its documents are kept for years.
     let erasable = odal.ok(&["unsold-goods", "erasable"]);
     assert!(erasable.contains("No evidence files are"), "{erasable}");
-    let erased = odal.ok(&["unsold-goods", "erase", "--yes"]);
-    assert!(erased.contains("No evidence files were"), "{erased}");
+    let note = "a".repeat(64);
+    let erased = odal.ok(&["unsold-goods", "erase", &note, "--yes"]);
+    assert!(erased.contains(&format!("Kept {note}")), "{erased}");
 }
 
 fn ask_what_the_node_knows(walk: &Walk) {

@@ -279,14 +279,17 @@ impl EvidenceStore for PgEvidenceFileRepo {
             return Ok(None);
         }
 
-        let deleted = sqlx::query("DELETE FROM odal.evidence_file_content WHERE sha256 = $1")
-            .bind(&file.sha256)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        if deleted.rows_affected() == 0 {
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM odal.evidence_file_content WHERE sha256 = $1)",
+        )
+        .bind(&file.sha256)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if !held {
             return Ok(None);
         }
+        // The record first: without one the database keeps the bytes.
         let erased_at: DateTime<Utc> = sqlx::query_scalar(
             "INSERT INTO odal.evidence_file_erasure (sha256, basis)
              VALUES ($1, $2)
@@ -297,6 +300,11 @@ impl EvidenceStore for PgEvidenceFileRepo {
         .fetch_one(&mut *tx)
         .await
         .map_err(db_err)?;
+        sqlx::query("DELETE FROM odal.evidence_file_content WHERE sha256 = $1")
+            .bind(&file.sha256)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
         Ok(Some(EvidenceFileErasure {
             erased_at,

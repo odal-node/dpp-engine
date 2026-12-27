@@ -105,10 +105,15 @@ pub async fn action_discard_erasable(client: &OdalClient, cfg: &Config) -> Resul
     serde_json::from_str(&response).context("the node answered but its response was not JSON")
 }
 
-/// Explicitly erase every file currently eligible for erasure.
-pub async fn action_discard_erase(client: &OdalClient, cfg: &Config) -> Result<Value> {
+/// Erase the named files, those of them that may be erased.
+pub async fn action_discard_erase(
+    sha256: &[String],
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<Value> {
     let url = format!("{}/api/v1/evidence-files/erasable/erase", cfg.vault_url);
-    let (status, response) = client.post_empty(&url).await?;
+    let named = serde_json::json!({ "sha256": sha256 });
+    let (status, response) = client.post_json(&url, &named).await?;
     if !status.is_success() {
         anyhow::bail!(
             "erasing evidence files failed: {}",

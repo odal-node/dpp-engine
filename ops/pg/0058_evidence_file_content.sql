@@ -29,6 +29,23 @@ CREATE TRIGGER evidence_file_erasure_immutable
   BEFORE UPDATE OR DELETE ON odal.evidence_file_erasure
   FOR EACH ROW EXECUTE FUNCTION odal.evidence_file_erasure_append_only();
 
+-- Bytes never change, and leave only with a record of it, whoever deletes them. When the
+-- law lets a document go is for the node to tell.
+CREATE FUNCTION odal.evidence_file_content_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' AND EXISTS (
+    SELECT 1 FROM odal.evidence_file_erasure WHERE sha256 = OLD.sha256
+  ) THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'ODAL_EVIDENCE_CONTENT: bytes never change, and are erased only with a record of it';
+END $$;
+
+CREATE TRIGGER evidence_file_content_guard
+  BEFORE UPDATE OR DELETE ON odal.evidence_file_content
+  FOR EACH ROW EXECUTE FUNCTION odal.evidence_file_content_guard();
+
 CREATE VIEW odal.evidence_file_citation AS
 SELECT evidence_sha256 AS sha256,
        'discardRecord' AS source,

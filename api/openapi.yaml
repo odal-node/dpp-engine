@@ -219,6 +219,10 @@ components:
       $ref: components/schemas/evidence/ErasableEvidenceFileView.yaml
     ErasedEvidenceFileView:
       $ref: components/schemas/evidence/ErasedEvidenceFileView.yaml
+    EraseEvidenceFilesRequest:
+      $ref: components/schemas/evidence/EraseEvidenceFilesRequest.yaml
+    EvidenceErasureView:
+      $ref: components/schemas/evidence/EvidenceErasureView.yaml
     VerificationReport:
       $ref: components/schemas/evidence/VerificationReport.yaml
     CheckResult:

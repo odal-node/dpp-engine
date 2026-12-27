@@ -56,18 +56,37 @@ async fn migration_0058_moves_existing_bytes_and_limits_the_delete_grant() {
     let app = dpp_dal::pg::PgDal::connect(&pg.app_url)
         .await
         .expect("app-role connection");
-    let deleted = sqlx::query("DELETE FROM odal.evidence_file_content WHERE sha256 = $1")
-        .bind(&sha256)
-        .execute(app.pool())
-        .await
-        .expect("odal_app may delete evidence bytes");
-    assert_eq!(deleted.rows_affected(), 1);
-
+    let delete_bytes = "DELETE FROM odal.evidence_file_content WHERE sha256 = $1";
+    for pool in [app.pool(), &admin] {
+        let refused = sqlx::query(delete_bytes)
+            .bind(&sha256)
+            .execute(pool)
+            .await
+            .expect_err("bytes with no record of an erasure stay");
+        assert!(
+            refused.to_string().contains("ODAL_EVIDENCE_CONTENT"),
+            "{refused}"
+        );
+    }
     sqlx::query("INSERT INTO odal.evidence_file_erasure (sha256, basis) VALUES ($1, 'uncited')")
         .bind(&sha256)
         .execute(app.pool())
         .await
         .expect("odal_app may append an erasure record");
+    assert!(
+        sqlx::query("UPDATE odal.evidence_file_content SET content = '' WHERE sha256 = $1")
+            .bind(&sha256)
+            .execute(&admin)
+            .await
+            .is_err(),
+        "bytes must not change, with or without a record"
+    );
+    let deleted = sqlx::query(delete_bytes)
+        .bind(&sha256)
+        .execute(app.pool())
+        .await
+        .expect("odal_app may delete recorded bytes");
+    assert_eq!(deleted.rows_affected(), 1);
     assert!(
         sqlx::query("DELETE FROM odal.evidence_file_erasure WHERE sha256 = $1")
             .bind(&sha256)

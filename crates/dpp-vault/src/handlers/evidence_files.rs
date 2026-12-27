@@ -1,5 +1,7 @@
 //! Explicit retention checks and erasure of evidence bytes.
 
+use std::collections::{BTreeSet, HashMap};
+
 use axum::{extract::State, response::IntoResponse as _};
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use dpp_domain::{DppError, unsold_goods::EnterpriseSize};
@@ -7,12 +9,16 @@ use dpp_types::{
     DiscardRecordStore, ErasableFile, EvidenceErasureBasis, EvidenceFileCitation, EvidenceStore,
     StoredUnsoldGoodsDisclosure, UnsoldGoodsDisclosureStore,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use dpp_common::extract::Json;
 
-use crate::{handlers::error::internal_error, middleware::scope::RequireAdmin, state::AppState};
+use crate::{
+    handlers::error::{internal_error, validation_error},
+    middleware::scope::RequireAdmin,
+    state::AppState,
+};
 
 /// How long a file nothing cites is kept, for whoever is about to attach it.
 const UNCITED_GRACE: TimeDelta = TimeDelta::days(7);
@@ -48,6 +54,23 @@ pub struct ErasedEvidenceFileView {
     pub cited_by: Vec<EvidenceFileCitationView>,
     /// When the content row was removed.
     pub erased_at: chrono::DateTime<Utc>,
+}
+
+/// The files an admin decided to erase.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EraseEvidenceFilesRequest {
+    /// Their hashes, out of the list of erasable files.
+    pub sha256: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceErasureView {
+    /// The named files whose bytes are gone, by this request or an earlier one.
+    pub erased: Vec<ErasedEvidenceFileView>,
+    /// The named files that may not be erased, or that the node does not know.
+    pub kept: Vec<String>,
 }
 
 /// Determine which files may be erased at `now`, using core's retention calculation.
@@ -116,6 +139,11 @@ pub async fn find_erasable_files(
     Ok(erasable)
 }
 
+/// The day of the latest disclosure of the year `discarded_on` is in.
+///
+/// The latest day and not the latest version: every version is a disclosure that was
+/// made, and its documents are kept for five years after it. A correction that states an
+/// earlier day therefore never lets a document go sooner.
 fn latest_disclosure_date(
     publications: &[StoredUnsoldGoodsDisclosure],
     discarded_on: NaiveDate,
@@ -174,16 +202,23 @@ pub async fn evidence_files_erasable_handler(
     .into_response()
 }
 
-/// Erase every currently eligible file, requiring an explicit admin POST.
+/// Erase the files the request names, those of them that may be erased.
+///
+/// The caller names them so that nothing goes which nobody looked at: a file that became
+/// erasable after the list was read is not in the request.
 pub async fn evidence_files_erase_handler(
     State(state): State<AppState>,
     RequireAdmin(_auth): RequireAdmin,
+    Json(request): Json<EraseEvidenceFilesRequest>,
 ) -> axum::response::Response {
+    if request.sha256.is_empty() {
+        return validation_error("`sha256` has to name at least one file.");
+    }
     let size = match state.service.enterprise_size().await {
         Ok(size) => size,
         Err(error) => return internal_error(error),
     };
-    let files = match find_erasable_files(
+    let erasable: HashMap<_, _> = match find_erasable_files(
         state.evidence_store.as_ref(),
         state.discard_records.as_ref(),
         state.unsold_goods_disclosures.as_ref(),
@@ -192,22 +227,54 @@ pub async fn evidence_files_erase_handler(
     )
     .await
     {
-        Ok(files) => files,
+        Ok(files) => files
+            .into_iter()
+            .map(|file| (file.sha256.clone(), file))
+            .collect(),
         Err(error) => return internal_error(error),
     };
-    let mut erased = Vec::new();
-    for file in files {
-        let erasure = match state.evidence_store.erase(&file).await {
-            Ok(Some(erasure)) => erasure,
-            Ok(None) => continue,
+    let mut answer = EvidenceErasureView {
+        erased: Vec::new(),
+        kept: Vec::new(),
+    };
+    for sha256 in request.sha256.into_iter().collect::<BTreeSet<_>>() {
+        match erase_named(
+            state.evidence_store.as_ref(),
+            &sha256,
+            erasable.get(&sha256),
+        )
+        .await
+        {
+            Ok(Some(erased)) => answer.erased.push(erased),
+            Ok(None) => answer.kept.push(sha256),
             Err(error) => return internal_error(error),
-        };
-        erased.push(ErasedEvidenceFileView {
-            sha256: file.sha256,
-            basis: file.basis.as_db_value().to_owned(),
-            cited_by: citation_views(&file.citations),
-            erased_at: erasure.erased_at,
-        });
+        }
     }
-    Json(erased).into_response()
+    Json(answer).into_response()
+}
+
+/// The erasure of one file, made now or earlier. A request whose answer was lost can be
+/// sent again and is told of everything it erased.
+async fn erase_named(
+    store: &dyn EvidenceStore,
+    sha256: &str,
+    erasable: Option<&ErasableFile>,
+) -> Result<Option<ErasedEvidenceFileView>, DppError> {
+    let made_now = match erasable {
+        Some(file) => store.erase(file).await?,
+        None => None,
+    };
+    let erasure = match made_now {
+        Some(erasure) => Some(erasure),
+        None => store.erasure(sha256).await?,
+    };
+    let Some(erasure) = erasure else {
+        return Ok(None);
+    };
+    Ok(Some(ErasedEvidenceFileView {
+        sha256: sha256.to_owned(),
+        basis: erasure.basis.as_db_value().to_owned(),
+        cited_by: citation_views(&store.citations(sha256).await?),
+        erased_at: erasure.erased_at,
+    }))
 }

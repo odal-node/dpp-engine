@@ -259,7 +259,7 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
                 run_discard_export(&from, &to, &out).await
             }
             UnsoldGoodsCommands::Erasable => run_discard_erasable().await,
-            UnsoldGoodsCommands::Erase { yes } => run_discard_erase(yes).await,
+            UnsoldGoodsCommands::Erase { sha256, yes } => run_discard_erase(&sha256, yes).await,
             UnsoldGoodsCommands::Attach {
                 record,
                 kind,

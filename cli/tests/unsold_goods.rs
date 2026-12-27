@@ -230,7 +230,7 @@ fn erase_refuses_without_yes_before_making_a_request() {
     let home = home_with_node(&origin);
     let run = odal_env(
         home.path(),
-        &["unsold-goods", "erase"],
+        &["unsold-goods", "erase", "aa"],
         &[("ODAL_API_KEY", "odal_sk_test")],
     );
 
@@ -243,12 +243,15 @@ fn erase_refuses_without_yes_before_making_a_request() {
 }
 
 #[test]
-fn erase_posts_only_when_explicitly_confirmed() {
-    let (origin, received) = recording_server("200 OK", "[]");
+fn erase_names_the_files_and_says_what_became_of_each() {
+    let (origin, received) = recording_server(
+        "200 OK",
+        r#"{"erased":[{"sha256":"aa","basis":"uncited","citedBy":[],"erasedAt":"2026-12-01T00:00:00Z"}],"kept":["bb"]}"#,
+    );
     let home = home_with_node(&origin);
     let run = odal_env(
         home.path(),
-        &["unsold-goods", "erase", "--yes"],
+        &["unsold-goods", "erase", "aa", "bb", "--yes"],
         &[("ODAL_API_KEY", "odal_sk_test")],
     );
 
@@ -258,7 +261,10 @@ fn erase_posts_only_when_explicitly_confirmed() {
         .expect("the CLI sent the explicit erase request");
     assert_eq!(request.method, "POST");
     assert_eq!(request.path, "/vault/api/v1/evidence-files/erasable/erase");
-    assert!(request.body.is_empty());
+    let body: serde_json::Value = serde_json::from_slice(&request.body).expect("JSON request");
+    assert_eq!(body, serde_json::json!({ "sha256": ["aa", "bb"] }));
+    assert!(run.stdout.contains("Erased aa"), "{}", run.output());
+    assert!(run.stdout.contains("Kept bb"), "{}", run.output());
 }
 
 #[test]

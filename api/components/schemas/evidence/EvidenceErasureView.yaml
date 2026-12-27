@@ -1,0 +1,17 @@
+type: object
+description: What became of the files a request named.
+required:
+  - erased
+  - kept
+additionalProperties: false
+properties:
+  erased:
+    type: array
+    description: The files whose bytes are gone, by this request or an earlier one.
+    items:
+      $ref: ./ErasedEvidenceFileView.yaml
+  kept:
+    type: array
+    description: The files that may not be erased, or that the node does not know.
+    items:
+      type: string

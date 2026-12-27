@@ -723,6 +723,19 @@ fn object_cases() -> Vec<ObjectCase> {
             erased_at: chrono::Utc::now(),
         }
     );
+    case!(
+        "EraseEvidenceFilesRequest",
+        dpp_vault::handlers::evidence_files::EraseEvidenceFilesRequest {
+            sha256: vec!["b".repeat(64)],
+        }
+    );
+    case!(
+        "EvidenceErasureView",
+        dpp_vault::handlers::evidence_files::EvidenceErasureView {
+            erased: Vec::new(),
+            kept: vec!["b".repeat(64)],
+        }
+    );
     case!("CheckResult", fixtures::check_result());
     case!("VerificationReport", fixtures::verification_report());
 

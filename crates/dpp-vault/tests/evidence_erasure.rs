@@ -356,6 +356,25 @@ async fn the_latest_publication_of_the_year_decides_how_long_documents_are_kept(
     assert_eq!(after[0].basis, EvidenceErasureBasis::KeepUntilPassed);
 }
 
+/// The other way round: a correction that states an earlier day does not let the
+/// documents of the disclosure it corrects go sooner.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_day_in_a_correction_does_not_shorten_the_keeping() {
+    let setup = setup().await;
+    let record_id = store_record(&setup, "2016-02-01").await;
+    let attached = attach_file(&setup, &record_id, b"evidence of a year dated back").await;
+    assert_eq!(attached.status().as_u16(), 201);
+    let first =
+        publish_2016_in_a_sustainability_report(&setup, "2020-03-01", None, "back-first").await;
+    publish_2016_in_a_sustainability_report(&setup, "2017-03-01", Some(&first), "back-second")
+        .await;
+
+    for (day, erasable) in [("2023-01-01", 0), ("2025-03-02", 1)] {
+        let found = find_erasable(&setup, day.parse().expect("a day")).await;
+        assert_eq!(found.len(), erasable, "on {day}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn uncited_files_need_more_than_seven_days_and_erasure_is_idempotent() {
     let setup = setup().await;
@@ -409,47 +428,76 @@ async fn uncited_files_need_more_than_seven_days_and_erasure_is_idempotent() {
             .any(|file| file["sha256"] == recent_sha)
     );
 
-    let erased = reqwest::Client::new()
-        .post(format!(
-            "{}/api/v1/evidence-files/erasable/erase",
-            setup.base
-        ))
-        .bearer_auth(&setup.admin)
-        .send()
-        .await
-        .expect("explicit admin erase");
-    assert_eq!(erased.status().as_u16(), 200);
-    let erased: Value = erased.json().await.expect("erased list");
-    assert_eq!(erased.as_array().unwrap().len(), 1);
-    assert_eq!(erased[0]["sha256"], old_sha);
-    assert_eq!(erased[0]["basis"], "uncited");
+    // Only what is named goes, and what is named is checked again.
+    let named = [&old_sha, &recent_sha, &"c".repeat(64)];
+    let answer = erase(&setup, json!({ "sha256": named })).await;
+    assert_eq!(answer.status().as_u16(), 200);
+    let first: Value = answer.json().await.expect("what became of each");
+    assert_eq!(first["erased"].as_array().unwrap().len(), 1, "{first}");
+    assert_eq!(first["erased"][0]["sha256"], old_sha);
+    assert_eq!(first["erased"][0]["basis"], "uncited");
+    let mut kept = [recent_sha.clone(), "c".repeat(64)];
+    kept.sort();
+    assert_eq!(first["kept"], json!(kept));
     let evidence = PgEvidenceFileRepo::new(setup._pg.dal.clone());
     assert!(matches!(
         evidence.get(&old_sha).await.expect("read the erased file"),
         Some(EvidenceContent::Erased(_))
     ));
-    assert!(
-        evidence
-            .erasure(&old_sha)
-            .await
-            .expect("read erasure")
-            .is_some()
-    );
 
-    let repeated = reqwest::Client::new()
+    // The same request again, as after a lost answer, is answered alike.
+    let again = erase(&setup, json!({ "sha256": named })).await;
+    assert_eq!(again.json::<Value>().await.expect("the same"), first);
+
+    for body in [json!({}), json!({ "sha256": [] })] {
+        let refused = erase(&setup, body.clone()).await.status().as_u16();
+        assert_eq!(refused, 422, "{body}");
+    }
+}
+
+/// A file that became erasable after the list was read is not erased with the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_the_request_does_not_name_is_kept() {
+    let setup = setup().await;
+    let (named, unnamed) = ("a".repeat(64), "b".repeat(64));
+    for sha256 in [&named, &unnamed] {
+        store_uncited(&setup, sha256, Utc::now() - Duration::days(8)).await;
+    }
+    assert_eq!(find_erasable_at(&setup, Utc::now()).await.len(), 2);
+
+    let answer = erase(&setup, json!({ "sha256": [named] })).await;
+    let answer: Value = answer.json().await.expect("what became of it");
+    assert_eq!(answer["erased"].as_array().unwrap().len(), 1, "{answer}");
+    let left = find_erasable_at(&setup, Utc::now()).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].sha256, unnamed);
+}
+
+async fn erase(setup: &Setup, body: Value) -> reqwest::Response {
+    reqwest::Client::new()
         .post(format!(
             "{}/api/v1/evidence-files/erasable/erase",
             setup.base
         ))
         .bearer_auth(&setup.admin)
+        .json(&body)
         .send()
         .await
-        .expect("repeat erase");
-    assert_eq!(repeated.status().as_u16(), 200);
-    assert_eq!(
-        repeated.json::<Value>().await.expect("empty result"),
-        json!([])
-    );
+        .expect("erase request")
+}
+
+async fn store_uncited(setup: &Setup, sha256: &str, at: DateTime<Utc>) {
+    for statement in [
+        "INSERT INTO odal.evidence_file (sha256, created_at) VALUES ($1, $2)",
+        "INSERT INTO odal.evidence_file_content (sha256, content) SELECT $1, 'x' WHERE $2 IS NOT NULL",
+    ] {
+        dpp_dal::pg::sqlx::query(statement)
+            .bind(sha256)
+            .bind(at)
+            .execute(setup._pg.dal.pool())
+            .await
+            .expect("store a file nothing cites");
+    }
 }
 
 /// The seven days are counted from the hour the file was stored. By calendar days, a file
@@ -559,10 +607,17 @@ async fn an_export_that_cannot_read_a_document_breaks_off() {
             .as_u16(),
         201
     );
-    dpp_dal::pg::sqlx::query("DELETE FROM odal.evidence_file_content")
-        .execute(setup._pg.dal.pool())
+    // The database does not let bytes go without a record, so the fault has to be made.
+    let admin = dpp_dal::pg::sqlx::PgPool::connect(setup._pg.admin_url())
         .await
-        .expect("lose the bytes");
+        .expect("admin connect");
+    dpp_dal::pg::sqlx::raw_sql(
+        "ALTER TABLE odal.evidence_file_content DISABLE TRIGGER evidence_file_content_guard;
+         DELETE FROM odal.evidence_file_content;",
+    )
+    .execute(&admin)
+    .await
+    .expect("lose the bytes");
 
     let export = reqwest::Client::new()
         .get(format!(

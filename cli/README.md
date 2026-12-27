@@ -281,7 +281,7 @@ may have to be erased is held outside it, in a record the passport names.
 | `odal unsold-goods list --start <YYYY-MM-DD> --end <YYYY-MM-DD> [--json]` | List the discard records of a financial year, earliest discard first; the table shows each record's lint count and `--json` includes findings | admin |
 | `odal unsold-goods export --from <YYYY-MM-DD> --to <YYYY-MM-DD> --out <file.zip>` | Save the inclusive period's records and their evidence files as one ZIP archive | admin |
 | `odal unsold-goods erasable` | List evidence files whose retention has passed, including their erasure basis and citations | admin |
-| `odal unsold-goods erase --yes` | Explicitly erase all currently eligible evidence bytes; refuses without `--yes` | admin |
+| `odal unsold-goods erase <sha256>... --yes` | Erase the named files, by the hashes `erasable` prints, and say which were kept; refuses without `--yes` | admin |
 | `odal unsold-goods disclosure draft --financial-year-start <date> --financial-year-end <date> --input <file> [--json]` | Draft a disclosure from stored discard records; the input file holds the entity, line descriptions and measures | admin |
 | `odal unsold-goods disclosure publish --financial-year-start <date> --financial-year-end <date> (--input <file> \| --sustainability-report-url <url> --published-on <date>) [--supersedes <id>]` | Publish an immutable report version; use global `--idempotency-key` for retries | admin |
 | `odal unsold-goods disclosure list [--json]` | List every published version; a year's latest one is marked when a discard record was added after it | admin |
@@ -301,7 +301,7 @@ missing` shows which are still absent. `record` is not idempotent by itself, so
 pass `--idempotency-key` when retrying it: there is no delete.
 
 Evidence bytes are not erased automatically. Review `odal unsold-goods erasable`
-and then pass `--yes` to `odal unsold-goods erase`; the hash, citations and
+and then name its files to `odal unsold-goods erase` with `--yes`; the hash, citations and
 erasure record remain, and an export identifies the erased date without including
 the bytes.
 

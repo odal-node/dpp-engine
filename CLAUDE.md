@@ -505,7 +505,7 @@ unprotected one. Read the table in the code.
 | GET | `/vault/api/v1/discard-records?financialYearStart&financialYearEnd` | Bearer (admin) | The discard records whose day of discard falls in the year, both days included, earliest first |
 | GET | `/vault/api/v1/discard-records/export?from&to` | Bearer (admin) | ZIP with period records, evidence citations and one `files/<sha256>` entry per distinct file; both dates inclusive. An erased file has no entry and stays in the manifest with `erasedOn` |
 | GET | `/vault/api/v1/evidence-files/erasable` | Bearer (admin) | Evidence hashes, citations and basis currently eligible for explicit erasure |
-| POST | `/vault/api/v1/evidence-files/erasable/erase` | Bearer (admin) | Erase currently eligible file bytes and append immutable erasure records; a second call erases nothing |
+| POST | `/vault/api/v1/evidence-files/erasable/erase` | Bearer (admin) | Erase the bytes of the files the body names, those that are eligible, with an immutable record of each; names the ones kept. The same request again gives the same answer |
 | POST | `/vault/api/v1/unsold-goods/disclosures/draft` | Bearer (admin) | Compute a non-persisted disclosure draft for a financial year from stored discard records; returns core lint, schema errors, exclusions, undocumented derogations and delivery comparisons |
 | POST | `/vault/api/v1/unsold-goods/disclosures` | Bearer (admin) | Publish a signed report or sustainability-report link as an immutable version. Keyed. Later versions name the latest `supersedes` id |
 | GET | `/vault/api/v1/unsold-goods/disclosures` | Bearer (admin) | List every published version, newest year and version first; report payloads are decoded from their JWS, and each latest version marks records added since publication |
@@ -569,7 +569,7 @@ The internal endpoints are mTLS-gated (`CN=odal-vault`).
 |--------|------|------|---------|
 | GET | `/health` | None | Health |
 | GET | `/ready` | None | Ready |
-| GET | `/dpp/{dppId}` | None | Content-negotiated (HTML, JSON-LD, or AAS Environment); `406` for anything else |
+| GET | `/dpp/{dppId}` | None | Content-negotiated (HTML, the signed JSON payload, JSON-LD, the JWS, or AAS Environment); `406` for anything else |
 | GET | `/dpp/{dppId}/qr` | None | QR code PNG |
 | GET | `/01/{gtin}` | None | GS1 Digital Link resolver (redirect / linkset) |
 | GET | `/01/{gtin}/21/{serial}` | None | Same, with AI 21 — what `publish` mints for an item-level passport or one stating no level |

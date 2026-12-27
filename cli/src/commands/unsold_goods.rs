@@ -101,19 +101,30 @@ pub async fn run_discard_erasable() -> Result<()> {
 }
 
 /// `odal unsold-goods erase` — explicitly confirm and erase eligible bytes.
-pub async fn run_discard_erase(yes: bool) -> Result<()> {
+pub async fn run_discard_erase(sha256: &[String], yes: bool) -> Result<()> {
     if !yes {
         anyhow::bail!(
             "Refusing to erase evidence bytes without --yes; inspect `odal unsold-goods erasable` first"
         );
     }
     let (client, cfg) = crate::http::load_client()?;
-    let erased = action_discard_erase(&client, &cfg).await?;
-    if erased.as_array().is_some_and(Vec::is_empty) {
-        println!("No evidence files were erased.");
-        return Ok(());
+    let answer = action_discard_erase(sha256, &client, &cfg).await?;
+    let named = |member: &str| {
+        answer[member]
+            .as_array()
+            .with_context(|| format!("the node's answer has no list `{member}`"))
+    };
+    for file in named("erased")? {
+        println!(
+            "Erased {} ({}).",
+            plain(file, "sha256"),
+            plain(file, "erasedAt")
+        );
     }
-    println!("{}", serde_json::to_string_pretty(&erased)?);
+    for file in named("kept")? {
+        let sha256 = file.as_str().unwrap_or("-");
+        println!("Kept {sha256}: it may not be erased, or the node does not know it.");
+    }
     Ok(())
 }
 
