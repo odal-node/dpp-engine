@@ -65,8 +65,8 @@ fn a_compromise_rotation_revokes_the_replaced_key() {
         "the old key is no longer published: {out}"
     );
     assert!(
-        out.contains("old DID snapshot"),
-        "the output warns about historical evidence files: {out}"
+        out.contains("offline needs the current document"),
+        "the output says what an offline check of older files needs: {out}"
     );
 }
 

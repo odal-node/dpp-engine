@@ -305,11 +305,13 @@ async fn a_malformed_digest_never_reaches_the_network() {
     let state = Arc::new(MockState::default());
     let base_url = mock_server::spawn(state.clone()).await;
 
-    let result = adapter_for(&base_url, MOCK_KEY)
-        .seal(seal_request("not-a-sha256".into()))
-        .await;
-
-    assert!(result.is_err());
+    // The second is cut for its label inside a character of two bytes.
+    for digest in ["not-a-sha256", "0123456789abcdeé"] {
+        let result = adapter_for(&base_url, MOCK_KEY)
+            .seal(seal_request(digest.into()))
+            .await;
+        assert!(result.is_err(), "{digest}");
+    }
     assert!(
         state.received_body.lock().unwrap().is_none(),
         "a bad digest was sent anyway — every call to this endpoint is billed"

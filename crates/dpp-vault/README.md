@@ -38,7 +38,7 @@ tested route list, with each route's scope and error codes.
    refused when the statement cannot be made, and any other group publishes without
    one and carries a lint notice.
 3. The public view is computed once (`public_view.rs`) and the passport is signed as
-   an Ed25519 JWS through the `IdentityPort`. In the node this is the in-process
+   a compact JWS, with whichever key the node signs with, through the `IdentityPort`. In the node this is the in-process
    `LocalIdentityService`.
 4. The passport row, its archived prior version, its audit entry, its EU registry
    outbox row and its webhook deliveries are written in one transaction. After the

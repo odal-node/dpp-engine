@@ -21,6 +21,7 @@
 //!
 
 mod amend;
+pub use amend::AmendError;
 mod claim;
 mod create;
 /// What create asks of an assembled draft that needs no store, shared with the
@@ -508,13 +509,17 @@ impl PassportService {
         let written = match passport {
             None => None,
             Some(PassportWrite::Insert(p)) => Some(self.repo.create(p).await?),
-            Some(PassportWrite::Replace(p)) => Some(match (registration, &self.registry_outbox) {
-                (Some(payload), Some(outbox)) => {
-                    outbox.commit_publish(&p, payload).await?;
-                    p
-                }
-                _ => self.repo.update(p).await?,
-            }),
+            // What the passport was read as is not compared here: only the
+            // state-change log holds the row while it writes.
+            Some(PassportWrite::Replace { passport: p, .. }) => {
+                Some(match (registration, &self.registry_outbox) {
+                    (Some(payload), Some(outbox)) => {
+                        outbox.commit_publish(&p, payload).await?;
+                        p
+                    }
+                    _ => self.repo.update(p).await?,
+                })
+            }
             Some(PassportWrite::Status(id, status)) => {
                 Some(self.repo.update_status(id, status).await?)
             }
@@ -967,7 +972,10 @@ mod separate_commit_tests {
             Some("published"),
         );
         let change = StateChange::new(audit)
-            .with_passport(PassportWrite::Replace(passport.clone()))
+            .with_passport(PassportWrite::Replace {
+                passport: passport.clone(),
+                read: Box::new(passport.clone()),
+            })
             .with_registration(payload.clone());
 
         let written = harness

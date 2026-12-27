@@ -50,6 +50,7 @@ backoff. **Verifiable evidence:** a signed evidence dossier is generated and sto
 call, then checked against its own signatures and hash chains with `odal verify` or the
 evidence API. Tests enforce each of these.
 
-The signed ruleset channel verifies Ed25519-signed bundles and refuses forged or stale
-ones, but today a swap changes only the version the node reports: the rules that run are
-compiled in. See `crates/dpp-node/src/infra/ruleset.rs`.
+The signed ruleset channel verifies each bundle against the publisher's pinned key,
+Ed25519 or the one a JWK states, and refuses forged or stale ones, but today a swap
+changes only the version the node reports: the rules that run are compiled in. See
+`crates/dpp-node/src/infra/ruleset.rs`.

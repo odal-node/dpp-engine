@@ -53,10 +53,20 @@ use crate::transfer::VersionedChain;
 pub enum PassportWrite {
     /// A new passport. Nothing is archived: archiving starts at the first change.
     Insert(Passport),
-    /// The stored passport replaced by this one, as publish does. Its
+    /// The stored passport replaced by `passport`, as publish does. Its
     /// `compliance_result` is stored as it stands: `None` removes a stored
     /// determination and clears the two columns projected from it.
-    Replace(Passport),
+    Replace {
+        /// The passport to store.
+        passport: Passport,
+        /// The stored passport as it was read, before anything was changed.
+        ///
+        /// Publish signs between its read and this write, which takes time. A
+        /// retirement or an edit committed in between would be overwritten by
+        /// content that never saw it, so the log compares the two under the row
+        /// lock and refuses the write when the stored passport has moved.
+        read: Box<Passport>,
+    },
     /// The stored passport's status set, and nothing else.
     Status(PassportId, PassportStatus),
     /// A draft edited by its caller.

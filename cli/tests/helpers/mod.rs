@@ -268,6 +268,26 @@ pub fn recording_server(
     status_line: &'static str,
     body: &'static str,
 ) -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    answering_server(move |_| Some((status_line, body.to_owned())))
+}
+
+/// Start a server that reads each request whole and closes the connection without
+/// answering: a node that acted on a request and whose answer was lost.
+///
+/// Returns its origin and the requests it received. The thread runs until the test
+/// process exits.
+pub fn hang_up_server() -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    answering_server(|_| None)
+}
+
+/// Start a server that gives each request the status line and the JSON body `answer` has
+/// for it, or closes the connection where it has none.
+///
+/// Returns its origin and the requests it received. The thread runs until the test
+/// process exits.
+pub fn answering_server(
+    mut answer: impl FnMut(&Recorded) -> Option<(&'static str, String)> + Send + 'static,
+) -> (String, std::sync::mpsc::Receiver<Recorded>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port");
     let port = listener.local_addr().expect("read the bound port").port();
     let (sent, received) = std::sync::mpsc::channel();
@@ -276,7 +296,11 @@ pub fn recording_server(
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let recorded = read_request(&mut stream);
+            let answered = answer(&recorded);
             let _ = sent.send(recorded);
+            let Some((status_line, body)) = answered else {
+                continue;
+            };
             let response = format!(
                 "HTTP/1.1 {status_line}\r\n\
                  Content-Type: application/json\r\n\
@@ -286,27 +310,6 @@ pub fn recording_server(
             );
             let _ = stream.write_all(response.as_bytes());
             let _ = stream.flush();
-        }
-    });
-
-    (format!("http://127.0.0.1:{port}"), received)
-}
-
-/// Start a server that reads each request whole and closes the connection without
-/// answering: a node that acted on a request and whose answer was lost.
-///
-/// Returns its origin and the requests it received. The thread runs until the test
-/// process exits.
-pub fn hang_up_server() -> (String, std::sync::mpsc::Receiver<Recorded>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port");
-    let port = listener.local_addr().expect("read the bound port").port();
-    let (sent, received) = std::sync::mpsc::channel();
-
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let _ = sent.send(read_request(&mut stream));
-            drop(stream);
         }
     });
 

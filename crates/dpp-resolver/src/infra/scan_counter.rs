@@ -335,6 +335,17 @@ pub fn spawn_scan_flush(
 mod tests {
     use super::*;
 
+    /// The node judges by it whether the counts have stopped coming, so an empty batch, which
+    /// is the heartbeat, declares it too.
+    #[test]
+    fn every_batch_declares_how_often_batches_are_sent() {
+        let counter = ScanCounter::with_flush_interval(Duration::from_secs(300));
+        assert_eq!(counter.drain().flush_interval_secs, Some(300));
+        counter.record_scan("dpp-1", ScanVariant::Html);
+        assert_eq!(counter.drain().flush_interval_secs, Some(300));
+        assert_eq!(ScanCounter::default().drain().flush_interval_secs, None);
+    }
+
     #[test]
     fn accumulates_and_drains() {
         let c = ScanCounter::default();

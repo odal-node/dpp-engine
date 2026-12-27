@@ -10,6 +10,7 @@
 
 mod helpers;
 
+use dpp_common::extract::MAX_JSON_DEPTH;
 use dpp_types::STANDALONE_OPERATOR_ID;
 use helpers::{TestClient, make_jwt, seed_complete_operator, start_postgres, start_vault};
 
@@ -181,4 +182,48 @@ async fn evidence_endpoints_404_for_unknown_ids() {
         )
         .await;
     assert_eq!(resp.status(), 404, "verify for unknown dossier is 404");
+}
+
+/// What a request holds is stored inside more JSON. Nested 124 levels, it made a dossier
+/// that a JSON reader refuses, which is why a body has a limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_body_may_hold_can_be_read_back_from_a_dossier() {
+    let pg = start_postgres().await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    seed_complete_operator(&pg.dal).await;
+    let client = TestClient::new(&vault_url, make_jwt(STANDALONE_OPERATOR_ID));
+
+    let resp = client.post_json("/api/v1/dpp", create_body()).await;
+    let passport: serde_json::Value = resp.json().await.unwrap();
+    let id = passport["id"].as_str().unwrap().to_owned();
+    let resp = client
+        .post_json(&format!("/api/v1/dpp/{id}/publish"), serde_json::json!({}))
+        .await;
+    assert_eq!(resp.status(), 200);
+
+    for (levels, status) in [(MAX_JSON_DEPTH + 1, 400), (MAX_JSON_DEPTH, 200)] {
+        // The body and the innermost object are a level each.
+        let recovery = (2..levels).fold(
+            serde_json::json!({}),
+            |inner, _| serde_json::json!({ "part": inner }),
+        );
+        let body =
+            serde_json::json!({ "reason": { "kind": "exported" }, "materialRecovery": recovery });
+        let resp = client
+            .post_json(&format!("/api/v1/dpp/{id}/eol"), body)
+            .await;
+        assert_eq!(resp.status(), status, "{levels} levels");
+    }
+
+    let resp = client
+        .post_json(&format!("/api/v1/dpp/{id}/evidence"), serde_json::json!({}))
+        .await;
+    assert_eq!(resp.status(), 201);
+    let record: serde_json::Value = resp.json().await.expect("the dossier just made");
+    let dossier = format!("/api/v1/evidence/{}", record["id"].as_str().unwrap());
+    let resp = client.get(&dossier).await;
+    assert_eq!(resp.status(), 200);
+    let document: serde_json::Value = resp.json().await.expect("the stored dossier");
+    let resp = client.post_json("/api/v1/evidence/verify", document).await;
+    assert_eq!(resp.status(), 200, "the same document, uploaded");
 }
