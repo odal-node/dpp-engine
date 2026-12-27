@@ -2587,7 +2587,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          $ref: '#/components/responses/IdempotentRequestInFlight'
+          $ref: '#/components/responses/OperatorNotSetUp'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -2747,7 +2747,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          $ref: '#/components/responses/IdempotentRequestInFlight'
+          $ref: '#/components/responses/OperatorNotSetUp'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -3565,7 +3565,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: Invalid publication form, a financial year that ends before it starts, `supersedes` on a first version, or a report that fails core's schema. The last lists what failed in `errors`.
+          description: Invalid publication form, a financial year that ends before it starts, a `publishedOn` in the future, `supersedes` on a first version, or a report that fails core's schema. The last lists what failed in `errors`.
           content:
             application/problem+json:
               schema:
@@ -5182,16 +5182,22 @@ paths:
         construction.
 
         Content negotiation via `Accept` header:
-        - `application/json` / `application/ld+json` (default): JSON-LD
-          passport data
+        - `application/json` (default): the signed public payload itself, byte
+          for byte
+        - `application/ld+json`: the same payload as JSON-LD, with its
+          `@context` and, in `publicJwsSignature`, its proof
+        - `application/jose`: the proof, a compact JWS whose payload is the
+          `application/json` representation
         - `text/html`: the consumer-facing HTML passport page with operator
           branding (logo, colours)
         - `application/aas+json`: an IDTA Asset Administration Shell
           Environment (see below)
 
-        An absent, empty, `*/*`, `application/*`, `application/json` or
-        `application/ld+json` header all reach the JSON-LD default. Only a
-        header naming something this route cannot produce gets `406`.
+        An absent, empty, `*/*` or `application/*` header reaches the
+        `application/json` default. Between the first three the highest `q`
+        wins. At equal `q` a type given by name goes before a wildcard, and
+        then the one written first. Only a header naming nothing this route
+        can produce gets `406`.
 
         Responses carry `Vary: Accept`.
 
@@ -5223,6 +5229,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RedactedPassportResponse'
+            application/ld+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/RedactedPassportResponse'
+                description: 'The same payload with two members added: `@context`, and `publicJwsSignature`, the proof that covers the payload without them.'
+            application/jose:
+              schema:
+                type: string
+                description: The passport's public proof, a compact JWS. Its decoded payload is the `application/json` representation, byte for byte. The key is the one its `kid` names in the operator's DID document.
             text/html:
               schema:
                 type: string
@@ -5241,7 +5256,7 @@ paths:
 
                   **Public tier only.** The passport is filtered through the
                   disclosure seam before any AAS mapper sees it, so this door
-                  never carries a field the JSON-LD door would withhold.
+                  never carries a field the resolver does not hold to be public.
                   Restricted and conformity-tier data require a credentialed
                   channel and a different projection.
 
@@ -5325,6 +5340,8 @@ paths:
               schema:
                 type: string
                 description: Consumer-facing withdrawal page.
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             The Asset Administration Shell environment could not be built from this
@@ -5337,9 +5354,13 @@ paths:
         '502':
           description: |
             The vault this resolver fronts could not be reached, failed, or gave an
-            answer that could not be read. Deliberately not `404`: the identifier
-            may be perfectly good, so a consumer should retry rather than conclude
-            the product has no passport.
+            answer that could not be read. Or the view it signed holds a field this
+            resolver does not know to be public, as when the resolver is older than
+            its node. Such a view is not cut to fit, since its proof covers all of
+            it: `application/json`, `application/ld+json` and `application/jose`
+            are refused. Deliberately not `404`: the identifier may be perfectly
+            good, so a consumer should retry rather than conclude the product has no
+            passport.
           content:
             application/problem+json:
               schema:
@@ -5426,6 +5447,8 @@ paths:
               schema:
                 type: string
                 format: binary
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: QR encoding failed. Empty body.
           content:
@@ -5518,6 +5541,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5579,6 +5604,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5639,6 +5666,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5706,6 +5735,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5764,6 +5795,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5829,6 +5862,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5894,6 +5929,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5965,6 +6002,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -6025,6 +6064,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -6053,6 +6094,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResolverDescription'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /vault/health:
     get:
       operationId: vaultHealth
@@ -6555,9 +6598,9 @@ components:
         - $ref: '#/components/schemas/PassportProperties'
         - $ref: '#/components/schemas/RedactedPassportRequired'
       description: |-
-        A Digital Product Passport as a **redacted** read serves it: the public reads, the audience-scoped credential read and the resolver's JSON representation. It is the same record as `PassportResponse`, filtered by the disclosure policy for the audience asking, so fewer fields are always present.
+        A Digital Product Passport as a **redacted** read serves it: the public reads, the audience-scoped credential read and the resolver's JSON and JSON-LD representations. It is the same record as `PassportResponse`, filtered by the disclosure policy for the audience asking, so fewer fields are always present.
         Which fields a redacted view always carries is not written by hand. The list is derived from the disclosure policy, for every product group, every schema version and every audience these routes serve, and kept in `RedactedPassportRequired.yaml`. A field the policy withholds from any of them, such as `retentionLocked`, is not in it.
-        Proofs are not part of a redacted payload: the redaction removes `jwsSignature`, `seal` and `disclosureSignatures` for every audience, and the route attaches the one proof that covers the bytes it serves.
+        Proofs are not part of a redacted payload: the redaction removes `jwsSignature`, `seal` and `disclosureSignatures` for every audience, and the route attaches the one proof that covers the bytes it serves. The resolver's `application/json` attaches none: it is the signed payload, and the proof has a representation of its own.
     RedactedPassportRequired:
       required:
         - id
@@ -12498,6 +12541,10 @@ components:
 
         While a first attempt is still running, a duplicate receives `409` with
         `Retry-After`.
+
+        A `409` from the operation itself, a `429` and a `5xx` are not kept, since the
+        same request can succeed later: sending the key again runs it again. Every
+        other outcome is, a refusal included.
       schema:
         type: string
         minLength: 1
@@ -12606,6 +12653,36 @@ components:
             title: Internal Server Error
             status: 500
             detail: An internal error occurred.
+    OperatorNotSetUp:
+      description: |
+        One of two conflicts, told apart by the problem document.
+
+        **The operator is not set up yet.** The record refers to it, so nothing was
+        stored. Set it up with `PATCH /vault/api/v1/operator`, then send this again,
+        under the same `Idempotency-Key` if it carried one.
+
+        **An earlier attempt carrying this `Idempotency-Key` is still running.**
+        Returned instead of letting a duplicate execute alongside it. Retry shortly
+        with the same key and the same body; `Retry-After` carries the suggested
+        delay. A claim left behind by a process that died mid-request is reclaimed
+        automatically after 60 seconds, so this can never wedge a key permanently.
+      headers:
+        Retry-After:
+          description: |
+            Present for an identical keyed request that is still in flight; its value
+            suggests when to retry.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://problems.odal-node.io/conflict
+            title: Conflict
+            status: 409
+            detail: The operator is not set up yet, and this record refers to it. Set it up with PATCH /vault/api/v1/operator, then send this again.
     IdempotentRequestInFlight:
       description: |
         An earlier attempt carrying this `Idempotency-Key` is still running.
@@ -12687,7 +12764,29 @@ components:
             type: https://problems.odal-node.io/not-acceptable
             title: Not Acceptable
             status: 406
-            detail: No representation matches 'application/pdf'. This resource is available as text/html, application/ld+json, or application/aas+json.
+            detail: No representation matches 'application/pdf'. This resource is available as text/html, application/json, application/ld+json, application/jose, or application/aas+json.
+    RateLimited:
+      description: |
+        This address has sent more requests than the resolver allows it in a minute.
+
+        The limit is `RATE_LIMIT_RPM` (default 120), counted for each client address.
+        It is checked before the path is read, so nothing is said about the passport.
+        Retry after the delay in `Retry-After`.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://problems.odal-node.io/too-many-requests
+            title: Too Many Requests
+            status: 429
+            detail: This address has sent more requests than it may in one minute. Try again when `Retry-After` has passed.
     PassportSignatureUnverified:
       description: |
         The passport was fetched but its public signature did not verify against the

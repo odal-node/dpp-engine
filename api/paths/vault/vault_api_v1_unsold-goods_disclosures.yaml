@@ -77,9 +77,9 @@ post:
             $ref: ../../components/schemas/errors/Problem.yaml
     '422':
       description: >-
-        Invalid publication form, a financial year that ends before it starts,
-        `supersedes` on a first version, or a report that fails core's schema. The
-        last lists what failed in `errors`.
+        Invalid publication form, a financial year that ends before it starts, a
+        `publishedOn` in the future, `supersedes` on a first version, or a report
+        that fails core's schema. The last lists what failed in `errors`.
       content:
         application/problem+json:
           schema:

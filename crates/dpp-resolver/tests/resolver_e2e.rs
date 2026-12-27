@@ -259,7 +259,7 @@ async fn qr_endpoint_returns_422_without_a_gtin() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn no_accept_header_defaults_to_json_ld() {
+async fn no_accept_header_defaults_to_json() {
     let passport = sample_passport();
     let vault = {
         let p = passport.clone();
@@ -274,7 +274,7 @@ async fn no_accept_header_defaults_to_json_ld() {
     let port = start_mock_vault(vault).await;
     let app = router::build(test_state(format!("http://127.0.0.1:{port}")));
 
-    // No Accept header → should default to JSON-LD
+    // No Accept header → should default to JSON
     let req = Request::builder()
         .uri("/dpp/00000000-0000-4000-9000-000000000001")
         .body(Body::empty())
@@ -287,14 +287,11 @@ async fn no_accept_header_defaults_to_json_ld() {
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(
-        ct.contains("application/ld+json"),
-        "no Accept should default to JSON-LD, got: {ct}"
-    );
+    assert_eq!(ct, "application/json", "no Accept should default to JSON");
 }
 
 #[tokio::test]
-async fn wildcard_accept_returns_json_ld() {
+async fn wildcard_accept_returns_json() {
     let passport = sample_passport();
     let vault = {
         let p = passport.clone();
@@ -322,10 +319,7 @@ async fn wildcard_accept_returns_json_ld() {
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(
-        ct.contains("application/ld+json"),
-        "*/* should get JSON-LD, got: {ct}"
-    );
+    assert_eq!(ct, "application/json", "*/* should get JSON");
 }
 
 // ---------------------------------------------------------------------------
@@ -436,7 +430,7 @@ async fn json_ld_response_includes_context() {
 
     let req = Request::builder()
         .uri("/dpp/00000000-0000-4000-9000-000000000001")
-        .header("accept", "application/json")
+        .header("accept", "application/ld+json")
         .body(Body::empty())
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
@@ -974,7 +968,7 @@ async fn scan_telemetry_counts_terminal_views_and_qr_separately() {
 
 /// A restricted product-group field must not reach the public JSON view.
 ///
-/// The resolver filters a passport in two passes: the envelope with the
+/// The resolver checks a view by filtering it in two passes: the envelope with the
 /// passport-level policy, then `productGroupData` — removed from the envelope and
 /// handed on as its own root document — with the product group's policy. The
 /// second pass has to say that its root is *already inside* the product group,
@@ -984,51 +978,45 @@ async fn scan_telemetry_counts_terminal_views_and_qr_separately() {
 /// Nothing caught that before this test: the wrong scope compiles, returns 200,
 /// and produces a body that looks right unless you know which field should be
 /// missing. `cathodeMaterial` is Annex XIII point 2 — withheld from the public —
-/// so its presence here is the leak, in the response bytes.
+/// so its presence here is the leak, in the response bytes. A view that carries
+/// it is refused, and the same view without it is served.
 #[tokio::test]
 async fn a_restricted_product_group_field_is_absent_from_the_public_view() {
-    let mut passport = sample_battery_passport();
-    passport["schemaVersion"] = json!("2.6.0");
-    passport["productGroupData"]["cathodeMaterial"] = json!("LiFePO4 cathode, 12 kg");
+    let mut public = sample_battery_passport();
+    public["schemaVersion"] = json!("2.6.0");
+    let mut leaking = public.clone();
+    leaking["productGroupData"]["cathodeMaterial"] = json!("LiFePO4 cathode, 12 kg");
 
-    let vault = {
-        let p = passport.clone();
-        Router::new().route(
+    let read = async |passport: serde_json::Value| {
+        let vault = Router::new().route(
             "/public/dpp/{id}",
             get(move || {
-                let pp = p.clone();
+                let pp = passport.clone();
                 async move { axum::Json(pp) }
             }),
-        )
+        );
+        let port = start_mock_vault(vault).await;
+        let app = router::build(test_state(format!("http://127.0.0.1:{port}")));
+        let req = Request::builder()
+            .uri("/dpp/00000000-0000-4000-9000-000000000002")
+            .header("accept", "application/json")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        (resp.status(), text_of(resp).await)
     };
-    let port = start_mock_vault(vault).await;
-    let app = router::build(test_state(format!("http://127.0.0.1:{port}")));
 
-    let req = Request::builder()
-        .uri("/dpp/00000000-0000-4000-9000-000000000002")
-        .header("accept", "application/ld+json")
-        .body(Body::empty())
-        .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .expect("read body");
-    // The inline `@context` defines a term for every field the product group can
-    // carry, served or withheld, so the scan reads the document without it.
-    let mut doc: serde_json::Value = serde_json::from_slice(&body).expect("a JSON-LD body");
-    if let Some(object) = doc.as_object_mut() {
-        object.remove("@context");
-    }
-    let body = doc.to_string();
-
+    let (status, body) = read(leaking).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert!(
         !body.contains("cathodeMaterial"),
         "Annex XIII point 2 content reached the public view: {body}"
     );
-    // The public half of the same payload is still served — this is a scoping
-    // test, not an argument for redacting everything.
+
+    // The public half of the same payload is served — this is a scoping test,
+    // not an argument for refusing everything.
+    let (status, body) = read(public).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
         body.contains("batteryChemistry"),
         "point 1 content must survive: {body}"
