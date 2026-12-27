@@ -258,6 +258,36 @@ impl PassportService {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use dpp_domain::status::PassportStatus;
+
+    use crate::domain::service::test_support::{auth, published, service};
+
+    #[tokio::test]
+    async fn an_unlocked_published_passport_can_be_retired() {
+        let harness = service();
+        let passport = harness.store(published()).await;
+
+        let retired = harness
+            .service
+            .retire(passport.id, &auth())
+            .await
+            .expect("an unlocked published passport can be retired");
+
+        assert_eq!(retired.status, PassportStatus::Retired);
+        assert!(
+            harness
+                .service
+                .history(passport.id)
+                .await
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "retired")
+        );
+    }
+}
+
 /// The deadline `retire` enforces: the later of the one sealed into the
 /// passport at publish (`retention_until`) and the one the product group's
 /// current period gives from `published_at`.

@@ -75,12 +75,83 @@ impl PassportService {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use dpp_domain::{DppError, passport::PassportId, seal::SealedEnvelope};
+    use dpp_types::seal::{SealOutbox, SealOutboxCounts, SealRow, SealedPassport, UnsealedCounts};
+
     use super::*;
 
     fn passport_with_jws(jws: Option<&str>) -> Passport {
         let mut p = crate::public_view::tests::stub_passport();
         p.jws_signature = jws.map(ToOwned::to_owned);
         p
+    }
+
+    #[derive(Default)]
+    struct CaptureSealOutbox(Mutex<Vec<(PassportId, String)>>);
+
+    #[async_trait]
+    impl SealOutbox for CaptureSealOutbox {
+        async fn enqueue(&self, id: PassportId, hash: &str) -> Result<(), DppError> {
+            self.0.lock().unwrap().push((id, hash.to_owned()));
+            Ok(())
+        }
+
+        async fn enqueue_unsealed(&self, _: i64, _: i64) -> Result<u64, DppError> {
+            Ok(0)
+        }
+
+        async fn due(&self, _: i64) -> Result<Vec<SealRow>, DppError> {
+            Ok(Vec::new())
+        }
+
+        async fn mark_sealed(&self, _: uuid::Uuid, _: &SealedEnvelope) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn replace_seal(
+            &self,
+            _: PassportId,
+            _: &SealedEnvelope,
+            _: &SealedEnvelope,
+        ) -> Result<bool, DppError> {
+            Ok(false)
+        }
+
+        async fn sealed_digest(&self, _: PassportId) -> Result<Option<String>, DppError> {
+            Ok(None)
+        }
+
+        async fn mark_attempt_failed(&self, _: uuid::Uuid, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn mark_exhausted(&self, _: uuid::Uuid, _: String) -> Result<(), DppError> {
+            Ok(())
+        }
+
+        async fn status_counts(&self) -> Result<SealOutboxCounts, DppError> {
+            Ok(SealOutboxCounts::default())
+        }
+
+        async fn unsealed_published_counts(&self) -> Result<UnsealedCounts, DppError> {
+            Ok(UnsealedCounts::default())
+        }
+
+        async fn rearm_sealed(&self, _: PassportId, _: &str, _: &str) -> Result<bool, DppError> {
+            Ok(false)
+        }
+
+        async fn sealed_passports(
+            &self,
+            _: i64,
+            _: Option<PassportId>,
+            _: Option<chrono::DateTime<chrono::Utc>>,
+        ) -> Result<Vec<SealedPassport>, DppError> {
+            Ok(Vec::new())
+        }
     }
 
     #[test]
@@ -145,5 +216,25 @@ mod tests {
         after.updated_at = chrono::Utc::now();
 
         assert_eq!(seal_digest(&before), seal_digest(&after));
+    }
+
+    #[tokio::test]
+    async fn enqueue_seal_queues_only_a_signed_passport_and_its_jws_digest() {
+        let mut harness = crate::domain::service::test_support::service();
+        let outbox = Arc::new(CaptureSealOutbox::default());
+        harness.service.seal_outbox = Some(Arc::clone(&outbox) as Arc<dyn SealOutbox>);
+
+        harness.service.enqueue_seal(&passport_with_jws(None)).await;
+        assert!(outbox.0.lock().unwrap().is_empty());
+
+        let passport = passport_with_jws(Some("header.payload.signature"));
+        harness.service.enqueue_seal(&passport).await;
+        assert_eq!(
+            outbox.0.lock().unwrap().as_slice(),
+            &[(
+                passport.id,
+                dpp_types::seal::digest_for_jws("header.payload.signature")
+            )]
+        );
     }
 }

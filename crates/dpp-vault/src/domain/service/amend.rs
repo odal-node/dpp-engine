@@ -13,20 +13,12 @@
 //! was not superseded. A successor issued before it carried the serial is
 //! reached by walking forward from the superseded record.
 //!
-//! The predecessor's own `/public/dpp/{id}` URL **serves**, and no longer
-//! `404`s — see `public_view::serves_publicly`. This module used to argue the
-//! other way: that the honest answer was a redirect to the successor rather
-//! than "serving a signed view that still says `\"status\": \"active\"`". The
-//! staleness is real and unavoidable — the public payload is frozen at publish
-//! and `status` is a Public field, so the served body does report `active`, and
-//! rewriting it is precisely what `publicJwsSignature` exists to make
-//! detectable. What changed is the comparison. The alternative was never the
-//! redirect, which was never built; it was the `404`, which made a retained
-//! record indistinguishable from one that never existed. ESPR Art. 9(2)(i)
-//! keeps the record available for the product's expected lifetime, and a reader
-//! who reaches a retired passport is better served by the signed document than
-//! by nothing. The live status stays on the authenticated route, which reads
-//! the row rather than the proof.
+//! The predecessor's public `/public/dpp/{id}` URL resolves to its published
+//! successor, so a carrier already in the field reaches the current record. The
+//! authenticated `/api/v1/dpp/{id}` route still returns the retained predecessor
+//! and its live `superseded` status. The public resolver serves the successor's
+//! signed view and names the record it returned; it does not rewrite the
+//! predecessor's frozen proof.
 //!
 //! The mechanism this uses was modelled before it had a caller.
 //! `PassportStatus::Superseded`, `Passport::version`, `Passport::supersedes_id`
@@ -52,6 +44,25 @@ use dpp_types::{
 use super::PassportService;
 use super::create::{apply_compliance, apply_lint, apply_patch, guard_personal_data};
 
+/// Why an amendment did not complete.
+///
+/// Its two halves are two commits, and the caller's next step depends on which one
+/// failed: nothing was published, or a passport they do not know of is live.
+#[derive(Debug, thiserror::Error)]
+pub enum AmendError {
+    /// Nothing was published, and the passport is as it was.
+    #[error(transparent)]
+    Refused(#[from] DppError),
+    /// The successor is published, and the passport it corrects was not superseded.
+    #[error("{successor} is published but its predecessor was not superseded: {cause}")]
+    PredecessorKept {
+        /// The passport that was published.
+        successor: PassportId,
+        /// Why the predecessor was not superseded.
+        cause: DppError,
+    },
+}
+
 impl PassportService {
     /// Issue a corrected successor to a published passport.
     ///
@@ -60,8 +71,8 @@ impl PassportService {
     /// predecessor to `Superseded`. The predecessor keeps its signatures, its
     /// seal and its retention lock, and stays readable on `/api/v1/dpp/{id}` and
     /// in the audit trail — superseding a passport withdraws it from being
-    /// *current*, never from being *stored*. Its public by-id URL keeps serving
-    /// too, carrying the status it was signed with; see the module doc.
+    /// *current*, never from being *stored*. Its public by-id URL resolves to the
+    /// published successor; see the module doc.
     ///
     /// # Ordering
     ///
@@ -73,9 +84,12 @@ impl PassportService {
     ///
     /// # Errors
     ///
-    /// [`DppError::InvalidTransition`] if the passport is not `Published`;
-    /// whatever [`PassportService::publish`] returns if the successor is
-    /// refused; [`DppError::NotFound`] if `id` does not exist.
+    /// [`AmendError::Refused`] with [`DppError::InvalidTransition`] if the
+    /// passport is not `Published`, whatever [`PassportService::publish`] returns
+    /// if the successor is refused, and [`DppError::NotFound`] if `id` does not
+    /// exist. [`AmendError::PredecessorKept`] if the successor was published and
+    /// the predecessor could not be superseded, because another request suspended
+    /// or ended it in between, for one.
     #[tracing::instrument(skip(self, patch, reason), fields(passport_id = %id, successor_id = tracing::field::Empty))]
     pub async fn amend(
         &self,
@@ -83,7 +97,7 @@ impl PassportService {
         patch: serde_json::Value,
         reason: Option<String>,
         auth: &AuthContext,
-    ) -> Result<Passport, DppError> {
+    ) -> Result<Passport, AmendError> {
         let predecessor = self.find_by_id(id).await?;
 
         // `Published` is the only state that can be superseded — a draft is
@@ -95,10 +109,10 @@ impl PassportService {
             .status
             .can_transition_to(&PassportStatus::Superseded)
         {
-            return Err(DppError::InvalidTransition {
+            return Err(AmendError::Refused(DppError::InvalidTransition {
                 current: predecessor.status.to_string(),
                 required: PassportStatus::Published.to_string(),
-            });
+            }));
         }
 
         let successor = self.draft_successor(&predecessor, &patch)?;
@@ -111,10 +125,14 @@ impl PassportService {
         // validation, mandatory-content check, signing, registry sync, snapshot.
         // An amendment that could skip any of those would be a way to publish
         // content the create path refuses.
-        let published = self.publish(successor_id, auth).await?;
+        let published = self.publish_for_amend(successor_id, auth).await?;
 
         self.supersede_predecessor(&predecessor, successor_id, reason, auth)
-            .await?;
+            .await
+            .map_err(|cause| AmendError::PredecessorKept {
+                successor: successor_id,
+                cause,
+            })?;
 
         Ok(published)
     }
@@ -281,5 +299,43 @@ impl PassportService {
         // would encode a guess in a durable outbox row.
 
         Ok(superseded)
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use dpp_domain::DppError;
+
+    use super::AmendError;
+    use crate::domain::service::test_support::{auth, draft, service};
+
+    #[tokio::test]
+    async fn an_unpublished_draft_cannot_be_amended_as_a_successor() {
+        let harness = service();
+        let predecessor = harness.store(draft()).await;
+
+        let result = harness
+            .service
+            .amend(
+                predecessor.id,
+                serde_json::json!({ "productName": "Corrected passport" }),
+                None,
+                &auth(),
+            )
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(AmendError::Refused(DppError::InvalidTransition { .. }))
+        ));
+        assert_eq!(
+            harness
+                .service
+                .find_by_id(predecessor.id)
+                .await
+                .unwrap()
+                .status,
+            dpp_domain::status::PassportStatus::Draft
+        );
     }
 }

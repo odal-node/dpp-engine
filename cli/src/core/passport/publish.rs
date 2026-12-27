@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use serde_json::json;
 
 use super::super::types::{PassportPublishResult, PublishParams, PublishSummary};
+use super::list::every_passport;
 use crate::{
     config::Config,
     http::{OdalClient, describe_error},
@@ -68,26 +69,9 @@ async fn publish_one(client: &OdalClient, vault_url: &str, id: &str) -> Result<P
 }
 
 async fn publish_all(client: &OdalClient, vault_url: &str) -> Result<PublishSummary> {
-    let list_url = format!("{vault_url}/api/v1/dpps?status=draft");
-    let (http_status, body) = client
-        .get(&list_url)
-        .await
-        .context("Failed to fetch draft passports")?;
-
-    if !http_status.is_success() {
-        anyhow::bail!(
-            "Failed to list drafts: {}",
-            describe_error(http_status, &body)
-        );
-    }
-
-    let envelope: serde_json::Value =
-        serde_json::from_str(&body).context("Failed to parse draft list")?;
-    let drafts: Vec<serde_json::Value> = envelope
-        .get("dpps")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+    // All of them before the first is published: a published passport leaves the
+    // list of drafts, and the pages after it would move up past the ones not read.
+    let drafts = every_passport(client, vault_url, Some("draft")).await?;
 
     let mut published = 0usize;
     let mut failed = 0usize;

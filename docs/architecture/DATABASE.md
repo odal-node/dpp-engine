@@ -36,4 +36,38 @@ DATABASE_URL=postgres://odal_app:<pass>@host:5432/odal            # least-privil
 DATABASE_MIGRATE_URL=postgres://postgres:<pass>@host:5432/odal    # migration role (optional)
 ```
 
-If `DATABASE_MIGRATE_URL` is unset, migrations are assumed to be applied already.
+`dpp-node migrate` applies the migrations with `DATABASE_MIGRATE_URL` and exits. The
+Compose file runs it before the node and gives the node only `DATABASE_URL`. A node that
+is given `DATABASE_MIGRATE_URL` as well migrates at start-up, which is for development.
+
+The node starts only on the schema it was built with. It reads which migrations are
+applied from the table sqlx keeps, `_sqlx_migrations`, and refuses a database that is
+behind or ahead, or was migrated from other files than its own, saying what to do. So a
+database it did not migrate through one of these two ways is refused too.
+
+### A database migrated by hand
+
+A database whose `ops/pg` files were run by hand has no record. `dpp-node migrate` then
+starts from the first file and fails on a table that exists. Give the database the
+record first, once. This checks nothing, so do it only when every file up to the last
+one you ran was run whole and unchanged.
+
+1. Back up the database, and stop the node.
+2. Create an empty database, and migrate it with this release:
+
+   ```bash
+   createdb -h host -U postgres odal_record
+   DATABASE_MIGRATE_URL=postgres://postgres:<pass>@host:5432/odal_record dpp-node migrate
+   ```
+
+3. Copy its record, then take out the migrations you had not run. `53` stands for the
+   number of the last file you ran:
+
+   ```bash
+   pg_dump --clean --if-exists --table=_sqlx_migrations -h host -U postgres odal_record \
+     | psql -h host -U postgres -v ON_ERROR_STOP=1 -1 odal
+   psql -h host -U postgres -c 'DELETE FROM _sqlx_migrations WHERE version > 53' odal
+   dropdb -h host -U postgres odal_record
+   ```
+
+4. Run `dpp-node migrate` on the database itself. It applies the rest.

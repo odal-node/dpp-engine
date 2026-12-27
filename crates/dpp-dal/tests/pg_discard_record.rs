@@ -13,7 +13,7 @@ use dpp_domain::{
     DppError,
     unsold_goods::{DeliveryFigure, DiscardRecord, EvidenceKind, FinancialYear},
 };
-use dpp_types::{DiscardRecordStore, EvidenceStore, FigureStated};
+use dpp_types::{AttachOutcome, DiscardRecordStore, EvidenceStore};
 use uuid::Uuid;
 
 /// A discard on `day`, in the shape core's discard-record schema admits.
@@ -187,18 +187,15 @@ async fn a_document_cited_by_two_records_is_stored_once() {
         !files.put(&sha, bytes).await.expect("a second put"),
         "a file already held is not stored again"
     );
-    assert!(
-        records
-            .attach(first.id, EvidenceKind::DeliveryDocumentation, &sha)
-            .await
-            .expect("attach")
-    );
-    assert!(
-        records
-            .attach(second.id, EvidenceKind::DeliveryDocumentation, &sha)
-            .await
-            .expect("attach")
-    );
+    for record in [&first, &second] {
+        assert_eq!(
+            records
+                .attach(record.id, EvidenceKind::DeliveryDocumentation, &sha, None)
+                .await
+                .expect("attach"),
+            AttachOutcome::Attached(None)
+        );
+    }
 
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM odal.evidence_file WHERE sha256 = $1")
         .bind(&sha)
@@ -231,24 +228,30 @@ async fn a_document_attaches_once_under_each_kind() {
         .await
         .expect("a put");
 
-    assert!(
-        repo.attach(stored.id, EvidenceKind::DeliveryDocumentation, &sha)
-            .await
-            .expect("attach")
-    );
-    assert!(
-        !repo
-            .attach(stored.id, EvidenceKind::DeliveryDocumentation, &sha)
-            .await
-            .expect("attach again"),
-        "the same document under the same kind is not attached twice"
-    );
-    assert!(
-        repo.attach(stored.id, EvidenceKind::TreatmentStatement, &sha)
-            .await
-            .expect("another kind"),
-        "a different kind is a different attachment"
-    );
+    for (kind, expected) in [
+        (
+            EvidenceKind::DeliveryDocumentation,
+            AttachOutcome::Attached(None),
+        ),
+        // The same document under the same kind is not attached twice.
+        (
+            EvidenceKind::DeliveryDocumentation,
+            AttachOutcome::AlreadyAttached,
+        ),
+        // A different kind is a different attachment.
+        (
+            EvidenceKind::TreatmentStatement,
+            AttachOutcome::Attached(None),
+        ),
+    ] {
+        assert_eq!(
+            repo.attach(stored.id, kind, &sha, None)
+                .await
+                .expect("attach"),
+            expected,
+            "{kind:?}"
+        );
+    }
 }
 
 /// Every kind core names is stored under its wire name and read back as the
@@ -285,7 +288,9 @@ async fn every_evidence_kind_reads_back_as_the_kind_stored() {
         EvidenceKind::DerogationStatement,
     ];
     for kind in kinds {
-        repo.attach(stored.id, kind, &sha).await.expect("attach");
+        repo.attach(stored.id, kind, &sha, None)
+            .await
+            .expect("attach");
     }
     let mut held = repo.held_kinds(stored.id).await.expect("held kinds");
     let mut expected = kinds.to_vec();
@@ -295,58 +300,168 @@ async fn every_evidence_kind_reads_back_as_the_kind_stored() {
 }
 
 fn delivery_figure(units: Option<u64>, grams: Option<u64>) -> DeliveryFigure {
-    serde_json::from_value(serde_json::json!({"units": units, "grams": grams}))
-        .expect("a delivery figure")
+    DeliveryFigure { units, grams }
 }
 
-#[tokio::test]
-async fn a_file_holds_its_first_delivery_figure() {
-    let pg = start_pg().await;
-    let files = PgEvidenceFileRepo::new(pg.dal.clone());
+/// Two records and one stored document, for the tests of the figure it holds.
+async fn two_records_and_a_document(
+    pg: &dpp_dal::test_harness::TestPg,
+) -> (PgDiscardRecordRepo, [Uuid; 2], String) {
+    let repo = PgDiscardRecordRepo::new(pg.dal.clone());
+    let mut ids = [Uuid::nil(); 2];
+    for id in &mut ids {
+        *id = repo
+            .create(&record_on("2026-08-01"), "1.0.0", &[])
+            .await
+            .expect("stored")
+            .id;
+    }
     let sha = "e".repeat(64);
-    files.put(&sha, b"delivery note").await.expect("a put");
-
-    assert!(files.figure(&sha).await.expect("a figure read").is_none());
-    assert_eq!(
-        files
-            .state_figure(&sha, delivery_figure(Some(12), Some(8600)))
-            .await
-            .expect("state the first figure"),
-        FigureStated::Stored
-    );
-    assert_eq!(
-        files
-            .state_figure(&sha, delivery_figure(Some(12), Some(8600)))
-            .await
-            .expect("state the same figure"),
-        FigureStated::Same
-    );
-    match files
-        .state_figure(&sha, delivery_figure(Some(13), Some(8600)))
+    PgEvidenceFileRepo::new(pg.dal.clone())
+        .put(&sha, b"delivery note")
         .await
-        .expect("state a different figure")
-    {
-        FigureStated::Differs(held) => assert_eq!(
-            serde_json::to_value(held).expect("serialize the held figure"),
-            serde_json::json!({"units": 12, "grams": 8600})
+        .expect("a put");
+    (repo, ids, sha)
+}
+
+/// How many times `record` cites a document.
+async fn citations_of(pg: &dpp_dal::test_harness::TestPg, record: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM odal.discard_record_evidence WHERE discard_record_id = $1",
+    )
+    .bind(record)
+    .fetch_one(pg.dal.pool())
+    .await
+    .expect("a count")
+}
+
+/// A document keeps the first figure stated for it. The same one again and none at all
+/// are accepted, and another one is refused with nothing stored.
+#[tokio::test]
+async fn a_document_keeps_its_first_delivery_figure() {
+    let pg = start_pg().await;
+    let (repo, [first, second], sha) = two_records_and_a_document(&pg).await;
+    let held = delivery_figure(Some(12), Some(8600));
+
+    for (record, kind, figure, expected) in [
+        (
+            first,
+            EvidenceKind::DeliveryDocumentation,
+            Some(held),
+            AttachOutcome::Attached(Some(held)),
         ),
-        outcome => panic!("expected the held figure, got {outcome:?}"),
+        (
+            second,
+            EvidenceKind::DeliveryDocumentation,
+            Some(delivery_figure(Some(13), Some(8600))),
+            AttachOutcome::FigureDiffers(held),
+        ),
+        (
+            first,
+            EvidenceKind::TreatmentStatement,
+            Some(held),
+            AttachOutcome::Attached(Some(held)),
+        ),
+        (
+            first,
+            EvidenceKind::InspectionRecord,
+            None,
+            AttachOutcome::Attached(Some(held)),
+        ),
+    ] {
+        assert_eq!(
+            repo.attach(record, kind, &sha, figure)
+                .await
+                .expect("an outcome"),
+            expected,
+            "{kind:?} with {figure:?}"
+        );
     }
     assert_eq!(
-        serde_json::to_value(files.figure(&sha).await.expect("a read").unwrap())
-            .expect("serialize the stored figure"),
-        serde_json::json!({"units": 12, "grams": 8600})
+        citations_of(&pg, second).await,
+        0,
+        "a refusal cites nothing"
     );
+    let files = PgEvidenceFileRepo::new(pg.dal.clone());
+    assert_eq!(files.figure(&sha).await.expect("a read"), Some(held));
+}
+
+/// Sent again with the figure that was left out, a document gets it. Sent again with
+/// nothing new, it is refused.
+#[tokio::test]
+async fn a_figure_left_out_can_be_stated_by_attaching_again() {
+    let pg = start_pg().await;
+    let (repo, [record, _], sha) = two_records_and_a_document(&pg).await;
+    let figure = delivery_figure(Some(12), None);
+
+    for (figure, expected) in [
+        (None, AttachOutcome::Attached(None)),
+        (None, AttachOutcome::AlreadyAttached),
+        (Some(figure), AttachOutcome::Attached(Some(figure))),
+        (Some(figure), AttachOutcome::AlreadyAttached),
+        (
+            Some(delivery_figure(Some(13), None)),
+            AttachOutcome::FigureDiffers(figure),
+        ),
+    ] {
+        assert_eq!(
+            repo.attach(record, EvidenceKind::DeliveryDocumentation, &sha, figure)
+                .await
+                .expect("an outcome"),
+            expected,
+            "{figure:?}"
+        );
+    }
+    assert_eq!(citations_of(&pg, record).await, 1);
+}
+
+/// Of two figures stated for one document at the same moment, one is kept, and the
+/// request with the other one stores nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_figures_stated_at_once_one_is_kept() {
+    let pg = start_pg().await;
+    let (repo, records, sha) = two_records_and_a_document(&pg).await;
+    let figures = [
+        delivery_figure(Some(12), None),
+        delivery_figure(Some(13), None),
+    ];
+    let kind = EvidenceKind::DeliveryDocumentation;
+
+    let (one, other) = tokio::join!(
+        repo.attach(records[0], kind, &sha, Some(figures[0])),
+        repo.attach(records[1], kind, &sha, Some(figures[1])),
+    );
+    let outcomes = [one.expect("an outcome"), other.expect("an outcome")];
+
+    let kept = PgEvidenceFileRepo::new(pg.dal.clone())
+        .figure(&sha)
+        .await
+        .expect("a read")
+        .expect("one figure was kept");
+    for ((record, figure), outcome) in records.into_iter().zip(figures).zip(outcomes) {
+        if figure == kept {
+            assert_eq!(outcome, AttachOutcome::Attached(Some(kept)));
+            assert_eq!(citations_of(&pg, record).await, 1);
+        } else {
+            assert_eq!(outcome, AttachOutcome::FigureDiffers(kept));
+            assert_eq!(citations_of(&pg, record).await, 0);
+        }
+    }
 }
 
 #[tokio::test]
 async fn an_empty_delivery_figure_is_not_stored() {
     let pg = start_pg().await;
-    let files = PgEvidenceFileRepo::new(pg.dal.clone());
-    let sha = "f".repeat(64);
+    let (repo, [record, _], sha) = two_records_and_a_document(&pg).await;
 
     assert!(matches!(
-        files.state_figure(&sha, delivery_figure(None, None)).await,
+        repo.attach(
+            record,
+            EvidenceKind::DeliveryDocumentation,
+            &sha,
+            Some(delivery_figure(None, None))
+        )
+        .await,
         Err(DppError::Internal(_))
     ));
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM odal.evidence_file_figure")
@@ -354,18 +469,21 @@ async fn an_empty_delivery_figure_is_not_stored() {
         .await
         .expect("a figure count");
     assert_eq!(rows, 0);
+    assert_eq!(citations_of(&pg, record).await, 0);
 }
 
 #[tokio::test]
 async fn a_delivery_figure_is_append_only_even_for_the_superuser() {
     let pg = start_pg().await;
-    let files = PgEvidenceFileRepo::new(pg.dal.clone());
-    let sha = "a".repeat(64);
-    files.put(&sha, b"delivery note").await.expect("a put");
-    files
-        .state_figure(&sha, delivery_figure(Some(12), None))
-        .await
-        .expect("state a figure");
+    let (repo, [record, _], sha) = two_records_and_a_document(&pg).await;
+    repo.attach(
+        record,
+        EvidenceKind::DeliveryDocumentation,
+        &sha,
+        Some(delivery_figure(Some(12), None)),
+    )
+    .await
+    .expect("state a figure");
     let admin = sqlx::PgPool::connect(&pg.admin_url)
         .await
         .expect("admin connect");
@@ -381,6 +499,7 @@ async fn a_delivery_figure_is_append_only_even_for_the_superuser() {
             .expect_err("the append-only trigger refuses the change");
         assert!(error.to_string().contains("append-only"), "{error}");
     }
+    let files = PgEvidenceFileRepo::new(pg.dal.clone());
     assert!(files.figure(&sha).await.expect("a read").is_some());
 }
 

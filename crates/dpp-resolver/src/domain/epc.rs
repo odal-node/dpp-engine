@@ -75,14 +75,14 @@ const SGTIN_PARTITIONS: [(u32, usize, u32, usize); 7] = [
 /// [`EpcError`] when the segment is not `eh…`/`ex…`, is not validly encoded, or
 /// holds an EPC this module does not decode.
 pub fn decompress(segment: &str) -> Result<String, EpcError> {
-    let bytes = if let Some(hex) = segment.strip_prefix("eh") {
-        from_hex(hex)?
+    let (bytes, characters, width) = if let Some(hex) = segment.strip_prefix("eh") {
+        (from_hex(hex)?, hex.len(), 4)
     } else if let Some(b64) = segment.strip_prefix("ex") {
-        from_base64url(b64)?
+        (from_base64url(b64)?, b64.len(), 6)
     } else {
         return Err(EpcError::NotCompressed);
     };
-    let mut bits = Bits::new(&bytes);
+    let mut bits = Bits::new(&bytes, characters, width);
     let header = u8::try_from(bits.take(8)?).map_err(|_| EpcError::Truncated)?;
     match header {
         SGTIN_96 | SGTIN_198 => sgtin(&mut bits, header == SGTIN_198),
@@ -128,11 +128,15 @@ fn sgtin(bits: &mut Bits<'_>, alphanumeric_serial: bool) -> Result<String, EpcEr
     }
     // Whatever follows the scheme's last field is padding: zero bits, and no more
     // than the scheme's memory leaves. SGTIN-96 is six whole words and has none;
-    // SGTIN-198 ends ten bits short of its thirteenth. Anything else is bytes the
-    // scheme does not define, and a link carrying them is not the EPC it begins
-    // with, so it is refused and not resolved as that EPC.
-    let slack = if alphanumeric_serial { 10 } else { 0 };
-    if bits.remaining() > slack || !bits.rest_is_zero() {
+    // SGTIN-198 ends ten bits short of its thirteenth, and base 64 then needs two
+    // more to fill its last character. Anything else is bytes the scheme does not
+    // define, and a link carrying them is not the EPC it begins with, so it is
+    // refused and not resolved as that EPC.
+    let longest = bits
+        .position
+        .next_multiple_of(WORD)
+        .next_multiple_of(bits.width);
+    if bits.length > longest || !bits.rest_is_zero() {
         return Err(EpcError::BadField("length"));
     }
     Ok(format!("/01/{gtin}/21/{}", percent_encode(&serial)))
@@ -217,21 +221,34 @@ fn from_base64url(text: &str) -> Result<Vec<u8>, EpcError> {
     Ok(out)
 }
 
-/// A cursor over a byte string, read a few bits at a time.
+/// The bits of one word of a tag's memory, which is written in whole words.
+const WORD: usize = 16;
+
+/// A cursor over a compressed segment, read a few bits at a time.
 struct Bits<'a> {
     bytes: &'a [u8],
+    /// The bits the segment's characters carry. The last byte can hold more: the zero
+    /// bits that fill it are not part of the link.
+    length: usize,
+    /// The bits one character carries.
+    width: usize,
     position: usize,
 }
 
 impl<'a> Bits<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, position: 0 }
+    fn new(bytes: &'a [u8], characters: usize, width: usize) -> Self {
+        Self {
+            bytes,
+            length: characters * width,
+            width,
+            position: 0,
+        }
     }
 
     /// The next `count` bits (at most 64) as a big-endian number.
     fn take(&mut self, count: u32) -> Result<u64, EpcError> {
         let count = count as usize;
-        if self.position + count > self.bytes.len() * 8 {
+        if self.position + count > self.length {
             return Err(EpcError::Truncated);
         }
         let mut value = 0u64;
@@ -244,14 +261,9 @@ impl<'a> Bits<'a> {
         Ok(value)
     }
 
-    /// How many bits are left to read.
-    fn remaining(&self) -> usize {
-        self.bytes.len() * 8 - self.position
-    }
-
     /// Whether every bit left to read is zero.
     fn rest_is_zero(&self) -> bool {
-        (self.position..self.bytes.len() * 8).all(|at| self.bytes[at / 8] >> (7 - at % 8) & 1 == 0)
+        (self.position..self.length).all(|at| self.bytes[at / 8] >> (7 - at % 8) & 1 == 0)
     }
 }
 
@@ -274,6 +286,23 @@ mod tests {
     #[test]
     fn the_standard_s_base_64_example_decompresses() {
         assert_eq!(decompress("exMBZFlvQMDly-mRqD").as_deref(), Ok(SPEC_SERIAL));
+    }
+
+    /// Every character of the two alphabets, against a decoder that is not ours.
+    #[test]
+    fn every_character_of_both_alphabets_reads_as_its_value() {
+        use base64::Engine as _;
+
+        let all = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let theirs = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(all)
+            .unwrap();
+        assert_eq!(from_base64url(all).unwrap(), theirs);
+
+        assert_eq!(
+            from_hex("0123456789abcdef").unwrap(),
+            0x0123_4567_89ab_cdef_u64.to_be_bytes()
+        );
     }
 
     // The Tag Data Standard's own summary examples (appendix E.3), which
@@ -407,6 +436,44 @@ mod tests {
         dirty.pop();
         dirty.push('1');
         assert_eq!(decompress(&dirty), Err(EpcError::BadField("length")));
+    }
+
+    /// A label that lost its last character is not the label of another item.
+    #[test]
+    fn a_link_short_of_its_last_character_is_refused() {
+        for whole in ["eh30164596f40c0e5cbe991a83", "exMBZFlvQMDly-mRqD"] {
+            let (short, _) = whole.split_at(whole.len() - 1);
+            assert_eq!(decompress(short), Err(EpcError::Truncated), "{short}");
+        }
+    }
+
+    /// The same EPC, from its 198 bits and from the thirteen words a tag stores it in, in
+    /// both spellings.
+    #[test]
+    fn an_sgtin_198_reads_the_same_in_either_spelling_with_its_padding_or_without() {
+        for link in [
+            "eh3666c4409047e159b2c2bf1000000000000000000000000000",
+            "eh3666c4409047e159b2c2bf100000000000000000000000000000",
+            "exNmbEQJBH4Vmywr8QAAAAAAAAAAAAAAAAA",
+            "exNmbEQJBH4Vmywr8QAAAAAAAAAAAAAAAAAAA",
+        ] {
+            assert_eq!(
+                decompress(link).as_deref(),
+                Ok("/01/09506000134352/21/32a%2Fb"),
+                "{link}"
+            );
+        }
+        // One character more than thirteen words need, and a bit in the padding.
+        for link in [
+            "exNmbEQJBH4Vmywr8QAAAAAAAAAAAAAAAAAAAA",
+            "exNmbEQJBH4Vmywr8QAAAAAAAAAAAAAAAAAAB",
+        ] {
+            assert_eq!(
+                decompress(link),
+                Err(EpcError::BadField("length")),
+                "{link}"
+            );
+        }
     }
 
     #[test]

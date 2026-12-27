@@ -367,6 +367,19 @@ mod signing_certificate_binding {
         }
     }
 
+    /// What else a publisher writes beside the certificate, such as a name for the key, is
+    /// not a second certificate.
+    #[test]
+    fn a_name_beside_the_certificate_is_not_a_second_one() {
+        const END: &str = "</ds:X509Certificate></ds:X509Data></ds:KeyInfo>";
+        let named = EU_LOTL.replace(
+            END,
+            "</ds:X509Certificate></ds:X509Data><ds:KeyName>a key</ds:KeyName></ds:KeyInfo>",
+        );
+        assert_ne!(named, EU_LOTL);
+        verify_lotl(&named).expect("one certificate, and a name");
+    }
+
     /// A certificate outside `ds:KeyInfo` is never mistaken for the signing one.
     ///
     /// `ds:Object` legitimately carries certificates — XAdES `CertificateValues`
@@ -477,11 +490,11 @@ mod anchor_freshness_signal {
     /// The assumption the whole check rests on, asserted against the real
     /// document rather than trusted.
     ///
-    /// The LOTL lists its notice **first** in `SchemeInformationURI`, ahead of
-    /// the pivot chain and twenty-three per-language legal notices. If that
-    /// ordering ever changed, this check would compare against a pivot URL and
-    /// report `Superseded` forever — noisy rather than silent, which is the
-    /// right way round, but still wrong.
+    /// The LOTL lists its publications newest first in `SchemeInformationURI`,
+    /// ahead of twenty-three per-language legal notices, and no pivot has been
+    /// issued since the notice. If that ordering ever changed, this check would
+    /// report `Superseded` forever — noisy rather than silent, which is the right
+    /// way round, but still wrong.
     #[test]
     fn the_notice_is_the_first_entry_the_document_lists() {
         let freshness = anchor_freshness(EU_LOTL, "https://eur-lex.europa.eu/eli/C/2026/1944/oj");
@@ -504,6 +517,32 @@ mod anchor_freshness_signal {
             verified.anchor_freshness(),
             &AnchorFreshness::Current,
             "the pinned notice is no longer the one the LOTL names"
+        );
+    }
+
+    /// **A pivot LOTL supersedes the pin, with no new notice.**
+    ///
+    /// The Commission's standard way to change the signing certificates (notice
+    /// C/2026/1944, section 2.2). The pivot is listed ahead of the notice, which
+    /// stays in the document, so looking for the pinned notice anywhere in the list
+    /// would report the pin current for the 15 days there are to act.
+    #[test]
+    fn a_pivot_issued_since_the_notice_supersedes_the_pin() {
+        const NOTICE: &str = "https://eur-lex.europa.eu/eli/C/2026/1944/oj";
+        const PIVOT: &str = "https://ec.europa.eu/tools/lotl/eu-lotl-pivot-400.xml";
+        let first = format!("<URI xml:lang=\"en\">{NOTICE}</URI>");
+        let after_a_pivot = EU_LOTL.replacen(
+            &first,
+            &format!("<URI xml:lang=\"en\">{PIVOT}</URI>{first}"),
+            1,
+        );
+        assert_ne!(after_a_pivot, EU_LOTL, "the edit must change the document");
+
+        assert_eq!(
+            anchor_freshness(&after_a_pivot, NOTICE),
+            AnchorFreshness::Superseded {
+                lotl_names: PIVOT.to_owned()
+            }
         );
     }
 
@@ -547,6 +586,17 @@ mod anchor_freshness_signal {
     /// Treating "could not tell" as "up to date" is how a staleness signal goes
     /// quiet exactly when it matters — the same fail-closed direction the
     /// capacity and date questions take elsewhere in this workspace.
+    /// Only a `URI` names a notice, whatever else a publisher puts beside it.
+    #[test]
+    fn the_notice_is_read_from_a_uri_and_from_nothing_beside_it() {
+        let xml = "<T><SchemeInformationURI><Note>x</Note><URI>https://example.invalid/n</URI>\
+                   </SchemeInformationURI></T>";
+        assert_eq!(
+            anchor_freshness(xml, "https://example.invalid/n"),
+            AnchorFreshness::Current
+        );
+    }
+
     #[test]
     fn a_document_that_names_no_notice_is_not_reported_as_current() {
         assert_eq!(
@@ -593,11 +643,16 @@ fn a_verified_list_survives_the_store_round_trip() {
     let json = serde_json::to_value(verified.content()).expect("the parsed form serialises");
     let restored: super::model::UnverifiedTrustedList =
         serde_json::from_value(json).expect("and reads back");
-    let from_store =
-        super::verify::VerifiedTrustedList::from_store(restored, verified.signed_by().to_owned());
+    let from_store = super::verify::VerifiedTrustedList::from_store(
+        restored,
+        verified.signed_by().to_owned(),
+        verified.verified_at(),
+        "FI",
+    );
 
     assert_eq!(from_store.territory(), verified.territory());
     assert_eq!(from_store.signed_by(), verified.signed_by());
+    assert_eq!(from_store.verified_at(), verified.verified_at());
     assert_eq!(
         from_store.providers().len(),
         verified.providers().len(),
@@ -697,4 +752,26 @@ fn the_signature_is_checked_only_against_the_pinned_certificate() {
     let refused = verify_signature_with(fi, key_info_certificate(EU_LOTL))
         .expect_err("a certificate that did not sign the document is not its key");
     assert!(refused.contains("authorized key"), "{refused}");
+}
+
+/// **A document over `xml-sec`'s default node-set limit is read to the end.**
+///
+/// The published lists grow towards that default, and a list past it is refused as
+/// though its signature were bad. This is the real LOTL with elements added until it
+/// is over, so the right answer is that its digest no longer matches: a verdict on
+/// the content, which only a verifier that got through all of it can give.
+#[test]
+fn a_list_over_the_default_node_set_limit_is_judged_on_its_signature() {
+    let filler = r#"<x a="" b="" c="" d="" e="" f="" g="" h="" i="" j=""/>"#.repeat(18_000);
+    let end = EU_LOTL
+        .rfind("</")
+        .expect("the document has a closing root tag");
+    let larger = format!("{}{filler}{}", &EU_LOTL[..end], &EU_LOTL[end..]);
+
+    let refused = verify_signature_with(&larger, key_info_certificate(EU_LOTL))
+        .expect_err("the document was changed after it was signed");
+    assert!(
+        refused.contains("ReferenceDigestMismatch"),
+        "refused before the signature was checked: {refused}"
+    );
 }

@@ -82,4 +82,14 @@ mod tests {
         assert!(error.len() < 128, "the error must stay bounded");
         assert!(!error.contains(&did), "the error must not echo the input");
     }
+
+    #[test]
+    fn a_did_at_the_byte_limit_is_accepted() {
+        let prefix = "did:web:";
+        let host_len = MAX_DID_WEB_IDENTIFIER_LENGTH - prefix.len();
+        let did = format!("{prefix}{}", "a".repeat(host_len));
+
+        assert_eq!(did.len(), MAX_DID_WEB_IDENTIFIER_LENGTH);
+        assert!(did_web_url(&did).is_ok());
+    }
 }

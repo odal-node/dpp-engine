@@ -17,7 +17,7 @@ const DRAFT: &str = r#"{
   "excluded":[{"id":"0198f000-0000-7000-8000-000000000003","why":"missingCnCode"}],
   "lint":[{"code":"report.notice","message":"Review the draft."}],
   "schemaErrors":[],
-  "undocumentedDerogations":[{"line":{"cnCategories":["42"],"description":"Clothing"},"records":[{"index":0,"missing":[{"kinds":["qualityAssessmentEvidence"],"basis":"damagedOrContaminated"}]}]}],
+  "undocumentedDerogations":[{"line":{"cnCategories":["42"],"description":"Clothing"},"records":[{"id":"0198f000-0000-7000-8000-000000000001","missing":[{"anyOf":["qualityAssessmentEvidence"],"basis":"damagedOrContaminated"}]}]}],
   "deliveryComparison":{"documents":1,"withoutFigure":0,"units":{"disclosed":100,"documented":95,"documents":1,"difference":5,"share":0.05,"isWithinTolerance":true},"weight":null,"conflictingDocuments":[]},
   "exempt":false,
   "disclosureDueBy":"2027-04-30"
@@ -74,9 +74,14 @@ fn attach_sends_delivery_figure_multipart_fields() {
         "/vault/api/v1/discard-records/0198f000-0000-7000-8000-000000000001/evidence"
     );
     let body = String::from_utf8_lossy(&request.body);
-    for (field, value) in [("units", "12"), ("grams", "8600")] {
-        assert!(body.contains(&format!("name=\"{field}\"")), "{body}");
-        assert!(body.contains(value), "{body}");
+    for (field, value) in [
+        ("kind", "deliveryDocumentation"),
+        ("units", "12"),
+        ("grams", "8600"),
+    ] {
+        // The value is the whole of its own field: up to the boundary that ends it.
+        let part = format!("name=\"{field}\"\r\n\r\n{value}\r\n--");
+        assert!(body.contains(&part), "`{field}` is not {value}: {body}");
     }
 }
 
@@ -169,8 +174,10 @@ fn export_saves_binary_zip_bytes_unchanged() {
 
 #[test]
 fn export_does_not_create_the_output_file_when_the_node_refuses_the_range() {
-    let (origin, _received) =
-        recording_server("422 Unprocessable Entity", r#"{"detail":"invalid range"}"#);
+    let (origin, _received) = recording_server(
+        "422 Unprocessable Entity",
+        r#"{"type":"https://problems.odal-node.io/validation","title":"Validation failed","status":422,"detail":"`from` must be on or before `to`."}"#,
+    );
     let home = home_with_node(&origin);
     let output = home.path().join("discard-records.zip");
     let run = odal_env(
@@ -189,7 +196,11 @@ fn export_does_not_create_the_output_file_when_the_node_refuses_the_range() {
     );
 
     assert_ne!(run.code, 0);
-    assert!(run.stderr.contains("422"), "{}", run.output());
+    assert!(
+        run.stderr.contains("`from` must be on or before `to`."),
+        "{}",
+        run.output()
+    );
     assert!(!output.exists());
 }
 
@@ -317,7 +328,14 @@ fn disclosure_publish_sends_the_report_and_global_idempotency_key() {
     );
 
     assert_eq!(run.code, 0, "{}", run.output());
-    assert!(run.stdout.contains("Published version 1"));
+    assert!(
+        run.stdout.contains(
+            "Published version 1 (report) for 2026-01-01 to 2026-12-31 as \
+             0198f000-0000-7000-8000-000000000011."
+        ),
+        "{}",
+        run.stdout
+    );
     let request = received
         .recv_timeout(Duration::from_secs(5))
         .expect("the CLI sent its publication");

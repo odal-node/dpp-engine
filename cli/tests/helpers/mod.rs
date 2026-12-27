@@ -104,6 +104,7 @@ pub struct SnapshotFixture {
     pub _dir: tempfile::TempDir,
     pub document: serde_json::Value,
     pub key_b64: String,
+    pub key_jwk: serde_json::Value,
     pub did_document: serde_json::Value,
 }
 
@@ -111,11 +112,30 @@ pub fn signed_snapshot(
     as_of: chrono::DateTime<chrono::Utc>,
     valid_until: chrono::DateTime<chrono::Utc>,
 ) -> SnapshotFixture {
-    let dir = tempfile::tempdir().expect("temp dir");
+    signed_snapshot_with(dpp_crypto::jws::KeyAlgorithm::Ed25519, as_of, valid_until)
+}
+
+pub fn signed_snapshot_with(
+    algorithm: dpp_crypto::jws::KeyAlgorithm,
+    as_of: chrono::DateTime<chrono::Utc>,
+    valid_until: chrono::DateTime<chrono::Utc>,
+) -> SnapshotFixture {
+    let dir = tempfile::Builder::new()
+        .rand_bytes(24)
+        .tempdir()
+        .expect("temp dir");
+    let passphrase = dir
+        .path()
+        .file_name()
+        .expect("a named directory")
+        .to_string_lossy()
+        .into_owned();
     let store =
-        dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), "test-pass")
+        dpp_crypto::keystore::KeyStore::create(dir.path().join("keystore.json"), &passphrase)
             .expect("create keystore");
-    store.generate_key("root").expect("generate key");
+    store
+        .generate_key_with("root", algorithm)
+        .expect("generate key");
 
     let rfc3339 =
         |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -126,11 +146,8 @@ pub fn signed_snapshot(
         "validUntil": rfc3339(valid_until),
     });
     // The node signs under the absolute DID URL of the key's verification method.
-    let thumbprint = store
-        .public_key("root")
-        .expect("key present")
-        .thumbprint_uri()
-        .expect("thumbprint");
+    let public_key = store.public_key("root").expect("key present");
+    let thumbprint = public_key.thumbprint_uri().expect("thumbprint");
     let kid = format!(
         "{}#{thumbprint}",
         dpp_vc::did_for("snapshot-test.example.com")
@@ -146,11 +163,13 @@ pub fn signed_snapshot(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD,
         key.as_bytes(),
     );
+    let key_jwk = key.jwk();
 
     SnapshotFixture {
         _dir: dir,
         document,
         key_b64,
+        key_jwk,
         did_document,
     }
 }
@@ -243,21 +262,52 @@ pub struct Recorded {
 /// hands back what each request carried.
 ///
 /// For the suites that pin what the CLI **sends** rather than how it renders
-/// what comes back: which route, and which bytes. Returns its origin and the
+/// what comes back: which route, headers, and bytes. Returns its origin and the
 /// receiving end of the requests, in arrival order. The thread runs until the
 /// test process exits.
 pub fn recording_server(
     status_line: &'static str,
     body: &'static str,
 ) -> (String, std::sync::mpsc::Receiver<Recorded>) {
-    recording_server_bytes(status_line, "application/json", body.as_bytes().to_vec())
+    answering_server(move |_| Some((status_line, body.to_owned())))
 }
 
-/// Start a server that answers every request with the given body bytes and media type.
+/// Start a server that reads each request whole and closes the connection without
+/// answering: a node that acted on a request and whose answer was lost.
+///
+/// Returns its origin and the requests it received. The thread runs until the test
+/// process exits.
+pub fn hang_up_server() -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    answering_server(|_| None)
+}
+
+/// Start a server that gives each request the status line and the JSON body `answer` has
+/// for it, or closes the connection where it has none.
+///
+/// Returns its origin and the requests it received. The thread runs until the test
+/// process exits.
+pub fn answering_server(
+    mut answer: impl FnMut(&Recorded) -> Option<(&'static str, String)> + Send + 'static,
+) -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    serve(move |request| {
+        let (status_line, body) = answer(request)?;
+        Some((status_line, "application/json", body.into_bytes()))
+    })
+}
+
+/// Start a server that answers every request with these bytes under this media type.
 pub fn recording_server_bytes(
     status_line: &'static str,
     content_type: &'static str,
     body: Vec<u8>,
+) -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    serve(move |_| Some((status_line, content_type, body.clone())))
+}
+
+/// The server behind the helpers above: a status line, a media type and a body for each
+/// request, or no answer at all.
+fn serve(
+    mut answer: impl FnMut(&Recorded) -> Option<(&'static str, &'static str, Vec<u8>)> + Send + 'static,
 ) -> (String, std::sync::mpsc::Receiver<Recorded>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port");
     let port = listener.local_addr().expect("read the bound port").port();
@@ -267,17 +317,20 @@ pub fn recording_server_bytes(
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let recorded = read_request(&mut stream);
+            let answered = answer(&recorded);
             let _ = sent.send(recorded);
-            let mut response = format!(
+            let Some((status_line, content_type, body)) = answered else {
+                continue;
+            };
+            let head = format!(
                 "HTTP/1.1 {status_line}\r\n\
                  Content-Type: {content_type}\r\n\
                  Content-Length: {}\r\n\
                  Connection: close\r\n\r\n",
                 body.len()
-            )
-            .into_bytes();
-            response.extend_from_slice(&body);
-            let _ = stream.write_all(&response);
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
             let _ = stream.flush();
         }
     });

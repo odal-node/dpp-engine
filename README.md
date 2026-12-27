@@ -151,12 +151,16 @@ runs this step against a real node, so the sample cannot stop publishing unnotic
 ### 6. Resolve it like a scanner
 
 ```bash
-curl -si http://localhost:8003/01/09506000134352 | head -n 3
+export QR_URL=<qrCodeUrl from the publish response>
+curl -si "$QR_URL" | head -n 3
 curl -s -H 'Accept: application/ld+json' "http://localhost:8003/dpp/$DPP_ID"
 curl -s http://localhost:8001/.well-known/did.json
 ```
 
-The GS1 route answers `307` with a redirect to `/dpp/<id>`. The resolver serves
+The GS1 route answers `307` with a redirect to `/dpp/<id>`. It needs the whole label:
+this passport states no level, so it is item-level, and the bare
+`http://localhost:8003/01/09506000134352` answers `404`, because a GTIN alone names only
+a passport recorded for the model. The resolver serves
 the public view as JSON-LD, as HTML (open `http://localhost:8003/dpp/<id>` in a
 browser), or as an Asset Administration Shell environment, depending on `Accept`.
 The DID document holds the public key that verifies the signature.
@@ -176,6 +180,7 @@ odal verify <dossier-id>
   [PASS] audit_chain
   [N/A ] transfer_chain — no transfer chain on this passport
   ...
+  [PASS] issuer_key
 VERIFIED — every check passed.
 ```
 
@@ -196,7 +201,7 @@ sequenceDiagram
     N->>N: validate against the product group schema and rules (dpp-core)
     N->>P: insert draft, append audit entry
     C->>N: POST /vault/api/v1/dpp/{id}/publish
-    N->>N: sign JWS with the operator's Ed25519 key
+    N->>N: sign JWS with the node's signing key
     N->>P: one transaction: passport row + EU registry outbox row
     N-->>C: active passport, jwsSignature, qrCodeUrl
     Note over N,P: background drainer submits outbox rows with retry and backoff
@@ -216,7 +221,7 @@ Two binaries, both compiled with `dpp-core`:
 |---|---|---|
 | `dpp-node` | 8001 | One Axum process with three route groups: `/vault/*` (passport write engine and lifecycle), `/identity/*` (`did:web` document and signing), `/integrator/*` (CSV/XLSX bulk import). Hosts the Wasm plugin sandbox and the outbox drainers. |
 | `dpp-resolver` | 8003 | Public, read-only. Resolves each passport's digital link (GS1 Digital Link routes for a product with a GTIN, `/dpp/{id}` for every passport) and serves the content-negotiated public view, verifying the signature before it answers. Deployed separately. |
-| `odal` | none | The operator CLI: stack lifecycle, onboarding, passports, keys, webhooks, plugins, dossiers. Calls the node's HTTP API. |
+| `odal` | none | The operator CLI, with a guided console: stack lifecycle, onboarding, passports, personal data, obligations, keys, webhooks, plugins, dossiers. Calls the node's HTTP API. |
 
 | Infrastructure | Port | Role |
 |---|---|---|

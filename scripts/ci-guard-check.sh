@@ -35,6 +35,7 @@ local_only=(
   "coderabbit-check.sh|validates .coderabbit.yaml against a schema fetched over the network, and reads a file a service owns; a local aid, not a gate on the code"
   "coverage-gaps.sh|reads the report coverage.sh writes and prints a list; a measurement of the tests, not a gate on the code, and there is no report in CI to read"
   "coverage.sh|about 25 minutes of instrumented builds and every Docker tier, which CI already runs uninstrumented; a measurement, not a gate, run by hand when the question is what the tests execute"
+  "lotl-anchor.sh|a release step, not a gate: it reads an Official Journal notice a person saved from a browser. What says it is due is a test in dpp-seal, which CI runs"
   "shared-test-pg.sh|starts a local Postgres for \`just test-integration\`; CI's integration job has its own service container"
   "test-changed.sh|an iteration aid that skips tests on purpose; CI runs the whole suite"
 )

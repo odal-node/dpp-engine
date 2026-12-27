@@ -10,8 +10,8 @@ use axum::{
 use dpp_common::http_problem::Problem;
 use serde_json::{Value, json};
 
-use crate::extract::Json;
 use crate::state::AppState;
+use dpp_common::extract::Json;
 
 /// Liveness probe. Returns `200 OK` with service name and version.
 pub async fn health_handler() -> (StatusCode, Json<Value>) {

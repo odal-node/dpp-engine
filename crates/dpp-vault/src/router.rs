@@ -61,6 +61,7 @@ use crate::{
         ruleset::reload_ruleset_handler,
         scan_ingest::{scan_ingest_handler, scan_ingest_mtls},
         seal::{seal_handler, seal_repair_handler, seal_summary_handler},
+        signing_key::rotate_signing_key_handler,
         stats::{operator_stats_handler, passport_stats_handler},
         supersede::supersede_handler,
         suspend::suspend_handler,
@@ -70,8 +71,7 @@ use crate::{
         },
         unsold_goods::{
             discard_record_attach_handler, discard_record_create_handler,
-            discard_record_export_handler, discard_record_list_handler,
-            discard_record_missing_handler, evidence_body_limit,
+            discard_record_list_handler, discard_record_missing_handler, evidence_body_limit,
         },
         unsold_goods_disclosure::{
             unsold_goods_disclosure_draft_handler, unsold_goods_disclosure_list_handler,
@@ -80,6 +80,7 @@ use crate::{
             unsold_goods_disclosure_public_page_handler,
             unsold_goods_disclosure_public_table_handler, unsold_goods_disclosure_publish_handler,
         },
+        unsold_goods_export::discard_record_export_handler,
         update::update_handler,
         validate::validate_handler,
         verify_tree::verify_tree_handler,
@@ -243,6 +244,10 @@ pub fn build(state: AppState) -> Router {
         .route("/plugins", post(install_plugin_handler))
         // ── Compliance Current (signed ruleset channel hot-reload) ──────────
         .route("/ruleset/reload", post(reload_ruleset_handler))
+        // ── The node's own signing key (in-process rotation, admin only) ─────
+        // The identity service's `/internal/keys/rotate` stays off the node: this
+        // is the one door to the key, behind the same admin scope as the rest.
+        .route("/signing-key/rotate", post(rotate_signing_key_handler))
         // ── Webhooks (signed outbound delivery) ───────────────────────
         .route(
             "/webhooks",

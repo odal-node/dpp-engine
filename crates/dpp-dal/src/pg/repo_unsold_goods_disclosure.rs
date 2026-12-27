@@ -63,6 +63,14 @@ fn row_to_disclosure(row: &sqlx::postgres::PgRow) -> Result<StoredUnsoldGoodsDis
     })
 }
 
+/// Hold back every publication until `tx` ends.
+pub(super) async fn hold_publications(tx: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('odal.unsold_goods_disclosure', 0))")
+        .execute(tx)
+        .await
+        .map(drop)
+}
+
 fn store_error(error: sqlx::Error) -> UnsoldGoodsDisclosurePublishError {
     UnsoldGoodsDisclosurePublishError::Store(db_err(error))
 }
@@ -76,15 +84,10 @@ impl UnsoldGoodsDisclosureStore for PgUnsoldGoodsDisclosureRepo {
         let year = disclosure.financial_year;
         let mut tx = self.dal.pool().begin().await.map_err(store_error)?;
 
-        // All publishers for one date range serialize here, including when the
-        // year has no row yet to lock. The table's unique constraint is the last
-        // line of defence; the lock makes the version check deterministic.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
-            .bind("odal.unsold_goods_disclosure")
-            .bind(format!("{}:{}", year.start, year.end))
-            .execute(&mut *tx)
-            .await
-            .map_err(store_error)?;
+        // Publishers take turns, including when the year has no row yet to lock. The
+        // table's unique constraint is the last line of defence; the lock makes the
+        // version check deterministic.
+        hold_publications(&mut tx).await.map_err(store_error)?;
 
         let latest = sqlx::query(
             "SELECT id, version

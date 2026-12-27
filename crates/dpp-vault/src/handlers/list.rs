@@ -12,7 +12,7 @@ use dpp_domain::status::PassportStatus;
 use crate::{middleware::auth::AuthContext, state::AppState};
 
 use super::error::{bad_request_error, internal_error};
-use crate::extract::{Json, Query};
+use dpp_common::extract::{Json, Query};
 
 /// One page of passports, with the totals a caller needs to page through them.
 ///

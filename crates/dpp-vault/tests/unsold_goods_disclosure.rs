@@ -183,12 +183,9 @@ async fn draft_aggregates_records_reports_exclusions_and_compares_delivery_figur
             .iter()
             .any(|entry| { entry["id"] == excluded_weight["id"] && entry["why"].is_string() })
     );
-    assert!(
-        !answer["undocumentedDerogations"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    let undocumented = &answer["undocumentedDerogations"][0]["records"][0];
+    assert_eq!(undocumented["id"], counted["id"], "named by its stored id");
+    assert!(undocumented["missing"][0]["anyOf"].is_array(), "{answer}");
     assert_eq!(
         answer["deliveryComparison"]["units"]["isWithinTolerance"],
         true
@@ -227,9 +224,30 @@ async fn draft_refuses_duplicate_descriptions_and_unknown_fields_but_empty_year_
     ]);
     assert_eq!(draft(&setup, duplicate).await.status(), 422);
 
-    let mut unknown = disclosure_body();
-    unknown["unexpected"] = json!(true);
-    assert_eq!(draft(&setup, unknown).await.status(), 422);
+    for place in [
+        "",
+        "/financialYear",
+        "/entity",
+        "/entity/identifier",
+        "/entity/scope",
+        "/lineDescriptions/0",
+    ] {
+        let mut unknown = disclosure_body();
+        unknown.pointer_mut(place).expect("an object")["unexpected"] = json!(true);
+        let refused = draft(&setup, unknown).await;
+        assert_eq!(refused.status(), 422, "in `{place}`");
+        let problem: Value = refused.json().await.expect("a problem document");
+        assert!(
+            problem["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("unexpected")),
+            "in `{place}`: {problem}"
+        );
+    }
+
+    let mut no_category = disclosure_body();
+    no_category["lineDescriptions"][0]["cnCategories"] = json!([]);
+    assert_eq!(draft(&setup, no_category).await.status(), 422);
 
     let response = draft(&setup, disclosure_body()).await;
     assert_eq!(
@@ -241,6 +259,24 @@ async fn draft_refuses_duplicate_descriptions_and_unknown_fields_but_empty_year_
     let answer: Value = response.json().await.expect("empty-year draft");
     assert!(answer["report"]["lines"].as_array().unwrap().is_empty());
     assert!(!answer["schemaErrors"].as_array().unwrap().is_empty());
+}
+
+/// A document two records cite is one document with one figure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_two_records_cite_is_compared_once() {
+    let setup = setup(None).await;
+    for day in ["2026-02-01", "2026-02-02"] {
+        let record = store_record(&setup, discard(day)).await;
+        let id = record["id"].as_str().expect("record id");
+        attach_delivery(&setup, id, b"one note for both", 200, 200_000).await;
+    }
+
+    let response = draft(&setup, disclosure_body()).await;
+    assert_eq!(response.status(), 200);
+    let comparison = response.json::<Value>().await.expect("a draft")["deliveryComparison"].take();
+    assert_eq!(comparison["documents"], 1, "{comparison}");
+    assert_eq!(comparison["units"]["documented"], 200, "{comparison}");
+    assert_eq!(comparison["conflictingDocuments"], json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

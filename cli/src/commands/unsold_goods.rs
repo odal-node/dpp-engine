@@ -21,7 +21,7 @@ pub async fn run_discard_record(file: &Path, passports: &[String]) -> Result<()>
     let record: Value =
         serde_json::from_str(&text).with_context(|| format!("{} is not JSON", file.display()))?;
     let (client, cfg) = crate::http::load_client()?;
-    let stored = action_discard_record(&record, passports, &client, &cfg).await?;
+    let stored = action_discard_record(&record, passports, None, &client, &cfg).await?;
 
     let id = stored_record_id(&stored)?;
     println!("Recorded discard {id}.");
@@ -122,6 +122,16 @@ pub async fn run_discard_missing(record_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// A member as text a person reads, or copies into the next command: a string without its
+/// quotes, and `-` where there is none.
+fn plain(object: &Value, member: &str) -> String {
+    match object.get(member) {
+        None | Some(Value::Null) => "-".to_owned(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
 /// `odal unsold-goods disclosure draft` — compute a year's disclosure without storing it.
 pub async fn run_disclosure_draft(start: &str, end: &str, input: &Path, json: bool) -> Result<()> {
     let text =
@@ -137,11 +147,8 @@ pub async fn run_disclosure_draft(start: &str, end: &str, input: &Path, json: bo
     }
 
     println!("Unsold-goods disclosure draft: {start} to {end}");
-    println!("Exempt: {}", draft.get("exempt").unwrap_or(&Value::Null));
-    println!(
-        "Disclosure due by: {}",
-        draft.get("disclosureDueBy").unwrap_or(&Value::Null)
-    );
+    println!("Exempt: {}", plain(&draft, "exempt"));
+    println!("Disclosure due by: {}", plain(&draft, "disclosureDueBy"));
     println!("\nLines:");
     if let Some(lines) = draft.pointer("/report/lines").and_then(Value::as_array) {
         if lines.is_empty() {
@@ -158,11 +165,7 @@ pub async fn run_disclosure_draft(start: &str, end: &str, input: &Path, json: bo
             println!("  (none)");
         } else {
             for record in excluded {
-                println!(
-                    "  {} — {}",
-                    record.get("id").unwrap_or(&Value::Null),
-                    record.get("why").unwrap_or(&Value::Null)
-                );
+                println!("  {} — {}", plain(record, "id"), plain(record, "why"));
             }
         }
     }
@@ -174,8 +177,8 @@ pub async fn run_disclosure_draft(start: &str, end: &str, input: &Path, json: bo
             for finding in findings {
                 println!(
                     "  {} — {}",
-                    finding.get("code").unwrap_or(&Value::Null),
-                    finding.get("message").unwrap_or(&Value::Null)
+                    plain(finding, "code"),
+                    plain(finding, "message")
                 );
             }
         }
@@ -240,11 +243,11 @@ pub async fn run_disclosure_publish(
     let publication = action_disclosure_publish(&body, &client, &cfg).await?;
     println!(
         "Published version {} ({}) for {} to {} as {}.",
-        publication.get("version").unwrap_or(&Value::Null),
-        publication.get("form").unwrap_or(&Value::Null),
+        plain(&publication, "version"),
+        plain(&publication, "form"),
         start,
         end,
-        publication.get("id").unwrap_or(&Value::Null),
+        plain(&publication, "id"),
     );
     Ok(())
 }
@@ -285,16 +288,10 @@ pub async fn run_disclosure_list(json: bool) -> Result<()> {
             .map_or_else(|| "-", |changed| if changed { "yes" } else { "no" });
         println!(
             "{year:<21}  {:>7}  {:<22}  {:<10}  {changed:<7}  {}",
-            publication.get("version").unwrap_or(&Value::Null),
-            publication
-                .get("form")
-                .and_then(Value::as_str)
-                .unwrap_or("-"),
-            publication
-                .get("publishedOn")
-                .and_then(Value::as_str)
-                .unwrap_or("-"),
-            publication.get("id").and_then(Value::as_str).unwrap_or("-"),
+            plain(publication, "version"),
+            plain(publication, "form"),
+            plain(publication, "publishedOn"),
+            plain(publication, "id"),
         );
     }
     println!("\n{} version(s).", entries.len());

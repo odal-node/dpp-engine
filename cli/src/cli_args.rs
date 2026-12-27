@@ -2,15 +2,15 @@
 
 use clap::{Parser, Subcommand};
 
+/// A count as the node takes it: digits only, and no more than its store can hold.
 fn parse_delivery_count(value: &str) -> Result<u64, String> {
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err("must be a non-negative integer no larger than BIGINT".to_owned());
-    }
-    let count = value
-        .parse::<i64>()
-        .map_err(|_| "must be a non-negative integer no larger than BIGINT".to_owned())?;
-    u64::try_from(count)
-        .map_err(|_| "must be a non-negative integer no larger than BIGINT".to_owned())
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| value.parse::<u64>().ok())
+        .flatten()
+        .filter(|count| i64::try_from(*count).is_ok())
+        .ok_or_else(|| format!("must be a whole number from 0 to {}", i64::MAX))
 }
 
 /// Odal Node — self-hosted installation manager
@@ -96,7 +96,8 @@ pub enum Commands {
         /// `odal` instead.
         #[arg(long)]
         admin_pass: Option<String>,
-        /// Mint an additional key even if the node is already bootstrapped
+        /// Mint an additional key, named cli-bootstrap-<suffix>, even if the node
+        /// is already bootstrapped. Existing keys stay active
         #[arg(long)]
         force: bool,
     },
@@ -105,7 +106,7 @@ pub enum Commands {
         #[command(subcommand)]
         command: OperatorCommands,
     },
-    /// Manage API keys
+    /// Manage API keys, and rotate the node's signing key
     Key {
         #[command(subcommand)]
         command: KeyCommands,
@@ -126,6 +127,12 @@ pub enum Commands {
     Credential {
         #[command(subcommand)]
         command: CredentialCommands,
+    },
+    /// Hold personal data outside a passport, where it can be erased (GDPR Art. 17)
+    #[command(name = "personal-data")]
+    PersonalData {
+        #[command(subcommand)]
+        command: PersonalDataCommands,
     },
     /// Record the ESPR Art. 24 and Art. 25 discards of unsold consumer products,
     /// and the documents that stand behind them.
@@ -171,16 +178,36 @@ pub enum Commands {
         command: SchemaCommands,
     },
     // ── Evidence verification ────────────────────────────────────────────────
-    /// Verify an evidence dossier against the node (see `odal passport
-    /// evidence` to generate one)
+    /// Verify an evidence dossier against the node, or locally with --offline
+    /// (see `odal passport evidence` to generate one)
     ///
-    /// VERIFIED means the dossier is consistent with the DID document snapshot
-    /// embedded in it. It does not show that snapshot is the issuer's current DID
-    /// document.
+    /// VERIFIED means that nothing changed since the dossier was signed, and that
+    /// the issuer publishes the key that signed it. The node looks the issuer up.
+    /// With --offline, --did-file or --did-url says where the issuer's key is.
+    /// Without either the answer is INTACT, SIGNER NOT CONFIRMED: anybody can put
+    /// a key of their own into a dossier and sign it again.
+    ///
+    /// Exit 0 verified, 1 a check failed, 2 the dossier or the file given with
+    /// --did-file could not be read, 3 intact and the signer not confirmed.
     Verify {
         /// Stored dossier id, or path to a file holding a dossier or the record
         /// `odal passport evidence -o` wrote
         target: String,
+        /// Verify a dossier file without contacting the node
+        #[arg(long)]
+        offline: bool,
+        /// The issuer's DID document in a file, got from the issuer and not
+        /// together with the dossier
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "offline",
+            conflicts_with = "did_url"
+        )]
+        did_file: Option<String>,
+        /// Fetch the issuer's DID document from this address
+        #[arg(long, value_name = "URL", requires = "offline")]
+        did_url: Option<String>,
     },
     // ── Continuity snapshots ─────────────────────────────────────────────────
     /// Continuity-snapshot inspection — the static tier a passport is served
@@ -201,6 +228,18 @@ pub enum Commands {
     ProductGroup {
         #[command(subcommand)]
         command: ProductGroupCommands,
+    },
+    /// Which dated obligations are coming, and the act behind each
+    Obligations {
+        /// First day to look at, as YYYY-MM-DD (today if omitted)
+        #[arg(long)]
+        from: Option<chrono::NaiveDate>,
+        /// Last day to look at, as YYYY-MM-DD (five years on if omitted)
+        #[arg(long)]
+        to: Option<chrono::NaiveDate>,
+        /// Output raw JSON, with every notice, instead of a list
+        #[arg(long)]
+        json: bool,
     },
     /// Download the CSV import template for a product group (the header row
     /// `odal passport import` expects; import it with `--product-group`)
@@ -262,6 +301,37 @@ pub enum PassportCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Show one passport
+    Show {
+        /// Passport ID
+        id: String,
+        /// Output the whole passport as JSON instead of a summary
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change a draft. A published passport is corrected with `amend` instead.
+    Update {
+        /// Passport ID of the draft
+        id: String,
+        /// Path to a JSON file holding the change: productName, co2ePerUnit,
+        /// repairabilityScore, productGroupData, componentRefs or personalData.
+        /// Each one replaces the stored one as a whole, so give a
+        /// `productGroupData` complete (`odal passport show <id> --json` prints it)
+        #[arg(long)]
+        patch: String,
+    },
+    /// List the earlier versions of a passport: how it stood before each change
+    Versions {
+        /// Passport ID
+        id: String,
+        /// Only the version that was current at this instant, for example
+        /// 2027-02-18T09:00:00Z
+        #[arg(long = "as-of", value_name = "INSTANT")]
+        as_of: Option<String>,
+        /// Output the versions whole, as JSON, instead of a table
+        #[arg(long)]
+        json: bool,
+    },
     /// Import passports from a CSV/TSV or JSON file (created as drafts)
     Import {
         /// Path to the CSV/TSV/JSON file
@@ -282,6 +352,8 @@ pub enum PassportCommands {
     /// Sign and publish draft passports (all drafts, or a specific ID)
     ///
     /// Given the ID of a suspended passport, it publishes that passport again.
+    /// Do not use this alone to reinstate one flagged in a key-compromise
+    /// inventory; its successor must be verified before public access resumes.
     Publish {
         /// Specific passport ID to publish: a draft, or a suspended passport to
         /// publish again (publishes all drafts if omitted)
@@ -489,7 +561,7 @@ pub struct TransferInitiateArgs {
     #[arg(long = "from-name")]
     pub from_name: String,
     /// Supply-chain role of the outgoing operator
-    #[arg(long = "from-role", value_parser = OPERATOR_ROLES)]
+    #[arg(long = "from-role", value_parser = operator_role_values())]
     pub from_role: String,
     /// ISO 3166-1 alpha-2 country of the outgoing operator
     #[arg(long = "from-country")]
@@ -501,45 +573,46 @@ pub struct TransferInitiateArgs {
     #[arg(long = "to-name")]
     pub to_name: String,
     /// Supply-chain role of the incoming operator
-    #[arg(long = "to-role", value_parser = OPERATOR_ROLES)]
+    #[arg(long = "to-role", value_parser = operator_role_values())]
     pub to_role: String,
     /// ISO 3166-1 alpha-2 country of the incoming operator
     #[arg(long = "to-country")]
     pub to_country: String,
     /// Why responsibility is moving
-    #[arg(long, value_parser = TRANSFER_REASONS)]
+    #[arg(long, value_parser = transfer_reason_values())]
     pub reason: String,
     /// Free-text note recorded on the transfer
     #[arg(long)]
     pub notes: Option<String>,
 }
 
-/// The `OperatorRole` enum as the API spells it. Listed here so `--from-role`
-/// rejects a typo at parse time with the valid set, rather than costing a
-/// round-trip to be told the same thing.
-const OPERATOR_ROLES: [&str; 9] = [
-    "manufacturer",
-    "importer",
-    "distributor",
-    "authorisedRepresentative",
-    "remanufacturer",
-    "repurposer",
-    "preparerForReuse",
-    "repairer",
-    "recycler",
-];
+/// Serialize core enums for clap's value parser using the API's wire spelling.
+fn enum_values<T: serde::Serialize>(values: &[T]) -> clap::builder::PossibleValuesParser {
+    let values: Vec<String> = values
+        .iter()
+        .map(|value| {
+            serde_json::to_value(value)
+                .expect("core enum serializes")
+                .as_str()
+                .expect("core enum serializes as a string")
+                .to_owned()
+        })
+        .collect();
 
-/// The `TransferReason` enum as the API spells it — same reasoning as
-/// [`OPERATOR_ROLES`].
-const TRANSFER_REASONS: [&str; 7] = [
-    "sale",
-    "return",
-    "remanufacturing",
-    "repurposing",
-    "preparationForReuse",
-    "import",
-    "insolvencySuccession",
-];
+    clap::builder::PossibleValuesParser::new(values)
+}
+
+fn operator_role_values() -> clap::builder::PossibleValuesParser {
+    enum_values(dpp_domain::OperatorRole::ALL)
+}
+
+fn transfer_reason_values() -> clap::builder::PossibleValuesParser {
+    enum_values(dpp_domain::transfer::TransferReason::ALL)
+}
+
+fn lawful_basis_values() -> clap::builder::PossibleValuesParser {
+    enum_values(&crate::commands::personal_data::LAWFUL_BASES)
+}
 
 #[derive(Subcommand)]
 pub enum ProductGroupCommands {
@@ -704,6 +777,35 @@ pub enum KeyCommands {
     Revoke {
         /// API key id
         id: String,
+    },
+    /// Rotate this node's SIGNING key (not an API key)
+    ///
+    /// Replaces the key the node signs passports and credentials with. API keys
+    /// are not touched and keep working. By default the old key is archived, not
+    /// revoked, so earlier signatures still verify. Use --compromised to revoke
+    /// the old key as part of the rotation; earlier signatures then fail against
+    /// the current DID document.
+    ///
+    /// Choosing es256, es384 or es512 is one-way for this release. Once the key
+    /// store holds an EC key, even an archived one, the node cannot be rolled back
+    /// to a build from before dpp-core 0.25.0, because that build refuses the store.
+    /// Back up the key store first. Rotating back to eddsa does not undo it.
+    ///
+    /// es256 is the algorithm every verifier is expected to support. es512 (P-521)
+    /// is not verified everywhere, so choose it only when a deployment policy
+    /// requires it.
+    ///
+    /// Needs an admin key. A retry after a lost answer rotates again unless the
+    /// invocation carries --idempotency-key.
+    Rotate {
+        /// The algorithm of the new key. Without it, the new key keeps the
+        /// algorithm of the key it replaces
+        #[arg(long, value_parser = ["eddsa", "es256", "es384", "es512"])]
+        algorithm: Option<String>,
+        /// Revoke the replaced key atomically with rotation after a compromise.
+        /// Keeps the current algorithm; cannot be combined with --algorithm.
+        #[arg(long, conflicts_with = "algorithm")]
+        compromised: bool,
     },
     /// Adopt an existing API key secret as this profile's active credential.
     ///
@@ -881,6 +983,43 @@ pub enum CredentialCommands {
 }
 
 #[derive(Subcommand)]
+pub enum PersonalDataCommands {
+    /// Hold personal data for one field of a draft, and say so in the draft
+    ///
+    /// A published passport is signed and copied, so nothing can be taken out of it.
+    /// Data that may have to be erased is held outside it, in a record the passport
+    /// names. No command gives the content out again.
+    Add {
+        /// Passport ID of the draft
+        id: String,
+        /// The field it is about, as the product group's schema names it, for
+        /// example repairHistoryUrl or usageHistory.negativeEvents. The node
+        /// lists the fields it accepts when it refuses one
+        #[arg(long)]
+        field: String,
+        /// The lawful basis of GDPR Art. 6(1) for holding it
+        #[arg(long, value_parser = lawful_basis_values())]
+        basis: String,
+        /// A file holding the content as JSON, or `-` to read it from stdin
+        #[arg(long)]
+        file: String,
+    },
+    /// List the records held for a passport, never their content
+    List {
+        /// Passport ID
+        id: String,
+        /// Output raw JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
+    /// Erase a record's content for good, as a withdrawn consent requires
+    Erase {
+        /// The record, as `list` prints it
+        record: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum UnsoldGoodsCommands {
     /// Record one discard of unsold consumer products from a JSON file.
     ///
@@ -1043,14 +1182,14 @@ pub enum SnapshotCommands {
     Verify {
         /// Path to a snapshot JSON file, or an http(s) URL to fetch one from
         target: String,
-        /// The operator's base64 Ed25519 public key
+        /// The operator's public key: base64url Ed25519, or a JWK carrying its curve
         //
         // 🚨 `allow_hyphen_values`: the key is **base64url**, whose alphabet
         // includes `-`. Roughly one key in sixty-four begins with one, and
         // without this clap reads `--key -Sxy…` as an unknown flag and exits 2.
         // Intermittent by construction — it depends on the operator's key, not
         // on anything they typed.
-        #[arg(long, value_name = "BASE64", allow_hyphen_values = true)]
+        #[arg(long, value_name = "KEY", allow_hyphen_values = true)]
         key: Option<String>,
         /// Fetch the key from a `did:web` document at this URL instead. Only
         /// useful when the DID document is served from somewhere the node's
@@ -1161,7 +1300,7 @@ mod tests {
 
     #[test]
     fn attach_refuses_delivery_counts_outside_bigint() {
-        for value in ["-1", "9223372036854775808", "1.5"] {
+        for value in ["", "-1", "+1", "9223372036854775808", "1.5"] {
             let result = Cli::try_parse_from([
                 "odal",
                 "unsold-goods",

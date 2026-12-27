@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use chrono::Utc;
+use tokio_util::sync::CancellationToken;
 
 use dpp_dal::pg::{PgDal, PgPassportRepo, PgRegistrySyncRepo, sqlx};
 use dpp_dal::test_harness::{start_pg, start_pg_before};
@@ -387,7 +388,7 @@ async fn publish_is_atomic_idempotent_and_drains_exactly_once() {
     // that a pass is a no-op, so the registry is submitted to exactly once
     // across the (simulated) restart.
     let (port, calls, polls) = mock_with_poll(Outcome::Accepted, Outcome::Registered);
-    let s1 = drain_once(&outbox, &port, None, 50).await;
+    let s1 = drain_once(&outbox, &port, None, 50, &CancellationToken::new()).await;
     assert_eq!(s1.submitted, 1);
     assert_eq!(s1.registered, 0, "an acknowledgement is not a registration");
     let submitted = outbox.pending_for(id).await.unwrap().unwrap();
@@ -395,7 +396,7 @@ async fn publish_is_atomic_idempotent_and_drains_exactly_once() {
     assert_eq!(submitted.registry_id.as_deref(), Some(CORRELATION_ID));
 
     make_due(&dal, id).await;
-    let s2 = drain_once(&outbox, &port, None, 50).await;
+    let s2 = drain_once(&outbox, &port, None, 50, &CancellationToken::new()).await;
     assert_eq!(s2.registered, 1);
     let after = outbox.pending_for(id).await.unwrap().unwrap();
     assert_eq!(after.status, RegistrySyncStatus::Registered);
@@ -409,10 +410,28 @@ async fn publish_is_atomic_idempotent_and_drains_exactly_once() {
         outbox.due(50).await.unwrap().is_empty(),
         "registered row not due"
     );
-    let s3 = drain_once(&outbox, &port, None, 50).await;
+    let s3 = drain_once(&outbox, &port, None, 50, &CancellationToken::new()).await;
     assert_eq!(s3.registered, 0);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "submitted exactly once");
     assert_eq!(polls.load(Ordering::SeqCst), 1, "polled exactly once");
+}
+
+/// Nothing is lost by it: the row stays pending and is submitted after the restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopping_node_submits_no_further_registration() {
+    let _c = start_pg().await;
+    let outbox: Arc<dyn RegistrySyncOutbox> = Arc::new(PgRegistrySyncRepo::new(_c.dal.clone()));
+    let id = create_and_publish(&_c.dal, &outbox).await;
+    let (port, calls) = mock(Outcome::Accepted);
+    let stopping = CancellationToken::new();
+    stopping.cancel();
+
+    drain_once(&outbox, &port, None, 50, &stopping).await;
+
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let row = outbox.pending_for(id).await.unwrap().expect("outbox row");
+    assert_eq!(row.status, RegistrySyncStatus::Pending);
+    assert_eq!(row.attempts, 0, "no attempt spent");
 }
 
 // ─── (c) transient backoff and (d) terminal rejection ─────────────────────────
@@ -426,7 +445,7 @@ async fn drain_backs_off_on_transient_and_marks_terminal_rejection() {
     // (c) transient failure → attempts++, still pending, pushed into the future.
     let transient_id = create_and_publish(&dal, &outbox).await;
     let (port_t, _) = mock(Outcome::Transient);
-    let st = drain_once(&outbox, &port_t, None, 50).await;
+    let st = drain_once(&outbox, &port_t, None, 50, &CancellationToken::new()).await;
     assert_eq!(st.retried, 1);
     let row = outbox.pending_for(transient_id).await.unwrap().unwrap();
     assert_eq!(row.status, RegistrySyncStatus::Pending);
@@ -444,9 +463,9 @@ async fn drain_backs_off_on_transient_and_marks_terminal_rejection() {
     let rejected_id = create_and_publish(&dal, &outbox).await;
     // The registry accepts the submission and rules against it afterwards.
     let (port_r, _, _) = mock_with_poll(Outcome::Accepted, Outcome::Rejected);
-    drain_once(&outbox, &port_r, None, 50).await;
+    drain_once(&outbox, &port_r, None, 50, &CancellationToken::new()).await;
     make_due(&dal, rejected_id).await;
-    let sr = drain_once(&outbox, &port_r, None, 50).await;
+    let sr = drain_once(&outbox, &port_r, None, 50, &CancellationToken::new()).await;
     assert_eq!(sr.rejected, 1);
     let row = outbox.pending_for(rejected_id).await.unwrap().unwrap();
     assert_eq!(row.status, RegistrySyncStatus::Rejected);
@@ -471,7 +490,7 @@ async fn a_payload_the_adapter_refuses_is_rejected_not_retried() {
 
     let id = create_and_publish(&dal, &outbox).await;
     let (port, calls) = mock(Outcome::Invalid);
-    let stats = drain_once(&outbox, &port, None, 50).await;
+    let stats = drain_once(&outbox, &port, None, 50, &CancellationToken::new()).await;
     assert_eq!(stats.skipped, 1, "{stats:?}");
     assert_eq!(stats.retried, 0, "a refusal is not a transient failure");
 
@@ -486,7 +505,7 @@ async fn a_payload_the_adapter_refuses_is_rejected_not_retried() {
     );
 
     make_due(&dal, id).await;
-    drain_once(&outbox, &port, None, 50).await;
+    drain_once(&outbox, &port, None, 50, &CancellationToken::new()).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
@@ -494,103 +513,83 @@ async fn a_payload_the_adapter_refuses_is_rejected_not_retried() {
     );
 }
 
+/// The real outbox, except that what the registry ruled cannot be recorded.
+struct RulingsAreNotRecorded(PgRegistrySyncRepo);
+
+#[async_trait]
+impl RegistrySyncOutbox for RulingsAreNotRecorded {
+    async fn commit_publish(
+        &self,
+        passport: &Passport,
+        payload: serde_json::Value,
+    ) -> Result<(), DppError> {
+        self.0.commit_publish(passport, payload).await
+    }
+    async fn enqueue_status(
+        &self,
+        passport_id: PassportId,
+        intent: RegistryStatusIntent,
+    ) -> Result<(), DppError> {
+        self.0.enqueue_status(passport_id, intent).await
+    }
+    async fn due(&self, limit: i64) -> Result<Vec<dpp_types::RegistrySyncRow>, DppError> {
+        self.0.due(limit).await
+    }
+    async fn mark_submitted(&self, id: PassportId, registry_id: String) -> Result<(), DppError> {
+        self.0.mark_submitted(id, registry_id).await
+    }
+    async fn mark_submitted_noting(&self, id: PassportId, message: String) -> Result<(), DppError> {
+        self.0.mark_submitted_noting(id, message).await
+    }
+    async fn record_handle(&self, id: PassportId, correlation_id: &str) -> Result<bool, DppError> {
+        self.0.record_handle(id, correlation_id).await
+    }
+    async fn abandon(&self, id: PassportId, message: String) -> Result<bool, DppError> {
+        self.0.abandon(id, message).await
+    }
+    async fn mark_deactivated(&self, id: PassportId, message: String) -> Result<(), DppError> {
+        self.0.mark_deactivated(id, message).await
+    }
+    async fn mark_registered(&self, _id: PassportId, _registry_id: String) -> Result<(), DppError> {
+        Err(DppError::Internal("the database stopped answering".into()))
+    }
+    async fn mark_rejected(&self, _id: PassportId, _message: String) -> Result<(), DppError> {
+        Err(DppError::Internal("the database stopped answering".into()))
+    }
+    async fn mark_attempt_failed(&self, id: PassportId, message: String) -> Result<(), DppError> {
+        self.0.mark_attempt_failed(id, message).await
+    }
+    async fn pending_for(
+        &self,
+        id: PassportId,
+    ) -> Result<Option<dpp_types::RegistrySyncRow>, DppError> {
+        self.0.pending_for(id).await
+    }
+    async fn status_counts(
+        &self,
+        stall_threshold: i32,
+    ) -> Result<dpp_types::RegistrySyncCounts, DppError> {
+        self.0.status_counts(stall_threshold).await
+    }
+    async fn unregistered_published_count(&self) -> Result<i64, DppError> {
+        self.0.unregistered_published_count().await
+    }
+}
+
 /// A refusal whose rejection cannot be written is recorded as a failed attempt
 /// instead, so the row backs off like any failure. Left as it was, it stayed
 /// due and was checked again, and failed again, on every pass.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refusal_whose_rejection_cannot_be_written_backs_off() {
-    /// The real outbox, except that recording a rejection fails.
-    struct RejectionFails(PgRegistrySyncRepo);
-
-    #[async_trait]
-    impl RegistrySyncOutbox for RejectionFails {
-        async fn commit_publish(
-            &self,
-            passport: &Passport,
-            payload: serde_json::Value,
-        ) -> Result<(), DppError> {
-            self.0.commit_publish(passport, payload).await
-        }
-        async fn enqueue_status(
-            &self,
-            passport_id: PassportId,
-            intent: RegistryStatusIntent,
-        ) -> Result<(), DppError> {
-            self.0.enqueue_status(passport_id, intent).await
-        }
-        async fn due(&self, limit: i64) -> Result<Vec<dpp_types::RegistrySyncRow>, DppError> {
-            self.0.due(limit).await
-        }
-        async fn mark_submitted(
-            &self,
-            id: PassportId,
-            registry_id: String,
-        ) -> Result<(), DppError> {
-            self.0.mark_submitted(id, registry_id).await
-        }
-        async fn mark_submitted_noting(
-            &self,
-            id: PassportId,
-            message: String,
-        ) -> Result<(), DppError> {
-            self.0.mark_submitted_noting(id, message).await
-        }
-        async fn record_handle(
-            &self,
-            id: PassportId,
-            correlation_id: &str,
-        ) -> Result<bool, DppError> {
-            self.0.record_handle(id, correlation_id).await
-        }
-        async fn abandon(&self, id: PassportId, message: String) -> Result<bool, DppError> {
-            self.0.abandon(id, message).await
-        }
-        async fn mark_deactivated(&self, id: PassportId, message: String) -> Result<(), DppError> {
-            self.0.mark_deactivated(id, message).await
-        }
-        async fn mark_registered(
-            &self,
-            id: PassportId,
-            registry_id: String,
-        ) -> Result<(), DppError> {
-            self.0.mark_registered(id, registry_id).await
-        }
-        async fn mark_rejected(&self, _id: PassportId, _message: String) -> Result<(), DppError> {
-            Err(DppError::Internal("the database stopped answering".into()))
-        }
-        async fn mark_attempt_failed(
-            &self,
-            id: PassportId,
-            message: String,
-        ) -> Result<(), DppError> {
-            self.0.mark_attempt_failed(id, message).await
-        }
-        async fn pending_for(
-            &self,
-            id: PassportId,
-        ) -> Result<Option<dpp_types::RegistrySyncRow>, DppError> {
-            self.0.pending_for(id).await
-        }
-        async fn status_counts(
-            &self,
-            stall_threshold: i32,
-        ) -> Result<dpp_types::RegistrySyncCounts, DppError> {
-            self.0.status_counts(stall_threshold).await
-        }
-        async fn unregistered_published_count(&self) -> Result<i64, DppError> {
-            self.0.unregistered_published_count().await
-        }
-    }
-
     let _c = start_pg().await;
     let dal = _c.dal.clone();
     let plain: Arc<dyn RegistrySyncOutbox> = Arc::new(PgRegistrySyncRepo::new(dal.clone()));
     let id = create_and_publish(&dal, &plain).await;
     let outbox: Arc<dyn RegistrySyncOutbox> =
-        Arc::new(RejectionFails(PgRegistrySyncRepo::new(dal.clone())));
+        Arc::new(RulingsAreNotRecorded(PgRegistrySyncRepo::new(dal.clone())));
 
     let (port, _) = mock(Outcome::Invalid);
-    let stats = drain_once(&outbox, &port, None, 50).await;
+    let stats = drain_once(&outbox, &port, None, 50, &CancellationToken::new()).await;
     assert_eq!((stats.skipped, stats.retried), (0, 1), "{stats:?}");
 
     let row = plain.pending_for(id).await.unwrap().unwrap();
@@ -768,7 +767,7 @@ async fn suspend_before_drain_must_not_drop_the_pending_registration() {
     // And the loss is real, not just a state-machine detail: the registry is
     // never called for this passport.
     let (port, calls) = mock(Outcome::Accepted);
-    drain_once(&outbox, &port, None, 50).await;
+    drain_once(&outbox, &port, None, 50, &CancellationToken::new()).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
@@ -835,7 +834,7 @@ async fn retiring_an_unpublished_draft_creates_no_outbox_row() {
 
     // Nothing to drain, and no false rejection raised.
     let (port, calls) = mock(Outcome::Accepted);
-    let stats = drain_once(&outbox, &port, None, 50).await;
+    let stats = drain_once(&outbox, &port, None, 50, &CancellationToken::new()).await;
     assert_eq!(calls.load(Ordering::SeqCst), 0, "registry not called");
     assert_eq!(
         (stats.rejected, stats.skipped),
@@ -861,9 +860,9 @@ async fn republish_clears_a_stale_suspend_intent() {
 
     // Drain the registration — submitted, then ruled on — then suspend.
     let (port, _, _) = mock_with_poll(Outcome::Accepted, Outcome::Registered);
-    drain_once(&outbox, &port, None, 50).await;
+    drain_once(&outbox, &port, None, 50, &CancellationToken::new()).await;
     make_due(&dal, id).await;
-    drain_once(&outbox, &port, None, 50).await;
+    drain_once(&outbox, &port, None, 50, &CancellationToken::new()).await;
     outbox
         .enqueue_status(id, RegistryStatusIntent::Suspended)
         .await
@@ -908,7 +907,7 @@ async fn an_accepted_submission_is_not_yet_a_registration() {
     let id = create_and_publish(&dal, &outbox).await;
 
     let (port, calls) = mock(Outcome::Accepted);
-    let stats = drain_once(&outbox, &port, None, 10).await;
+    let stats = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
 
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(stats.submitted, 1);
@@ -942,11 +941,11 @@ async fn a_submission_still_being_checked_keeps_being_polled() {
     let id = create_and_publish(&dal, &outbox).await;
 
     let (port, calls, polls) = mock_with_poll(Outcome::Accepted, Outcome::Processing);
-    drain_once(&outbox, &port, None, 10).await;
+    drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
     let mut attempts = outbox.pending_for(id).await.unwrap().unwrap().attempts;
     for polled in 1..=2 {
         make_due(&dal, id).await;
-        let stats = drain_once(&outbox, &port, None, 10).await;
+        let stats = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
         assert_eq!(stats.submitted, 1);
         assert_eq!((stats.registered, stats.rejected), (0, 0));
 
@@ -961,7 +960,7 @@ async fn a_submission_still_being_checked_keeps_being_polled() {
         attempts = row.attempts;
 
         // ...so the next pass, with the backoff still running, leaves it alone.
-        let idle = drain_once(&outbox, &port, None, 10).await;
+        let idle = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
         assert_eq!(idle.submitted, 0);
         assert_eq!(
             polls.load(Ordering::SeqCst),
@@ -991,11 +990,11 @@ async fn a_state_the_node_has_no_name_for_is_not_a_verdict() {
     let id = create_and_publish(&dal, &outbox).await;
 
     let (port, calls, polls) = mock_with_poll(Outcome::Accepted, Outcome::Unrecognised);
-    drain_once(&outbox, &port, None, 10).await;
+    drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
     let mut attempts = outbox.pending_for(id).await.unwrap().unwrap().attempts;
     for polled in 1..=2 {
         make_due(&dal, id).await;
-        let stats = drain_once(&outbox, &port, None, 10).await;
+        let stats = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
         assert_eq!(stats.submitted, 1);
         assert_eq!(
             (stats.registered, stats.rejected, stats.retried),
@@ -1035,7 +1034,7 @@ async fn a_submission_the_registry_already_holds_is_submitted_without_an_id() {
     let id = create_and_publish(&dal, &outbox).await;
 
     let (port, calls) = mock(Outcome::Held);
-    let stats = drain_once(&outbox, &port, None, 10).await;
+    let stats = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
 
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(stats.submitted, 1);
@@ -1051,7 +1050,7 @@ async fn a_submission_the_registry_already_holds_is_submitted_without_an_id() {
     // polled nor submitted again.
     let attempts = row.attempts;
     make_due(&dal, id).await;
-    let later = drain_once(&outbox, &port, None, 10).await;
+    let later = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
     assert_eq!(later.submitted, 1);
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -1096,7 +1095,7 @@ async fn a_lost_handle_is_recovered_and_the_ruling_applied() {
             },
         },
     );
-    let stats = drain_once(&outbox, &port, None, 10).await;
+    let stats = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
 
     assert_eq!(stats.recovered, 1);
     assert_eq!(stats.registered, 1);
@@ -1131,7 +1130,7 @@ async fn a_lost_handle_found_while_still_being_checked_is_polled_next() {
             report: SubmissionReport::Processing,
         },
     );
-    let first = drain_once(&outbox, &port, None, 10).await;
+    let first = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
     assert_eq!(
         (first.recovered, first.submitted, first.registered),
         (1, 1, 0)
@@ -1147,7 +1146,7 @@ async fn a_lost_handle_found_while_still_being_checked_is_polled_next() {
     // From here it is an ordinary submitted row: polled by its handle, and the
     // lookup is not asked again.
     make_due(&dal, id).await;
-    let second = drain_once(&outbox, &port, None, 10).await;
+    let second = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
     assert_eq!(second.registered, 1);
     assert_eq!(polls.load(Ordering::SeqCst), 1);
     assert_eq!(lookups.count.load(Ordering::SeqCst), 1);
@@ -1172,7 +1171,7 @@ async fn an_ambiguous_lost_handle_is_not_guessed() {
             candidates: vec!["CORR-OLD".into(), "CORR-NEW".into()],
         },
     );
-    let stats = drain_once(&outbox, &port, None, 10).await;
+    let stats = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
 
     assert_eq!(
         (stats.recovered, stats.registered, stats.submitted),
@@ -1223,7 +1222,7 @@ async fn a_handle_recorded_by_hand_is_polled_and_ruled_on_by_the_drain() {
             candidates: vec!["CORR-OLD".into(), CORRELATION_ID.into()],
         },
     );
-    drain_once(&outbox, &blind, None, 10).await;
+    drain_once(&outbox, &blind, None, 10, &CancellationToken::new()).await;
     let waiting = outbox.pending_for(id).await.unwrap().unwrap();
     assert!(waiting.attempts > 0 && waiting.message.is_some());
 
@@ -1253,7 +1252,7 @@ async fn a_handle_recorded_by_hand_is_polled_and_ruled_on_by_the_drain() {
         Outcome::Registered,
         SubmissionLookup::Unsupported,
     );
-    let stats = drain_once(&outbox, &seeing, None, 10).await;
+    let stats = drain_once(&outbox, &seeing, None, 10, &CancellationToken::new()).await;
     assert_eq!(stats.registered, 1);
     assert_eq!(polls.load(Ordering::SeqCst), 1, "polled by the handle");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "never submitted again");
@@ -1432,7 +1431,7 @@ async fn nothing_the_drain_writes_resurrects_an_abandoned_row() {
         Outcome::Registered,
         SubmissionLookup::Unsupported,
     );
-    let stats = drain_once(&outbox, &port, None, 10).await;
+    let stats = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
     assert_eq!(
         (
             stats.registered,
@@ -1563,7 +1562,7 @@ async fn an_unrecognised_submission_state_is_kept_on_the_row() {
         .unwrap();
     make_due(&dal, id).await;
     let (port, _, _) = mock_with_poll(Outcome::Held, Outcome::Unrecognised);
-    let stats = drain_once(&outbox, &port, None, 10).await;
+    let stats = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
 
     assert_eq!(stats.submitted, 1);
     let row = outbox.pending_for(id).await.unwrap().unwrap();
@@ -1575,7 +1574,7 @@ async fn an_unrecognised_submission_state_is_kept_on_the_row() {
     // was about a state the registry has since left.
     make_due(&dal, id).await;
     let (port, _, _) = mock_with_poll(Outcome::Held, Outcome::Processing);
-    drain_once(&outbox, &port, None, 10).await;
+    drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
     assert_eq!(outbox.pending_for(id).await.unwrap().unwrap().message, None);
 }
 
@@ -1594,10 +1593,10 @@ async fn a_lost_handle_that_is_not_found_is_looked_for_again_and_counted() {
         Outcome::Processing,
         SubmissionLookup::NotFound { exhaustive: false },
     );
-    drain_once(&outbox, &port, None, 10).await;
+    drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
     let first_attempts = outbox.pending_for(id).await.unwrap().unwrap().attempts;
 
-    let idle = drain_once(&outbox, &port, None, 10).await;
+    let idle = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
     assert_eq!(
         idle.submitted, 0,
         "backed off: not looked for on the very next pass"
@@ -1605,7 +1604,7 @@ async fn a_lost_handle_that_is_not_found_is_looked_for_again_and_counted() {
     assert_eq!(lookups.count.load(Ordering::SeqCst), 1);
 
     make_due(&dal, id).await;
-    let again = drain_once(&outbox, &port, None, 10).await;
+    let again = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
     assert_eq!((again.submitted, again.recovered), (1, 0));
     assert_eq!(lookups.count.load(Ordering::SeqCst), 2, "looked for again");
     let row = outbox.pending_for(id).await.unwrap().unwrap();
@@ -1635,7 +1634,7 @@ async fn a_handleless_row_from_an_earlier_pass_is_recovered_from_its_payload() {
         Outcome::Processing,
         SubmissionLookup::NotFound { exhaustive: false },
     );
-    drain_once(&outbox, &blind, None, 10).await;
+    drain_once(&outbox, &blind, None, 10, &CancellationToken::new()).await;
     assert_eq!(
         outbox.pending_for(id).await.unwrap().unwrap().registry_id,
         None
@@ -1651,7 +1650,7 @@ async fn a_handleless_row_from_an_earlier_pass_is_recovered_from_its_payload() {
         },
     );
     make_due(&dal, id).await;
-    let stats = drain_once(&outbox, &seeing, None, 10).await;
+    let stats = drain_once(&outbox, &seeing, None, 10, &CancellationToken::new()).await;
 
     assert_eq!(stats.recovered, 1);
     assert_eq!(calls.load(Ordering::SeqCst), 0, "not submitted again");
@@ -1675,7 +1674,7 @@ async fn a_submitted_row_is_polled_not_resubmitted() {
 
     // First pass: accepted for validation.
     let (port, calls, polls) = mock_with_poll(Outcome::Accepted, Outcome::Registered);
-    drain_once(&outbox, &port, None, 10).await;
+    drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(polls.load(Ordering::SeqCst), 0);
 
@@ -1687,7 +1686,7 @@ async fn a_submitted_row_is_polled_not_resubmitted() {
         .expect("make the row due");
 
     // Second pass: the verdict arrives via a poll.
-    let stats = drain_once(&outbox, &port, None, 10).await;
+    let stats = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
 
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -1699,6 +1698,31 @@ async fn a_submitted_row_is_polled_not_resubmitted() {
 
     let row = outbox.pending_for(id).await.unwrap().unwrap();
     assert_eq!(row.status, RegistrySyncStatus::Registered);
+}
+
+/// A registration counts once it is written down. Until then the row stays `submitted`, and
+/// a later pass asks the registry again, is told the same, and records it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registration_that_cannot_be_written_down_is_not_counted_and_is_asked_again() {
+    let _c = start_pg().await;
+    let dal = _c.dal.clone();
+    let plain: Arc<dyn RegistrySyncOutbox> = Arc::new(PgRegistrySyncRepo::new(dal.clone()));
+    let id = create_and_publish(&dal, &plain).await;
+    let (port, calls, polls) = mock_with_poll(Outcome::Accepted, Outcome::Registered);
+    drain_once(&plain, &port, None, 10, &CancellationToken::new()).await;
+
+    make_due(&dal, id).await;
+    let failing: Arc<dyn RegistrySyncOutbox> =
+        Arc::new(RulingsAreNotRecorded(PgRegistrySyncRepo::new(dal.clone())));
+    let stats = drain_once(&failing, &port, None, 10, &CancellationToken::new()).await;
+    assert_eq!((stats.registered, stats.retried), (0, 1), "{stats:?}");
+    let row = plain.pending_for(id).await.unwrap().unwrap();
+    assert_eq!(row.status, RegistrySyncStatus::Submitted);
+
+    let stats = drain_once(&plain, &port, None, 10, &CancellationToken::new()).await;
+    assert_eq!((stats.registered, stats.retried), (1, 0), "{stats:?}");
+    assert_eq!(polls.load(Ordering::SeqCst), 2, "asked again");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "and submitted once");
 }
 
 // ─── reconciliation: published passports nobody is tracking ──────────────────
@@ -1797,7 +1821,14 @@ async fn an_expired_operator_holds_the_drain_without_losing_rows() {
     let expired =
         operator_verified_at(&dal, Some(Utc::now() - chrono::Duration::days(365 * 3 + 1))).await;
     let (port, calls, _) = mock_with_poll(Outcome::Accepted, Outcome::Registered);
-    let stats = drain_once(&outbox, &port, Some(&expired), 50).await;
+    let stats = drain_once(
+        &outbox,
+        &port,
+        Some(&expired),
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
 
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -1815,7 +1846,14 @@ async fn an_expired_operator_holds_the_drain_without_losing_rows() {
 
     // Re-verify, and the same pass now goes through.
     let current = operator_verified_at(&dal, Some(Utc::now())).await;
-    let stats = drain_once(&outbox, &port, Some(&current), 50).await;
+    let stats = drain_once(
+        &outbox,
+        &port,
+        Some(&current),
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         stats.submitted, 1,
@@ -1824,7 +1862,14 @@ async fn an_expired_operator_holds_the_drain_without_losing_rows() {
 
     // And the registry's ruling follows on the next pass.
     make_due(&dal, id).await;
-    let stats = drain_once(&outbox, &port, Some(&current), 50).await;
+    let stats = drain_once(
+        &outbox,
+        &port,
+        Some(&current),
+        50,
+        &CancellationToken::new(),
+    )
+    .await;
     assert_eq!(stats.registered, 1);
 }
 
@@ -1838,7 +1883,7 @@ async fn a_never_verified_operator_also_holds_the_drain() {
 
     let never = operator_verified_at(&dal, None).await;
     let (port, calls) = mock(Outcome::Accepted);
-    drain_once(&outbox, &port, Some(&never), 50).await;
+    drain_once(&outbox, &port, Some(&never), 50, &CancellationToken::new()).await;
 
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

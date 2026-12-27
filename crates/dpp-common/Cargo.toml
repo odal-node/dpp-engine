@@ -21,13 +21,14 @@ tower-http          = { workspace = true }
 anyhow              = { workspace = true }
 thiserror           = { workspace = true }
 serde               = { workspace = true }
-serde_json          = { workspace = true }
+serde_json          = { workspace = true, features = ["raw_value"] }
 axum                = { workspace = true }
 async-trait         = { workspace = true }
 uuid                = { workspace = true }
 chrono              = { workspace = true }
 url                 = { workspace = true }
 tokio               = { workspace = true }
+tokio-util          = { workspace = true }
 reqwest             = { workspace = true }
 futures             = { workspace = true }
 sha2                = { workspace = true }

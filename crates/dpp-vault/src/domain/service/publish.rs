@@ -3,7 +3,7 @@
 //! `build_carrier_url` (GS1 Digital Link URL for the QR code).
 
 use chrono::Utc;
-use dpp_common::{event, event_codes};
+use dpp_common::{event, event_codes, idempotency::MAX_IDEMPOTENCY_RESPONSE_BYTES};
 use dpp_digital_link::build_qr_url;
 use dpp_domain::{
     ActorIdentifier, ActorPosition, ComplianceError, ComplianceErrorKind, ComplianceResult,
@@ -20,7 +20,6 @@ use dpp_types::{
     audit::PassportAuditEntry,
     auth::AuthContext,
     node_signal::{Outcome, Signal},
-    operator::OperatorResponsibility,
     snapshot::snapshot_json_key,
     state_change::{PassportWrite, StateChange},
 };
@@ -46,6 +45,9 @@ mod reason {
     /// refused. Distinct from `missing_registry_identity`, where it is absent.
     pub const UNREGISTRABLE_IDENTITY: &str = "unregistrable_identity";
     pub const SECTOR_DATA_INVALID: &str = "product_group_data_invalid";
+    /// A legacy draft carries the battery-only product status that current
+    /// writes refuse to set directly.
+    pub const BATTERY_STATUS_WASTE: &str = "battery_status_waste";
     pub const SCHEMA_INVALID: &str = "schema_invalid";
     pub const COMPLIANCE_VIOLATIONS: &str = "compliance_violations";
     pub const SIGNING_FAILED: &str = "signing_failed";
@@ -71,17 +73,18 @@ mod reason {
     /// Another live passport, outside this one's chain, already prints this
     /// carrier serial under the same GTIN.
     pub const CARRIER_TAKEN: &str = "carrier_taken";
+    pub const RESPONSE_TOO_LARGE: &str = "response_too_large";
 }
 
 use reason::{
-    CARRIER_INVALID as REASON_CARRIER_INVALID, CARRIER_TAKEN as REASON_CARRIER_TAKEN,
-    COMPLIANCE_UNAVAILABLE as REASON_COMPLIANCE_UNAVAILABLE,
+    BATTERY_STATUS_WASTE as REASON_BATTERY_STATUS_WASTE, CARRIER_INVALID as REASON_CARRIER_INVALID,
+    CARRIER_TAKEN as REASON_CARRIER_TAKEN, COMPLIANCE_UNAVAILABLE as REASON_COMPLIANCE_UNAVAILABLE,
     COMPLIANCE_VIOLATIONS as REASON_COMPLIANCE_VIOLATIONS,
     INVALID_TRANSITION as REASON_INVALID_TRANSITION, MANDATORY_CONTENT as REASON_MANDATORY_CONTENT,
     MISSING_REGISTRY_IDENTITY as REASON_MISSING_REGISTRY_IDENTITY,
     MISSING_RESPONSIBLE_OPERATOR as REASON_MISSING_RESPONSIBLE_OPERATOR,
-    SCHEMA_INVALID as REASON_SCHEMA_INVALID, SECTOR_DATA_INVALID as REASON_SECTOR_DATA_INVALID,
-    SIGNING_FAILED as REASON_SIGNING_FAILED,
+    RESPONSE_TOO_LARGE as REASON_RESPONSE_TOO_LARGE, SCHEMA_INVALID as REASON_SCHEMA_INVALID,
+    SECTOR_DATA_INVALID as REASON_SECTOR_DATA_INVALID, SIGNING_FAILED as REASON_SIGNING_FAILED,
     UNREGISTRABLE_IDENTITY as REASON_UNREGISTRABLE_IDENTITY,
 };
 
@@ -108,6 +111,40 @@ fn reject(reason: &'static str, e: DppError) -> DppError {
     metrics::counter!("passport_publish_rejected_total", "reason" => reason).increment(1);
     tracing::warn!(reason, error = %e, "publish rejected");
     e
+}
+
+#[derive(Default)]
+struct JsonByteCounter(usize);
+
+impl std::io::Write for JsonByteCounter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_json_size(value: &impl serde::Serialize) -> Result<usize, DppError> {
+    let mut counter = JsonByteCounter::default();
+    serde_json::to_writer(&mut counter, value)
+        .map_err(|e| DppError::Serialisation(e.to_string()))?;
+    Ok(counter.0)
+}
+
+fn ensure_response_is_recordable(passport: &Passport, limit: usize) -> Result<(), DppError> {
+    let response_size = serialized_json_size(passport)?;
+    if response_size > limit {
+        return Err(DppError::Validation(
+            format!(
+                "serialized passport response exceeds the {limit}-byte idempotency recording limit"
+            )
+            .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// What a `compute()` outcome means for the publish-time violation gate.
@@ -171,10 +208,38 @@ impl PassportService {
     /// # Errors
     ///
     /// Returns `DppError::InvalidTransition` if the passport is not in a publishable
-    /// state, or `DppError::Signing` if the identity service fails.
-    #[tracing::instrument(skip(self), fields(passport_id = %id))]
+    /// state or was changed by another request while this one was signing, or
+    /// `DppError::Signing` if the identity service fails.
     pub async fn publish(&self, id: PassportId, auth: &AuthContext) -> Result<Passport, DppError> {
+        self.publish_with_response_limit(id, auth, None).await
+    }
+
+    /// Publish an amend successor only if its final response can be recorded
+    /// by the idempotency middleware.
+    pub(super) async fn publish_for_amend(
+        &self,
+        id: PassportId,
+        auth: &AuthContext,
+    ) -> Result<Passport, DppError> {
+        self.publish_with_response_limit(id, auth, Some(MAX_IDEMPOTENCY_RESPONSE_BYTES))
+            .await
+    }
+
+    #[tracing::instrument(
+        name = "publish",
+        skip(self, response_limit),
+        fields(passport_id = %id)
+    )]
+    async fn publish_with_response_limit(
+        &self,
+        id: PassportId,
+        auth: &AuthContext,
+        response_limit: Option<usize>,
+    ) -> Result<Passport, DppError> {
         let mut passport = self.find_by_id(id).await?;
+        // What the write below must still find: signing takes time, and another
+        // request may retire or edit the passport meanwhile.
+        let read = Box::new(passport.clone());
 
         if !passport
             .status
@@ -186,6 +251,16 @@ impl PassportService {
                     current: passport.status.to_string(),
                     required: PassportStatus::Published.to_string(),
                 },
+            ));
+        }
+
+        if let Some(ProductGroupData::Battery(battery)) = passport.product_group_data.as_ref()
+            && let Some(message) =
+                dpp_types::battery_status_waste_problem(battery.battery_status.as_ref())
+        {
+            return Err(reject(
+                REASON_BATTERY_STATUS_WASTE,
+                DppError::Validation(message.into()),
             ));
         }
 
@@ -275,8 +350,9 @@ impl PassportService {
         }
 
         // ESPR Annex III point (k): who is answerable for the product. A draft
-        // takes the operator as it stands now, as the identifier above does, and
-        // keeps the role and basis it was told.
+        // keeps a statement naming another operator; one naming this node takes
+        // the operator as it stands now, as the identifier above does, and keeps
+        // the role and basis it was told.
         //
         // Only a draft. A passport that was published once is retention-locked, and
         // the database refuses any change to its content, so re-activating one
@@ -292,10 +368,7 @@ impl PassportService {
         let stated_already = passport.responsible_operator.is_some();
         let live = super::passport_obligation_live(passport.product_group.catalog_key());
         if passport.status == PassportStatus::Draft {
-            let kept = passport
-                .responsible_operator
-                .as_ref()
-                .map(OperatorResponsibility::from);
+            let kept = passport.responsible_operator.clone();
             // The identifier read above, so the statement and `operatorIdentifier`
             // name the same one.
             let statement = match self
@@ -746,11 +819,17 @@ impl PassportService {
             }),
         );
 
+        if let Some(limit) = response_limit {
+            ensure_response_is_recordable(&passport, limit)
+                .map_err(|e| reject(REASON_RESPONSE_TOO_LARGE, e))?;
+        }
+
         // Persist the published passport. Its registration, when it owes one,
         // commits with it (ESPR Art. 13), and the node's drain task performs
         // the registration with backoff. Without one — no outbox (in-memory
         // test doubles), or nothing registrable — the passport alone.
-        let mut change = StateChange::new(entry).with_passport(PassportWrite::Replace(passport));
+        let mut change =
+            StateChange::new(entry).with_passport(PassportWrite::Replace { passport, read });
         if let Some(payload) = registration {
             change = change.with_registration(payload);
         }
@@ -1005,6 +1084,7 @@ mod rejection_reasons {
             reason::MANDATORY_CONTENT,
             reason::COMPLIANCE_UNAVAILABLE,
             reason::CARRIER_INVALID,
+            reason::RESPONSE_TOO_LARGE,
         ];
         let mut sorted = all.to_vec();
         sorted.sort_unstable();
@@ -1029,6 +1109,7 @@ mod rejection_reasons {
             reason::MANDATORY_CONTENT,
             reason::COMPLIANCE_UNAVAILABLE,
             reason::CARRIER_INVALID,
+            reason::RESPONSE_TOO_LARGE,
         ] {
             assert!(
                 !r.is_empty() && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
@@ -1040,17 +1121,27 @@ mod rejection_reasons {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::{
-        build_carrier_url, declare_backup, gate_outcome, snapshot_backup_url, snapshot_json_key,
-        validate_schema_for_publish,
+        build_carrier_url, declare_backup, ensure_response_is_recordable, gate_outcome,
+        serialized_json_size, snapshot_backup_url, snapshot_json_key, stamp_publish_obligations,
+        unregistrable_identity, validate_schema_for_publish,
     };
+    use async_trait::async_trait;
     use chrono::Utc;
     use dpp_domain::{
+        OperatorRole, ResponsibilityBasis,
         error::DppError,
         passport::{ManufacturerInfo, Passport, PassportId},
         product_group::{ProductGroup, ProductGroupData},
         status::PassportStatus,
     };
+    use dpp_types::STANDALONE_OPERATOR_ID;
+    use dpp_types::node_signal::{NodeSignals, Outcome, Signal, SignalState};
+    use dpp_types::operator::{OperatorConfig, OperatorResponsibility};
+
+    use crate::domain::service::test_support::{auth, draft, operator_reader, service};
 
     fn stub() -> Passport {
         Passport {
@@ -1101,6 +1192,245 @@ mod tests {
             seal: None,
             carrier_serial: None,
         }
+    }
+
+    #[derive(Default)]
+    struct CaptureSignals(Mutex<Vec<(Signal, Outcome)>>);
+
+    #[async_trait]
+    impl NodeSignals for CaptureSignals {
+        async fn record(&self, signal: Signal, outcome: Outcome) -> Result<(), DppError> {
+            self.0.lock().unwrap().push((signal, outcome));
+            Ok(())
+        }
+
+        async fn states(&self) -> Result<Vec<(Signal, SignalState)>, DppError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn response_size_guard_counts_the_serialized_passport_before_commit() {
+        let passport = stub();
+        let size = serialized_json_size(&passport).expect("passport serializes");
+
+        assert_eq!(
+            size,
+            serde_json::to_vec(&passport)
+                .expect("passport serializes")
+                .len()
+        );
+        assert!(ensure_response_is_recordable(&passport, size).is_ok());
+        assert!(ensure_response_is_recordable(&passport, size - 1).is_err());
+    }
+
+    #[test]
+    fn an_unregistrable_identifier_is_explained_but_a_valid_lei_is_accepted() {
+        let mut passport = stub();
+        passport.operator_identifier = Some("DE123456789".into());
+
+        let refusal = unregistrable_identity("vat", &passport)
+            .expect("VAT is not a registry-supported operator identifier scheme");
+        assert!(refusal.contains("cannot be registered"), "{refusal}");
+        assert!(unregistrable_identity("", &passport).is_none());
+
+        passport.operator_identifier = Some("529900T8BM49AURSDO55".into());
+        assert!(unregistrable_identity("lei", &passport).is_none());
+        passport.operator_identifier = None;
+        assert!(unregistrable_identity("lei", &passport).is_none());
+    }
+
+    #[test]
+    fn publish_obligations_stamp_only_the_first_unlocked_publication() {
+        let mut first = stub();
+        stamp_publish_obligations(&mut first, true, "https://id.example.test")
+            .expect("a by-id carrier is available");
+        assert!(first.retention_until.is_some());
+        assert_eq!(
+            first.qr_code_url.as_deref(),
+            Some(format!("https://id.example.test/dpp/{}", first.id).as_str())
+        );
+
+        let mut already_locked = stub();
+        let deadline = Utc::now() + chrono::Duration::days(1);
+        already_locked.retention_until = Some(deadline);
+        stamp_publish_obligations(&mut already_locked, true, "https://id.example.test")
+            .expect("an existing retention horizon is kept");
+        assert_eq!(already_locked.retention_until, Some(deadline));
+
+        let mut not_first = stub();
+        stamp_publish_obligations(&mut not_first, false, "https://id.example.test")
+            .expect("the carrier is still refreshed");
+        assert_eq!(not_first.retention_until, None);
+        assert!(not_first.qr_code_url.is_some());
+    }
+
+    #[tokio::test]
+    async fn signing_outcomes_are_recorded_and_only_failures_increment_the_counter() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let mut harness = crate::domain::service::test_support::service();
+        let signals = Arc::new(CaptureSignals::default());
+        harness.service.signals = Some(signals.clone());
+
+        harness.service.note_signing(Outcome::Failed).await;
+        assert!(handle.render().contains("signing_failures_total 1"));
+        harness.service.note_signing(Outcome::Succeeded).await;
+        assert!(handle.render().contains("signing_failures_total 1"));
+        assert_eq!(
+            signals.0.lock().unwrap().as_slice(),
+            &[
+                (Signal::Signing, Outcome::Failed),
+                (Signal::Signing, Outcome::Succeeded),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_readiness_fails_closed_for_an_unresolved_product_schema() {
+        let harness = service();
+        let unknown = ProductGroupData::other(serde_json::json!({ "anything": "goes" }))
+            .expect("an open product group payload can be represented");
+
+        assert!(harness.service.publish_readiness(&unknown).is_err());
+    }
+
+    #[tokio::test]
+    async fn first_publish_persists_both_signatures_and_the_audit_snapshot() {
+        let harness = service();
+        let mut passport = draft();
+        passport.product_group = ProductGroup::Other("test-group".into());
+        let passport = harness.store(passport).await;
+
+        let published = harness
+            .service
+            .publish(passport.id, &auth())
+            .await
+            .expect("an unconstrained draft can be published");
+
+        assert_eq!(published.status, PassportStatus::Published);
+        assert!(published.jws_signature.is_some());
+        assert!(published.public_jws_signature.is_some());
+        assert!(!published.disclosure_signatures.is_empty());
+        let history = harness.service.history(published.id).await.unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].action, "published");
+        assert!(history[0].metadata.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_amend_publish_over_the_response_limit_leaves_its_draft_uncommitted() {
+        let harness = service();
+        let mut passport = draft();
+        passport.product_group = ProductGroup::Other("test-group".into());
+        let passport = harness.store(passport).await;
+
+        let result = harness
+            .service
+            .publish_with_response_limit(passport.id, &auth(), Some(1))
+            .await;
+
+        assert!(matches!(result, Err(DppError::Validation(_))));
+        assert_eq!(
+            harness
+                .service
+                .find_by_id(passport.id)
+                .await
+                .unwrap()
+                .status,
+            PassportStatus::Draft
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_refreshes_the_identity_and_responsibility_only_for_a_draft() {
+        let mut harness = service();
+        let mut config = OperatorConfig::empty(STANDALONE_OPERATOR_ID);
+        config.legal_name = "Current Operator GmbH".into();
+        config.address = "1 Current Street".into();
+        config.country = "DE".into();
+        config.responsibility = Some(OperatorResponsibility {
+            role: OperatorRole::Manufacturer,
+            basis: ResponsibilityBasis::MarketSurveillanceArt4,
+        });
+        harness.service.registry_reader = Some(operator_reader(
+            config,
+            Some(("lei".into(), "529900T8BM49AURSDO55".into())),
+        ));
+        let mut passport = draft();
+        passport.product_group = ProductGroup::Other("test-group".into());
+        passport.operator_identifier = Some("stale-identifier".into());
+        passport.lint_result = super::super::lint::compute_lint(&passport);
+        assert!(passport.lint_result.is_some());
+        let passport = harness.store(passport).await;
+
+        let published = harness
+            .service
+            .publish(passport.id, &auth())
+            .await
+            .expect("a configured operator can publish the draft");
+
+        assert_eq!(
+            published.operator_identifier.as_deref(),
+            Some("529900T8BM49AURSDO55")
+        );
+        let stated = published
+            .responsible_operator
+            .expect("the configured role and basis are stated");
+        assert_eq!(stated.operator.did, "did:web:test.mock");
+        assert_eq!(stated.operator.name, "Current Operator GmbH");
+        assert!(
+            !published
+                .lint_result
+                .unwrap()
+                .findings
+                .iter()
+                .any(|finding| finding.code == super::super::lint::RESPONSIBLE_OPERATOR_UNSTATED)
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_refuses_a_live_passport_without_a_responsible_operator_statement() {
+        let mut harness = service();
+        let mut config = OperatorConfig::empty(STANDALONE_OPERATOR_ID);
+        config.legal_name = "Current Operator GmbH".into();
+        config.country = "DE".into();
+        harness.service.registry_reader = Some(operator_reader(
+            config,
+            Some(("lei".into(), "529900T8BM49AURSDO55".into())),
+        ));
+
+        let mut passport = draft();
+        passport.facility = Some(dpp_domain::passport::FacilitySnapshot {
+            scheme: "gln".into(),
+            value: "4012345000009".into(),
+            name: "Test Facility".into(),
+            country: "DE".into(),
+            address: None,
+            identifier: None,
+        });
+        passport.operator_identifier = Some("529900T8BM49AURSDO55".into());
+        assert!(
+            crate::domain::service::passport_obligation_live(passport.product_group.catalog_key()),
+            "the test passport must have a live responsibility obligation"
+        );
+        let passport = harness.store(passport).await;
+
+        let error = harness
+            .service
+            .publish(passport.id, &auth())
+            .await
+            .expect_err("a live passport without a responsible operator cannot publish");
+
+        let message = error.to_string();
+        assert!(
+            message.contains("the responsible operator cannot be stated"),
+            "{message}"
+        );
+        let stored = harness.service.find_by_id(passport.id).await.unwrap();
+        assert_eq!(stored.status, PassportStatus::Draft);
+        assert!(stored.jws_signature.is_none());
     }
 
     // ── build_carrier_url ────────────────────────────────────────────────────
@@ -1184,6 +1514,23 @@ mod tests {
             .expect("an untagged payload has no typed variant");
         let err = validate_schema_for_publish(&sd).unwrap_err();
         assert!(matches!(err, DppError::Validation(_)));
+    }
+
+    #[test]
+    fn a_built_in_battery_schema_resolves_and_accepts_valid_data() {
+        let battery =
+            serde_json::from_value::<dpp_domain::product_group::BatteryData>(serde_json::json!({
+                "productIdentifier": { "scheme": "gs1", "gtin": "09506000134352" },
+                "batteryChemistry": "NMC",
+                "batteryType": "ev",
+                "nominalVoltageV": 400.0,
+                "nominalCapacityAh": 200.0,
+                "co2ePerUnitKg": 5100.0,
+            }))
+            .expect("a minimal battery deserialises");
+        let data = ProductGroupData::Battery(Box::new(battery));
+
+        validate_schema_for_publish(&data).expect("the built-in battery schema accepts it");
     }
 
     /// The declared URL must end with the key the store writes. This is the

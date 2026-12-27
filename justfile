@@ -50,6 +50,17 @@ COMPOSE := "docker compose --env-file .env"
 # local stage. `just core-published` removes it and the flag comes back.
 LOCKED := if path_exists(justfile_directory() + "/.cargo/config.toml") == "true" { "" } else { "--locked" }
 
+# What the node and the CLI ship may not hold, beyond what Clippy refuses by itself.
+#
+# - `unsafe`, unless the place allows it and a SAFETY comment says why it is sound;
+# - `todo!` and `unimplemented!`, which panic, and `mem::forget`, which keeps a key in memory;
+# - `let _ =` on a result: the error is handled, logged, or let go with a reason;
+# - a text cut at a byte position, which panics inside a character of several bytes.
+#
+# An exception is an `#[allow(..., reason = "...")]` at the place itself. Tests are not
+# held to these: they set environment variables, which is `unsafe`, and cut what they wrote.
+SHIPPED_LINTS := "-D unsafe_code -D clippy::undocumented_unsafe_blocks -D clippy::todo -D clippy::unimplemented -D clippy::mem_forget -D clippy::let_underscore_must_use -D clippy::string_slice"
+
 # ---------------------------------------------------------------------------
 # Why the gate's checks live in scripts/ rather than as shebang recipes
 #
@@ -169,6 +180,8 @@ test-seal-db:
 # the default build is skipped by this one. If that ever stops being true, the
 # default-feature pass has to come back.
 #
+# The second command holds what the node and the CLI ship, and no test, to SHIPPED_LINTS.
+#
 # Features are named per package rather than via `--all-features`, which would
 # also enable `cli/desktop` (pulls in rfd, kept out of server-side builds on
 # purpose — see cli/Cargo.toml). That is not a gap this
@@ -181,6 +194,7 @@ test-seal-db:
 # `cargo nextest run -p <crate> --features integration-tests --test <name>`.
 lint:
     cargo clippy {{ LOCKED }} --workspace --all-targets --features dpp-dal/integration-tests,dpp-vault/integration-tests,dpp-plugin-host/integration-tests,dpp-plugin-host/wasm-fixture-tests,dpp-node/integration-tests -- -D warnings
+    cargo clippy {{ LOCKED }} --workspace --lib --bins --features dpp-node/s3 -- -D warnings {{ SHIPPED_LINTS }}
 
 # Validate api/openapi.yaml (needs Node; no install — npx fetches on demand).
 #
@@ -354,6 +368,14 @@ debug-check:
 no-rsa-private-key:
     bash scripts/no-rsa-private-key.sh
 
+# Keep test keystore passphrases out of source literals.
+no-hardcoded-keystore-passphrases:
+    bash scripts/no-hardcoded-keystore-passphrases.sh
+
+# Prove the keystore passphrase guard catches literals and rejects missing scope.
+no-hardcoded-keystore-passphrases-self-test:
+    bash scripts/no-hardcoded-keystore-passphrases.test.sh
+
 # Hold the claim in crates/dpp-seal/Cargo.toml: trusted list XML is parsed on
 # roxmltree's default, DTD-refusing path. roxmltree 0.21.0 added
 # `ParsingOptions::entity_resolver`, which resolves external entities by URI —
@@ -457,6 +479,18 @@ core-shadows-self-test:
 ci-guard-check-self-test:
     bash scripts/ci-guard-check.test.sh
 
+# One compiler everywhere, and every base image pinned by digest.
+#
+# rust-toolchain.toml, the Dockerfiles' builder images and every workflow's
+# `toolchain:` input must name the same channel (workflows may also say
+# `nightly`), and every image a Dockerfile pulls carries its digest.
+toolchain-pin-check:
+    bash scripts/toolchain-pin-check.sh
+
+# Prove toolchain-pin-check still refuses what it claims to.
+toolchain-pin-check-self-test:
+    bash scripts/toolchain-pin-check.test.sh
+
 # Record CI time per job and print the partitioning trigger.
 #
 # Requires an authenticated `gh` CLI. Run at each release cut and paste the
@@ -492,11 +526,34 @@ install-hooks:
 changelog-check-self-test:
     bash scripts/changelog-check.test.sh
 
+# Print the trust-anchor digests from a saved Official Journal notice.
+lotl-anchor NOTICE:
+    bash scripts/lotl-anchor.sh {{quote(NOTICE)}}
+
+# Prove lotl-anchor still refuses a notice whose certificates and digests disagree.
+lotl-anchor-self-test:
+    bash scripts/lotl-anchor.test.sh
+
+# Not a gate: it lists, and a person decides. CI runs it on a pull request that
+# touches `api/`. It reads the working tree, so edits not committed yet count. Needs
+# oasdiff (https://github.com/oasdiff/oasdiff) on the PATH.
+# List what this branch changes in the API description that a client could break on.
+api-breaking-report BASE="origin/main":
+    bash scripts/api-breaking-report.sh "$(git merge-base {{quote(BASE)}} HEAD)"
+
+# Prove api-breaking-report still lists changes, and fails when it cannot compare.
+api-breaking-report-self-test:
+    bash scripts/api-breaking-report.test.sh
+
 # The gate itself needs a pushed tag, so only `.github/workflows/release.yml`
 # runs it, before any image is built.
 # Prove release-tag-check still refuses a tag that is not a release of main.
 release-tag-check-self-test:
     bash scripts/release-tag-check.test.sh
+
+# Prove findings.sh still keeps what a nightly run finds out of the public log. Needs gpg.
+findings-self-test:
+    bash scripts/findings.test.sh
 
 # Every fuzz target is built by fuzz/Cargo.toml, run by the nightly fuzz job, and
 # named in fuzz/README.md. The reasoning lives in the script.
@@ -558,7 +615,7 @@ doc:
 # Fast gate (no Docker): fmt, clippy over every target (the Docker-gated suites
 # included — see `lint`), the repository's guard scripts, unit tests and the audit
 # `check-tree` runs last so it only records the tree when every other gate passed.
-check: fmt-check lint debug-check no-rsa-private-key no-xml-entity-resolution no-xml-entity-resolution-self-test subjects-check vocabulary-check vocabulary-check-self-test mod-rs-check harness-check contract-fixture-check contract-fixture-check-self-test spec-version-check outbound-check grants-check migrations-check migrations-check-self-test ci-guard-check ci-guard-check-self-test changelog-check-self-test release-tag-check-self-test fuzz-targets-check fuzz-targets-check-self-test core-shadows core-shadows-self-test check-plugins test audit check-tree-self-test check-tree
+check: fmt-check lint debug-check no-rsa-private-key no-hardcoded-keystore-passphrases no-hardcoded-keystore-passphrases-self-test no-xml-entity-resolution no-xml-entity-resolution-self-test subjects-check vocabulary-check vocabulary-check-self-test mod-rs-check harness-check contract-fixture-check contract-fixture-check-self-test spec-version-check outbound-check grants-check migrations-check migrations-check-self-test ci-guard-check ci-guard-check-self-test toolchain-pin-check toolchain-pin-check-self-test changelog-check-self-test release-tag-check-self-test findings-self-test lotl-anchor-self-test api-breaking-report-self-test fuzz-targets-check fuzz-targets-check-self-test core-shadows core-shadows-self-test check-plugins test audit check-tree-self-test check-tree
 
 # Full local CI mirror — adds the Docker tiers (needs Docker running)
 ci: check test-integration test-pg
@@ -626,14 +683,12 @@ db-bootstrap SUPER_URL='postgres://postgres:dev_only_password@localhost:5432/pos
       -v app_pass="${DATABASE_APP_PASS:-dev_only_password}" \
       -f ops/bootstrap/bootstrap.sql
 
-# Apply schema migrations. There is no standalone migrator: the node runs the
-# embedded sqlx migrations (ops/pg) at boot whenever DATABASE_MIGRATE_URL is set
-# (see crates/dpp-node/src/main.rs). So "migrating" = booting the node once with
-# that var present. This target makes that explicit for a privileged URL.
+# Apply the schema migrations (ops/pg) and exit. The same command the Compose file
+# runs before the node, and the way to migrate a database it does not manage.
 #   DATABASE_MIGRATE_URL=postgres://postgres:PASS@host:5432/odal just migrate
 migrate:
     DATABASE_MIGRATE_URL="${DATABASE_MIGRATE_URL:-postgres://postgres:dev_only_password@localhost:5432/odal}" \
-      cargo run -p dpp-node
+      cargo run -p dpp-node -- migrate
 
 # Run the MVP node (vault + identity + integrator on one port). Needs a .env.
 node:

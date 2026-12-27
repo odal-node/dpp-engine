@@ -1,0 +1,94 @@
+post:
+  operationId: rotateSigningKey
+  summary: Rotate the node's signing key
+  description: |
+    Replaces the key this node signs passports and access credentials with.
+    **This is the node's signing key, not an API key.** API keys (`/api-keys`)
+    are untouched and keep working.
+
+    By default this is a routine rotation: the current key is archived, not
+    revoked, and the new one is installed in one write. The DID document lists the
+    new key first and the archived keys after it, each in its own JWK shape. Earlier
+    signatures continue to verify.
+
+    Set `compromised` to `true` for a compromise response. The current key is
+    revoked and a fresh key is installed atomically; revoked keys are omitted from
+    the DID document, and signatures made by them do not verify against the current
+    document. The new key keeps the current algorithm, so `algorithm` must be
+    omitted. A signature made while either rotation lands names the key that made
+    it.
+
+    A proof or dossier captured before compromise may still verify against an old
+    DID document embedded in that file. That proves consistency with the old
+    snapshot, not current key validity. Fetch the current DID document when
+    checking whether a compromised key is still trusted.
+
+    `algorithm` is `EdDSA`, `ES256`, `ES384` or `ES512`. Absent, the new key has
+    the algorithm of the key it replaces, so a node that never chose another one
+    stays on Ed25519. An algorithm not listed here is refused with `422`. `ES256`
+    is the one every verifier is expected to support; `ES512` (P-521) is not
+    verified everywhere, so it suits a deployment whose policy requires it.
+
+    **Choosing an EC algorithm is one-way for this release.** Once the key store
+    holds an EC key, even an archived one, a build from before dpp-core 0.25.0
+    refuses to open it, so the node cannot be rolled back to one. Back up the key
+    store first. `keyStoreHoldsEcKey` in the answer says whether the store now holds
+    one.
+
+    **Send an `Idempotency-Key` with the first request.** A rotation cannot be
+    undone, and a retry without a key rotates again. A retry under the same key within 24 hours replays the
+    first answer, if the node recorded it. Past 24 hours, under a key added only
+    on the retry, or a minute after a rotation whose answer the node could not
+    record (it logs that a retry may duplicate), the retry is a new request and
+    rotates again: read the DID document first.
+
+    Requires an admin-scoped key.
+  tags:
+    - Signing key
+  security:
+    - BearerApiKey: []
+    - BasicAuth: []
+  parameters:
+    - $ref: ../../components/parameters/IdempotencyKey.yaml
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../../components/schemas/identity/RotateSigningKeyRequest.yaml
+  responses:
+    '200':
+      description: The key was rotated; the node signs with the new one from now on.
+      content:
+        application/json:
+          schema:
+            $ref: ../../components/schemas/identity/RotatedSigningKey.yaml
+    '400':
+      $ref: ../../components/responses/BadRequest.yaml
+    '401':
+      $ref: ../../components/responses/Unauthorized.yaml
+    '403':
+      $ref: ../../components/responses/Forbidden.yaml
+    '409':
+      $ref: ../../components/responses/IdempotentRequestInFlight.yaml
+    '415':
+      $ref: ../../components/responses/UnsupportedMediaType.yaml
+    '422':
+      description: >-
+        The algorithm is not one this node offers, a compromise rotation also names
+        an algorithm, or the body names a member the route does not take or gives a
+        field the wrong type. The key is unchanged.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml
+    '500':
+      $ref: ../../components/responses/InternalServerError.yaml
+    '501':
+      description: >-
+        This deployment holds no signing key of its own to rotate: the standalone
+        vault signs through the identity service, which rotates its own key.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml
