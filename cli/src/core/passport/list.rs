@@ -64,6 +64,75 @@ pub async fn action_list(
     })
 }
 
+/// Every passport, or every one with `status`, read page by page.
+///
+/// The node answers a list without a limit with its first 20, and gives at most
+/// 100 at a time, so a command that means "all" has to ask until there are no more.
+///
+/// The list is newest first. A passport created while it is read moves the others
+/// down, and the last ones of a page come again at the top of the next, so one that
+/// was already read is not taken twice. One that leaves the list, because somebody
+/// else published it, moves the others up past the page to come. The node's total is
+/// smaller then, and the list is read from the start again.
+pub(super) async fn every_passport(
+    client: &OdalClient,
+    vault_url: &str,
+    status: Option<&str>,
+) -> Result<Vec<serde_json::Value>> {
+    const PAGE: usize = 100;
+    let mut all: Vec<serde_json::Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut skip = 0;
+    let mut known_total = 0;
+
+    loop {
+        let mut url = format!("{vault_url}/api/v1/dpps?limit={PAGE}&skip={skip}");
+        if let Some(s) = status {
+            url.push_str(&format!("&status={s}"));
+        }
+
+        let (http_status, body) = client.get(&url).await?;
+        if !http_status.is_success() {
+            anyhow::bail!(
+                "Failed to list passports: {}",
+                describe_error(http_status, &body)
+            );
+        }
+        let envelope: serde_json::Value =
+            serde_json::from_str(&body).context("Failed to parse vault response as JSON")?;
+        let page = envelope
+            .get("dpps")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let fetched = page.len();
+        all.extend(
+            page.into_iter()
+                .filter(|p| match p.get("id").and_then(|v| v.as_str()) {
+                    Some(id) => seen.insert(id.to_owned()),
+                    None => true,
+                }),
+        );
+
+        skip += PAGE;
+        // Zero beside a passport is a count the node could not make. It says nothing
+        // about how many there are, so only a page that is not full ends the list.
+        let total = envelope.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        if total > 0 {
+            let one_left = total < known_total;
+            known_total = total;
+            if one_left {
+                skip = 0;
+                continue;
+            }
+        }
+        if fetched < PAGE || (total > 0 && skip >= total) {
+            return Ok(all);
+        }
+    }
+}
+
 /// Fetch the full passport document by id (for the details view).
 pub async fn action_get(id: &str, client: &OdalClient, cfg: &Config) -> Result<serde_json::Value> {
     let url = format!("{}/api/v1/dpp/{id}", cfg.vault_url);

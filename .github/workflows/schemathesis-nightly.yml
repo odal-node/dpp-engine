@@ -95,14 +95,20 @@ jobs:
         working-directory: dpp-engine
         # The image, the scope and every flag are in the script, which
         # `just schemathesis` runs too, so a local run checks what this one does.
-        run: bash scripts/schemathesis.sh run http://127.0.0.1:8001 "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/schemathesis-results"
-      - name: Upload Schemathesis reports
-        if: always()
+        run: >-
+          bash scripts/findings.sh run "$RUNNER_TEMP/findings"
+          bash scripts/schemathesis.sh run http://127.0.0.1:8001 "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/findings/reports"
+      - name: Encrypt what it found
+        if: steps.schemathesis.outcome == 'failure'
+        working-directory: dpp-engine
+        run: bash scripts/findings.sh seal "$RUNNER_TEMP/findings" "$RUNNER_TEMP/findings.tar.gz.gpg"
+      - name: Upload it
+        if: steps.schemathesis.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: schemathesis-results-${{ github.run_id }}
-          path: ${{ runner.temp }}/schemathesis-results/
-          if-no-files-found: warn
+          name: schemathesis-findings-${{ github.run_id }}
+          path: ${{ runner.temp }}/findings.tar.gz.gpg
+          if-no-files-found: error
           retention-days: 30
       - name: Summarise the run
         if: always()
@@ -118,11 +124,7 @@ jobs:
                 ;;
               failure)
                 echo 'Schemathesis reported failures. This run is report-only, so the job does not fail on them.'
-                if [ -n "$(ls -A "$RUNNER_TEMP/schemathesis-results" 2>/dev/null)" ]; then
-                  echo 'The failures, each with a command that reproduces it, are in the schemathesis-results artifact.'
-                else
-                  echo 'The step wrote no reports, so there is nothing to download: read its log.'
-                fi
+                echo 'What it reported is in the encrypted schemathesis-findings artifact; fuzz/README.md says who can read it, and how.'
                 ;;
               *)
                 # skipped (an earlier step failed) or cancelled: Schemathesis never

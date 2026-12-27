@@ -9,6 +9,10 @@ use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberI
 ///
 /// Call once at binary startup before any spans are created.
 /// No-op if the subscriber is already set (safe to call in tests).
+#[allow(
+    clippy::let_underscore_must_use,
+    reason = "the only error is that a subscriber is set already"
+)]
 pub fn init(log_level: &str) {
     let filter = EnvFilter::try_new(log_level).unwrap_or_else(|_| EnvFilter::new("info"));
 

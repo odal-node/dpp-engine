@@ -4,7 +4,7 @@ use std::{future::Future, sync::Arc, time::Duration};
 
 use axum::{
     body::{Body, to_bytes},
-    extract::{Request, State},
+    extract::{OriginalUri, Request, State},
     http::{HeaderValue, StatusCode, header::CONTENT_TYPE},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -193,6 +193,16 @@ pub async fn idempotency_middleware(
         key: key_str,
     };
 
+    // Inside a nested router the request's own URI has lost the prefix, so this
+    // reads the one that arrived.
+    let target = request
+        .extensions()
+        .get::<OriginalUri>()
+        .map_or_else(|| request.uri(), |original| &original.0)
+        .path_and_query()
+        .map(|t| t.as_str().to_owned())
+        .unwrap_or_default();
+
     // The body has to be buffered to be digested, and buffering consumes it, so
     // the request is rebuilt around the bytes before the handler ever sees it.
     let (parts, body) = request.into_parts();
@@ -207,7 +217,7 @@ pub async fn idempotency_middleware(
             );
         }
     };
-    let fp = fingerprint(&bytes);
+    let fp = fingerprint(&target, &bytes);
 
     let claim = match bounded(
         state
@@ -233,9 +243,13 @@ pub async fn idempotency_middleware(
             return problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Idempotency Key Reuse",
-                "This `Idempotency-Key` was already used for a request with a different body. \
-                 A retry must resend byte-identical bytes — member order and whitespace count, \
-                 because the fingerprint is over the raw body. Use a new key for a new request.",
+                "This `Idempotency-Key` was already used for a different request: another path, \
+                 another query or another body. A retry must resend byte-identical bytes — \
+                 member order and whitespace count, because the fingerprint is over the raw \
+                 body. Use a new key for a new request. This refusal does not mean that the \
+                 first request failed. A key first used before this node was upgraded can be \
+                 refused as well, so if this is a retry, look at what the first request did \
+                 before sending it with a new key.",
             );
         }
         Ok(Claim::Claimed(token)) => token,
@@ -309,7 +323,13 @@ async fn record_outcome(
 
     let stored = StoredResponse {
         status: status.as_u16(),
-        body: redact(&bytes, policy),
+        // Only a success delivered a secret. A refusal created nothing, and marking it
+        // would send the caller looking for a credential that does not exist.
+        body: if status.is_success() {
+            redact(&bytes, policy)
+        } else {
+            bytes.to_vec()
+        },
         content_type,
     };
 

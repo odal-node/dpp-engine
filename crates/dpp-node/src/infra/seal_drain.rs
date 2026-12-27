@@ -38,6 +38,7 @@ use dpp_domain::{
 use dpp_types::SealOutbox;
 use tokio_util::sync::CancellationToken;
 
+use super::drain::recorded;
 use super::seal_renewal::{ArchivalRenewer, MAX_RENEWALS_PER_BATCH, RenewalOutcome};
 
 /// Max sealing attempts before a row is terminally `exhausted`.
@@ -64,13 +65,18 @@ async fn back_off_or_exhaust(
     stats: &mut DrainStats,
 ) {
     if attempts + 1 >= MAX_ATTEMPTS {
-        let _ = outbox
+        let write = outbox
             .mark_exhausted(id, format!("max attempts reached: {reason}"))
             .await;
+        recorded(id, "exhausted", write);
         metrics::counter!("seal_total", "outcome" => "exhausted").increment(1);
         stats.exhausted += 1;
     } else {
-        let _ = outbox.mark_attempt_failed(id, reason).await;
+        recorded(
+            id,
+            "failed attempt",
+            outbox.mark_attempt_failed(id, reason).await,
+        );
         metrics::counter!("seal_total", "outcome" => "retried").increment(1);
         stats.retried += 1;
     }

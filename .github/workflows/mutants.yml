@@ -23,8 +23,18 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      # The organisation runs 20 jobs at a time, and pull requests need some of them.
+      max-parallel: 12
       matrix:
-        package: [dpp-integrator, dpp-vault, dpp-identity]
+        package:
+          - dpp-integrator
+          - dpp-vault
+          - dpp-identity
+          - dpp-common
+          - dpp-types
+          - dpp-render
+          - dpp-resolver
+          - dpp-seal
         shard: [0, 1, 2, 3]
     defaults:
       run:
@@ -47,11 +57,16 @@ jobs:
         env:
           PACKAGE: ${{ matrix.package }}
           SHARD: ${{ matrix.shard }}
+          # Every test process is held to 2 GiB. A loop a mutant leaves without an end can
+          # allocate until the runner is out of memory, which stops the job and loses the
+          # results of its shard. Held, the test fails and the mutant counts as caught.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --data=2147483648
         run: |
           case "$PACKAGE" in
             dpp-integrator) FILE_GLOB='crates/dpp-integrator/src/domain/validate/**' ;;
             dpp-vault) FILE_GLOB='crates/dpp-vault/src/domain/**' ;;
-            dpp-identity) FILE_GLOB='crates/dpp-identity/src/**' ;;
+            dpp-identity | dpp-common | dpp-types | dpp-render | dpp-resolver | dpp-seal)
+              FILE_GLOB="crates/$PACKAGE/src/**" ;;
             *) echo "::error::Unexpected package: $PACKAGE"; exit 1 ;;
           esac
 
@@ -99,7 +114,7 @@ jobs:
             echo
             echo "A survivor is a question about the assertions, not a defect in a change."
 
-            for package in dpp-integrator dpp-vault dpp-identity; do
+            for package in dpp-integrator dpp-vault dpp-identity dpp-common dpp-types dpp-render dpp-resolver dpp-seal; do
               echo
               echo "#### $package"
               expected_shards=$SHARDS

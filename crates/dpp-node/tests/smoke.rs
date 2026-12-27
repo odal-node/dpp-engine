@@ -4747,8 +4747,16 @@ async fn verify_evidence_file_in_node(
     report
 }
 
-fn verify_evidence_file_offline(file: &[u8]) -> dpp_types::evidence::VerificationReport {
-    dpp_vault::domain::verify::verify_dossier_json(file, None)
+/// Checked without the node, against a copy of its DID document.
+fn verify_evidence_file_offline(
+    file: &[u8],
+    did_document: &serde_json::Value,
+) -> dpp_types::evidence::VerificationReport {
+    let issuer = dpp_vault::domain::verify::IssuerDocument::Known {
+        document: did_document,
+        source: "the node's DID document",
+    };
+    dpp_vault::domain::verify::verify_dossier_json(file, issuer, None)
         .expect("the evidence file is a dossier")
 }
 
@@ -4832,7 +4840,7 @@ async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_publis
     let old_node_report =
         verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
     assert!(node_report_all_verified(&old_node_report));
-    assert!(verify_evidence_file_offline(&old_evidence_file).all_verified());
+    assert!(verify_evidence_file_offline(&old_evidence_file, &old_document).all_verified());
 
     // This is the operator's compromise rotation action. It is intentionally a
     // distinct mode from routine rotation, which keeps the replaced key valid.
@@ -4932,15 +4940,15 @@ async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_publis
     assert_eq!(authenticated_read["status"], "active");
     assert_eq!(authenticated_read["publicJwsSignature"], old_proof);
 
-    // An old dossier is self-contained and still passes against its old DID
-    // snapshot. That result says nothing about the issuer's current DID document.
+    // An old dossier still brings the revoked key along, and every signature in
+    // it fits that key. The issuer does not publish the key any more.
     let stale_node_report =
         verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
     assert!(
-        node_report_all_verified(&stale_node_report),
-        "the old dossier verifies only against its embedded snapshot: {stale_node_report}"
+        node_report_has_failed_check(&stale_node_report, "issuer_key"),
+        "a dossier signed with the revoked key: {stale_node_report}"
     );
-    assert!(verify_evidence_file_offline(&old_evidence_file).all_verified());
+    assert!(verify_evidence_file_offline(&old_evidence_file, &current_document).any_failed());
 
     // A dossier generated now carries the current DID document, which no longer
     // names the key that signed this passport.
@@ -4951,9 +4959,10 @@ async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_publis
         !node_report_all_verified(&fresh_node_report),
         "the current DID makes the old passport proof unverifiable: {fresh_node_report}"
     );
-    let fresh_offline_report = verify_evidence_file_offline(&fresh_evidence_file);
+    let fresh_offline_report =
+        verify_evidence_file_offline(&fresh_evidence_file, &current_document);
     assert!(
-        !fresh_offline_report.all_verified(),
+        fresh_offline_report.any_failed(),
         "offline verification of the fresh dossier must fail too"
     );
     for name in ["full_view_signature", "public_view_signature"] {
@@ -5030,9 +5039,9 @@ async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_publis
     let successor_node_report =
         verify_evidence_file_in_node(&client, &base, &token, &successor_evidence_file).await;
     assert!(node_report_all_verified(&successor_node_report));
-    assert!(verify_evidence_file_offline(&successor_evidence_file).all_verified());
 
     let final_document = node_did_document(&client, &base).await;
+    assert!(verify_evidence_file_offline(&successor_evidence_file, &final_document).all_verified());
     assert!(
         final_document["verificationMethod"]
             .as_array()
@@ -5042,17 +5051,19 @@ async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_publis
         "publishing a successor does not restore the revoked key"
     );
 
-    // Both old files retain their snapshot verdict after the successor exists:
-    // the stale file passes its embedded old document, the fresh old-passport
-    // dossier fails against the current document.
+    // The successor changes nothing for the two old files: the revoked key signed
+    // the old passport, whichever document the file brings along.
     let stale_after_successor =
         verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
-    assert!(node_report_all_verified(&stale_after_successor));
-    assert!(verify_evidence_file_offline(&old_evidence_file).all_verified());
+    assert!(node_report_has_failed_check(
+        &stale_after_successor,
+        "issuer_key"
+    ));
+    assert!(verify_evidence_file_offline(&old_evidence_file, &final_document).any_failed());
     let fresh_after_successor =
         verify_evidence_file_in_node(&client, &base, &token, &fresh_evidence_file).await;
     assert!(!node_report_all_verified(&fresh_after_successor));
-    assert!(!verify_evidence_file_offline(&fresh_evidence_file).all_verified());
+    assert!(verify_evidence_file_offline(&fresh_evidence_file, &final_document).any_failed());
 }
 
 /// A node that published one passport under its Ed25519 key and was then rotated

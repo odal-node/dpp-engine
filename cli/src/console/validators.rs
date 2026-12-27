@@ -39,6 +39,16 @@ pub fn valid_import_file(input: &str) -> Check {
     }
 }
 
+/// The path of a file that exists, whatever it holds.
+pub fn valid_file(input: &str) -> Check {
+    let t = input.trim();
+    if std::path::Path::new(t).is_file() {
+        Ok(Validation::Valid)
+    } else {
+        Ok(Validation::Invalid(format!("File not found: {t}").into()))
+    }
+}
+
 /// An existing evidence dossier `.json` file path.
 pub fn valid_dossier_file(input: &str) -> Check {
     let t = input.trim();
@@ -79,10 +89,17 @@ pub fn valid_optional_country(input: &str) -> Check {
     }
 }
 
+/// Whether a dot follows the last `@`.
+fn has_a_mail_domain(address: &str) -> bool {
+    address
+        .rsplit_once('@')
+        .is_some_and(|(_, domain)| domain.contains('.'))
+}
+
 /// Required email address.
 pub fn valid_email(input: &str) -> Check {
     let t = input.trim();
-    if t.contains('@') && t.rfind('@').is_some_and(|i| t[i..].contains('.')) {
+    if has_a_mail_domain(t) {
         Ok(Validation::Valid)
     } else {
         Ok(Validation::Invalid(
@@ -94,7 +111,7 @@ pub fn valid_email(input: &str) -> Check {
 /// Optional email address (blank allowed).
 pub fn valid_optional_email(input: &str) -> Check {
     let t = input.trim();
-    if t.is_empty() || (t.contains('@') && t.rfind('@').is_some_and(|i| t[i..].contains('.'))) {
+    if t.is_empty() || has_a_mail_domain(t) {
         Ok(Validation::Valid)
     } else {
         Ok(Validation::Invalid(

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Odal Node API
-  version: 0.17.0
+  version: 0.18.0
   description: |
     The HTTP API of a self-hosted Odal Node: create, validate, sign, publish and
     serve EU Digital Product Passports. Pre-production: the API can still change
@@ -403,12 +403,15 @@ paths:
           $ref: '#/components/responses/NotFound'
     put:
       operationId: updateDpp
-      summary: Update a DPP
+      summary: Update a draft DPP
       description: |
-        JSON merge-patch on a `draft` or `active` DPP.
-        The request body is a free-form JSON object; only supplied
-        fields are changed. Returns `409 Conflict` if the DPP is
-        `suspended` or `retired`.
+        Change fields of a `draft`. The request body is a free-form JSON object;
+        only supplied fields are changed, and each one is replaced as a whole. This
+        is not a JSON merge-patch: a supplied `productGroupData` takes the place of
+        the stored one, and a fact it leaves out is gone. Send all of it.
+
+        Returns `409 Conflict` if the DPP is in any other state. A published DPP is
+        corrected with `POST /vault/api/v1/dpp/{dppId}/amend`.
 
         `productGroupData.batteryStatus: waste` is refused with `422`. This node
         release does not expose the versioned `lifeStatus` waste-transition route.
@@ -432,7 +435,9 @@ paths:
             schema:
               type: object
               description: |
-                Free-form merge-patch. Supply only the fields being changed.
+                The fields being changed. Each one replaces the stored value as a
+                whole, `productGroupData` included: send all of it, not only the fact
+                that changes.
 
                 `carrierSerial` is fixed when the passport is created. A value other
                 than the serial the passport prints is refused with `422` naming
@@ -948,6 +953,10 @@ paths:
         published passport is corrected by a successor and not an edit. Any other
         product group publishes without one.
 
+        Refused with `409` when another request changed the passport while this one
+        was signing: a retirement, an end of life, an edit or another publish.
+        Nothing is written then, so read the passport again and decide.
+
         A battery passport whose `productGroupData.batteryStatus` is `waste` is
         refused with `422`, including a legacy draft written before that value was
         refused on create and update. This node release does not expose the versioned
@@ -1078,7 +1087,7 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: |
-            One of two conflicts, told apart by the problem document.
+            One of three conflicts, told apart by the problem document.
 
             **An earlier attempt carrying this `Idempotency-Key` is still running.**
             Returned instead of letting a duplicate execute alongside it. Retry
@@ -1093,6 +1102,13 @@ paths:
             A committed amend whose outcome was not recorded can also leave the
             predecessor superseded; read its history and follow `successorId` to
             recover the committed successor.
+
+            **The successor is published and the predecessor was not superseded.**
+            Another request suspended or ended the predecessor while the successor was
+            being published. The detail names the successor, which is live. Do not
+            amend again, which would publish another one: finish with
+            `POST /vault/api/v1/dpp/{dppId}/supersede` once the predecessor is
+            `active`, or suspend the successor.
           headers:
             Retry-After:
               description: |
@@ -1945,8 +1961,10 @@ paths:
       summary: Verify a stored dossier
       description: |
         An integrity check against the stored dossier's own signatures and
-        hash chains. A tamper is still a `200` response: the report's
-        `checks` name which check failed.
+        hash chains, and a comparison of the signing keys with the issuer's DID
+        document (`issuer_key`). A tamper is still a `200` response: the report's
+        `checks` name which check failed. A dossier signed with a key that was
+        revoked since fails `issuer_key`.
 
         A dossier whose transfer chain dpp-core refuses to read is reported the
         same way: the `transfer_chain` check fails, naming the passport and the
@@ -1998,6 +2016,12 @@ paths:
       description: |
         Same checks as the stored-dossier verify endpoint, run against an uploaded
         document instead.
+
+        `issuer_key` compares the keys that signed the document with the issuer's DID
+        document: this node's own when the dossier is in its name, otherwise the one
+        at the address the issuer's DID names. When that cannot be read the check is
+        `unconfirmed` and the dossier is not verified, though no check failed. The
+        address is asked only once the document has been read as a dossier.
 
         A `transferChain` member that dpp-core refuses to read is a failed
         `transfer_chain` check in a `200` report, naming the passport and the
@@ -4967,21 +4991,22 @@ paths:
                 description: Consumer-facing withdrawal page.
         '500':
           description: |
-            The HTML view could not be rendered. Only the HTML door produces this;
-            the data doors have no rendering step to fail.
+            The Asset Administration Shell environment could not be built from this
+            passport. Only that representation produces this; the others need no
+            projection.
           content:
-            text/html:
+            application/problem+json:
               schema:
-                type: string
+                $ref: '#/components/schemas/Problem'
         '502':
           description: |
-            The vault this resolver fronts could not be read, or the view it
-            signed holds a field this resolver does not know to be public, as
-            when the resolver is older than its node. Such a view is not cut to
-            fit, since its proof covers all of it: `application/json`,
-            `application/ld+json` and `application/jose` are refused.
-            Deliberately not `404`: the identifier may be perfectly good, so a
-            consumer should retry rather than conclude the product has no
+            The vault this resolver fronts could not be reached, failed, or gave an
+            answer that could not be read. Or the view it signed holds a field this
+            resolver does not know to be public, as when the resolver is older than
+            its node. Such a view is not cut to fit, since its proof covers all of
+            it: `application/json`, `application/ld+json` and `application/jose`
+            are refused. Deliberately not `404`: the identifier may be perfectly
+            good, so a consumer should retry rather than conclude the product has no
             passport.
           content:
             application/problem+json:
@@ -7539,7 +7564,10 @@ components:
           type:
             - string
             - 'null'
-          description: Compact JWS from the outgoing operator, authorising the handover.
+          description: |
+            Compact JWS over the handover's terms, authorising it for the outgoing
+            operator. The hosting node signs it with its own key, so it is verified
+            against the node's DID document and not against `fromOperator.did`.
         nodeAcceptanceAttestation:
           type:
             - string
@@ -7989,6 +8017,15 @@ components:
             - $ref: '#/components/schemas/EvidenceTransferChain'
             - type: 'null'
           description: Present iff the passport has ever changed responsible operator.
+        earlierTransferChains:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceTransferChain'
+          description: |
+            The transfer chains of the passports this one replaced, oldest first, each
+            naming its own passport. A correction gets a new id and starts a chain of
+            its own, so handovers from before it are found here. Omitted when no
+            replaced passport changed responsible operator.
         eolEvent:
           type:
             - object
@@ -8043,6 +8080,7 @@ components:
       properties:
         formatVersion:
           type: string
+          description: '`2` for a dossier that carries `earlierTransferChains`, `1` for every other.'
           example: '1'
         passportId:
           type: string
@@ -8197,7 +8235,7 @@ components:
       properties:
         trustAnchorNote:
           type: string
-          example: trust anchored to the dossier's embedded DID-document snapshot dated 2026-07-10T00:00:00Z
+          example: the issuer's key was compared with this node's own DID document
         checks:
           type: array
           items:
@@ -8218,9 +8256,14 @@ components:
             - pass
             - fail
             - absent
+            - unconfirmed
         detail:
           type: string
-          description: Present when status is `fail` or `absent`.
+          description: |
+            Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check
+            that does not apply to this dossier. `unconfirmed` is one that applies and
+            could not be made, and the dossier is not verified without it: `issuer_key`,
+            when the issuer's published DID document could not be read.
     PassportRegistryView:
       type: object
       description: 'EU-registry state for one passport. `configured: false` means this deployment has no registry queues at all: reported instead of a row of zeros, which would read as "everything is registered".'
@@ -10060,7 +10103,7 @@ components:
           type:
             - object
             - 'null'
-          description: Populated on completion (created/errors) or failure (reason).
+          description: Populated on completion (created/updated/errors) or failure (reason). `errors` lists every rejected row, whether validation refused it before anything was sent or the vault refused it.
         report:
           type:
             - object
@@ -10799,6 +10842,12 @@ components:
           enum:
             - sigCryptoFailure
             - hashFailure
+            - revoked
+            - expired
+            - notYetValid
+            - revokedNoPoe
+            - outOfBoundsNoPoe
+            - tryLater
             - null
           description: |-
             The table 6 value qualifying the indication, where one applies.
@@ -10807,7 +10856,15 @@ components:
 
             `hashFailure`: a hash of signed data does not match. Reported for a seal that is intact over a *different* digest, because validating **this passport's current signature** against it fails on the hash. The seal remains a sound attestation of the signature it does cover, which is why the node counts it apart and refuses to repair it.
 
-            `null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. The two `null` cases are different diagnostics ("the certificate was never checked" and "these bytes could not be read") and `binding` keeps them apart.
+            `revoked`, `expired`, `notYetValid`: with `totalFailed`. At the time a time stamp in the seal states, the signing certificate was already revoked, had expired, or was not valid yet.
+
+            `revokedNoPoe`: with `indeterminate`. The certificate is revoked, and nothing in the seal proves on which side of the revocation it was made.
+
+            `outOfBoundsNoPoe`: with `indeterminate`. The certificate is outside its validity window, and nothing in the seal proves that it was made inside it. The ordinary state of an old seal without a time stamp this node believes.
+
+            `tryLater`: with `indeterminate`. The seal carries no usable revocation information, so the question could not be asked. **The ordinary answer for a sound seal** below `B-LT`, and not a defect.
+
+            `null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. With `coversThisSignature`, the certificate was not checked, or every check of it passed, which is not a validation. With `unknown`, the bytes could not be read.
     ValidityWindow:
       type: object
       description: |-
@@ -11394,6 +11451,11 @@ components:
             `repairabilityScore`, `productGroupData`, `componentRefs`, `personalData`) take
             effect.
 
+            Each one replaces the predecessor's value as a whole. A `productGroupData`
+            with only the corrected fact is not merged into the old one: the successor
+            is published without everything it leaves out, and the predecessor is
+            superseded, which is final. Send all of it.
+
             Other keys are ignored rather than refused, so a client that sends a full
             create-shaped body still works and still cannot make a create-time field
             take effect. Fields fixed at issuance (the product group, the schema
@@ -11409,10 +11471,16 @@ components:
           example:
             productName: Model X Battery Pack (rev B)
             productGroupData:
+              productGroup: battery
               productIdentifier:
                 scheme: gs1
-                gtin: '01234567890128'
-              batteryType: industrial
+                gtin: '09506000134352'
+              batteryChemistry: NiMH
+              batteryType: portable
+              nominalVoltageV: 12
+              nominalCapacityAh: 40
+              expectedLifetimeCycles: 900
+              co2ePerUnitKg: 20
         reason:
           type: string
           description: |
@@ -11707,10 +11775,16 @@ components:
         by shape records nothing, and silently accepting the header would suggest a
         protection that is not there.
 
-        **A retry must resend byte-identical bytes.** The key is bound to a SHA-256
-        of the raw request body, not of a canonicalised form, so re-serialising with
-        different member order or whitespace counts as a different request and is
-        refused with `422`. Use a fresh key whenever the body changes.
+        **A retry must resend byte-identical bytes to the same path.** The key is
+        bound to a SHA-256 of the path, the query and the raw request body, not of a
+        canonicalised form, so re-serialising with different member order or
+        whitespace counts as a different request and is refused with `422`. So is the
+        same body sent to another passport. Use a fresh key whenever either changes.
+
+        **That `422` says nothing about the first request**, which may have taken
+        effect. A key first used on release 0.17.0 or earlier is refused too when it
+        is retried after the upgrade. Look at what the first request did before
+        sending it again with a fresh key.
 
         On a `multipart/form-data` route this includes the **boundary**: the whole
         encoded body is what is hashed. Most HTTP clients generate a fresh boundary
@@ -11735,7 +11809,8 @@ components:
         The request is malformed, and never reaches the resource. The most common case
         is a path parameter that is not a UUID (a `{dppId}` or `{id}`); the others are
         a query value the node cannot read or refuses (text with a NUL byte), a body
-        that is not valid JSON, and an `Idempotency-Key` header that is empty, too
+        that is not valid JSON, holds a NUL in a string or is nested deeper than 64
+        levels, and an `Idempotency-Key` header that is empty, too
         long, or not accepted on the route. This is distinct from `404`, which means
         the request was well-formed and nothing matched it, and from `422`, which means
         it was well-formed and broke a rule.

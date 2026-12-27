@@ -681,6 +681,21 @@ jobs:
         working-directory: dpp-engine
         run: bash scripts/release-tag-check.test.sh
 
+  findings-self-test:
+    name: Nightly findings stay out of the public log
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: dpp-engine
+          persist-credentials: false
+      # The nightly runs need it only when they find something, which is too late to
+      # learn that it does not work. Shell and gpg only.
+      - name: Self-test
+        working-directory: dpp-engine
+        run: bash scripts/findings.test.sh
+
   fuzz-targets-check:
     name: Every fuzz target runs in the nightly job
     runs-on: ubuntu-latest
