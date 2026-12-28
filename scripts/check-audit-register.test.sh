@@ -144,6 +144,56 @@ grep -q "^# crate:      aws-sdk-s3" "$SHIPPEDONLY" # sanity: the swap landed
 expect_fail_with "not-in-graph claim true only outside the shipped build is rejected" \
   "$SHIPPEDONLY" "resolves in the shipped"
 
+# 6. Anything but the plain list is refused. cargo-audit takes the same list in other
+#    spellings, and other settings that hide an advisory: with a dotted or a quoted
+#    key, an inline table, `severity_threshold`, `informational_warnings` or `[yanked]`
+#    the register once read as "0 entries, all current". One run over all of them, and
+#    every line has to be named, so one that slipped through is not covered by the rest.
+SPELLINGS=(
+  'advisories.ignore = ["RUSTSEC-2023-0071"]'
+  'advisories = { ignore = ["RUSTSEC-2023-0071"] }'
+  '"ignore" = ["RUSTSEC-2023-0071"]'
+  '["advisories"]'
+  '["advisories"] # ignore = ['
+  'severity_threshold = "critical"'
+  'informational_warnings = []'
+  '[yanked]'
+  'enabled = false'
+  'ignore = ["RUSTSEC-2023-0071"]'
+  'ignore = [ "RUSTSEC-2023-0071",'
+  '"RUSTSEC-2023-0071", "RUSTSEC-2026-0188",'
+  '"RUSTSEC-2023-\u0030071",'
+  '"""RUSTSEC-2023-0071""",'
+  "'RUSTSEC-2023-0071',"
+  '"CVE-2023-0071",'
+)
+SPELLED="$SCRATCH/spelled.toml"
+{ cat "$BASE"; printf '%s\n' "${SPELLINGS[@]}"; } > "$SPELLED"
+SPELLED_OUT="$(bash scripts/check-audit-register.sh "$SPELLED" 2>&1 || true)"
+for spelling in "${SPELLINGS[@]}"; do
+  if grep -qF "one RUSTSEC ID per line: $spelling" <<< "$SPELLED_OUT"; then
+    echo "ok   - refused: $spelling"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL - not refused: $spelling"
+    FAIL=$((FAIL + 1))
+  fi
+done
+# And nothing in the base was: its list and its comments are what is allowed.
+if [[ "$(grep -c "one RUSTSEC ID per line" <<< "$SPELLED_OUT")" -eq "${#SPELLINGS[@]}" ]]; then
+  echo "ok   - the plain list and its comments are not refused"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL - a line of the plain list was refused"
+  FAIL=$((FAIL + 1))
+fi
+
+# 7. A refused line fails the check, and is not only printed. Nothing else is wrong
+#    with this file, where the fixtures above have an expired entry as well.
+HIDING="$SCRATCH/hiding.toml"
+printf '%s\n' '[advisories]' 'severity_threshold = "critical"' 'ignore = []' > "$HIDING"
+expect_fail "a setting that hides advisories fails the check" "$HIDING"
+
 echo ""
 echo "check-audit-register.test: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

@@ -31,6 +31,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **No outbound request goes to a reserved address range.** The guard on webhooks, on
+  passports linked from another operator and on `did:web` documents refused the usual
+  private ranges and missed others: `240.0.0.0/4`, the rest of `0.0.0.0/8`, `192.0.0.0/24`,
+  `192.88.99.0/24`, IPv6 addresses that carry a private IPv4 address (NAT64, 6to4), and
+  IPv6 space that is not allocated to public hosts. It now follows the IANA registries of
+  special-purpose addresses. A webhook to such an address is refused when it is created,
+  and one stored earlier is no longer delivered, unless `WEBHOOK_ALLOW_PRIVATE_TARGETS`
+  is set.
 - **A facility or an operator identifier sent before the operator is set up is a `409`
   (#854).** Both refer to the operator, which a new node does not have until the first
   `PATCH /vault/api/v1/operator`. The answer now names that step. It was a `500`, which
