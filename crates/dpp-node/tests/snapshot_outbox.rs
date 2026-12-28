@@ -190,6 +190,10 @@ impl IdentityPort for StubSigner {
 /// Reconcile-outbox double: an explicit queue a test can load with exactly the
 /// rows it wants (including deliberately stale ones), plus the terminal-state
 /// tallies so retry/exhaust transitions can be asserted.
+///
+/// `enqueue` is the upsert the store does, one row per passport, and the `mark_*`
+/// calls answer `false` for a row it wrote since it was read. Both are pinned
+/// against real Postgres in `dpp-dal`.
 #[derive(Default, Clone)]
 struct FakeOutbox {
     rows: Arc<Mutex<Vec<SnapshotReconcileRow>>>,
@@ -201,11 +205,18 @@ struct FakeOutbox {
 #[async_trait]
 impl SnapshotOutbox for FakeOutbox {
     async fn enqueue(&self, passport_id: PassportId) -> Result<(), DppError> {
-        self.rows.lock().unwrap().push(SnapshotReconcileRow {
-            id: uuid::Uuid::now_v7(),
-            passport_id,
-            attempts: 0,
-        });
+        let queued = {
+            let mut rows = self.rows.lock().unwrap();
+            rows.iter_mut()
+                .find(|r| r.passport_id == passport_id)
+                .map(|row| {
+                    row.attempts = 0;
+                    row.written_at = later_than(row.written_at);
+                })
+        };
+        if queued.is_none() {
+            self.push_row(passport_id, 0);
+        }
         Ok(())
     }
     async fn due(&self, limit: i64) -> Result<Vec<SnapshotReconcileRow>, DppError> {
@@ -228,23 +239,47 @@ impl SnapshotOutbox for FakeOutbox {
         // which queues the row directly.
         Ok(0)
     }
-    async fn mark_reconciled(&self, id: uuid::Uuid) -> Result<(), DppError> {
-        self.reconciled.lock().unwrap().push(id);
-        self.rows.lock().unwrap().retain(|r| r.id != id);
-        Ok(())
-    }
-    async fn mark_attempt_failed(&self, id: uuid::Uuid, message: String) -> Result<(), DppError> {
-        self.failed.lock().unwrap().push((id, message));
-        // Mirror the SQL: attempts increments, row stays pending.
-        if let Some(r) = self.rows.lock().unwrap().iter_mut().find(|r| r.id == id) {
-            r.attempts += 1;
+    async fn mark_reconciled(&self, row: &SnapshotReconcileRow) -> Result<bool, DppError> {
+        if self.overtaken(row) {
+            return Ok(false);
         }
-        Ok(())
+        self.reconciled.lock().unwrap().push(row.id);
+        self.rows.lock().unwrap().retain(|r| r.id != row.id);
+        Ok(true)
     }
-    async fn mark_exhausted(&self, id: uuid::Uuid, message: String) -> Result<(), DppError> {
-        self.exhausted.lock().unwrap().push((id, message));
-        self.rows.lock().unwrap().retain(|r| r.id != id);
-        Ok(())
+    async fn mark_attempt_failed(
+        &self,
+        row: &SnapshotReconcileRow,
+        message: String,
+    ) -> Result<bool, DppError> {
+        if self.overtaken(row) {
+            return Ok(false);
+        }
+        self.failed.lock().unwrap().push((row.id, message));
+        // Mirror the SQL: attempts increments, row stays pending.
+        if let Some(r) = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r.id == row.id)
+        {
+            r.attempts += 1;
+            r.written_at = later_than(r.written_at);
+        }
+        Ok(true)
+    }
+    async fn mark_exhausted(
+        &self,
+        row: &SnapshotReconcileRow,
+        message: String,
+    ) -> Result<bool, DppError> {
+        if self.overtaken(row) {
+            return Ok(false);
+        }
+        self.exhausted.lock().unwrap().push((row.id, message));
+        self.rows.lock().unwrap().retain(|r| r.id != row.id);
+        Ok(true)
     }
     async fn status_counts(&self) -> Result<SnapshotOutboxCounts, DppError> {
         Ok(SnapshotOutboxCounts {
@@ -260,13 +295,30 @@ impl FakeOutbox {
     /// that is already stale relative to the passport's current status.
     fn push_row(&self, passport_id: PassportId, attempts: i32) -> uuid::Uuid {
         let id = uuid::Uuid::now_v7();
+        let now = Utc::now();
         self.rows.lock().unwrap().push(SnapshotReconcileRow {
             id,
             passport_id,
             attempts,
+            written_at: now,
+            read_at: now,
         });
         id
     }
+
+    /// Whether the row was written since `row` was read from it.
+    fn overtaken(&self, row: &SnapshotReconcileRow) -> bool {
+        self.rows
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.id == row.id && r.written_at != row.written_at)
+    }
+}
+
+/// The next write to a row, never at the same moment as the one before it.
+fn later_than(written_at: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
+    Utc::now().max(written_at + chrono::Duration::microseconds(1))
 }
 
 // ---------------------------------------------------------------------------
@@ -828,6 +880,141 @@ async fn a_stale_reconcile_never_resurrects_a_suspended_passport() {
         store.get(&p.id.to_string()).is_none(),
         "a suspended passport must never be resurrected in the public tier"
     );
+}
+
+/// What happens to a passport while its snapshot is being written.
+#[derive(Clone, Copy)]
+enum DuringTheWrite {
+    /// The write succeeds.
+    Stored,
+    /// The write fails.
+    Failed,
+}
+
+/// An object store in which a passport is suspended, and queued for it, while its
+/// JSON is being written: after the drain read its status, before it records what
+/// it did.
+struct SuspendsDuringTheWrite {
+    store: InMemorySnapshotStore,
+    repo: InMemoryPassportRepo,
+    outbox: FakeOutbox,
+    passport_id: PassportId,
+    write: DuringTheWrite,
+}
+
+#[async_trait]
+impl SnapshotStore for SuspendsDuringTheWrite {
+    async fn put_public_json(
+        &self,
+        dpp_id: &str,
+        bytes: &[u8],
+        meta: SnapshotMeta,
+    ) -> Result<(), DppError> {
+        self.repo
+            .update_status(self.passport_id, PassportStatus::Suspended)
+            .await?;
+        self.outbox.enqueue(self.passport_id).await?;
+        match self.write {
+            DuringTheWrite::Stored => self.store.put_public_json(dpp_id, bytes, meta).await,
+            DuringTheWrite::Failed => Err(DppError::Internal("object store unavailable".into())),
+        }
+    }
+    async fn put_public_html(
+        &self,
+        dpp_id: &str,
+        bytes: &[u8],
+        meta: SnapshotMeta,
+    ) -> Result<(), DppError> {
+        self.store.put_public_html(dpp_id, bytes, meta).await
+    }
+    async fn remove(&self, dpp_id: &str) -> Result<(), DppError> {
+        self.store.remove(dpp_id).await
+    }
+}
+
+/// 🚨 A passport suspended while its snapshot is being written is taken down by the
+/// next pass.
+///
+/// `a_stale_reconcile_never_resurrects_a_suspended_passport` covers a suspension
+/// that came before the pass read the status. This is the other half: the pass read
+/// `active`, and stores the page after the suspension. That cannot be prevented from
+/// here, so what counts is that the row is still pending afterwards. Settled, it
+/// would leave a withdrawn passport public with nothing left to remove it.
+#[tokio::test]
+async fn a_passport_suspended_during_its_write_is_removed_by_the_next_pass() {
+    let (outbox, repo, store) = (
+        FakeOutbox::default(),
+        InMemoryPassportRepo::default(),
+        InMemorySnapshotStore::default(),
+    );
+    let p = passport(PassportStatus::Published);
+    repo.create(p.clone()).await.unwrap();
+    outbox.enqueue(p.id).await.unwrap();
+
+    let (o, r, s, i) = ports(&outbox, &repo, &store);
+    let during: Arc<dyn SnapshotStore> = Arc::new(SuspendsDuringTheWrite {
+        store: store.clone(),
+        repo: repo.clone(),
+        outbox: outbox.clone(),
+        passport_id: p.id,
+        write: DuringTheWrite::Stored,
+    });
+    let stop = CancellationToken::new();
+
+    let stats = drain_once(&o, &r, &during, &i, TEST_RESOLVER_BASE, 50, &stop).await;
+    assert_eq!(stats.stored, 1, "the write itself went through");
+    assert!(store.get(&p.id.to_string()).is_some());
+    let counts = outbox.status_counts().await.unwrap();
+    assert_eq!(
+        (counts.pending, counts.reconciled),
+        (1, 0),
+        "the suspension is still to be reconciled"
+    );
+
+    let stats = drain_once(&o, &r, &s, &i, TEST_RESOLVER_BASE, 50, &stop).await;
+    assert_eq!(stats.removed, 1);
+    assert!(store.get(&p.id.to_string()).is_none(), "the signed JSON");
+    assert!(store.get_html(&p.id.to_string()).is_none(), "the page");
+}
+
+/// A write that fails after the passport changed counts against the old state only:
+/// the suspension is neither backed off nor given up on, and nothing is counted as
+/// retried or exhausted for it.
+#[tokio::test]
+async fn a_failed_write_does_not_delay_a_suspension_made_during_it() {
+    for attempts in [0, MAX_ATTEMPTS - 1] {
+        let (outbox, repo, store) = (
+            FakeOutbox::default(),
+            InMemoryPassportRepo::default(),
+            InMemorySnapshotStore::default(),
+        );
+        let p = passport(PassportStatus::Published);
+        repo.create(p.clone()).await.unwrap();
+        outbox.push_row(p.id, attempts);
+
+        let (o, r, _, i) = ports(&outbox, &repo, &store);
+        let during: Arc<dyn SnapshotStore> = Arc::new(SuspendsDuringTheWrite {
+            store: store.clone(),
+            repo: repo.clone(),
+            outbox: outbox.clone(),
+            passport_id: p.id,
+            write: DuringTheWrite::Failed,
+        });
+        let stop = CancellationToken::new();
+        let stats = drain_once(&o, &r, &during, &i, TEST_RESOLVER_BASE, 50, &stop).await;
+
+        assert_eq!((stats.retried, stats.exhausted), (0, 0), "after {attempts}");
+        let due = outbox.due(50).await.unwrap();
+        assert_eq!(
+            due.len(),
+            1,
+            "after {attempts}: the suspension is still due"
+        );
+        assert_eq!(
+            due[0].attempts, 0,
+            "after {attempts}: with all its attempts"
+        );
+    }
 }
 
 #[tokio::test]
