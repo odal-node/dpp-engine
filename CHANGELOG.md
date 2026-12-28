@@ -31,6 +31,21 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **Publishing a suspended passport again no longer signs its previous signatures.** The
+  full-view signature was taken over a passport that still carried the last one, and a
+  signature holds a copy of what it signs. Each suspend and publish made it a third
+  larger, on the passport, in its archive and in its audit entry: 17 of them turned 900
+  bytes into 1.3 MB. The signed content now has the same members every time, without the
+  proofs being replaced, the seal among them. The public signature never contained them.
+  A passport that has grown is small again after its next publish; what is archived stays
+  as it was signed.
+- **An Excel upload cannot ask for more memory than the import allows.** Two cells far
+  apart make a sheet of everything between them. The import refuses that past five
+  million cells, but judged it by its own scan of the file, which missed a sheet stored
+  outside `xl/worksheets/`, a lower-case cell reference, a cell placed only by its row,
+  and a second reference on one cell. A file of 1.3 KB took 1.5 GB. The limit is now on
+  the cells as they are read. A sheet that is not the first one, or a far cell that has a
+  format and no value, no longer counts towards it.
 - **A facility or an operator identifier sent before the operator is set up is a `409`
   (#854).** Both refer to the operator, which a new node does not have until the first
   `PATCH /vault/api/v1/operator`. The answer now names that step. It was a `500`, which
