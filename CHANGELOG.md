@@ -39,6 +39,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   first answer to a keyed request for 24 hours, and kept this one too: a caller who did
   what the refusal asked and sent the request again was refused again. After a `409`, as
   after a `429` or a `5xx`, the same key now runs the request again.
+- **A supplier cannot make the component report arbitrarily large (#911).** Every entry of
+  `GET /vault/api/v1/dpp/{dppId}/verify-tree`, and of the same report in an evidence
+  dossier, repeats the addresses above it, and a supplier decides how long those are: 310
+  KB from a supplier became a report of 98 MB. The walk now ends when the paths in the
+  report reach 4 MB. Its last entry then says `nodeCapExceeded` and the tree is not
+  verified. A tree within the existing limits (256 nodes, six levels) with addresses of up
+  to 2 KB is walked as before.
 - **Three refusals that were not problem documents are (#855).** A path the node does not
   serve answered `404` with an empty body, a method that `/health`,
   `/.well-known/did.json` or a public read does not serve answered `405` the same way, and
@@ -461,13 +468,6 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   the old passport was suspended or ended while the corrected one was being published, the
   answer was `409` "Only a published DPP can be amended", although the correction was live.
   It now names the published passport and says how to finish.
-- **A supplier cannot make the component report arbitrarily large (#911).** Every entry of
-  `GET /vault/api/v1/dpp/{dppId}/verify-tree`, and of the same report in an evidence
-  dossier, repeats the addresses above it, and a supplier decides how long those are: 310
-  KB from a supplier became a report of 98 MB. The walk now ends when the paths in the
-  report reach 4 MB. Its last entry then says `nodeCapExceeded` and the tree is not
-  verified. A tree within the existing limits (256 nodes, six levels) with addresses of up
-  to 2 KB is walked as before.
 - **The node and the resolver stop cleanly when asked to (#843).** Neither handled
   SIGTERM, and in a container a process that does not is not ended by it: every
   `docker stop`, upgrade and reboot waited out the timeout and then killed them in the
