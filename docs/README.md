@@ -27,6 +27,7 @@ for operators and integrators are on [docs.odal-node.io](https://docs.odal-node.
 | What exactly is the HTTP surface? | [../api/openapi.bundled.yaml](../api/openapi.bundled.yaml) (OpenAPI 3.1), browsable at [docs.odal-node.io/api](https://docs.odal-node.io/api/); [../api/README.md](../api/README.md) explains how it is built |
 | How are routes mounted in the node? | [project/ENDPOINTS.md](project/ENDPOINTS.md) |
 | How do I set up and onboard an operator? | [guides/OPERATOR-SETUP.md](guides/OPERATOR-SETUP.md) |
+| How do I import plant data through an existing gateway? | [guides/PLANT-DATA-IMPORT.md](guides/PLANT-DATA-IMPORT.md) |
 | How do I run the demonstration? | [guides/DEMO-RUNBOOK.md](guides/DEMO-RUNBOOK.md) |
 | How are generated API responses checked? | [guides/SCHEMATHESIS.md](guides/SCHEMATHESIS.md) |
 | How is untested domain logic measured? | [ops/MUTATION-TESTING.md](ops/MUTATION-TESTING.md) |
