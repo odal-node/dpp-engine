@@ -31,6 +31,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **A supplier cannot make the component report arbitrarily large.** Every entry of
+  `GET /vault/api/v1/dpp/{dppId}/verify-tree`, and of the same report in an evidence
+  dossier, repeats the addresses above it, and a supplier decides how long those are: 310
+  KB from a supplier became a report of 98 MB. The walk now ends when the paths in the
+  report reach 4 MB. Its last entry then says `nodeCapExceeded` and the tree is not
+  verified. A tree within the existing limits (256 nodes, six levels) with addresses of up
+  to 2 KB is walked as before.
 - **A facility or an operator identifier sent before the operator is set up is a `409`
   (#854).** Both refer to the operator, which a new node does not have until the first
   `PATCH /vault/api/v1/operator`. The answer now names that step. It was a `500`, which

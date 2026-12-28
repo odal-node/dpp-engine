@@ -763,7 +763,7 @@
       "get": {
         "operationId": "verifyDppTree",
         "summary": "Recursively verify a passport's component tree (BOM)",
-        "description": "Walks the passport's `componentRefs` breadth-first, fetching each node\nand checking its public JWS against the pinned hash. Fails closed on\nevery ambiguity, bounded by a depth cap and a total-node cap; the report\nnames the path from the root to any broken node.\n\nIntegrity only: this proves each node's signed public view is unchanged\n(hash pin), not the cryptographic validity of the signature.\n",
+        "description": "Walks the passport's `componentRefs` breadth-first, fetching each node\nand checking its public JWS against the pinned hash. Fails closed on\nevery ambiguity, bounded by a depth cap, a total-node cap and a cap on the\nsize of the report; the report names the path from the root to any broken\nnode.\n\nA supplier decides how long its components' addresses are, and each entry\nrepeats the ones above it. The walk therefore ends when the paths in the\nreport reach 4 MB. The last entry then has the reason `nodeCapExceeded`,\n`verified` is false, and what was still to be walked has no entry. A tree\nwithin the other two caps, with addresses of up to 2 KB, never gets there.\n\nIntegrity only: this proves each node's signed public view is unchanged\n(hash pin), not the cryptographic validity of the signature.\n",
         "tags": [
           "DPP Management"
         ],
@@ -8500,7 +8500,7 @@
               "nodeCapExceeded",
               "malformedRef"
             ],
-            "description": "The failure reason when `verified` is false."
+            "description": "The failure reason when `verified` is false. `nodeCapExceeded` stands for each limit of the walk: the nodes fetched, the components one node may list, and the size of the report."
           }
         }
       },

@@ -4,8 +4,15 @@ get:
   description: |
     Walks the passport's `componentRefs` breadth-first, fetching each node
     and checking its public JWS against the pinned hash. Fails closed on
-    every ambiguity, bounded by a depth cap and a total-node cap; the report
-    names the path from the root to any broken node.
+    every ambiguity, bounded by a depth cap, a total-node cap and a cap on the
+    size of the report; the report names the path from the root to any broken
+    node.
+
+    A supplier decides how long its components' addresses are, and each entry
+    repeats the ones above it. The walk therefore ends when the paths in the
+    report reach 4 MB. The last entry then has the reason `nodeCapExceeded`,
+    `verified` is false, and what was still to be walked has no entry. A tree
+    within the other two caps, with addresses of up to 2 KB, never gets there.
 
     Integrity only: this proves each node's signed public view is unchanged
     (hash pin), not the cryptographic validity of the signature.
