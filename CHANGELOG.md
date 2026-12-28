@@ -31,19 +31,6 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
-- **The label of an amended product reports a recall of its replacement.** When a passport
-  was amended and the record that replaced it was then suspended, `GET /dpp/{dppId}` for
-  the first passport answered `200` with that first passport, whose signed status still
-  reads `active`. It now answers `410`, as a GS1 label of the same product always has. A
-  replacement that reached the end of its life is served in place of the passport it
-  replaced, also as a GS1 label does.
-- **A passport suspended while its public copy is being uploaded has that copy removed.**
-  Only with the static continuity tier configured. The finished upload marked the queued
-  work for that passport as done, the suspension included, so the copy stayed in object
-  storage after the withdrawal, signed as valid for up to seven days, and the hourly
-  repair did not find it. A change that comes during an upload now stays queued and the
-  next pass acts on it. An operator who suspended a passport on an earlier release can
-  make sure of it by checking that `{dppId}/public.json` is gone from the bucket.
 - **A facility or an operator identifier sent before the operator is set up is a `409`
   (#854).** Both refer to the operator, which a new node does not have until the first
   `PATCH /vault/api/v1/operator`. The answer now names that step. It was a `500`, which
@@ -393,6 +380,19 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   the vault and the resolver print the address they connect to, without the login before
   the `@`. A login written as `?user=…&password=…` was printed with it. The query is cut
   now. If you wrote yours that way, change the password.
+- **The label of an amended product reports a recall of its replacement (#909).** When a passport
+  was amended and the record that replaced it was then suspended, `GET /dpp/{dppId}` for
+  the first passport answered `200` with that first passport, whose signed status still
+  reads `active`. It now answers `410`, as a GS1 label of the same product always has. A
+  replacement that reached the end of its life is served in place of the passport it
+  replaced, also as a GS1 label does.
+- **A passport suspended while its public copy is being uploaded has that copy removed (#909).**
+  Only with the static continuity tier configured. The finished upload marked the queued
+  work for that passport as done, the suspension included, so the copy stayed in object
+  storage after the withdrawal, signed as valid for up to seven days, and the hourly
+  repair did not find it. A change that comes during an upload now stays queued and the
+  next pass acts on it. An operator who suspended a passport on an earlier release can
+  make sure of it by checking that `{dppId}/public.json` is gone from the bucket.
 - **A refused `RESOLVER_BASE_URL` shows no part of its query or fragment (#892).** With an
   `@` in one of them, the start-up error printed what followed it.
 - **The passport page answers `502` when the vault's answer cannot be read (#900).** It
