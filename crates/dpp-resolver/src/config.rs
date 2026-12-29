@@ -22,7 +22,6 @@ pub struct Config {
 
     /// Port to listen on (default: 8003)
     pub port: u16,
-    pub log_level: String,
 
     /// Bind address for the **private** Prometheus metrics listener (`GET /metrics`).
     /// Loopback by default so it is never served on the public resolver port; set
@@ -44,7 +43,7 @@ impl Config {
     ///
     /// Required: `REDIS_URL`, `RESOLVER_BASE_URL`.
     /// Optional with defaults: `CACHE_TTL_SECS` (30), `RESOLVER_PORT`/`PORT` (8003),
-    /// `LOG_LEVEL` (info), `METRICS_ADDR` (127.0.0.1:9101), `RATE_LIMIT_RPM` (120).
+    /// `METRICS_ADDR` (127.0.0.1:9101), `RATE_LIMIT_RPM` (120).
     ///
     /// # Errors
     /// Returns an error if any required variable is absent or an optional
@@ -62,7 +61,6 @@ impl Config {
                 .unwrap_or_else(|_| "8003".into())
                 .parse()
                 .context("RESOLVER_PORT must be a valid u16")?,
-            log_level: std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into()),
             metrics_addr: match std::env::var("METRICS_ADDR") {
                 Ok(s) if s.trim().is_empty() => None, // explicitly disabled
                 Ok(s) => Some(s),

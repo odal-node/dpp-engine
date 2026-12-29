@@ -185,9 +185,14 @@ impl Node {
         format!("{}{path}", self.base)
     }
 
+    /// All the node has written, on both streams.
+    pub fn whole_log(&self) -> String {
+        fs::read_to_string(self.dir.path().join("node.log")).unwrap_or_default()
+    }
+
     /// The tail of the node's own output, for a failure message.
     pub fn log(&self) -> String {
-        let log = fs::read_to_string(self.dir.path().join("node.log")).unwrap_or_default();
+        let log = self.whole_log();
         let lines: Vec<&str> = log.lines().collect();
         lines[lines.len().saturating_sub(40)..].join("\n")
     }

@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 
 /// Runtime configuration loaded from environment variables.
 ///
-/// All values are required unless marked `Option`. No defaults except PORT and LOG_LEVEL.
+/// All values are required unless marked `Option`. No defaults except PORT.
 ///
 /// `Debug` is implemented by hand: the derived one printed `admin_password` in
 /// full and the database URL with its password inline.
@@ -19,7 +19,6 @@ pub struct Config {
 
     /// Port to listen on (default: 8001)
     pub port: u16,
-    pub log_level: String,
 
     /// Comma-separated list of origins allowed for CORS requests.
     /// Empty (default) disables CORS — correct for server-side API-key access.
@@ -46,7 +45,6 @@ impl std::fmt::Debug for Config {
             .field("database_url", &redact_url_credentials(&self.database_url))
             .field("identity_service_url", &self.identity_service_url)
             .field("port", &self.port)
-            .field("log_level", &self.log_level)
             .field("cors_allowed_origins", &self.cors_allowed_origins)
             .field("admin_username", &self.admin_username)
             .field(
@@ -62,7 +60,7 @@ impl Config {
     /// Load configuration from environment variables.
     ///
     /// **Required**: `DATABASE_URL`, `IDENTITY_SERVICE_URL`, `RESOLVER_BASE_URL`.
-    /// **Optional**: `PORT` (default 8001), `LOG_LEVEL` (default `"info"`),
+    /// **Optional**: `PORT` (default 8001),
     /// `CORS_ALLOWED_ORIGINS` (default empty), `ADMIN_USERNAME`, `ADMIN_PASSWORD`.
     ///
     /// # Errors
@@ -77,7 +75,6 @@ impl Config {
                 .unwrap_or_else(|_| "8001".into())
                 .parse()
                 .context("PORT must be a valid u16")?,
-            log_level: std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into()),
             cors_allowed_origins: std::env::var("CORS_ALLOWED_ORIGINS")
                 .unwrap_or_default()
                 .split(',')
@@ -125,7 +122,6 @@ mod tests {
                 "IDENTITY_SERVICE_URL",
                 "RESOLVER_BASE_URL",
                 "PORT",
-                "LOG_LEVEL",
                 "CORS_ALLOWED_ORIGINS",
             ] {
                 std::env::remove_var(v);
@@ -139,7 +135,6 @@ mod tests {
         set_required();
         unsafe {
             std::env::remove_var("PORT");
-            std::env::remove_var("LOG_LEVEL");
             std::env::remove_var("CORS_ALLOWED_ORIGINS");
         }
 
@@ -153,7 +148,6 @@ mod tests {
         // is for the node and the resolver.
         assert_eq!(cfg.resolver_base_url, "https://resolver.example.com");
         assert_eq!(cfg.port, 8001);
-        assert_eq!(cfg.log_level, "info");
         assert!(cfg.cors_allowed_origins.is_empty());
         clear_all();
     }
@@ -178,17 +172,15 @@ mod tests {
     }
 
     #[test]
-    fn port_and_log_level_are_overridable() {
+    fn the_port_is_overridable() {
         let _g = ENV_LOCK.lock().unwrap();
         set_required();
         unsafe {
             std::env::set_var("PORT", "9000");
-            std::env::set_var("LOG_LEVEL", "debug");
         }
 
         let cfg = Config::from_env().unwrap();
         assert_eq!(cfg.port, 9000);
-        assert_eq!(cfg.log_level, "debug");
         clear_all();
     }
 
@@ -224,7 +216,6 @@ mod tests {
             database_url: "postgres://odal_app:pg-pass-must-not-leak@db:5432/odal".into(),
             identity_service_url: "http://identity:8002".into(),
             port: 8001,
-            log_level: "info".into(),
             cors_allowed_origins: Vec::new(),
             admin_username: Some("odal-admin".into()),
             admin_password: Some("admin-pass-must-not-leak".into()),

@@ -1,6 +1,6 @@
 //! Entrypoint for the dpp-identity service.
 
-use std::sync::Arc;
+use std::{process::ExitCode, sync::Arc};
 
 use anyhow::Context;
 use tokio::net::TcpListener;
@@ -8,14 +8,14 @@ use tokio::net::TcpListener;
 use dpp_identity_service::{config::Config, key_store, router, state::AppState};
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ExitCode {
+    // First: `.env` may hold `LOG_LEVEL` and `LOG_FORMAT`.
     dotenvy::dotenv().ok();
+    dpp_common::telemetry::run(serve()).await
+}
 
+async fn serve() -> anyhow::Result<()> {
     let cfg = Config::from_env().context("Failed to load configuration")?;
-
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new(&cfg.log_level))
-        .init();
 
     tracing::info!(path = %cfg.key_store_path, "opening key store");
 

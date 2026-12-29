@@ -42,7 +42,6 @@ thiserror     = { workspace = true }
 anyhow        = { workspace = true }
 dotenvy       = { workspace = true }
 tracing             = { workspace = true }
-tracing-subscriber  = { workspace = true }
 metrics       = { workspace = true }
 reqwest       = { workspace = true }
 sha2          = { workspace = true }
@@ -55,7 +54,9 @@ zip           = { version = "9.1", default-features = false, features = ["deflat
 quick-xml     = "0.42"
 
 [dev-dependencies]
+tracing-subscriber = { workspace = true }
 tower         = { workspace = true, features = ["util"] }
+tempfile      = "3"
 proptest      = { workspace = true }
 criterion     = { workspace = true }
 

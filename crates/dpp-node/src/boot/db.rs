@@ -224,7 +224,6 @@ mod tests {
             import_max_concurrent: 2,
             nats_url: None,
             port: 8001,
-            log_level: "info".into(),
             plugins_dir: "./plugins".into(),
             metrics_addr: None,
             webhook_allow_private_targets: false,

@@ -5,7 +5,7 @@ mod plugins;
 
 use dpp_node::{config::NodeConfig, infra::nats_event_bus::NatsEventBus, router};
 
-use std::sync::Arc;
+use std::{process::ExitCode, sync::Arc};
 
 use anyhow::Context;
 use axum::{Router, routing::get};
@@ -43,9 +43,14 @@ use dpp_vc::LocalIdentityService;
 const ISSUER_KEY_ID: &str = "root";
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ExitCode {
+    // First: `.env` may hold `LOG_LEVEL` and `LOG_FORMAT`.
     dotenvy::dotenv().ok();
+    dpp_common::telemetry::run(command()).await
+}
 
+/// Start the node, or with the argument `migrate`, apply the schema migrations.
+async fn command() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match arguments.first().map(String::as_str) {
         None => {}
@@ -59,8 +64,6 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let cfg = NodeConfig::from_env().context("Failed to load node configuration")?;
-
-    dpp_common::telemetry::init(&cfg.log_level);
 
     let prometheus_handle = Arc::new(
         PrometheusBuilder::new()
@@ -623,9 +626,6 @@ async fn main() -> anyhow::Result<()> {
 /// Reads `DATABASE_MIGRATE_URL` and nothing else a node needs: no key store, no
 /// event bus, no application login.
 async fn migrate() -> anyhow::Result<()> {
-    let log_level = std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into());
-    dpp_common::telemetry::init(&log_level);
-
     let url = std::env::var("DATABASE_MIGRATE_URL")
         .ok()
         .filter(|url| !url.is_empty())
