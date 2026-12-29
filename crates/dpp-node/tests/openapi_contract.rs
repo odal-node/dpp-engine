@@ -664,6 +664,7 @@ fn object_cases() -> Vec<ObjectCase> {
         fixtures::stored_discard_record_response()
     );
     case!("AttachedEvidence", fixtures::attached_evidence());
+    case!("DerivationEvidence", fixtures::derivation_evidence());
     case!("DeliveryFigure", fixtures::delivery_figure());
     case!("MissingEvidence", fixtures::missing_evidence());
     case!("EvidenceRequirement", fixtures::evidence_requirement());
@@ -3008,6 +3009,7 @@ mod handler_sources {
         include_str!("../../dpp-vault/src/handlers/audience_read.rs"),
         include_str!("../../dpp-vault/src/handlers/create.rs"),
         include_str!("../../dpp-vault/src/handlers/credentials.rs"),
+        include_str!("../../dpp-vault/src/handlers/derivation_evidence.rs"),
         include_str!("../../dpp-vault/src/handlers/eol.rs"),
         include_str!("../../dpp-vault/src/handlers/evidence_files.rs"),
         include_str!("../../dpp-vault/src/handlers/evidence.rs"),
@@ -4049,6 +4051,17 @@ mod fixtures {
             sha256: "a".repeat(64),
             size_bytes: 40_960,
             figure: Some(delivery_figure()),
+        }
+    }
+
+    pub fn derivation_evidence() -> dpp_types::DerivationEvidence {
+        dpp_types::DerivationEvidence {
+            passport_id: PassportId::new(),
+            predecessor: "https://id.example/dpp/019723f4-1a2b-7c3d-8e4f-5a6b7c8d9e0f".to_owned(),
+            operation: SecondLifeOperation::Remanufacturing,
+            document_type: "deliveryNote".to_owned(),
+            sha256: "a".repeat(64),
+            attached_at: chrono::Utc::now(),
         }
     }
 

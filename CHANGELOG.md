@@ -49,6 +49,16 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   control character, and a new one is minted otherwise. The route a log line names is the mounted one, without
   the path and query the caller wrote, and a Bearer token that is not one of the node's
   keys no longer has its first characters logged.
+- **A document can be attached to a `derivedFrom` edge, and the lint says which edges
+  nothing backs (#721).** Nothing checked whether the operation an edge names had
+  happened. `POST /vault/api/v1/dpp/{dppId}/derivation-evidence` attaches a document to
+  one edge, named by its predecessor and operation, and `GET` lists them. An edge now gets
+  no finding when its predecessor on this node records a transfer of responsibility or a
+  waste handover that backs it, a `notice` when only a document the operator supplied
+  backs it, a `notice` when this node does not hold the predecessor and has no document,
+  and a `warning` otherwise. The findings never stop publish. A document can be attached
+  after publish without changing a signature, and no view of the passport carries it.
+  Migration `0060` adds the table and the audit action.
 - **A delivery document can state its figure (#646, #786).** `units` and `grams` can be
   stated when a document is attached. The first figure stays with the document, for every
   record that cites the same file, and a different one later is refused with `409`. A

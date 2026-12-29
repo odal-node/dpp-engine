@@ -150,6 +150,29 @@ impl PassportService {
         Ok(replaced)
     }
 
+    /// The handovers recorded on `passport`, and on the passports it replaced: a
+    /// correction after a handover does not undo it. A chain dpp-core refuses to
+    /// read gives none.
+    pub(super) async fn handover_records(
+        &self,
+        passport: &Passport,
+    ) -> Result<Vec<TransferRecord>, DppError> {
+        let Some(store) = &self.transfer_store else {
+            return Ok(Vec::new());
+        };
+        let mut passports = vec![passport.id];
+        passports.extend(self.replaced_passports(passport).await?);
+        let mut records = Vec::new();
+        for id in passports {
+            match store.get_chain(id).await {
+                Ok(Some(stored)) => records.extend_from_slice(stored.chain.records()),
+                Ok(None) | Err(ChainError::Refused(_)) => {}
+                Err(ChainError::Other(error)) => return Err(error),
+            }
+        }
+        Ok(records)
+    }
+
     /// The passport that superseded `id`, as its audit trail records it.
     async fn recorded_successor(&self, id: PassportId) -> Result<Option<String>, DppError> {
         let trail = self.audit.list_by_passport(&id.to_string()).await?;

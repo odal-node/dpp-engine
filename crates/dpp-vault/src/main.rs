@@ -138,6 +138,9 @@ async fn main() -> anyhow::Result<()> {
         )
         .with_registry_reader(operator_repo.clone())
         .with_evidence_store(evidence_repo)
+        .with_derivation_evidence(Arc::new(dpp_dal::pg::PgDerivationEvidenceRepo::new(
+            dal.clone(),
+        )))
         .with_webhooks(webhook_repo.clone())
         .with_state_changes(Arc::new(dpp_dal::pg::PgStateChangeLog::new(dal.clone()))),
     );

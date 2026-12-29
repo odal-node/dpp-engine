@@ -475,6 +475,8 @@ unprotected one. Read the table in the code.
 | POST | `/vault/api/v1/dpp/{dppId}/transfer/reject` | Bearer (write) | End the pending handover as refused — terminal, frees the chain |
 | POST | `/vault/api/v1/dpp/{dppId}/transfer/cancel` | Bearer (write) | End the pending handover as withdrawn — terminal, frees the chain |
 | GET | `/vault/api/v1/dpp/by-identity` | Bearer | Find by (product group, product identifier, batch) — backs the import delta-matcher |
+| POST | `/vault/api/v1/dpp/{dppId}/derivation-evidence` | Bearer **(write)** | Attach a document (multipart: `predecessor`, `operation`, `documentType`, `file` of at most 25 MiB) to one `derivedFrom` edge, in any lifecycle state. Stored once by SHA-256, recorded in the audit trail, and the lint is run again. `422` for an edge the passport does not state; `409` for the same document under the same type for the same edge, or an erased one. Signatures are untouched |
+| GET | `/vault/api/v1/dpp/{dppId}/derivation-evidence` | Bearer | The documents attached to the passport's edges, and to those of the passports it replaced, oldest first, without the bytes |
 | GET | `/vault/api/v1/dpp/{dppId}/verify-tree` | Bearer | Walk and verify the component (BOM) graph |
 | GET | `/vault/api/v1/dpp/{dppId}/registry` | Bearer | EU-registry sync status for one passport |
 | POST | `/vault/api/v1/dpp/{dppId}/registry/handle` | Bearer **(admin)** | Record by hand the correlation identifier of a registry submission whose handle the node lost and could not recover itself |

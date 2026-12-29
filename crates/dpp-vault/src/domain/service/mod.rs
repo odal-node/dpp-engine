@@ -12,6 +12,7 @@
 //! - `publish` — `publish` and its private helpers `validate_schema_for_publish`/`build_carrier_url`
 //! - `amend` — `amend`: issue a corrected successor and supersede its predecessor
 //! - `lint` — `relint` (advisory lint re-check; never blocks publish)
+//! - `derivation` — what backs a passport's `derivedFrom` edges, and attaching a document to one
 //! - `responsible_operator` — the statement ESPR Annex III point (k) asks of a passport
 //! - `lifecycle` — `suspend`, `retire`
 //! - `eol` — `declare_eol`
@@ -24,6 +25,7 @@ mod amend;
 pub use amend::AmendError;
 mod claim;
 mod create;
+mod derivation;
 /// What create asks of an assembled draft that needs no store, shared with the
 /// dry-run route so a preview cannot pass what a create refuses.
 pub(crate) use create::check_new_draft;
@@ -161,6 +163,10 @@ pub struct PassportService {
     /// Persistence for generated evidence dossiers. `None` disables the
     /// evidence-generation endpoint (test doubles without an evidence store).
     pub evidence_store: Option<Arc<dyn EvidenceDossierRepository>>,
+    /// The documents attached to passports' `derivedFrom` edges, read by the
+    /// lineage lint. `None` (test doubles) means no document is found. Written
+    /// through [`Self::changes`].
+    pub derivation_evidence: Option<Arc<dyn dpp_types::DerivationEvidenceStore>>,
     /// This operator's own legal identity, sourced from `OperatorConfig` at
     /// startup and stamped onto every EU registry registration payload.
     pub operator: OperatorIdentity,
@@ -261,6 +267,7 @@ impl PassportService {
             transfer_store: None,
             transfer_outbox: None,
             evidence_store: None,
+            derivation_evidence: None,
             operator,
             registry_reader: None,
             webhooks: None,
@@ -308,6 +315,16 @@ impl PassportService {
     #[must_use]
     pub fn with_evidence_store(mut self, store: Arc<dyn EvidenceDossierRepository>) -> Self {
         self.evidence_store = Some(store);
+        self
+    }
+
+    /// Provide the store of documents attached to `derivedFrom` edges.
+    #[must_use]
+    pub fn with_derivation_evidence(
+        mut self,
+        store: Arc<dyn dpp_types::DerivationEvidenceStore>,
+    ) -> Self {
+        self.derivation_evidence = Some(store);
         self
     }
 
@@ -494,6 +511,7 @@ impl PassportService {
             transfer_notice,
             registry_intent,
             discard_record_link,
+            derivation_evidence,
             audit,
             webhook: _,
         } = change;
@@ -503,6 +521,14 @@ impl PassportService {
             return Err(DppError::Internal(
                 "a destruction that cites a discard record needs the state-change log, which \
                  this service does not have"
+                    .into(),
+            ));
+        }
+
+        // And an attachment commits with its audit entry or not at all.
+        if derivation_evidence.is_some() {
+            return Err(DppError::Internal(
+                "attaching evidence needs the state-change log, which this service does not have"
                     .into(),
             ));
         }

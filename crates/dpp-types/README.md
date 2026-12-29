@@ -25,6 +25,7 @@ single-tenant, so none of these types carries a tenant scope.
 | `qualification` | The seal qualification result as the HTTP API serves it |
 | `scan` | Scan telemetry port and aggregate read models |
 | `unsold_goods` | The ESPR Art. 24 and Art. 25 discard records and evidence files: their storage ports |
+| `derivation_evidence` | A document attached to a `derivedFrom` edge, and the port that reads them |
 | `obligation_notice` | Each dated-obligation notice's identity, and the ledger that records what the node announced, so a notice goes out once across instances |
 | `node_signal` | Outcomes of the node's own work that leave no other trace, such as a publish refused at signing, and their port |
 | `state_change` | One passport state change and everything that commits with it in one transaction: the archived prior version, the transfer chain, the registry rows, the audit entry and the webhook deliveries |

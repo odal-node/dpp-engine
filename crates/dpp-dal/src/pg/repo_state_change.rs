@@ -21,6 +21,7 @@ use dpp_domain::{DppError, passport::Passport};
 use dpp_types::state_change::{PassportWrite, StateChange, StateChangeLog};
 
 use super::repo_audit::append_in_tx;
+use super::repo_derivation_evidence::attach_in_tx;
 use super::repo_discard_record::link_passport_in_tx;
 use super::repo_passport::{PgPassportRepo, insert_passport_in_tx};
 use super::repo_registry_sync::{queue_registration_in_tx, record_status_intent};
@@ -142,6 +143,7 @@ impl StateChangeLog for PgStateChangeLog {
             transfer_notice,
             registry_intent,
             discard_record_link,
+            derivation_evidence,
             audit,
             webhook,
         } = change;
@@ -182,6 +184,9 @@ impl StateChangeLog for PgStateChangeLog {
         }
         if let Some((record_id, passport)) = discard_record_link {
             link_passport_in_tx(&mut *tx, record_id, passport).await?;
+        }
+        if let Some(evidence) = &derivation_evidence {
+            attach_in_tx(&mut tx, evidence).await?;
         }
         append_in_tx(&mut tx, audit).await?;
         if let Some(event) = &webhook {

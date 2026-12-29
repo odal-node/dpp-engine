@@ -19,7 +19,6 @@ use dpp_types::{
     operator::STANDALONE_OPERATOR_ID,
     registry_sync::RegistryStatusIntent,
     state_change::{PassportWrite, StateChange},
-    transfer::ChainError,
 };
 use uuid::Uuid;
 
@@ -27,29 +26,11 @@ use super::PassportService;
 
 impl PassportService {
     /// Whether a transfer chain records that the battery was handed over for waste:
-    /// the passport's own, or that of a passport it replaced. A correction after
-    /// the handover does not undo it.
+    /// the passport's own, or that of a passport it replaced.
     async fn handed_over_for_waste(&self, passport: &Passport) -> Result<bool, DppError> {
-        let Some(store) = &self.transfer_store else {
-            return Ok(false);
-        };
-        let mut passports = vec![passport.id];
-        passports.extend(self.replaced_passports(passport).await?);
-        for id in passports {
-            match store.get_chain(id).await {
-                Ok(Some(stored)) => {
-                    if stored.chain.records().iter().any(|record| {
-                        record.is_complete()
-                            && matches!(&record.reason, TransferReason::WasteHandover)
-                    }) {
-                        return Ok(true);
-                    }
-                }
-                Ok(None) | Err(ChainError::Refused(_)) => {}
-                Err(ChainError::Other(error)) => return Err(error),
-            }
-        }
-        Ok(false)
+        Ok(self.handover_records(passport).await?.iter().any(|record| {
+            record.is_complete() && matches!(&record.reason, TransferReason::WasteHandover)
+        }))
     }
 
     /// Declare a passport end-of-life: recycled, destroyed (with a

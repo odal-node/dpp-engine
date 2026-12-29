@@ -115,7 +115,13 @@ impl PassportService {
             }));
         }
 
-        let successor = self.draft_successor(&predecessor, &patch)?;
+        let mut successor = self.draft_successor(&predecessor, &patch)?;
+        // The predecessor is not recorded as replaced until the successor is
+        // published, so what counts for the successor is named here.
+        let mut replaced = vec![predecessor.id];
+        replaced.extend(self.replaced_passports(&predecessor).await?);
+        let found = self.found_evidence(&successor, &replaced).await?;
+        apply_lint(&mut successor, &found);
         let successor_id = successor.id;
         tracing::Span::current().record("successor_id", successor_id.to_string().as_str());
 
@@ -202,7 +208,6 @@ impl PassportService {
         apply_patch(&mut successor, patch)?;
         guard_personal_data(&successor)?;
         apply_compliance(&mut successor, &*self.compliance)?;
-        apply_lint(&mut successor);
 
         Ok(successor)
     }

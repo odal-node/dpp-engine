@@ -696,7 +696,7 @@
       "post": {
         "operationId": "relintDpp",
         "summary": "Re-check plausibility-lint findings",
-        "description": "Recomputes the plausibility lint and persists the refreshed `lintResult`\n(pack version, findings, assessed-at timestamp). Findings are non-binding\n(arithmetic and physical-plausibility checks distinct from binding\ncompliance rules) and never gate publish or any other transition.\n\nTwo sets of checks run. The `dpp-rules` plausibility **pack** runs against\nthe DPP's current product group data, and `packVersion` names its version.\nThe **envelope** checks run against fields every product group carries, so\nthey apply to a DPP with no product group data at all: today that is\n`lineage.life_status_unsupported`, which reports a `lifeStatus` that the\nrecord's own `derivedFrom` edges do not support: a unit claiming\n`remanufactured` whose only edge says `repurposing`, or an `original` that\nclaims a predecessor at all.\n\nFor battery data, `battery.status_mismatch` reports when `lifeStatus` and\n`productGroupData.batteryStatus` differ or only one is stated.\n\nThe status is stored and then checked rather than derived from the edges.\nRegulation (EU) 2023/1542 Art. 77(7) permits several predecessors with\nnothing forcing them to share an operation, so a unit built from one\nrepurposed and one remanufactured predecessor has no unambiguous derived\nstatus; the check asks that **at least one** edge support the claim.\n\nWorks regardless of DPP status, including `active` (published):\nre-checking does not retroactively affect the passport's JWS\nsignature, which is frozen over whatever `lintResult` looked like at\npublish time. No request body is required.\n\nThe response also reports **`publishReadiness`**: whether this passport\nwould clear the category mandatory-content gate and the product-group\ndata/schema gates. That is the gate that most often refuses a battery, and\nasking it here is the only way to learn the answer without attempting the\npublish.\n\n`publishReadiness.passportScope` answers a different question from the\nblockers: whether Art. 77(1) requires a battery passport for this record at\nall. The Regulation defines five battery categories and that article reaches\nthree (LMT, electric-vehicle, and industrial above 2 kWh) so a portable or\nSLI passport is voluntary. This node applies the content gate either way,\nwhich for a voluntary passport is stricter than the article requires; the\n`note` says so rather than leaving the caller to wonder why they are being\nasked.\n",
+        "description": "Recomputes the plausibility lint and persists the refreshed `lintResult`\n(pack version, findings, assessed-at timestamp). Findings are non-binding\n(arithmetic and physical-plausibility checks distinct from binding\ncompliance rules) and never gate publish or any other transition.\n\nTwo sets of checks run. The `dpp-rules` plausibility **pack** runs against\nthe DPP's current product group data, and `packVersion` names its version.\nThe **envelope** checks run against fields every product group carries, so\nthey apply to a DPP with no product group data at all: today that is\n`lineage.life_status_unsupported`, which reports a `lifeStatus` that the\nrecord's own `derivedFrom` edges do not support: a unit claiming\n`remanufactured` whose only edge says `repurposing`, or an `original` that\nclaims a predecessor at all.\n\nFor battery data, `battery.status_mismatch` reports when `lifeStatus` and\n`productGroupData.batteryStatus` differ or only one is stated.\n\nEach `derivedFrom` edge that no handover on its predecessor backs gets one\nfinding. A transfer of responsibility or a waste handover recorded on the\npredecessor, on this node, leaves none; a waste handover does not back\n`repurposing`. Otherwise `lineage.derivation_unbacked` (`warning`) says what\nwas found, `lineage.derivation_supplied_document_only` (`notice`) says the\nedge rests on a document the operator supplied and nobody else stands behind,\nand `lineage.derivation_unverifiable` (`notice`) says this node does not hold\nthe predecessor and no document is attached. Documents are attached with\n`POST /vault/api/v1/dpp/{dppId}/derivation-evidence`.\n\nThe status is stored and then checked rather than derived from the edges.\nRegulation (EU) 2023/1542 Art. 77(7) permits several predecessors with\nnothing forcing them to share an operation, so a unit built from one\nrepurposed and one remanufactured predecessor has no unambiguous derived\nstatus; the check asks that **at least one** edge support the claim.\n\nWorks regardless of DPP status, including `active` (published):\nre-checking does not retroactively affect the passport's JWS\nsignature, which is frozen over whatever `lintResult` looked like at\npublish time. No request body is required.\n\nThe response also reports **`publishReadiness`**: whether this passport\nwould clear the category mandatory-content gate and the product-group\ndata/schema gates. That is the gate that most often refuses a battery, and\nasking it here is the only way to learn the answer without attempting the\npublish.\n\n`publishReadiness.passportScope` answers a different question from the\nblockers: whether Art. 77(1) requires a battery passport for this record at\nall. The Regulation defines five battery categories and that article reaches\nthree (LMT, electric-vehicle, and industrial above 2 kWh) so a portable or\nSLI passport is voluntary. This node applies the content gate either way,\nwhich for a voluntary passport is stricter than the article requires; the\n`note` says so rather than leaving the caller to wonder why they are being\nasked.\n",
         "tags": [
           "DPP Management"
         ],
@@ -752,6 +752,167 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/vault/api/v1/dpp/{dppId}/derivation-evidence": {
+      "post": {
+        "operationId": "attachDerivationEvidence",
+        "summary": "Attach a document to a derivedFrom edge",
+        "description": "Attaches a document to one `derivedFrom` edge of a passport, named by its\npredecessor (the reference's `uri`) and its operation. The request is\n`multipart/form-data` with `predecessor`, `operation`, `documentType`, the\ncaller's own name for what the document is, and `file`.\n\n**What it proves.** That this operator supplied the document. Nobody else\nstands behind it, and the lint says so: an edge backed only by a document\ngets a `notice`, `lineage.derivation_supplied_document_only`. An edge backed\nby a transfer of responsibility or a waste handover recorded on the\npredecessor gets no finding.\n\n**Every lifecycle state.** A document can be attached after publish. It is\nno part of the passport and no view of it carries it, so neither signature\nchanges. The lint is run again after the attachment.\n\n**Stored once.** The node computes the SHA-256 and stores the file once. The\nattachment is recorded in the passport's audit trail. The same document\nunder the same type for the same edge a second time is refused with `409`,\nas is a document whose bytes were erased.\n\n**Size.** A file may be at most 25 MiB. A larger one is refused with `413`.\n\nRequires a write-scoped key.\n",
+        "tags": [
+          "DPP Management"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "dppId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DppId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "predecessor",
+                  "operation",
+                  "documentType",
+                  "file"
+                ],
+                "properties": {
+                  "predecessor": {
+                    "type": "string",
+                    "description": "The `uri` of the edge's reference, exactly as the passport states it."
+                  },
+                  "operation": {
+                    "$ref": "#/components/schemas/SecondLifeOperation"
+                  },
+                  "documentType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "What the document is. Trimmed, with no control characters."
+                  },
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The document, at most 25 MiB."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The attachment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DerivationEvidence"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The passport already holds this document under this type for this edge, or the document's bytes were erased.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The file is larger than 25 MiB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listDerivationEvidence",
+        "summary": "List the documents attached to a passport's edges",
+        "description": "Every document attached to the passport's `derivedFrom` edges, oldest first,\nwithout the bytes. A correction's list includes what was attached to the\npassports it replaced, which still counts for it; `passportId` says which\none each was attached to.\n",
+        "tags": [
+          "DPP Management"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "dppId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DppId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What is attached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DerivationEvidence"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -9925,6 +10086,47 @@
           },
           "docHash": {
             "type": "string"
+          }
+        }
+      },
+      "DerivationEvidence": {
+        "type": "object",
+        "description": "A document attached to one `derivedFrom` edge of a passport. An edge is named by its predecessor and its operation, so two edges with the same two share what is attached to them.",
+        "required": [
+          "passportId",
+          "predecessor",
+          "operation",
+          "documentType",
+          "sha256",
+          "attachedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "passportId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The passport the document was attached to."
+          },
+          "predecessor": {
+            "type": "string",
+            "description": "The edge's predecessor, its reference URI."
+          },
+          "operation": {
+            "$ref": "#/components/schemas/SecondLifeOperation"
+          },
+          "documentType": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "What the document is, as the caller named it."
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Lower-case hex SHA-256 of the stored bytes. The file's identity."
+          },
+          "attachedAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },

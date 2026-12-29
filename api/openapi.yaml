@@ -213,6 +213,8 @@ components:
       $ref: components/schemas/evidence/EvidenceDossierRecord.yaml
     EvidenceDossierSummary:
       $ref: components/schemas/evidence/EvidenceDossierSummary.yaml
+    DerivationEvidence:
+      $ref: components/schemas/evidence/DerivationEvidence.yaml
     EvidenceFileCitationView:
       $ref: components/schemas/evidence/EvidenceFileCitationView.yaml
     ErasableEvidenceFileView:
@@ -456,6 +458,8 @@ paths:
     $ref: paths/vault/vault_api_v1_dpp_{dppId}_versions.yaml
   /vault/api/v1/dpp/{dppId}/lint:
     $ref: paths/vault/vault_api_v1_dpp_{dppId}_lint.yaml
+  /vault/api/v1/dpp/{dppId}/derivation-evidence:
+    $ref: paths/vault/vault_api_v1_dpp_{dppId}_derivation-evidence.yaml
   /vault/api/v1/dpp/{dppId}/verify-tree:
     $ref: paths/vault/vault_api_v1_dpp_{dppId}_verify-tree.yaml
   /vault/api/v1/dpp/{dppId}/seal:

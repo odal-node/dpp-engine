@@ -12,6 +12,7 @@
 pub mod pool;
 pub mod repo_api_key;
 pub mod repo_audit;
+pub mod repo_derivation_evidence;
 pub mod repo_discard_record;
 pub mod repo_evidence;
 pub mod repo_evidence_file;
@@ -39,6 +40,7 @@ pub use pool::PgDal;
 
 pub use repo_api_key::PgApiKeyRepo;
 pub use repo_audit::PgAuditRepo;
+pub use repo_derivation_evidence::PgDerivationEvidenceRepo;
 pub use repo_discard_record::PgDiscardRecordRepo;
 pub use repo_evidence::PgEvidenceDossierRepo;
 pub use repo_evidence_file::PgEvidenceFileRepo;

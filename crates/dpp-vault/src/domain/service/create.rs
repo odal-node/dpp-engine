@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use super::PassportService;
 use super::catalog;
+use super::derivation::FoundEvidence;
 use super::responsible_operator::{Statement, cannot_be_stated};
 
 impl PassportService {
@@ -153,7 +154,9 @@ impl PassportService {
             .await?;
 
         apply_compliance(&mut passport, &*self.compliance)?;
-        apply_lint(&mut passport);
+        let replaced = self.replaced_passports(&passport).await?;
+        let found = self.found_evidence(&passport, &replaced).await?;
+        apply_lint(&mut passport, &found);
 
         let entry = PassportAuditEntry::new(
             &passport.id.to_string(),
@@ -209,7 +212,9 @@ impl PassportService {
         // below. It is not in the delta: the field is protected against a
         // caller's patch, and the host writes it through the write's own slot.
         apply_compliance(&mut passport, &*self.compliance)?;
-        apply_lint(&mut passport);
+        let replaced = self.replaced_passports(&passport).await?;
+        let found = self.found_evidence(&passport, &replaced).await?;
+        apply_lint(&mut passport, &found);
 
         let mut delta = delta_for(&passport, &applied);
         // Lint findings are cheap to recompute and always refreshed — see
@@ -318,7 +323,7 @@ impl PassportService {
 /// Extract the local passport id a component ref points at, if its URI ends in a
 /// UUID this node could hold. A ref to another operator simply won't resolve to
 /// a local passport (the repo lookup returns `None`) and is treated as remote.
-fn local_component_id(uri: &str) -> Option<PassportId> {
+pub(super) fn local_component_id(uri: &str) -> Option<PassportId> {
     let tail = uri.rsplit('/').next()?;
     let tail = tail.split(['?', '#']).next()?;
     Uuid::parse_str(tail).ok().map(PassportId)
@@ -410,8 +415,8 @@ pub(super) fn stamp_assessed_at(mut result: ComplianceResult) -> ComplianceResul
 /// Unlike `apply_compliance`, always overwrites — the checks are cheap to
 /// re-run and freshness (not preserving a caller-supplied value) is the
 /// point. A no-op when there is nothing to report.
-pub(super) fn apply_lint(passport: &mut Passport) {
-    if let Some(result) = super::lint::compute_lint(passport) {
+pub(super) fn apply_lint(passport: &mut Passport, found: &FoundEvidence) {
+    if let Some(result) = super::lint::compute_lint(passport, found) {
         passport.lint_result = Some(result);
     }
 }
@@ -1360,7 +1365,7 @@ mod tests {
     fn lint_enrichment_records_an_unstated_operator_notice() {
         let mut p = stub();
 
-        apply_lint(&mut p);
+        apply_lint(&mut p, &Default::default());
 
         let findings = &p
             .lint_result

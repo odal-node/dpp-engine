@@ -1459,7 +1459,7 @@ mod tests {
         let mut passport = draft();
         passport.product_group = ProductGroup::Other("test-group".into());
         passport.operator_identifier = Some("stale-identifier".into());
-        passport.lint_result = super::super::lint::compute_lint(&passport);
+        passport.lint_result = super::super::lint::compute_lint(&passport, &Default::default());
         assert!(passport.lint_result.is_some());
         let passport = harness.store(passport).await;
 
