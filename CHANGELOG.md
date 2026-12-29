@@ -31,14 +31,50 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **The label of an amended product reports a recall of its replacement (#909).** When a passport
+  was amended and the record that replaced it was then suspended, `GET /dpp/{dppId}` for
+  the first passport answered `200` with that first passport, whose signed status still
+  reads `active`. It now answers `410`, as a GS1 label of the same product always has. A
+  replacement that reached the end of its life is served in place of the passport it
+  replaced, also as a GS1 label does.
+- **A passport suspended while its public copy is being uploaded has that copy removed (#909).**
+  Only with the static continuity tier configured. The finished upload marked the queued
+  work for that passport as done, the suspension included, so the copy stayed in object
+  storage after the withdrawal, signed as valid for up to seven days, and the hourly
+  repair did not find it. A change that comes during an upload now stays queued and the
+  next pass acts on it. An operator who suspended a passport on an earlier release can
+  make sure of it by checking that `{dppId}/public.json` is gone from the bucket.
 - **A facility or an operator identifier sent before the operator is set up is a `409`
   (#854).** Both refer to the operator, which a new node does not have until the first
   `PATCH /vault/api/v1/operator`. The answer now names that step. It was a `500`, which
   reads as a broken node.
+- **Publishing a suspended passport again no longer signs its previous signatures (#910).** The
+  full-view signature was taken over a passport that still carried the last one, and a
+  signature holds a copy of what it signs. Each suspend and publish made it a third
+  larger, on the passport, in its archive and in its audit entry: 17 of them turned 900
+  bytes into 1.3 MB. The signed content now has the same members every time, without the
+  proofs being replaced, the seal among them. The public signature never contained them.
+  A passport that has grown is small again after its next publish; what is archived stays
+  as it was signed.
+- **An Excel upload cannot ask for more memory than the import allows (#910).** Two cells far
+  apart make a sheet of everything between them. The import refuses that past five
+  million cells, but judged it by its own scan of the file, which missed a sheet stored
+  outside `xl/worksheets/`, a lower-case cell reference, a cell placed only by its row,
+  and a second reference on one cell. A file of 1.3 KB took 1.5 GB. The limit is now on
+  the cells as they are read. A sheet that is not the first one, or a far cell that has a
+  format and no value, no longer counts towards it.
 - **A `409` is no longer held against its `Idempotency-Key` (#854).** The node keeps the
   first answer to a keyed request for 24 hours, and kept this one too: a caller who did
   what the refusal asked and sent the request again was refused again. After a `409`, as
   after a `429` or a `5xx`, the same key now runs the request again.
+- **A supplier cannot make the component report arbitrarily large (#911).** Every entry of
+  `GET /vault/api/v1/dpp/{dppId}/verify-tree`, and of the same report in an evidence
+  dossier, repeats the addresses above it, and a supplier decides how long those are: 310
+  KB from a supplier became a report of 98 MB. The walk now ends when the paths in the
+  report reach 4 MB as JSON, or when the references still to be walked do. Its last entry
+  then says `nodeCapExceeded` and the tree is not verified. A tree within the existing
+  limits (256 nodes, six levels) with addresses of up to 2 KB is walked as before, up to
+  1,900 references in all.
 - **Three refusals that were not problem documents are (#855).** A path the node does not
   serve answered `404` with an empty body, a method that `/health`,
   `/.well-known/did.json` or a public read does not serve answered `405` the same way, and
