@@ -1,7 +1,7 @@
 type: object
 description: >-
   What to rotate the node's signing key to. Not an API key: those are under
-  `/api-keys`.
+  `/vault/api/v1/api-keys`.
 additionalProperties: false
 properties:
   algorithm:

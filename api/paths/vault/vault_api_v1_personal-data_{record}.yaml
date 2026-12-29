@@ -30,7 +30,7 @@ delete:
     the archive of past versions or of the back-up copy. Serving one is a
     disclosure that needs a basis of its own, which only the controller can
     establish for each purpose. A record is stored with
-    `POST /api/v1/dpp/{dppId}/personal-data` and found, to be erased, with
+    `POST /vault/api/v1/dpp/{dppId}/personal-data` and found, to be erased, with
     `GET` on the same path, which lists identifiers and instants and no content.
 
     Admin-scoped, like every other route that removes something: the write scope

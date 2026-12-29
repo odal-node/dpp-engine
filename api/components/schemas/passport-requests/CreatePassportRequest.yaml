@@ -147,7 +147,7 @@ properties:
     description: >-
       The role the operator answers in for **this** product and the law that
       makes it answerable (ESPR Annex III point (k)). Optional: the node's own
-      statement (`PATCH /operator`, `responsibility`) applies when this is
+      statement (`PATCH /vault/api/v1/operator`, `responsibility`) applies when this is
       omitted. It can be sent here because the basis belongs to the pairing of
       operator and product, so one value for the whole node would make an
       operator whose products fall under different laws sign one of them
@@ -205,10 +205,10 @@ properties:
       Declared here because `supersedesId` is protected: it is set by the write
       that creates the whole record, never by a field patch. Recording the link
       retires nothing: the predecessor is retired by
-      `POST /dpp/{dppId}/supersede` once this successor is published, and that
+      `POST /vault/api/v1/dpp/{dppId}/supersede` once this successor is published, and that
       route checks the two agree.
 
-      Only for a successor created independently. `POST /dpp/{dppId}/amend`
+      Only for a successor created independently. `POST /vault/api/v1/dpp/{dppId}/amend`
       mints its own successor and sets this field itself; it is not settable
       through that route and does not need to be.
   carrierSerial:

@@ -405,7 +405,7 @@ impl PassportService {
                             "cannot publish: the responsible operator cannot be stated — \
                              this node lacks {}. State the role and legal basis once with \
                              `odal operator set --responsible-role … --responsible-basis …` \
-                             (`PATCH /api/v1/operator`, `responsibility`), or with the \
+                             (`PATCH /vault/api/v1/operator`, `responsibility`), or with the \
                              passport when it is created, and keep the operator's \
                              `legalName` and `country` configured.",
                             missing.join(", ")

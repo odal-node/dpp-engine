@@ -3,7 +3,7 @@ post:
   summary: Rotate the node's signing key
   description: |
     Replaces the key this node signs passports and access credentials with.
-    **This is the node's signing key, not an API key.** API keys (`/api-keys`)
+    **This is the node's signing key, not an API key.** API keys (`/vault/api/v1/api-keys`)
     are untouched and keep working.
 
     By default this is a routine rotation: the current key is archived, not

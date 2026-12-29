@@ -140,6 +140,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 - **The public passport page no longer has a link that opens itself (#856).** The footer's
   "JSON-LD" led to the passport's own address, where a browser is given HTML again. A
   client that wants the JSON asks for it in its `Accept` header, as before.
+- **Messages and the API description name a route as the node serves it (#866).** A publish
+  refused for an incomplete operator said to use `PATCH /api/v1/operator`, which
+  answers `404`: on a node it is `PATCH /vault/api/v1/operator`. The refusal and the lint
+  finding for a missing responsible operator, the answers of `registry/abandon` and the
+  `404` for an unknown product group had the same mistake, and so did descriptions
+  throughout the API description. A test now fails for a route that nothing serves.
 
 ## [0.18.0] - 2026-12-27
 

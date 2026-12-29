@@ -151,7 +151,7 @@ properties:
 
 
       For what the *currently configured* backend produces, which is a different
-      question, see `trustMode` on `GET /api/v1/seal`.
+      question, see `trustMode` on `GET /vault/api/v1/seal`.
   qualification:
     oneOf:
       - $ref: ./SealQualification.yaml

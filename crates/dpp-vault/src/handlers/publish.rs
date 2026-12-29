@@ -47,7 +47,7 @@ pub async fn publish_handler(
                 "OPERATOR_INCOMPLETE",
                 &format!(
                     "Operator identity is incomplete — set the following before \
-                     publishing: {missing}. Use `odal operator set` (or PATCH /api/v1/operator)."
+                     publishing: {missing}. Use `odal operator set` (or PATCH /vault/api/v1/operator)."
                 ),
             );
         }

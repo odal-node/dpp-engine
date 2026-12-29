@@ -58,7 +58,7 @@ properties:
       case.
 
       Checked against the assigned ISO 3166-1 list on
-      `POST /dpp/{dppId}/transfer/initiate`, not merely shaped: `de` and `XX`
+      `POST /vault/api/v1/dpp/{dppId}/transfer/initiate`, not merely shaped: `de` and `XX`
       are both refused with `422`. Canonical form is required rather than
       normalised because both operators are inside the payload this node signs,
       and upper-casing a caller's value before signing would sign something they

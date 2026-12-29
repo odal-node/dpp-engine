@@ -102,7 +102,7 @@ Handles `Bearer odal_sk_...` tokens:
 - The prefix allows an indexed lookup without scanning all keys.
 - Revoked keys (`isActive = false`) are rejected.
 - Expired keys (`expiresAt < now`) are rejected.
-- **A key cannot revoke itself:** `DELETE /api/v1/api-keys/{id}` returns `409 Conflict`
+- **A key cannot revoke itself:** `DELETE /vault/api/v1/api-keys/{id}` returns `409 Conflict`
   when `{id}` is the key making the request. Local admin Basic auth (whose `key_id` is
   `None`) can revoke any key, which is the lockout-recovery path
   (`odal bootstrap --force`).

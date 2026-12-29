@@ -300,7 +300,7 @@ properties:
       rewriting this one.
 
       The role and legal basis are what the operator stated, for the node
-      (`PATCH /operator`, `responsibility`) or with the passport when it was
+      (`PATCH /vault/api/v1/operator`, `responsibility`) or with the passport when it was
       created, and are never defaulted. At publish, an existing statement that
       names another node is retained as stated. If it names this node, its role
       and legal basis are retained while the other operator details are read

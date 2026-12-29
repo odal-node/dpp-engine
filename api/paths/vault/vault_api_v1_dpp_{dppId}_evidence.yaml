@@ -63,7 +63,7 @@ get:
     Summaries only: each row carries the dossier's id, when it was generated
     and what it covers, but not the document itself. Dossiers embed full-view
     passport data and both signature chains, so they are large and are fetched
-    one at a time through `GET /api/v1/evidence/{id}`.
+    one at a time through `GET /vault/api/v1/evidence/{id}`.
 
     A passport can have several: a dossier is a snapshot of the proof chain at
     the moment it was generated, so one taken before a transfer and one taken
