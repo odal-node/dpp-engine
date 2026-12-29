@@ -202,6 +202,7 @@ impl PassportService {
         // it actually applied, then build the delta from *those* — never from
         // the request body.
         let applied = apply_patch(&mut passport, &patch)?;
+        declare_a_version_that_fits(&mut passport);
         guard_personal_data(&passport)?;
         self.guard_component_graph(id, &passport.component_refs)
             .await?;
@@ -486,12 +487,13 @@ fn delta_for(passport: &Passport, applied: &[&'static str]) -> serde_json::Map<S
 /// a shape it has always sent. What must not happen is those fields *taking
 /// effect*, and building the delta from the allow-list is what prevents that.
 ///
-/// `carrierSerial` is the one exception. It is fixed at create as well, but it
-/// is what the label prints, so ignoring a different value would answer `200`
-/// to a caller whose label will not say what they sent, and the integrator
-/// would report the row updated. A different value is refused. The value the
-/// passport already prints is accepted, so a body read back and sent again
-/// still applies.
+/// `carrierSerial` and `placedOnMarketDate` are the exceptions. They are fixed at
+/// create as well, but the serial is what the label prints, and the date decides
+/// which law governs the product. Ignoring a different value would answer `200`
+/// to a caller whose label will not say what they sent, or whose product is
+/// judged by another law than they believe, and the integrator would report the
+/// row updated. A different value is refused. The value the passport already has
+/// is accepted, so a body read back and sent again still applies.
 pub(super) fn apply_patch(
     passport: &mut Passport,
     patch: &Value,
@@ -514,6 +516,23 @@ pub(super) fn apply_patch(
                     message: format!(
                         "carrierSerial is fixed when the passport is created, and this one \
                          prints {printed:?}. A different serial needs a new passport."
+                    ),
+                }],
+            }));
+        }
+    }
+
+    if let Some(v) = obj.get("placedOnMarketDate") {
+        let stated = passport.placed_on_market_date.map(|day| day.to_string());
+        if v.as_str() != stated.as_deref() {
+            return Err(DppError::Validation(dpp_domain::ValidationErrors {
+                errors: vec![dpp_domain::FieldError {
+                    field: "/placedOnMarketDate".to_owned(),
+                    message: format!(
+                        "placedOnMarketDate is fixed when the passport is created, because it \
+                         decides which law governs the product, and this one states {}. Another \
+                         date needs a new passport.",
+                        stated.as_deref().unwrap_or("none")
                     ),
                 }],
             }));
@@ -608,6 +627,25 @@ pub(super) fn apply_patch(
     }
 
     Ok(applied)
+}
+
+/// Make a passport that is not signed yet declare the current schema version, when its
+/// product group data does not fit the one it declares.
+///
+/// An upgrade leads there in two ways. Data written under an old version is read in today's
+/// form, and the passport keeps the version it was written under. And a draft of an old
+/// version is completed with a field only a newer one has, which the publish gate may ask
+/// for. Core refuses the first publish of either, and no route changes the version, so the
+/// draft could never be published and the published passport never corrected.
+///
+/// A version the data fits is kept, because the version also decides who may read a field.
+pub(super) fn declare_a_version_that_fits(passport: &mut Passport) {
+    if passport.published_at.is_some() || passport.check_declared_schema().is_ok() {
+        return;
+    }
+    if let Some(current) = catalog().current_schema_version(passport.product_group.catalog_key()) {
+        current.clone_into(&mut passport.schema_version);
+    }
 }
 
 /// Refuse a passport that stores a field able to hold personal data without
@@ -718,6 +756,11 @@ mod tests {
                 electronic_address: None,
                 country: None,
                 did_web_url: None,
+                registered_trade_mark: None,
+                website: None,
+                email: None,
+                telephone: None,
+                identifier: None,
             },
             materials: vec![],
             co2e_per_unit: None,
@@ -750,6 +793,8 @@ mod tests {
             facility: None,
             seal: None,
             carrier_serial: None,
+            content_specifications: Default::default(),
+            left_out: Default::default(),
         }
     }
 
@@ -858,6 +903,33 @@ mod tests {
             assert_eq!(v.errors[0].field, "/carrierSerial");
         }
         assert_eq!(p.carrier_serial.as_deref(), Some("SN-1"));
+    }
+
+    /// A different `placedOnMarketDate` is refused, not ignored: it decides which law
+    /// governs the product. The day the passport states passes.
+    #[test]
+    fn a_different_placing_date_is_refused_and_the_stated_one_passes() {
+        let mut p = stub();
+        let day = chrono::NaiveDate::from_ymd_opt(2031, 8, 18).unwrap();
+        for (stated, sent, refused) in [
+            (Some(day), serde_json::json!("2031-08-18"), false),
+            (Some(day), serde_json::json!("2031-08-17"), true),
+            (Some(day), serde_json::Value::Null, true),
+            (None, serde_json::json!("2031-08-18"), true),
+            (None, serde_json::Value::Null, false),
+        ] {
+            p.placed_on_market_date = stated;
+            let answer = apply_patch(&mut p, &serde_json::json!({ "placedOnMarketDate": sent }));
+            match answer {
+                Ok(applied) => assert!(!refused && applied.is_empty(), "{stated:?} {sent}"),
+                Err(DppError::Validation(v)) => {
+                    assert!(refused, "{stated:?} {sent}");
+                    assert_eq!(v.errors[0].field, "/placedOnMarketDate");
+                }
+                Err(other) => panic!("{other:?}"),
+            }
+            assert_eq!(p.placed_on_market_date, stated);
+        }
     }
 
     // ── the allow-list ───────────────────────────────────────────────────────

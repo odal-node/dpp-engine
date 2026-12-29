@@ -315,6 +315,8 @@ mod tests {
     }
 
     const DUE_DILIGENCE: &str = "battery.due-diligence-report";
+    /// Takes effect on the same day, 18 August 2028: lead in portable zinc-air button cells.
+    const BUTTON_CELLS: &str = "battery.lead.zinc-air-button-cells";
 
     /// Notices as `(event type, obligation id, lead days, notice day)`.
     type Shape = (String, String, Option<u32>, NaiveDate);
@@ -335,6 +337,11 @@ mod tests {
 
     fn expect(event_type: &str, id: &str, lead: Option<u32>, on: NaiveDate) -> Shape {
         (event_type.to_owned(), id.to_owned(), lead, on)
+    }
+
+    /// The notice of each of the two obligations that take effect on 18 August 2028.
+    fn both(event_type: &str, lead: Option<u32>, on: NaiveDate) -> [Shape; 2] {
+        [DUE_DILIGENCE, BUTTON_CELLS].map(|id| expect(event_type, id, lead, on))
     }
 
     fn due(
@@ -376,41 +383,26 @@ mod tests {
     #[test]
     fn an_upcoming_notice_is_sent_on_each_lead_day_and_the_day_itself() {
         let calendar = ObligationCalendar::new();
-        // Due diligence takes effect 2027-08-18 (sourced).
-        let from = day(2027, 5, 1);
+        // Both take effect 2028-08-18 (sourced).
+        let from = day(2028, 5, 1);
         assert_eq!(
-            shape(&due(&calendar, from, day(2027, 5, 20), &[90, 30, 7])),
-            [expect(
-                "dpp.obligation.upcoming",
-                DUE_DILIGENCE,
-                Some(90),
-                day(2027, 5, 20)
-            )]
+            shape(&due(&calendar, from, day(2028, 5, 20), &[90, 30, 7])),
+            both("dpp.obligation.upcoming", Some(90), day(2028, 5, 20))
         );
-        assert!(due(&calendar, day(2027, 5, 21), day(2027, 7, 18), &[90, 30, 7]).is_empty());
+        assert!(due(&calendar, day(2028, 5, 21), day(2028, 7, 18), &[90, 30, 7]).is_empty());
         assert_eq!(
             shape(&due(
                 &calendar,
-                day(2027, 7, 19),
-                day(2027, 7, 19),
+                day(2028, 7, 19),
+                day(2028, 7, 19),
                 &[90, 30, 7]
             )),
-            [expect(
-                "dpp.obligation.upcoming",
-                DUE_DILIGENCE,
-                Some(30),
-                day(2027, 7, 19)
-            )]
+            both("dpp.obligation.upcoming", Some(30), day(2028, 7, 19))
         );
-        let day_of = due(&calendar, day(2027, 8, 18), day(2027, 8, 18), &[90, 30, 7]);
+        let day_of = due(&calendar, day(2028, 8, 18), day(2028, 8, 18), &[90, 30, 7]);
         assert_eq!(
             shape(&day_of),
-            [expect(
-                "dpp.obligation.effective",
-                DUE_DILIGENCE,
-                None,
-                day(2027, 8, 18)
-            )]
+            both("dpp.obligation.effective", None, day(2028, 8, 18))
         );
         assert!(
             !day_of[0].record.body.contains("\"leadDays\""),
@@ -418,24 +410,19 @@ mod tests {
         );
         assert_eq!(
             day_of[0].event.timestamp.to_rfc3339(),
-            "2027-08-18T00:00:00+00:00"
+            "2028-08-18T00:00:00+00:00"
         );
     }
 
     #[test]
     fn a_pass_that_was_down_announces_what_it_missed_but_not_stale_upcoming_notices() {
-        // Down from 2027-07-01 to 2027-08-20: the 30- and 7-day notices fell in
+        // Down from 2028-07-01 to 2028-08-20: the 30- and 7-day notices fell in
         // the outage, and the day itself did too. Only the day is sent late.
         let calendar = ObligationCalendar::new();
-        let got = due(&calendar, day(2027, 7, 1), day(2027, 8, 20), &[30, 7]);
+        let got = due(&calendar, day(2028, 7, 1), day(2028, 8, 20), &[30, 7]);
         assert_eq!(
             shape(&got),
-            [expect(
-                "dpp.obligation.effective",
-                DUE_DILIGENCE,
-                None,
-                day(2027, 8, 18)
-            )],
+            both("dpp.obligation.effective", None, day(2028, 8, 18)),
             "a notice that the date is still ahead is not sent after the date"
         );
     }
@@ -454,8 +441,8 @@ mod tests {
             )
             .is_empty()
         );
-        let today = due(&calendar, day(2027, 8, 18), day(2027, 8, 18), &[]);
-        assert_eq!(today.len(), 1);
+        let today = due(&calendar, day(2028, 8, 18), day(2028, 8, 18), &[]);
+        assert_eq!(today.len(), 2);
     }
 
     #[test]
@@ -554,7 +541,7 @@ mod tests {
     fn a_bundle_moving_a_sourced_date_is_a_conflict_and_the_build_keeps_its_date() {
         let content = serde_json::json!({ "obligations": [{
             "id": DUE_DILIGENCE,
-            "date": "2027-09-01",
+            "date": "2028-09-01",
             "kind": "contentRequirement",
             "citation": "moved by a bundle",
             "summary": "moved by a bundle",
@@ -564,7 +551,7 @@ mod tests {
         }]});
         let calendar = calendar_for(&verified(content));
         assert_eq!(calendar.conflicts().len(), 1);
-        assert_eq!(calendar.conflicts()[0].build_date, day(2027, 8, 18));
+        assert_eq!(calendar.conflicts()[0].build_date, day(2028, 8, 18));
         let kept = calendar
             .events()
             .iter()
@@ -572,7 +559,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             kept.date,
-            day(2027, 8, 18),
+            day(2028, 8, 18),
             "the build's sourced date is announced"
         );
     }
@@ -672,20 +659,20 @@ mod tests {
         let bus = CountingBus::default();
         let pass = |today| run_pass(&store, &bus, &calendar, today, &[]);
 
-        assert_eq!(pass(day(2027, 8, 10)).await.unwrap(), 0);
+        assert_eq!(pass(day(2028, 8, 10)).await.unwrap(), 0);
         // Down from the 11th to the 19th: the day itself was missed.
-        assert_eq!(pass(day(2027, 8, 20)).await.unwrap(), 1);
+        assert_eq!(pass(day(2028, 8, 20)).await.unwrap(), 2);
         assert_eq!(
-            pass(day(2027, 8, 20)).await.unwrap(),
+            pass(day(2028, 8, 20)).await.unwrap(),
             0,
             "a second pass the same day is a no-op"
         );
-        assert_eq!(pass(day(2027, 8, 21)).await.unwrap(), 0);
-        assert_eq!(*bus.0.lock().unwrap(), ["dpp.obligation.effective"]);
+        assert_eq!(pass(day(2028, 8, 21)).await.unwrap(), 0);
+        assert_eq!(*bus.0.lock().unwrap(), ["dpp.obligation.effective"; 2]);
         assert_eq!(
             store.queued.lock().unwrap().len(),
-            1,
-            "queued once, not per pass"
+            2,
+            "each queued once, not per pass"
         );
     }
 
@@ -715,21 +702,21 @@ mod tests {
             &store,
             &bus,
             &ObligationCalendar::new(),
-            day(2027, 8, 10),
+            day(2028, 8, 10),
             &[],
         )
         .await
         .unwrap();
 
-        // A later release adds an act dated 2027-08-15: behind the pass that runs
+        // A later release adds an act dated 2028-08-15: behind the pass that runs
         // on the 20th, but on or after the day the ledger started from. The 18th
-        // also falls in the outage, so the pass announces that day too.
-        let later = one_act_on("added-after-the-last-pass", "2027-08-15");
+        // also falls in the outage, so the pass announces that day's two as well.
+        let later = one_act_on("added-after-the-last-pass", "2028-08-15");
         assert_eq!(
-            run_pass(&store, &bus, &later, day(2027, 8, 20), &[])
+            run_pass(&store, &bus, &later, day(2028, 8, 20), &[])
                 .await
                 .unwrap(),
-            2
+            3
         );
         // A catalog act with product-group bindings names its date per group, so
         // its id carries the group after the act's own id.
@@ -748,19 +735,19 @@ mod tests {
     async fn a_postponed_date_is_announced_under_its_new_date() {
         let store = MemoryStore::default();
         let bus = NoOpEventBus;
-        // The 18th has the battery's due-diligence notice as well as this act's.
-        let first = one_act_on("postponed", "2027-08-18");
+        // The 18th has the two battery notices as well as this act's.
+        let first = one_act_on("postponed", "2028-08-18");
         assert_eq!(
-            run_pass(&store, &bus, &first, day(2027, 8, 18), &[])
+            run_pass(&store, &bus, &first, day(2028, 8, 18), &[])
                 .await
                 .unwrap(),
-            2
+            3
         );
 
         // The same obligation, moved to the 25th by a later build.
-        let moved = one_act_on("postponed", "2027-08-25");
+        let moved = one_act_on("postponed", "2028-08-25");
         assert_eq!(
-            run_pass(&store, &bus, &moved, day(2027, 8, 25), &[])
+            run_pass(&store, &bus, &moved, day(2028, 8, 25), &[])
                 .await
                 .unwrap(),
             1,
@@ -775,12 +762,13 @@ mod tests {
     async fn a_pass_that_lost_the_race_publishes_nothing() {
         let store = MemoryStore::default();
         let calendar = ObligationCalendar::new();
-        // The other instance recorded the 18th's notice first.
-        let theirs = due(&calendar, day(2027, 8, 18), day(2027, 8, 18), &[]);
-        store.announce(&[theirs[0].record.clone()]).await.unwrap();
+        // The other instance recorded the 18th's notices first.
+        let theirs = due(&calendar, day(2028, 8, 18), day(2028, 8, 18), &[]);
+        let recorded: Vec<_> = theirs.iter().map(|n| n.record.clone()).collect();
+        store.announce(&recorded).await.unwrap();
         let bus = CountingBus::default();
         assert_eq!(
-            run_pass(&store, &bus, &calendar, day(2027, 8, 18), &[])
+            run_pass(&store, &bus, &calendar, day(2028, 8, 18), &[])
                 .await
                 .unwrap(),
             0
@@ -791,9 +779,9 @@ mod tests {
     #[test]
     fn a_later_pass_recomputes_the_same_ids_and_bodies() {
         let calendar = ObligationCalendar::new();
-        let a = due(&calendar, day(2027, 7, 1), day(2027, 8, 12), &[30, 7]);
-        let b = due(&calendar, day(2027, 7, 1), day(2027, 8, 12), &[30, 7]);
-        assert_eq!(a.len(), 2, "the 30- and 7-day notices");
+        let a = due(&calendar, day(2028, 7, 1), day(2028, 8, 12), &[30, 7]);
+        let b = due(&calendar, day(2028, 7, 1), day(2028, 8, 12), &[30, 7]);
+        assert_eq!(a.len(), 4, "the 30- and 7-day notices of both");
         assert_eq!(
             a.iter().map(|n| n.record.notice_id).collect::<Vec<_>>(),
             b.iter().map(|n| n.record.notice_id).collect::<Vec<_>>(),
@@ -805,8 +793,8 @@ mod tests {
             "and byte-identical bodies"
         );
         assert_eq!(
-            day(2027, 8, 18).checked_sub_days(Days::new(7)),
-            Some(day(2027, 8, 11))
+            day(2028, 8, 18).checked_sub_days(Days::new(7)),
+            Some(day(2028, 8, 11))
         );
     }
 }

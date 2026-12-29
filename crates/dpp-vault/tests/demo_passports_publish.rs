@@ -86,6 +86,15 @@ fn battery_facts(path: &Path) -> BatteryFacts {
     }
 }
 
+/// Whether `data` leaves `field` out. A dotted name is a member of an object, and `null`
+/// carries no value: `skip_serializing_if` means a `None` never reaches the wire.
+fn absent(data: &serde_json::Value, field: &str) -> bool {
+    field
+        .split('.')
+        .try_fold(data, |at, key| at.get(key))
+        .is_none_or(serde_json::Value::is_null)
+}
+
 /// Every demo file must land on its typed variant, not the open `Other` one.
 ///
 /// `Other` is deliberately forgiving — a product group this build has no
@@ -132,11 +141,9 @@ fn every_demo_passport_satisfies_the_mandatory_content_gate() {
             continue;
         };
 
-        // Present-but-null is absent: `skip_serializing_if` means a `None` never
-        // reaches the wire, so an explicit null carries no value either way.
         let missing: Vec<&str> =
             passport_content::mandatory_fields(battery_type, battery_facts(&path))
-                .filter(|f| value.get(*f).is_none_or(serde_json::Value::is_null))
+                .filter(|f| absent(&value, f))
                 .collect();
 
         if !missing.is_empty() {
@@ -237,7 +244,7 @@ fn missing_content(path: &Path) -> (usize, Vec<String>) {
         passport_content::mandatory_fields(battery_type, battery_facts(path)).collect();
     let missing = asked
         .iter()
-        .filter(|f| value.get(**f).is_none_or(serde_json::Value::is_null))
+        .filter(|f| absent(&value, f))
         .map(|f| (*f).to_owned())
         .collect();
     (asked.len(), missing)

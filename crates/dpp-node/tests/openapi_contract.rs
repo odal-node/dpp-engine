@@ -493,8 +493,10 @@ fn object_cases() -> Vec<ObjectCase> {
     let record_id =
         uuid::Uuid::parse_str("0198f000-0000-7000-8000-000000000001").expect("a record id");
     let published_on = NaiveDate::from_ymd_opt(2027, 1, 2).expect("a publication date");
-    let line_description = dpp_vault::handlers::unsold_goods_disclosure::LineDescriptionInput {
-        cn_categories: vec!["42".to_owned()],
+    let line_description = dpp_domain::unsold_goods::LineDescription {
+        cn_categories: vec![
+            dpp_domain::unsold_goods::CnCategory::parse("42").expect("a CN chapter"),
+        ],
         description: "Clothing".to_owned(),
     };
     let excluded = dpp_vault::handlers::unsold_goods_disclosure::ExcludedRecordView {
@@ -1259,7 +1261,7 @@ fn deactivation_reason_kinds() -> Vec<String> {
 /// Bump only after re-checking the enums listed below against the released
 /// crate. Bumping it to make a red build green is the one thing that breaks
 /// this gate.
-const CORE_VERSION_VERIFIED: &str = "0.25.0";
+const CORE_VERSION_VERIFIED: &str = "0.26.0";
 
 /// Enums whose variants this test cannot enumerate, and so cannot gate.
 ///
@@ -2852,7 +2854,7 @@ fn publish_readiness_quotes_the_real_mandatory_field_counts() {
 
     use dpp_rules::batteries::battery_facts::BatteryFacts;
     use dpp_rules::batteries::due_diligence::{
-        DUE_DILIGENCE_REQUIRED_FROM, DueDiligenceSecondLife, OperatorScope,
+        DUE_DILIGENCE_PASSPORT_FROM, DueDiligenceSecondLife, OperatorScope,
     };
     use dpp_rules::common::date::CalendarDate;
 
@@ -2864,7 +2866,7 @@ fn publish_readiness_quotes_the_real_mandatory_field_counts() {
         ..BatteryFacts::default()
     };
     let owing = BatteryFacts {
-        placed_on_market: Some(DUE_DILIGENCE_REQUIRED_FROM),
+        placed_on_market: Some(DUE_DILIGENCE_PASSPORT_FROM),
         second_life: DueDiligenceSecondLife::None,
         operator_scope: Some(OperatorScope::Subject),
     };
@@ -2881,7 +2883,7 @@ fn publish_readiness_quotes_the_real_mandatory_field_counts() {
             dpp_rules::batteries::passport_content::mandatory_fields(category, owing).count(),
             count + 1,
             "PublishReadiness says a '{category}' battery owes one more data point from \
-             18 August 2027, and the gate no longer agrees"
+             18 August 2028, and the gate no longer agrees"
         );
     }
 }
@@ -3480,7 +3482,6 @@ mod fixtures {
         compliance::{ComplianceFinding, ComplianceResult, ComplianceStatus},
         eol::{DeactivationReason, Derogation},
         identifier::commodity_code::CommodityCode,
-        lint::{LintFinding, LintResult, LintSeverity},
         operator::{
             OperatorRole, ResponsibilityBasis, ResponsibleOperator, ResponsibleOperatorSnapshot,
         },
@@ -3489,6 +3490,7 @@ mod fixtures {
             MaterialEntry, Passport, PassportId, PassportRef, Quantity, SecondLifeOperation,
         },
         personal_data::PersonalDataStatement,
+        plausibility::{LintFinding, LintResult, LintSeverity},
         product_group::{
             CarbonFootprint, CarbonFootprintClass, LifecycleStage, ProductGroup, RepairCriterion,
             RepairabilityScore, SystemBoundary,
@@ -3571,6 +3573,11 @@ mod fixtures {
             electronic_address: Some("compliance@nordwerk.example".into()),
             country: Some("DE".into()),
             did_web_url: Some("did:web:nordwerk.example".into()),
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         }
     }
 
@@ -3631,6 +3638,8 @@ mod fixtures {
             country: "DE".into(),
             address: Some("Werkstrasse 4, 21079 Hamburg, DE".into()),
             identifier: None,
+            locality: None,
+            region: None,
         }
     }
 
@@ -3695,6 +3704,8 @@ mod fixtures {
             rejected_at: Some(ts()),
             cancelled_at: Some(ts()),
             notes: Some("Sold to distributor".into()),
+            effective_at: None,
+            evidence_refs: None,
         }
     }
 
@@ -3926,6 +3937,8 @@ mod fixtures {
             facility: Some(facility_snapshot()),
             seal: Some(sealed_envelope()),
             carrier_serial: Some("SN-0001".into()),
+            content_specifications: Default::default(),
+            left_out: Default::default(),
         }
     }
 

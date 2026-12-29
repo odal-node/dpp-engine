@@ -1,10 +1,10 @@
 # dpp-plugin-host
 
-The `wasmtime` sandbox that runs product group plugins: WebAssembly modules that
-compute compliance results and passport payloads for one product group. Part of
+The `wasmtime` sandbox that runs product group plugins: WebAssembly components that
+assess the data of one product group. Part of
 [dpp-engine](../../README.md), under the Business Source License 1.1.
 
-To **write** a plugin, use `dpp-plugin-sdk`; the ABI is defined in
+To **write** a plugin, use `dpp-plugin-sdk`; the contract is defined in
 `dpp-plugin-traits`. Both are Apache-2.0 crates in `dpp-core`.
 
 ## Sandbox limits
@@ -13,12 +13,12 @@ To **write** a plugin, use `dpp-plugin-sdk`; the ABI is defined in
 |---|---|
 | CPU | Fuel metering, 10,000,000 units per invocation. A plugin that runs out traps |
 | Memory | 64 MiB of linear memory. Growth past it is refused |
-| WASI | A WASI preview 1 context with no preopened directories, no environment and no sockets. Wall and monotonic clocks are pinned to the moment the store was created |
-| Host functions | `odal::log` and `odal::now_ms` (the same pinned time) |
+| Number of parts | One memory, and up to 10 tables and 10 instances. The size limits hold for each by itself |
+| Answer | 4 MiB copied out of the plugin |
+| Files, network, clock, random numbers, log | Not reachable. A plugin that imports anything is refused before it runs |
 
-The pinned clock keeps the time of day out of a plugin's result, so it can be reproduced by
-re-running the same input. Random numbers do come from the host: a plugin whose answer
-depends on them is a faulty plugin.
+A plugin therefore answers from the data and the context alone, and a compliance result can
+be reproduced by running the same plugin on them again.
 
 ## Loading and signatures
 
@@ -49,6 +49,13 @@ flowchart LR
 
 - **Schema version check.** A plugin declares the schema versions it supports and is
   never called with data outside them.
+- **Context.** Beside the data, a plugin is given the date the product was placed on the
+  market, from the passport, and the schema version of the data. Without a date it is told
+  there is none, and never today's.
+- **Answer check.** A result that states a metric twice, a metric that is not a finite
+  number, or a status its violations do not bear out is an error and no determination.
+- **Who decided.** `rulesetVersion` of the determination names the plugin and its version,
+  for example `product-group-battery@0.26.0`.
 - **Regulatory status gate.** After every call, `gate_determination` downgrades the
   result to `NotAssessed` when the product group's act cannot yet bindingly
   determine compliance (for example, a delegated act not yet in force). A plugin
@@ -63,9 +70,9 @@ flowchart LR
 ```text
 src/
 ├── host.rs          WasmPluginHost: register, install, hot-swap, dispatch
-├── runtime.rs       wasmtime Engine and per-invocation Store (fuel, memory, clocks)
+├── runtime.rs       wasmtime Engine and one call in a fresh Store (fuel, memory, answer size)
 ├── sandbox.rs       sandbox limits
-├── host_funcs.rs    odal::log, odal::now_ms
+├── answer.rs        what a plugin answered, checked and converted
 └── loader/          discovery, loading and signature verification
 ```
 

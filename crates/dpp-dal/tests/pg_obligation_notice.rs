@@ -89,8 +89,8 @@ async fn a_recorded_notice_is_queued_for_each_matching_subscription_and_not_agai
     subscribe(&webhooks, &["dpp.passport.published"]).await;
 
     let event = due_diligence();
-    let effective = record(&event, None, day(2027, 8, 18));
-    let upcoming = record(&event, Some(7), day(2027, 8, 11));
+    let effective = record(&event, None, day(2028, 8, 18));
+    let upcoming = record(&event, Some(7), day(2028, 8, 11));
     let recorded = ledger
         .announce(&[effective.clone(), upcoming.clone()])
         .await
@@ -120,7 +120,7 @@ async fn two_instances_racing_to_record_one_notice_queue_it_once() {
     let webhooks = PgWebhookRepo::new(pg.dal.clone());
     subscribe(&webhooks, &["*"]).await;
 
-    let notice = [record(&due_diligence(), None, day(2027, 8, 18))];
+    let notice = [record(&due_diligence(), None, day(2028, 8, 18))];
     let (left, right) = tokio::join!(a.announce(&notice), b.announce(&notice));
     let won = left.unwrap().len() + right.unwrap().len();
     assert_eq!(won, 1, "exactly one instance records the notice");
@@ -137,12 +137,12 @@ async fn the_first_pass_day_is_written_once_and_read_back_by_every_later_pass() 
     let ledger = PgObligationNoticeRepo::new(pg.dal.clone());
 
     assert_eq!(
-        ledger.ensure_active_since(day(2027, 5, 1)).await.unwrap(),
-        day(2027, 5, 1)
+        ledger.ensure_active_since(day(2028, 5, 1)).await.unwrap(),
+        day(2028, 5, 1)
     );
     assert_eq!(
-        ledger.ensure_active_since(day(2027, 8, 18)).await.unwrap(),
-        day(2027, 5, 1),
+        ledger.ensure_active_since(day(2028, 8, 18)).await.unwrap(),
+        day(2028, 5, 1),
         "a later pass reads the day the first one wrote"
     );
 }
@@ -151,7 +151,7 @@ async fn the_first_pass_day_is_written_once_and_read_back_by_every_later_pass() 
 async fn a_recorded_notice_cannot_be_rewritten_or_removed() {
     let pg = start_pg().await;
     let ledger = PgObligationNoticeRepo::new(pg.dal.clone());
-    let notice = record(&due_diligence(), None, day(2027, 8, 18));
+    let notice = record(&due_diligence(), None, day(2028, 8, 18));
     ledger
         .announce(std::slice::from_ref(&notice))
         .await
@@ -184,7 +184,7 @@ async fn an_assumed_date_or_an_inconsistent_notice_day_is_not_recorded() {
     let pg = start_pg().await;
     let ledger = PgObligationNoticeRepo::new(pg.dal.clone());
 
-    let mut assumed = record(&due_diligence(), None, day(2027, 8, 18));
+    let mut assumed = record(&due_diligence(), None, day(2028, 8, 18));
     assumed.basis = DateBasis::Assumed;
     assert!(
         ledger.announce(&[assumed]).await.is_err(),
@@ -192,7 +192,7 @@ async fn an_assumed_date_or_an_inconsistent_notice_day_is_not_recorded() {
     );
 
     // An upcoming notice must fall on its lead time before the date, not any day.
-    let wrong_day = record(&due_diligence(), Some(7), day(2027, 8, 12));
+    let wrong_day = record(&due_diligence(), Some(7), day(2028, 8, 12));
     assert!(ledger.announce(&[wrong_day]).await.is_err());
 
     assert!(
@@ -210,8 +210,8 @@ async fn announced_reports_the_notices_of_obligations_dated_in_the_window() {
     let pg = start_pg().await;
     let ledger = PgObligationNoticeRepo::new(pg.dal.clone());
     let event = due_diligence();
-    let upcoming = record(&event, Some(90), day(2027, 5, 20));
-    let effective = record(&event, None, day(2027, 8, 18));
+    let upcoming = record(&event, Some(90), day(2028, 5, 20));
+    let effective = record(&event, None, day(2028, 8, 18));
     ledger
         .announce(&[upcoming.clone(), effective.clone()])
         .await
@@ -220,23 +220,23 @@ async fn announced_reports_the_notices_of_obligations_dated_in_the_window() {
     // Both notices belong to an obligation dated 18 August, so a window that holds
     // that date returns both, the earlier notice first.
     let within = ledger
-        .announced(day(2027, 8, 1), day(2027, 12, 31))
+        .announced(day(2028, 8, 1), day(2028, 12, 31))
         .await
         .unwrap();
     assert_eq!(within.len(), 2);
     assert_eq!(within[0].notice_id, upcoming.notice_id);
     assert_eq!(within[0].lead_days, Some(90));
-    assert_eq!(within[0].notice_day, day(2027, 5, 20));
+    assert_eq!(within[0].notice_day, day(2028, 5, 20));
     assert_eq!(within[1].notice_id, effective.notice_id);
     assert_eq!(within[1].lead_days, None);
-    assert_eq!(within[1].notice_day, day(2027, 8, 18));
-    assert_eq!(within[1].obligation_date, day(2027, 8, 18));
+    assert_eq!(within[1].notice_day, day(2028, 8, 18));
+    assert_eq!(within[1].obligation_date, day(2028, 8, 18));
     let at: DateTime<Utc> = within[1].announced_at;
     assert!(at <= Utc::now(), "the ledger's own clock stamps the row");
 
     assert!(
         ledger
-            .announced(day(2027, 8, 19), day(2027, 12, 31))
+            .announced(day(2028, 8, 19), day(2028, 12, 31))
             .await
             .unwrap()
             .is_empty(),

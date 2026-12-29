@@ -210,15 +210,15 @@ mod tests {
         //
         // Both were also derived without this library, by the definition of a UUIDv5:
         // the SHA-1 of the namespace's sixteen bytes and the name
-        // `battery.due-diligence-report|2027-08-18|contentRequirement|effective`
+        // `battery.due-diligence-report|2028-08-18|contentRequirement|effective`
         // (or `|upcoming-30`), cut to sixteen bytes, with the version and variant set.
         assert_eq!(
             notice_id(&due_diligence(), None).to_string(),
-            "a4379068-b7a0-58cf-a65f-e4b76ed40461"
+            "92918d77-14c3-545f-8717-825500cf4d86"
         );
         assert_eq!(
             notice_id(&due_diligence(), Some(30)).to_string(),
-            "0130b7e4-81bd-56c8-9598-1a9a287fa8e5"
+            "3739e48f-35f9-51b9-84a6-9c9f857c6f76"
         );
     }
 
@@ -232,7 +232,7 @@ mod tests {
     fn each_of_the_date_the_kind_and_the_lead_time_names_a_different_notice() {
         let event = due_diligence();
         let mut moved = event.clone();
-        moved.date = day(2027, 9, 1);
+        moved.date = day(2028, 9, 1);
         let mut other_kind = event.clone();
         other_kind.kind = ObligationKind::Restriction;
         let mut other_obligation = event.clone();
@@ -259,19 +259,19 @@ mod tests {
             slots,
             [
                 NoticeSlot {
-                    day: day(2027, 5, 20),
+                    day: day(2028, 5, 20),
                     lead_days: Some(90)
                 },
                 NoticeSlot {
-                    day: day(2027, 7, 19),
+                    day: day(2028, 7, 19),
                     lead_days: Some(30)
                 },
                 NoticeSlot {
-                    day: day(2027, 8, 11),
+                    day: day(2028, 8, 11),
                     lead_days: Some(7)
                 },
                 NoticeSlot {
-                    day: day(2027, 8, 18),
+                    day: day(2028, 8, 18),
                     lead_days: None
                 },
             ],

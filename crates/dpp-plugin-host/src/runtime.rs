@@ -1,50 +1,57 @@
-//! Wasmtime engine configuration and sandboxed `Store` builder.
+//! Wasmtime engine configuration, the limits of one call, and the call itself.
 
-use wasmtime_wasi::p1::WasiP1Ctx;
-use wasmtime_wasi::{HostMonotonicClock, HostWallClock, WasiCtxBuilder};
-
+use wasmtime::component::{Component, Linker};
 use wasmtime::{Config, Engine, ResourceLimiter, Store};
 
-/// Default fuel limit per plugin invocation (~10M Wasm instructions).
+/// Fuel one call may use (~10M Wasm instructions).
 pub const DEFAULT_FUEL: u64 = 10_000_000;
 
-/// Default memory cap per plugin instance (64 MiB).
+/// Memory one call may use (64 MiB).
 pub const DEFAULT_MEMORY_CAP_BYTES: usize = 64 * 1024 * 1024;
 
-/// Build a sandboxed wasmtime `Engine` for loading product group plugins.
+/// What may be copied out of a plugin in one answer (4 MiB).
 ///
-/// - Cranelift ahead-of-time compilation for predictable latency.
-/// - Fuel metering enabled — guests are killed after `DEFAULT_FUEL` instructions.
-/// - Synchronous instantiation/invocation — the `ComplianceRegistry` port is a
-///   sync trait and the loader calls guest exports with `.call()` (not
-///   `.call_async()`); enabling `async_support` here makes wasmtime panic at
-///   instantiation ("must use async instantiation when async support is enabled").
-/// - Component model enabled for WIT-based plugins.
+/// The memory cap does not bound it: a list can name the same text many times, and each
+/// mention is copied into the node's own memory.
+pub const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
+
+/// Entries one table may have. A table is host memory that the memory cap leaves out,
+/// and growing one costs a single instruction of fuel.
+const MAX_TABLE_ELEMENTS: usize = 100_000;
+
+/// Tables, and core instances, one plugin may have. The shipped ones need far fewer.
+const MAX_PARTS: usize = 10;
+
+/// Bindings to the contract, generated from the interface file. `wit/plugin.wit` is a
+/// copy of `dpp_plugin_traits::WIT`, and a test keeps the two equal.
+pub(crate) mod bindings {
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "product-group-plugin",
+    });
+}
+
+use bindings::exports::odal::plugin::product_group::Guest;
+
+/// Build the sandboxed engine plugins are compiled for.
+///
+/// Calls are synchronous, because the `ComplianceRegistry` port is a sync trait.
 pub fn build_engine() -> wasmtime::Result<Engine> {
     let mut cfg = Config::new();
     cfg.cranelift_opt_level(wasmtime::OptLevel::Speed);
     cfg.consume_fuel(true);
     cfg.wasm_component_model(true);
-    // The memory limiter approves each linear memory against one per-instance
-    // allowance, so a module with several memories would take that allowance once
-    // per memory. The plugin ABI needs one memory, so a module that declares more
-    // is refused at compile time.
+    // A plugin gets one memory. This refuses a core module that declares more when it is
+    // compiled, and `HostState::memories` a component whose modules have one each.
     cfg.wasm_multi_memory(false);
     Engine::new(&cfg)
 }
 
-/// Wasm host state stored per-`Store`.
+/// What the host keeps for one call: only whether the memory cap was hit.
+#[derive(Default)]
 pub struct HostState {
-    pub wasi: WasiP1Ctx,
-    /// Memory cap enforced by the `ResourceLimiter` for this store.
-    pub memory_cap_bytes: usize,
-    /// Timestamp pinned at store-creation time (milliseconds since UNIX epoch).
-    /// Served by `odal::now_ms` so every invocation sees a constant value,
-    /// keeping compliance determinations deterministic and audit receipts
-    /// reproducible on re-run with the same input.
-    pub now_ms_pinned: u64,
-    /// Set to true the first time `memory_growing` denies a request due to the
-    /// cap. Checked by the caller after invocation to emit PLUGIN_MEM_CAPPED.
+    /// Set the first time a memory was refused more. The plugin sees a failed
+    /// allocation and usually traps, which by itself does not say why.
     pub memory_capped: bool,
 }
 
@@ -54,16 +61,10 @@ impl ResourceLimiter for HostState {
         _current: usize,
         desired: usize,
         _maximum: Option<usize>,
-    ) -> Result<bool, wasmtime::Error> {
-        if desired > self.memory_cap_bytes {
-            // Ok(false) makes memory.grow return -1 per the Wasm spec, which is
-            // the correct denial signal. The caller reads memory_capped after
-            // invocation and surfaces an error containing "memory cap" so that
-            // lib.rs can emit the metric without relying on a trap.
-            self.memory_capped = true;
-            return Ok(false);
-        }
-        Ok(true)
+    ) -> wasmtime::Result<bool> {
+        let allowed = desired <= DEFAULT_MEMORY_CAP_BYTES;
+        self.memory_capped |= !allowed;
+        Ok(allowed)
     }
 
     fn table_growing(
@@ -71,123 +72,59 @@ impl ResourceLimiter for HostState {
         _current: usize,
         desired: usize,
         _maximum: Option<usize>,
-    ) -> Result<bool, wasmtime::Error> {
-        // Meter table growth like linear memory. Otherwise a single `table.grow`
-        // with a huge element count forces a large host-side allocation that
-        // fuel counts as only one instruction — a resource-limit bypass distinct
-        // from the (capped) linear-memory path. Ok(false) makes `table.grow`
-        // return -1 (the Wasm denial signal). ProductGroup plugins use tiny indirect
-        // tables, so this ceiling is generous.
+    ) -> wasmtime::Result<bool> {
         Ok(desired <= MAX_TABLE_ELEMENTS)
     }
-}
 
-/// Maximum number of elements a plugin's tables may grow to. A funcref/externref
-/// element is a few host bytes, so this caps table growth well under a MiB.
-const MAX_TABLE_ELEMENTS: usize = 100_000;
-
-/// A WASI clock frozen at store-creation time.
-///
-/// # Why the ambient clock is pinned too
-///
-/// `odal::now_ms` has always returned a value pinned per store, with the stated
-/// reason that it makes determinations deterministic and audit receipts
-/// reproducible. That was true of `odal::now_ms` and false of the store, because
-/// [`build_linker`](crate::host_funcs::build_linker) also wires the preview1
-/// context — which exposed a **host-real** clock through
-/// `wasi_snapshot_preview1::clock_time_get`.
-///
-/// That is not a theoretical second door. It is the one a Rust plugin uses by
-/// default: `std::time::SystemTime::now()` and `Instant::now()` compile straight
-/// to it, and no plugin author would think to avoid them in favour of a custom
-/// host import. So the property the receipts rest on was a plugin-authoring
-/// convention with nothing enforcing it.
-///
-/// Pinning both clocks to the same instant makes the claim true: within one
-/// invocation every clock a plugin can reach returns one value, whichever import
-/// it goes through. Across invocations the value moves, because a new store is
-/// built per call — which is what "reproducible on re-run with the same input"
-/// requires (the input includes the timestamp the determination was made at, and
-/// that timestamp is recorded).
-#[derive(Clone, Copy)]
-struct PinnedClock {
-    nanos: u64,
-}
-
-impl HostWallClock for PinnedClock {
-    fn resolution(&self) -> std::time::Duration {
-        // One second: the honest resolution of a clock that does not advance.
-        std::time::Duration::from_secs(1)
+    // The size limits above hold for each memory and each table by itself, so their
+    // number is limited too.
+    fn memories(&self) -> usize {
+        1
     }
-    fn now(&self) -> std::time::Duration {
-        std::time::Duration::from_nanos(self.nanos)
+
+    fn tables(&self) -> usize {
+        MAX_PARTS
+    }
+
+    fn instances(&self) -> usize {
+        MAX_PARTS
     }
 }
 
-impl HostMonotonicClock for PinnedClock {
-    fn resolution(&self) -> u64 {
-        1_000_000_000
-    }
-    fn now(&self) -> u64 {
-        self.nanos
-    }
-}
-
-/// Create a sandboxed `Store` with WASI disabled for filesystem and network.
-///
-/// `fuel` and `memory_cap` override the defaults; the host always clamps them
-/// at [`DEFAULT_FUEL`] and [`DEFAULT_MEMORY_CAP_BYTES`] so a plugin cannot
-/// claim more resources than the host is willing to grant.
-///
-/// Guests may only:
-/// - Access monotonic time (needed for deterministic caching)
-/// - Call host logging functions (see `host_funcs`)
-///
-/// Guests may NOT:
-/// - Open files or directories
-/// - Create network sockets
-/// - Spawn threads
-pub fn build_store(
-    engine: &Engine,
-    fuel: Option<u64>,
-    memory_cap: Option<usize>,
-) -> wasmtime::Result<Store<HostState>> {
-    // One instant, read once, serving every clock this store exposes.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let now_ms_pinned = now.as_millis() as u64;
-    let pinned = PinnedClock {
-        nanos: now.as_nanos() as u64,
-    };
-
-    // Preview1 context for wasm32-wasip1 plugins. No preopened directories and
-    // no socket capability are granted, so filesystem and network access stay
-    // denied; this only satisfies the ambient WASI imports the wasip1 std emits
-    // (random/clock/environ/proc_exit) so a real plugin can instantiate.
-    //
-    // Both clocks are pinned to `now` — see `PinnedClock` for why the ambient
-    // one mattered. Entropy is deliberately left as the host's: `random_get` is
-    // what `std` seeds `HashMap` from, and a fixed seed there would make
-    // iteration order predictable to a plugin without making a determination any
-    // more reproducible (a determination that depends on map order is a plugin
-    // bug the host cannot paper over). The remaining non-determinism is
-    // therefore a plugin's own choice to consume entropy, not an ambient
-    // capability it reaches by writing ordinary Rust.
-    let wasi = WasiCtxBuilder::new()
-        .wall_clock(pinned)
-        .monotonic_clock(pinned)
-        .build_p1();
-    let state = HostState {
-        wasi,
-        memory_cap_bytes: memory_cap
-            .unwrap_or(DEFAULT_MEMORY_CAP_BYTES)
-            .min(DEFAULT_MEMORY_CAP_BYTES),
-        now_ms_pinned,
-        memory_capped: false,
-    };
-    let mut store = Store::new(engine, state);
-    store.set_fuel(fuel.unwrap_or(DEFAULT_FUEL).min(DEFAULT_FUEL))?;
-    store.limiter(|state| state as &mut dyn ResourceLimiter);
+/// Create the store for one call, with every limit set.
+pub fn build_store(engine: &Engine) -> wasmtime::Result<Store<HostState>> {
+    let mut store = Store::new(engine, HostState::default());
+    store.set_fuel(DEFAULT_FUEL)?;
+    store.set_hostcall_fuel(MAX_ANSWER_BYTES);
+    store.limiter(|state| state);
     Ok(store)
+}
+
+/// Start a new instance of `component` with nothing granted, and make one call.
+///
+/// The error is the runtime's, or says which limit was hit. Its text starts with
+/// `fuel exhausted` or `memory cap exceeded` in those two cases, which the metrics are
+/// taken from. A plugin cannot write either: what it reports itself comes back in `T`.
+pub(crate) fn call<T>(
+    engine: &Engine,
+    component: &Component,
+    call: impl FnOnce(&Guest, &mut Store<HostState>) -> wasmtime::Result<T>,
+) -> anyhow::Result<T> {
+    let mut store = build_store(engine).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    // The linker is empty, so a component that imports anything does not start.
+    let answer =
+        bindings::ProductGroupPlugin::instantiate(&mut store, component, &Linker::new(engine))
+            .and_then(|plugin| call(plugin.odal_plugin_product_group(), &mut store));
+    // Before the answer: a plugin that was refused memory did not compute what it meant to.
+    if store.data().memory_capped {
+        anyhow::bail!(
+            "memory cap exceeded: plugin asked for more than {DEFAULT_MEMORY_CAP_BYTES} bytes"
+        );
+    }
+    answer.map_err(|e| match e.downcast_ref::<wasmtime::Trap>() {
+        Some(wasmtime::Trap::OutOfFuel) => {
+            anyhow::anyhow!("fuel exhausted: plugin exceeded its fuel budget")
+        }
+        _ => anyhow::anyhow!("plugin did not answer: {e:#}"),
+    })
 }

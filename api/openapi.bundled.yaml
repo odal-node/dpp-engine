@@ -444,6 +444,13 @@ paths:
                 `/carrierSerial`, not ignored, because it is what the label carries.
                 The same value is accepted.
 
+                `placedOnMarketDate` is fixed in the same way, because it decides
+                which law governs the product: another date is refused with `422`
+                naming `/placedOnMarketDate`. Any other field that is fixed when the
+                passport is created (`manufacturer`, `materials`, `batchId`,
+                `commodityCode`) is left as it is, so a whole create body can be sent
+                again.
+
                 `productGroupData.batteryStatus: waste` is refused with `422`. This
                 node release does not expose the versioned `lifeStatus` transition
                 route. The transfer route accepts reason `wasteHandover` for the
@@ -3859,13 +3866,12 @@ paths:
         Verify, persist, and hot-swap a signed product group plugin: no node restart.
 
         The node verifies the uploaded artifact's detached signature against its
-        pinned publisher key, gates the plugin's declared ABI, instantiate-smokes
-        the module, persists it (so a restart re-loads it), and atomically swaps
-        it into service. Any rejection is fail-closed: the previously installed
+        pinned publisher key, checks that the plugin asks this node for nothing, was built
+        for a plugin contract this node speaks and serves the product group, persists it
+        (so a restart re-loads it), and atomically swaps it into service. Any rejection is fail-closed: the previously installed
         plugin keeps serving. Admin-scoped.
 
-        Both a portable `.wasm` (compiled on the node) and a precompiled `.cwasm`
-        (loaded only if it matches this node's engine) are accepted.
+        The node compiles the `.wasm` itself. A precompiled plugin (`.cwasm`) is refused.
       tags:
         - Plugins
       security:
@@ -3887,7 +3893,7 @@ paths:
                   type: string
                   format: binary
                   description: |
-                    The `.wasm` or precompiled `.cwasm` plugin artifact. Its filename determines the product group when `productGroup` is omitted (`product-group-<key>.wasm`) and whether it is treated as precompiled (`.cwasm`).
+                    The `.wasm` plugin artifact. Its filename determines the product group when `productGroup` is omitted (`product-group-<key>.wasm`).
                 sig:
                   type: string
                   format: binary
@@ -7224,7 +7230,8 @@ components:
             $ref: '#/components/schemas/ComplianceFinding'
         rulesetVersion:
           type: string
-          description: Version of the resolved calculation ruleset, when one ran.
+          description: 'What made the determination, and its version: the calculation ruleset, or the product group plugin.'
+          example: product-group-battery@0.26.0
         assessedAt:
           type: string
           format: date-time
@@ -10484,8 +10491,8 @@ components:
           example: battery
         abiVersion:
           type: string
-          description: ABI version the plugin declared, formatted `major.minor`.
-          example: '1.0'
+          description: Version of the plugin contract the plugin was built for, formatted `major.minor`.
+          example: '2.0'
     NodeState:
       type: object
       required:
@@ -11645,9 +11652,9 @@ components:
         gates pass", not "publish will certainly succeed".
 
         The mandatory-content half is the reason this exists. It is the gate that most
-        often refuses a battery (41 data points for an electric-vehicle one, 40 for
-        an LMT battery, 33 for an industrial one, and one more for each placed from
-        18 August 2027, when the due diligence report falls due unless Art. 47 exempts
+        often refuses a battery (53 data points for an electric-vehicle one, 52 for
+        an LMT battery, 38 for an industrial one, and one more for each placed from
+        18 August 2028, when the due diligence report falls due unless Art. 47 exempts
         the battery) and it could not previously be previewed anywhere: it is
         reachable only from a stored passport, and the only dry-run the API offered
         takes an unsaved request body.

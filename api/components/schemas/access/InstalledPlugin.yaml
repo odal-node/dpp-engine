@@ -10,5 +10,5 @@ properties:
     example: battery
   abiVersion:
     type: string
-    description: ABI version the plugin declared, formatted `major.minor`.
-    example: '1.0'
+    description: Version of the plugin contract the plugin was built for, formatted `major.minor`.
+    example: '2.0'

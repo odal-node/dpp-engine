@@ -11,10 +11,9 @@
 //! arrival. The publish gate was right; the template was the gap.
 //!
 //! The gate is `dpp_rules::batteries::passport_content::mandatory_fields`, which
-//! answers **per category**: an electric-vehicle battery owes forty-six data
-//! points, an LMT battery forty-five, an industrial one thirty-eight. A single
-//! template cannot serve three different obligations, which is why there are
-//! three.
+//! answers **per category**, and an electric-vehicle battery owes more than an
+//! industrial one. A single template cannot serve three different obligations,
+//! which is why there are three.
 //!
 //! # Why three templates and not five
 //!
@@ -64,7 +63,7 @@
 //!
 //! # Structured data points in a flat file
 //!
-//! Four shapes, following the `material_N_*` convention the bill of materials
+//! Six shapes, following the `material_N_*` convention the bill of materials
 //! already uses:
 //!
 //! - **Repeating groups** — `cathode_1_name`, `cathode_1_weightPct`, … Blank
@@ -73,6 +72,11 @@
 //!   member.
 //! - **A range** — `notInUseTemperatureMinC` / `…MaxC`.
 //! - **A delimited list** — `componentPartNumbers`, semicolon-separated.
+//! - **A text in several languages** — `extinguishingAgent_en-IE`. The example
+//!   states one language; another is another column with its tag in the header,
+//!   `extinguishingAgent_de-DE`, and needs no other template.
+//! - **A document** — `testReportDocument_1_url`, `…_1_mediaType`, and what is
+//!   known of its title, language and integrity.
 //!
 //! # Columns that depend on the placing date
 //!
@@ -84,7 +88,7 @@
 //! `validate_battery_row`).
 //!
 //! `dueDiligenceUrl` and `dueDiligenceOperatorScope` are filled for a battery
-//! placed on or after 18 August 2027 and not asked for before it. From that date the
+//! placed on or after 18 August 2028 and not asked for before it. From that date the
 //! report's address is owed unless Art. 47 exempts the battery. The operator
 //! declares which side of the Art. 47 turnover threshold it is on, as `subject`
 //! or `belowTurnoverThreshold`. The threshold itself is nowhere in this crate, so
@@ -234,7 +238,7 @@ const ENVELOPE_COLUMNS: &[Column] = &[
     // its due diligence report turns on this date, so the importer refuses a row
     // without it, as publish would, even from an operator declaring the Art. 47
     // exemption.
-    req(ENVELOPE, "placedOnMarketDate", "2027-09-01"),
+    req(ENVELOPE, "placedOnMarketDate", "2028-09-01"),
     opt(ENVELOPE, "commodityCode", "85076000"),
     opt(ENVELOPE, "carrierSerial", "SN-2026-0001"),
 ];
@@ -313,9 +317,9 @@ const COMMON: &[Column] = &[
     req("expectedLifetimeCycles", "expectedLifetimeCycles", "3000"),
     // ── Annex VI Part A safety and substances ─────────────────────────────
     req(
-        "usableExtinguishingAgent",
-        "usableExtinguishingAgent",
-        "Water; CO2; dry powder",
+        "extinguishingAgent",
+        "extinguishingAgent_en-IE",
+        "Water or CO2 or dry powder",
     ),
     req("hazardousSubstances", "hazardous_1_name", "Lithium"),
     req("hazardousSubstances", "hazardous_1_casNumber", "7439-93-2"),
@@ -370,49 +374,187 @@ const COMMON: &[Column] = &[
         "45.0",
     ),
     req(
-        "notInUseTemperatureReferenceTest",
-        "notInUseTemperatureReferenceTest",
-        "IEC 62660-1:2018 §7.3",
+        "notInUseTemperatureRangeTest",
+        "notInUseTemperatureRangeTest_en-IE",
+        "IEC 62660-1:2018 storage profile",
     ),
     // ── Documentation and end-of-life ─────────────────────────────────────
     req(
-        "markingInformation",
-        "markingInformation",
-        "Separate collection symbol; Cd/Pb marking not applicable",
+        "separateCollectionSymbolApplied",
+        "separateCollectionSymbolApplied",
+        "yes",
     ),
     req(
-        "euDeclarationOfConformity",
-        "euDeclarationOfConformity",
-        "https://acme.example/doc/ACME-REF-48-100-doc.pdf",
+        "euDeclarationOfConformityDocument",
+        "euDeclarationOfConformityDocument_url",
+        "https://acme.example/docs/ACME-REF-48-100/declaration-of-conformity.pdf",
     ),
     req(
-        "wasteBatteryInformation",
-        "wasteBatteryInformation",
-        "Return to an authorised collection point; do not dispose of in household waste",
+        "euDeclarationOfConformityDocument",
+        "euDeclarationOfConformityDocument_mediaType",
+        "application/pdf",
+    ),
+    opt(
+        "euDeclarationOfConformityDocument",
+        "euDeclarationOfConformityDocument_title",
+        "EU declaration of conformity",
+    ),
+    opt(
+        "euDeclarationOfConformityDocument",
+        "euDeclarationOfConformityDocument_language",
+        "en-IE",
+    ),
+    opt(
+        "euDeclarationOfConformityDocument",
+        "euDeclarationOfConformityDocument_integrity",
+        "",
     ),
     req(
-        "sparePartsContacts",
-        "sparePartsContacts",
-        "spares@acme.example",
+        "dismantlingInformationDocument",
+        "dismantlingInformationDocument_1_url",
+        "https://acme.example/docs/ACME-REF-48-100/dismantling.pdf",
     ),
     req(
-        "disassemblyInstructionsUrl",
-        "disassemblyInstructionsUrl",
-        "https://acme.example/service/ACME-REF-48-100/disassembly",
+        "dismantlingInformationDocument",
+        "dismantlingInformationDocument_1_mediaType",
+        "application/pdf",
+    ),
+    opt(
+        "dismantlingInformationDocument",
+        "dismantlingInformationDocument_1_title",
+        "Dismantling information",
+    ),
+    opt(
+        "dismantlingInformationDocument",
+        "dismantlingInformationDocument_1_language",
+        "en-IE",
+    ),
+    opt(
+        "dismantlingInformationDocument",
+        "dismantlingInformationDocument_1_integrity",
+        "",
     ),
     req(
-        "safetyMeasures",
-        "safetyMeasures",
-        "Isolate before removal; wear class-0 gloves; do not puncture",
+        "sparePartsDocument",
+        "sparePartsDocument_1_url",
+        "https://acme.example/docs/ACME-REF-48-100/spare-parts.pdf",
     ),
     req(
-        "testReportResults",
-        "testReportResults",
-        "https://acme.example/reports/ACME-REF-48-100",
+        "sparePartsDocument",
+        "sparePartsDocument_1_mediaType",
+        "application/pdf",
+    ),
+    opt(
+        "sparePartsDocument",
+        "sparePartsDocument_1_title",
+        "Spare parts and their sources",
+    ),
+    opt(
+        "sparePartsDocument",
+        "sparePartsDocument_1_language",
+        "en-IE",
+    ),
+    opt("sparePartsDocument", "sparePartsDocument_1_integrity", ""),
+    req(
+        "safetyMeasuresDocument",
+        "safetyMeasuresDocument_1_url",
+        "https://acme.example/docs/ACME-REF-48-100/safety-measures.pdf",
+    ),
+    req(
+        "safetyMeasuresDocument",
+        "safetyMeasuresDocument_1_mediaType",
+        "application/pdf",
+    ),
+    opt(
+        "safetyMeasuresDocument",
+        "safetyMeasuresDocument_1_title",
+        "Safety measures",
+    ),
+    opt(
+        "safetyMeasuresDocument",
+        "safetyMeasuresDocument_1_language",
+        "en-IE",
+    ),
+    opt(
+        "safetyMeasuresDocument",
+        "safetyMeasuresDocument_1_integrity",
+        "",
+    ),
+    req(
+        "testReportDocument",
+        "testReportDocument_1_url",
+        "https://acme.example/docs/ACME-REF-48-100/test-report.pdf",
+    ),
+    req(
+        "testReportDocument",
+        "testReportDocument_1_mediaType",
+        "application/pdf",
+    ),
+    opt(
+        "testReportDocument",
+        "testReportDocument_1_title",
+        "Test report",
+    ),
+    opt(
+        "testReportDocument",
+        "testReportDocument_1_language",
+        "en-IE",
+    ),
+    opt("testReportDocument", "testReportDocument_1_integrity", ""),
+    // The ten texts of Art. 74(1), each owed by itself.
+    req(
+        "wasteBatteryManagement.endUserRoleInWastePrevention",
+        "wasteBatteryManagement_endUserRoleInWastePrevention_en-IE",
+        "Charge to 80 % for daily use and store it half charged",
+    ),
+    req(
+        "wasteBatteryManagement.endUserRoleInSeparateCollection",
+        "wasteBatteryManagement_endUserRoleInSeparateCollection_en-IE",
+        "Return the battery to a collection point and never put it in household waste",
+    ),
+    req(
+        "wasteBatteryManagement.separateCollectionPoints",
+        "wasteBatteryManagement_separateCollectionPoints_en-IE",
+        "Any dealer and the municipal collection points",
+    ),
+    req(
+        "wasteBatteryManagement.takeBackCollectionPoints",
+        "wasteBatteryManagement_takeBackCollectionPoints_en-IE",
+        "Every dealer takes the battery back free of charge",
+    ),
+    req(
+        "wasteBatteryManagement.preparationForReuseFacilities",
+        "wasteBatteryManagement_preparationForReuseFacilities_en-IE",
+        "The battery centre of Acme Energy GmbH in Erfurt",
+    ),
+    req(
+        "wasteBatteryManagement.preparationForRepurposingFacilities",
+        "wasteBatteryManagement_preparationForRepurposingFacilities_en-IE",
+        "The battery centre of Acme Energy GmbH in Erfurt",
+    ),
+    req(
+        "wasteBatteryManagement.wasteBatteryTreatmentFacilities",
+        "wasteBatteryManagement_wasteBatteryTreatmentFacilities_en-IE",
+        "A permitted recycler under contract with the manufacturer",
+    ),
+    req(
+        "wasteBatteryManagement.wasteBatterySafetyInstructions",
+        "wasteBatteryManagement_wasteBatterySafetyInstructions_en-IE",
+        "Do not open or puncture or short-circuit the battery",
+    ),
+    req(
+        "wasteBatteryManagement.batteryLabelSymbolMeaning",
+        "wasteBatteryManagement_batteryLabelSymbolMeaning_en-IE",
+        "The crossed-out wheeled bin means separate collection",
+    ),
+    req(
+        "wasteBatteryManagement.batterySubstancesImpact",
+        "wasteBatteryManagement_batterySubstancesImpact_en-IE",
+        "The electrolyte is harmful to people and water",
     ),
     // ── Due diligence (Annex XIII point 1(d)) ─────────────────────────────
     // Both optional, because the same template serves a battery placed before
-    // 18 August 2027, for which they are not to be filled, and one placed from
+    // 18 August 2028, for which they are not to be filled, and one placed from
     // then, for which they are owed. Fill both for a battery placed on or after
     // that date, unless Art. 47 exempts it: `dueDiligenceOperatorScope` is
     // `subject` or `belowTurnoverThreshold`, and `dueDiligenceUrl` is the address
@@ -428,28 +570,35 @@ const COMMON: &[Column] = &[
         "subject",
     ),
     // ── Composition ───────────────────────────────────────────────────────
+    // The composition is owed as one text. The materials by weight say more than
+    // it, and are optional.
     req(
+        "detailedComposition",
+        "detailedComposition_en-IE",
+        "Cathode: lithium iron phosphate 94 %. Anode: graphite 96 %. Electrolyte: lithium hexafluorophosphate",
+    ),
+    opt(
         "cathodeMaterial",
         "cathode_1_name",
         "Lithium iron phosphate",
     ),
-    req("cathodeMaterial", "cathode_1_weightPct", "94.0"),
-    req("cathodeMaterial", "cathode_1_casNumber", "15365-14-7"),
-    req("anodeMaterial", "anode_1_name", "Graphite"),
-    req("anodeMaterial", "anode_1_weightPct", "96.0"),
-    req("anodeMaterial", "anode_1_casNumber", "7782-42-5"),
-    req(
+    opt("cathodeMaterial", "cathode_1_weightPct", "94.0"),
+    opt("cathodeMaterial", "cathode_1_casNumber", "15365-14-7"),
+    opt("anodeMaterial", "anode_1_name", "Graphite"),
+    opt("anodeMaterial", "anode_1_weightPct", "96.0"),
+    opt("anodeMaterial", "anode_1_casNumber", "7782-42-5"),
+    opt(
         "electrolyteMaterial",
         "electrolyte_1_name",
         "Lithium hexafluorophosphate",
     ),
-    req("electrolyteMaterial", "electrolyte_1_weightPct", "99.0"),
-    req(
+    opt("electrolyteMaterial", "electrolyte_1_weightPct", "99.0"),
+    opt(
         "electrolyteMaterial",
         "electrolyte_1_casNumber",
         "21324-40-3",
     ),
-    req(
+    opt(
         "componentPartNumbers",
         "componentPartNumbers",
         "ACME-CELL-100;ACME-BMS-48",
@@ -463,8 +612,8 @@ const COMMON: &[Column] = &[
 /// operator to fill in data the guidance does not ask them for.
 const PERFORMANCE: &[Column] = &[
     req(
-        "expectedLifetimeReferenceTest",
-        "expectedLifetimeReferenceTest",
+        "cycleLifeReferenceTest",
+        "cycleLifeReferenceTest_en-IE",
         "IEC 61960-3:2017 §7.6",
     ),
     req("cycleLifeTestCRate", "cycleLifeTestCRate", "1.0"),
@@ -479,48 +628,52 @@ const PERFORMANCE: &[Column] = &[
         "91.5",
     ),
     req(
-        "dynamicPerformance",
+        "dynamicPerformance.ratedCapacityAh",
         "dynamicPerformance_ratedCapacityAh",
         "100.0",
     ),
     req(
-        "dynamicPerformance",
+        "dynamicPerformance.capacityFadePct",
         "dynamicPerformance_capacityFadePct",
         "3.0",
     ),
-    req("dynamicPerformance", "dynamicPerformance_powerW", "4800.0"),
     req(
-        "dynamicPerformance",
+        "dynamicPerformance.powerW",
+        "dynamicPerformance_powerW",
+        "4800.0",
+    ),
+    req(
+        "dynamicPerformance.powerFadePct",
         "dynamicPerformance_powerFadePct",
         "2.5",
     ),
     req(
-        "dynamicPerformance",
+        "dynamicPerformance.internalResistanceMohm",
         "dynamicPerformance_internalResistanceMohm",
         "14.0",
     ),
     req(
-        "dynamicPerformance",
+        "dynamicPerformance.internalResistanceIncreasePct",
         "dynamicPerformance_internalResistanceIncreasePct",
         "4.0",
     ),
-    req(
-        "dynamicPerformance",
+    opt(
+        "dynamicPerformance.roundTripEfficiencyPct",
         "dynamicPerformance_roundTripEfficiencyPct",
         "96.0",
     ),
-    req(
-        "dynamicPerformance",
+    opt(
+        "dynamicPerformance.roundTripEfficiencyFadePct",
         "dynamicPerformance_roundTripEfficiencyFadePct",
         "4.5",
     ),
     req(
-        "dynamicPerformance",
+        "dynamicPerformance.expectedLifetimeCycles",
         "dynamicPerformance_expectedLifetimeCycles",
         "3000",
     ),
     req(
-        "dynamicPerformance",
+        "dynamicPerformance.expectedLifetimeYears",
         "dynamicPerformance_expectedLifetimeYears",
         "12.0",
     ),
@@ -657,7 +810,7 @@ fn csv_cell(value: &str) -> String {
 /// `BatteryFacts::default()`, under which the due diligence row answers
 /// `Undetermined` instead of the `NotApplicable` it is for such a battery.
 ///
-/// They are the obligations of a battery placed before 18 August 2027: the due
+/// They are the obligations of a battery placed before 18 August 2028: the due
 /// diligence report is not to be filled, so `dueDiligenceUrl` is
 /// `NotApplicable` under them. [`facts_from_due_diligence`] is the other side.
 #[cfg(test)]
@@ -668,7 +821,7 @@ pub(crate) fn facts_before_due_diligence() -> dpp_rules::batteries::battery_fact
     }
 }
 
-/// The facts of a battery placed on the market from 18 August 2027 by an operator
+/// The facts of a battery placed on the market from 18 August 2028 by an operator
 /// subject to Chapter VII.
 ///
 /// The due diligence report is owed under these facts, so `dueDiligenceUrl` is
@@ -679,7 +832,7 @@ pub(crate) fn facts_before_due_diligence() -> dpp_rules::batteries::battery_fact
 #[cfg(test)]
 pub(crate) fn facts_from_due_diligence() -> dpp_rules::batteries::battery_facts::BatteryFacts {
     dpp_rules::batteries::battery_facts::BatteryFacts {
-        placed_on_market: Some(dpp_rules::batteries::due_diligence::DUE_DILIGENCE_REQUIRED_FROM),
+        placed_on_market: Some(dpp_rules::batteries::due_diligence::DUE_DILIGENCE_PASSPORT_FROM),
         operator_scope: Some(dpp_rules::batteries::due_diligence::OperatorScope::Subject),
         ..dpp_rules::batteries::battery_facts::BatteryFacts::default()
     }
@@ -703,7 +856,7 @@ mod tests {
     /// Every data point `mandatory_fields` demands for a category has a column
     /// in that category's template. This is the assertion the fifteen-column
     /// template failed roughly forty times over, silently, because nothing
-    /// compared the two. It runs for a battery placed before 18 August 2027 and
+    /// compared the two. It runs for a battery placed before 18 August 2028 and
     /// for one placed from it, since the second owes a field the first does not.
     #[test]
     fn every_mandatory_field_has_a_column() {
@@ -741,7 +894,7 @@ mod tests {
     /// all-categories-in-one-file template would have walked straight into.
     ///
     /// A column is accepted if **either** placing date permits it. One template
-    /// serves a battery placed before 18 August 2027 and one placed from it, so a
+    /// serves a battery placed before 18 August 2028 and one placed from it, so a
     /// column the first must not fill may still be the second's to fill.
     #[test]
     fn no_column_offers_a_data_point_the_category_must_not_carry() {
@@ -766,7 +919,7 @@ mod tests {
     }
 
     /// The report's address is offered for one reason: a battery placed from
-    /// 18 August 2027 owes it. Before the date the same column answers
+    /// 18 August 2028 owes it. Before the date the same column answers
     /// `NotApplicable`, so the column is admitted by the second fact set and by
     /// no other.
     #[test]
@@ -780,7 +933,7 @@ mod tests {
                     facts_before_due_diligence()
                 ),
                 Requirement::NotApplicable,
-                "a {} battery placed before 18 August 2027 must not carry the report",
+                "a {} battery placed before 18 August 2028 must not carry the report",
                 category.as_str()
             );
             assert_eq!(
@@ -790,7 +943,7 @@ mod tests {
                     facts_from_due_diligence()
                 ),
                 Requirement::Mandatory,
-                "a {} battery placed from 18 August 2027 owes the report",
+                "a {} battery placed from 18 August 2028 owes the report",
                 category.as_str()
             );
             assert!(

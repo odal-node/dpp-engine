@@ -454,6 +454,14 @@ impl PassportService {
         // no-ops that half when the field is absent, so the reason code below
         // still names what actually failed.
         let first_publish = passport.published_at.is_none();
+        // A draft stored before an upgrade. Which fields may hold personal data is the
+        // version's to say, so a draft that moves to another is asked again.
+        let declared = passport.schema_version.clone();
+        super::create::declare_a_version_that_fits(&mut passport);
+        if passport.schema_version != declared {
+            super::create::guard_personal_data(&passport)
+                .map_err(|e| reject(REASON_SECTOR_DATA_INVALID, e))?;
+        }
         // The determination of the content about to be signed. Stays `None` when
         // none is made, which for a first publish is what gets stored.
         let mut determination: Option<ComplianceResult> = None;
@@ -1172,6 +1180,11 @@ mod tests {
                 electronic_address: None,
                 country: None,
                 did_web_url: None,
+                registered_trade_mark: None,
+                website: None,
+                email: None,
+                telephone: None,
+                identifier: None,
             },
             materials: vec![],
             co2e_per_unit: None,
@@ -1204,6 +1217,8 @@ mod tests {
             facility: None,
             seal: None,
             carrier_serial: None,
+            content_specifications: Default::default(),
+            left_out: Default::default(),
         }
     }
 
@@ -1507,6 +1522,8 @@ mod tests {
             country: "DE".into(),
             address: None,
             identifier: None,
+            locality: None,
+            region: None,
         });
         passport.operator_identifier = Some("529900T8BM49AURSDO55".into());
         assert!(
@@ -1679,6 +1696,7 @@ mod tests {
             facility_identifier: "4012345000009".into(),
             facility: None,
             product_category: "battery".into(),
+            category_in_group: None,
             data_carrier_uri: "https://id.example.com/01/09506000134352/21/abc123".into(),
             schema_version: "2.7.0".into(),
             jws_signature: None,

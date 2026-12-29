@@ -56,6 +56,11 @@ fn doc_with_the_old_spelling(id: PassportId) -> serde_json::Value {
             electronic_address: None,
             country: None,
             did_web_url: None,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: vec![],
         co2e_per_unit: None,
@@ -88,6 +93,8 @@ fn doc_with_the_old_spelling(id: PassportId) -> serde_json::Value {
         facility: None,
         seal: None,
         carrier_serial: None,
+        content_specifications: Default::default(),
+        left_out: Default::default(),
     };
 
     let mut doc = serde_json::to_value(&passport).expect("serialise passport");

@@ -129,14 +129,14 @@ fn refusal(why: AbandonError) -> Response {
 /// What the registry does hold, worded as the reason nothing was abandoned.
 fn held(lookup: &SubmissionLookup) -> String {
     let what = match lookup {
-        SubmissionLookup::Found { correlation_id, .. } => {
-            format!("under correlation identifier {correlation_id}")
+        SubmissionLookup::Found { task_id, .. } => {
+            format!("under task identifier {task_id}")
         }
-        SubmissionLookup::Ambiguous { candidates } => format!(
-            "under more than one correlation identifier ({})",
-            candidates.join(", ")
+        SubmissionLookup::Ambiguous { task_ids } => format!(
+            "under more than one task identifier ({})",
+            task_ids.join(", ")
         ),
-        _ => "under a correlation identifier this node does not know".to_owned(),
+        _ => "under a task identifier this node does not know".to_owned(),
     };
     format!(
         "The registry holds a submission for this passport's unique product identifier, {what}. \
@@ -237,7 +237,7 @@ mod tests {
         );
         assert_eq!(
             status(E::RegistryHoldsIt(SubmissionLookup::Ambiguous {
-                candidates: vec!["A".into(), "B".into()]
+                task_ids: vec!["A".into(), "B".into()]
             })),
             StatusCode::CONFLICT
         );
@@ -263,12 +263,12 @@ mod tests {
     #[test]
     fn a_submission_the_registry_holds_names_where_to_find_it() {
         let found = SubmissionLookup::Found {
-            correlation_id: "CORR-7".into(),
+            task_id: "CORR-7".into(),
             report: dpp_domain::ports::registry_sync::SubmissionReport::Processing,
         };
         assert!(held(&found).contains("CORR-7"));
         let several = SubmissionLookup::Ambiguous {
-            candidates: vec!["CORR-1".into(), "CORR-2".into()],
+            task_ids: vec!["CORR-1".into(), "CORR-2".into()],
         };
         let text = held(&several);
         assert!(text.contains("CORR-1") && text.contains("CORR-2"), "{text}");

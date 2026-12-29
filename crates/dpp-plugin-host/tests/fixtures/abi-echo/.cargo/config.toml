@@ -1,0 +1,3 @@
+# The linker that writes a component. It comes with Rust.
+[target.wasm32-unknown-unknown]
+linker = "wasm-component-ld"

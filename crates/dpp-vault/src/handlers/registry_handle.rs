@@ -52,7 +52,7 @@ use super::error::{
 ///
 /// The registry's identifiers are short; this only bounds what a caller can make
 /// this node hold in a row and echo in a message.
-const MAX_CORRELATION_ID_CHARS: usize = 200;
+const MAX_HANDLE_CHARS: usize = 200;
 
 /// `POST /api/v1/dpp/{dppId}/registry/handle` request.
 #[derive(Debug, Serialize, Deserialize)]
@@ -187,7 +187,7 @@ fn why_unconfirmed(passport_id: &str, confirmation: &SubmissionConfirmation) -> 
 /// given: not empty, bounded, and free of whitespace and control characters.
 fn well_formed(correlation_id: &str) -> bool {
     !correlation_id.is_empty()
-        && correlation_id.chars().count() <= MAX_CORRELATION_ID_CHARS
+        && correlation_id.chars().count() <= MAX_HANDLE_CHARS
         && !correlation_id
             .chars()
             .any(|c| c.is_whitespace() || c.is_control())
@@ -212,7 +212,7 @@ pub async fn record_registry_handle_handler(
     if !well_formed(correlation_id) {
         return validation_error(&format!(
             "correlationId must be the registry's identifier for the submission: not empty, at \
-             most {MAX_CORRELATION_ID_CHARS} characters, and without spaces or control \
+             most {MAX_HANDLE_CHARS} characters, and without spaces or control \
              characters."
         ));
     }
@@ -300,7 +300,7 @@ mod tests {
         assert!(!well_formed("tab\there"));
         assert!(!well_formed("line\nbreak"));
         assert!(!well_formed("nul\0byte"));
-        assert!(!well_formed(&"x".repeat(MAX_CORRELATION_ID_CHARS + 1)));
-        assert!(well_formed(&"x".repeat(MAX_CORRELATION_ID_CHARS)));
+        assert!(!well_formed(&"x".repeat(MAX_HANDLE_CHARS + 1)));
+        assert!(well_formed(&"x".repeat(MAX_HANDLE_CHARS)));
     }
 }

@@ -280,7 +280,7 @@ jobs:
           cp target/nextest/default/junit.xml results/vault.xml
           exit $test_exit
       # The SDK ABI round-trip (`tests/sdk_abi.rs`) compiles a real
-      # `export_plugin!` plugin to wasm32-wasip1 and drives it through the host:
+      # `export_plugin!` plugin to wasm32-unknown-unknown and drives it through the host:
       # the one test that sees the guest side of the ABI. It ran nowhere, and its
       # fixture drifted from the SDK until it no longer compiled. The target is
       # added here, not in rust-toolchain.toml, which keeps wasm targets out of
@@ -294,12 +294,13 @@ jobs:
       # a fresh graph on every run, so whatever crate versions were newest that
       # minute had their build scripts and proc-macros run on the runner, with
       # no review and no `cargo audit` (the `audit` job reads that lock too now).
-      - name: Build the SDK ABI fixture (wasm32-wasip1)
+      - name: Build the SDK ABI fixture (wasm32-unknown-unknown)
         working-directory: dpp-engine
         run: |
-          rustup target add wasm32-wasip1
-          cargo build --locked --release --target wasm32-wasip1 \
-            --manifest-path crates/dpp-plugin-host/tests/fixtures/abi-echo/Cargo.toml
+          rustup target add wasm32-unknown-unknown
+          # From its own directory, whose .cargo/config.toml selects the linker.
+          cd crates/dpp-plugin-host/tests/fixtures/abi-echo
+          cargo build --locked --release --target wasm32-unknown-unknown
       - name: Plugin host integration tests (incl. fuel sandbox and SDK ABI)
         working-directory: dpp-engine
         run: |

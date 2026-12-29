@@ -5,11 +5,13 @@
 //! cargo test -p dpp-plugin-host --features integration-tests -- --nocapture
 //! ```
 //!
-//! These tests compile minimal WAT (WebAssembly Text Format) modules at test
-//! time to exercise the full load → sandbox → invoke pipeline without needing
-//! pre-built `.wasm` product group plugin binaries.
+//! These tests write minimal components at test time (`support`) to exercise the full
+//! load → sandbox → invoke pipeline without needing pre-built `.wasm` product group
+//! plugin binaries.
 
 #![cfg(feature = "integration-tests")]
+
+mod support;
 
 use std::io::Write as IoWrite;
 
@@ -22,92 +24,19 @@ use dpp_plugin_host::{
     loader::{LoadedPlugin, discover_plugins},
     runtime::build_engine,
 };
-
-// ---------------------------------------------------------------------------
-// WAT fixtures
-// ---------------------------------------------------------------------------
-
-/// A minimal compliant plugin:
-/// - `alloc` returns a fixed offset (4096) — well past the response data.
-/// - `dealloc` is a no-op (bump allocator never frees).
-/// - `calculate_metrics` ignores its inputs and returns a hardcoded AbiResult
-///   envelope at offset 0, length 55. The data segment at offset 0 holds the
-///   response.
-///
-/// JSON: `{"ok":{"complianceStatus":"PASSTHROUGH_NO_VALIDATION"}}`  (55 bytes)
-const PASSTHROUGH_WAT: &str = r#"
-(module
-  (memory (export "memory") 1)
-  (data (i32.const 0) "{\"ok\":{\"complianceStatus\":\"PASSTHROUGH_NO_VALIDATION\"}}")
-
-  (func (export "alloc") (param i32) (result i32)
-    i32.const 4096)
-
-  (func (export "dealloc") (param i32) (param i32))
-
-  (func (export "calculate_metrics") (param i32) (param i32) (result i64)
-    ;; packed return: (out_ptr=0 << 32) | out_len=55
-    i64.const 55)
-)
-"#;
-
-/// A plugin that attempts to grow memory past the 64 MiB `ResourceLimiter` cap.
-///
-/// `memory.grow 1600` requests 100 MiB (1600 × 64 KiB). The limiter must
-/// reject this and return -1.  If the limiter is absent, growth succeeds and
-/// the WAT hits `unreachable`, making the test fail.  When the limiter works
-/// correctly, the WAT takes the rejection path and returns the standard
-/// passthrough AbiResult — but `invoke_calculate` then sees `memory_capped`
-/// and surfaces the denial as an error (see `memory_cap_rejects_*`).
-const MEMORY_OVERFLOW_WAT: &str = r#"
-(module
-  (memory (export "memory") 1)
-  (data (i32.const 0) "{\"ok\":{\"complianceStatus\":\"PASSTHROUGH_NO_VALIDATION\"}}")
-
-  (func (export "alloc") (param i32) (result i32)
-    i32.const 4096)
-
-  (func (export "dealloc") (param i32) (param i32))
-
-  (func (export "calculate_metrics") (param i32) (param i32) (result i64)
-    ;; Request 1600 pages (100 MiB) — over the 64 MiB ResourceLimiter cap.
-    ;; memory.grow returns -1 when rejected, a non-negative page count on success.
-    i32.const 1600
-    memory.grow
-    i32.const -1
-    i32.ne
-    if
-      ;; Growth succeeded — limiter is absent. Trap so the test fails loudly.
-      unreachable
-    end
-    ;; Growth was correctly rejected. Return the standard passthrough result.
-    i64.const 55)
-)
-"#;
-
-/// A plugin whose `calculate_metrics` loops forever — used to verify the fuel
-/// metering sandbox kills the invocation rather than hanging the host.
-const INFINITE_LOOP_WAT: &str = r#"
-(module
-  (memory (export "memory") 1)
-
-  (func (export "alloc") (param i32) (result i32)
-    i32.const 4096)
-
-  (func (export "dealloc") (param i32) (param i32))
-
-  (func (export "calculate_metrics") (param i32) (param i32) (result i64)
-    (loop $spin (br $spin))
-    i64.const 0)
-)
-"#;
+use dpp_plugin_traits::PluginContext;
+use support::{Does, Fake, PASSTHROUGH};
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn compile_wat_to_temp_file(wat_src: &str) -> tempfile::NamedTempFile {
-    let wasm_bytes = wat::parse_str(wat_src).expect("WAT parse failed");
+fn passthrough() -> Fake<'static> {
+    Fake::that(Does::Assess(PASSTHROUGH, vec![], 0))
+}
+
+fn component_file(plugin: &Fake) -> tempfile::NamedTempFile {
+    let wasm_bytes = plugin.component();
     let mut f = tempfile::Builder::new()
         .suffix(".wasm")
         .tempfile()
@@ -119,7 +48,7 @@ fn compile_wat_to_temp_file(wat_src: &str) -> tempfile::NamedTempFile {
 
 /// Load a plugin the same way [`LoadedPlugin::from_file`] with `trusted_key:
 /// None` used to, before unsigned loading required an explicit opt-in. These
-/// tests load throwaway WAT fixtures, not real product group plugins, so unsigned
+/// tests load throwaway fixtures, not real product group plugins, so unsigned
 /// loading is the correct mode here — opt in for the duration of the call.
 ///
 /// SAFETY: mutates a process-global env var; sound because nextest runs each
@@ -215,6 +144,29 @@ fn battery_product_group_data() -> ProductGroupData {
         waste_battery_information: None,
         // The Art. 47 declaration, added in dpp-core 0.23.0.
         due_diligence_operator_scope: None,
+        eu_declaration_of_conformity_document: None,
+        dismantling_information_document: None,
+        spare_parts_document: None,
+        safety_measures_document: None,
+        test_report_document: None,
+        waste_battery_management: None,
+        chemical_symbols: None,
+        detailed_composition: None,
+        extinguishing_agent: None,
+        cycle_life_reference_test: None,
+        not_in_use_temperature_range_test: None,
+        cycle_life_discharge_c_rate: None,
+        battery_product_number: None,
+        battery_other_identification_element: None,
+        certified_usable_energy_kwh: None,
+        power_to_energy_ratio_w_per_wh: None,
+        initial_self_discharge_rate: None,
+        due_diligence_assurances: None,
+        carbon_footprint_declaration: None,
+        minimal_voltage_temperature_range: None,
+        nominal_voltage_temperature_range: None,
+        maximum_voltage_temperature_range: None,
+        separate_collection_symbol_applied: None,
     }))
 }
 
@@ -267,16 +219,16 @@ fn passthrough_when_no_plugin_registered_for_product_group() {
 }
 
 #[test]
-fn load_wat_plugin_and_invoke_calculate() {
+fn load_plugin_and_invoke_calculate() {
     let engine = build_engine().expect("build engine failed");
-    let tmp = compile_wat_to_temp_file(PASSTHROUGH_WAT);
+    let tmp = component_file(&passthrough());
 
     let plugin = load_unsigned_test_plugin(&engine, tmp.path(), "battery")
         .expect("LoadedPlugin::from_file failed");
 
     let input = serde_json::json!({"chemistry": "LFP", "capacityKwh": 10.0});
     let result = plugin
-        .invoke_calculate(&input)
+        .invoke_calculate(&input, &PluginContext::default())
         .expect("invoke_calculate failed");
 
     assert!(
@@ -284,7 +236,7 @@ fn load_wat_plugin_and_invoke_calculate() {
             result.compliance_status,
             dpp_domain::compliance::ComplianceStatus::PassthroughNoValidation
         ),
-        "WAT passthrough plugin must return PassthroughNoValidation; got {:?}",
+        "passthrough plugin must return PassthroughNoValidation; got {:?}",
         result.compliance_status
     );
 }
@@ -292,7 +244,7 @@ fn load_wat_plugin_and_invoke_calculate() {
 #[test]
 fn register_plugin_and_compute_via_host() {
     let engine = build_engine().expect("build engine");
-    let tmp = compile_wat_to_temp_file(PASSTHROUGH_WAT);
+    let tmp = component_file(&passthrough());
 
     let plugin = load_unsigned_test_plugin(&engine, tmp.path(), "battery")
         .expect("LoadedPlugin::from_file failed");
@@ -324,48 +276,42 @@ fn register_plugin_and_compute_via_host() {
 #[test]
 fn fuel_exhaustion_returns_error_not_panic() {
     let engine = build_engine().expect("build engine");
-    let tmp = compile_wat_to_temp_file(INFINITE_LOOP_WAT);
+    let tmp = component_file(&Fake::that(Does::Loop));
 
     let plugin = load_unsigned_test_plugin(&engine, tmp.path(), "battery")
         .expect("LoadedPlugin::from_file failed");
 
     let input = serde_json::json!({});
-    let result = plugin.invoke_calculate(&input);
+    let result = plugin.invoke_calculate(&input, &PluginContext::default());
 
     assert!(
         result.is_err(),
         "infinite-loop plugin must return Err (fuel exhaustion), not hang or panic"
     );
     let err_msg = result.unwrap_err().to_string().to_lowercase();
-    // Wasmtime surfaces fuel exhaustion as a trap (older) or "error while
-    // executing" (Wasmtime ≥45). Any execution-termination message confirms
-    // the sandbox killed the invocation rather than hanging the host.
     assert!(
-        err_msg.contains("fuel")
-            || err_msg.contains("trap")
-            || err_msg.contains("out of")
-            || err_msg.contains("executing"),
-        "error must indicate sandbox termination, got: {err_msg}"
+        err_msg.starts_with("fuel exhausted"),
+        "error must name the limit, got: {err_msg}"
     );
 }
 
 /// Regression (W-9): the `ResourceLimiter` in `build_store` must enforce the
-/// 64 MiB memory cap.  `MEMORY_OVERFLOW_WAT` requests 100 MiB; the limiter
+/// 64 MiB memory cap. `Does::GrowMemory` requests 100 MiB; the limiter
 /// denies it (`memory.grow` → -1, no host OOM) and sets `memory_capped`, which
 /// `invoke_calculate` surfaces as a fail-closed error whose message contains
 /// "memory cap" (runtime.rs / loader.rs contract; the host emits
-/// PLUGIN_MEM_CAPPED off it). If the limiter were absent, the WAT would trap
+/// PLUGIN_MEM_CAPPED off it). If the limiter were absent, the plugin would trap
 /// via `unreachable` instead. Either way the invocation must NOT return `Ok`.
 #[test]
 fn memory_cap_rejects_over_budget_allocation() {
     let engine = build_engine().expect("build engine");
-    let tmp = compile_wat_to_temp_file(MEMORY_OVERFLOW_WAT);
+    let tmp = component_file(&Fake::that(Does::GrowMemory));
 
     let plugin = load_unsigned_test_plugin(&engine, tmp.path(), "battery")
         .expect("LoadedPlugin::from_file failed");
 
     let input = serde_json::json!({});
-    let result = plugin.invoke_calculate(&input);
+    let result = plugin.invoke_calculate(&input, &PluginContext::default());
 
     let err = result
         .expect_err("over-budget growth must fail closed, not return Ok")
@@ -382,7 +328,7 @@ fn discover_plugins_finds_wasm_files_in_dir() {
     let dir = tempfile::tempdir().expect("tempdir failed");
 
     // Create two fake .wasm files and one non-.wasm file.
-    let wasm_bytes = wat::parse_str(PASSTHROUGH_WAT).expect("parse WAT");
+    let wasm_bytes = passthrough().component();
     std::fs::write(dir.path().join("product-group-battery.wasm"), &wasm_bytes).unwrap();
     std::fs::write(dir.path().join("product-group-textile.wasm"), &wasm_bytes).unwrap();
     std::fs::write(dir.path().join("readme.txt"), b"ignored").unwrap();

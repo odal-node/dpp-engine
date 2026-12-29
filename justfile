@@ -747,8 +747,8 @@ build-plugins *PLUGINS:
     #!/usr/bin/env bash
     set -euo pipefail
     CORE_DIR="../dpp-core"
-    if [ ! -d "$CORE_DIR/plugins" ]; then
-        echo "ERROR: $CORE_DIR/plugins not found — this recipe needs the sibling"
+    if [ ! -d "$CORE_DIR/plugins/product-groups" ]; then
+        echo "ERROR: $CORE_DIR/plugins/product-groups not found — this recipe needs the sibling"
         echo "dpp-core checkout (the same one 'just core-local' patches against)."
         exit 1
     fi
@@ -756,22 +756,22 @@ build-plugins *PLUGINS:
     mkdir -p "$DEST"
     SELECTED="{{PLUGINS}}"
     if [ -z "$SELECTED" ]; then
-        SELECTED="$(ls -d "$CORE_DIR"/plugins/product-group-* | xargs -n1 basename)"
+        SELECTED="$(ls -d "$CORE_DIR"/plugins/product-groups/product-group-* | xargs -n1 basename)"
     fi
     for raw in $SELECTED; do
         name="${raw#product-group-}"
-        dir="$CORE_DIR/plugins/product-group-${name}"
+        dir="$CORE_DIR/plugins/product-groups/product-group-${name}"
         if [ ! -d "$dir" ]; then echo "skip: no such plugin '$dir'"; continue; fi
         echo "Building product-group-${name}..."
-        ( cd "$dir" && cargo build --target wasm32-wasip1 --release )
+        bash "$CORE_DIR/scripts/build-plugin.sh" "$dir"
         # The plugins share ONE cargo workspace, so cargo writes to
-        # plugins/target — not plugins/product-group-<name>/target. This read the
+        # plugins/target — not a target directory of the plugin's own. This read the
         # per-crate path, which stale target dirs from an older layout still
         # populate, so `ls | head -n1` found a months-old binary, `cp` succeeded,
         # and the recipe reported success while shipping it. Name the artifact
         # instead of globbing, so a miss is an error rather than a wrong file.
         # cargo turns the crate name's hyphens into underscores.
-        art="$CORE_DIR/plugins/target/wasm32-wasip1/release/product_group_${name//-/_}.wasm"
+        art="$CORE_DIR/plugins/target/wasm32-unknown-unknown/release/product_group_${name//-/_}.wasm"
         if [ ! -f "$art" ]; then
             echo "ERROR: cargo reported success but $art does not exist."
             exit 1
@@ -820,7 +820,7 @@ check-plugins:
             bad=1
             continue
         fi
-        dir="$CORE_DIR/plugins/product-group-${name}"
+        dir="$CORE_DIR/plugins/product-groups/product-group-${name}"
         if [ ! -d "$dir" ]; then
             echo "NO SOURCE: $art has no $dir to compare against — delete it, or build it with 'just build-plugins'"
             bad=1

@@ -42,7 +42,9 @@ use dpp_types::{
 };
 
 use super::PassportService;
-use super::create::{apply_compliance, apply_lint, apply_patch, guard_personal_data};
+use super::create::{
+    apply_compliance, apply_lint, apply_patch, declare_a_version_that_fits, guard_personal_data,
+};
 
 /// Why an amendment did not complete.
 ///
@@ -198,8 +200,12 @@ impl PassportService {
         //
         // The consequence is deliberate too — a passport amended years after
         // issuance is re-signed under the classes that governed it originally.
+        //
+        // Unless that version cannot hold the data: a document older than a change
+        // that needs a lens is read in the new form, and has no classes for it there.
 
         apply_patch(&mut successor, patch)?;
+        declare_a_version_that_fits(&mut successor);
         guard_personal_data(&successor)?;
         apply_compliance(&mut successor, &*self.compliance)?;
         apply_lint(&mut successor);

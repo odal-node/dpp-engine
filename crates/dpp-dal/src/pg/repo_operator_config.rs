@@ -103,6 +103,8 @@ impl OperatorConfigRepository for PgOperatorConfigRepo {
             // above when this is unset, and leaving it unset keeps the snapshot's
             // bytes as they were.
             identifier: None,
+            locality: None,
+            region: None,
         }))
     }
 

@@ -21,10 +21,10 @@ use dpp_domain::{
     passport::PassportId,
     schemas::VersionedSchemaRegistry,
     unsold_goods::{
-        CitedDocument, CnCategory, DeliveryComparison, DiscardRecord, DiscardedProductLine,
-        DisclosingEntity, EvidenceKind, EvidenceRequirement, ExcludedRecord, ExclusionReason,
-        FigureComparison, FinancialYear, LineDescriptions, UnsoldGoodsReport, aggregate,
-        annex_i_table, compare_deliveries, derogations_missing_documents,
+        CitedDocument, DeliveryComparison, DiscardRecord, DiscardedProductLine, DisclosingEntity,
+        EvidenceKind, EvidenceRequirement, ExcludedRecord, ExclusionReason, FigureComparison,
+        FinancialYear, LineDescription, UnsoldGoodsReport, aggregate, annex_i_table,
+        compare_deliveries, derogations_missing_documents, line_descriptions,
         schemas::{DISCLOSURE_SCHEMA_KEY, document_schemas},
     },
 };
@@ -48,6 +48,13 @@ use crate::{
 
 /// The first member of `sent` that `read` has no place for, at any depth.
 fn unknown_member<'a>(sent: &'a Value, read: &Value) -> Option<&'a str> {
+    if let Some(items) = sent.as_array() {
+        let read = read.as_array()?;
+        return items
+            .iter()
+            .zip(read)
+            .find_map(|(sent, read)| unknown_member(sent, read));
+    }
     sent.as_object()?.iter().find_map(|(name, value)| {
         read.get(name)
             .map_or(Some(name.as_str()), |read| unknown_member(value, read))
@@ -80,16 +87,10 @@ pub struct DraftUnsoldGoodsRequest {
     pub financial_year: FinancialYear,
     #[serde(deserialize_with = "core_type")]
     pub entity: DisclosingEntity,
-    pub line_descriptions: Vec<LineDescriptionInput>,
+    #[serde(deserialize_with = "core_type")]
+    pub line_descriptions: Vec<LineDescription>,
     pub measures_taken: String,
     pub measures_planned: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LineDescriptionInput {
-    pub cn_categories: Vec<String>,
-    pub description: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -157,7 +158,8 @@ pub struct ReportPublishRequest {
     pub financial_year: FinancialYear,
     #[serde(deserialize_with = "core_type")]
     pub entity: DisclosingEntity,
-    pub line_descriptions: Vec<LineDescriptionInput>,
+    #[serde(deserialize_with = "core_type")]
+    pub line_descriptions: Vec<LineDescription>,
     pub measures_taken: String,
     pub measures_planned: String,
     #[serde(default)]
@@ -237,36 +239,6 @@ fn disclosure_schemas() -> &'static VersionedSchemaRegistry {
     REGISTRY.get_or_init(document_schemas)
 }
 
-fn line_descriptions(inputs: Vec<LineDescriptionInput>) -> Result<LineDescriptions, Box<Response>> {
-    let mut descriptions = BTreeMap::new();
-    for (index, input) in inputs.into_iter().enumerate() {
-        let mut categories = input
-            .cn_categories
-            .iter()
-            .map(|category| {
-                CnCategory::parse(category).map_err(|error| {
-                    Box::new(validation_error(&format!(
-                        "`lineDescriptions[{index}].cnCategories` has an invalid category: {error}."
-                    )))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        categories.sort();
-        categories.dedup();
-        if categories.is_empty() {
-            return Err(Box::new(validation_error(&format!(
-                "`lineDescriptions[{index}].cnCategories` must not be empty."
-            ))));
-        }
-        if descriptions.insert(categories, input.description).is_some() {
-            return Err(Box::new(validation_error(
-                "`lineDescriptions` contains the same category list more than once.",
-            )));
-        }
-    }
-    Ok(descriptions)
-}
-
 fn disclosure_schema_errors(report: &UnsoldGoodsReport) -> Result<Vec<FieldError>, Box<Response>> {
     let registry = disclosure_schemas();
     let Some((version, _)) = registry.latest(DISCLOSURE_SCHEMA_KEY) else {
@@ -315,7 +287,8 @@ async fn compute_draft(
     state: &AppState,
     body: DraftUnsoldGoodsRequest,
 ) -> Result<ComputedDraft, Box<Response>> {
-    let descriptions = line_descriptions(body.line_descriptions)?;
+    let descriptions = line_descriptions(body.line_descriptions)
+        .map_err(|error| Box::new(validation_error(&format!("`lineDescriptions`: {error}."))))?;
     let year = body.financial_year;
     let stored = state
         .discard_records
@@ -836,4 +809,36 @@ pub async fn unsold_goods_disclosure_list_handler(
         }
     }
     Json(views).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::DraftUnsoldGoodsRequest;
+
+    /// Core reads past a member it does not have. A line of a request is held to core's
+    /// members like the other parts of it, though the lines are a list.
+    #[test]
+    fn a_member_a_line_description_does_not_have_is_refused() {
+        let mut request = json!({
+            "financialYear": { "start": "2026-01-01", "end": "2026-12-31" },
+            "entity": {
+                "name": "Test Operator GmbH",
+                "identifier": { "type": "euid", "value": "DE-TEST-123" },
+                "scope": { "type": "standalone" }
+            },
+            "lineDescriptions": [{ "cnCategories": ["42"], "description": "Clothing" }],
+            "measuresTaken": "Repair",
+            "measuresPlanned": "Donation"
+        });
+        serde_json::from_value::<DraftUnsoldGoodsRequest>(request.clone()).unwrap();
+
+        request["lineDescriptions"][0]["note"] = json!("lost if it were read past");
+        let error = serde_json::from_value::<DraftUnsoldGoodsRequest>(request).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown field `note`"),
+            "{error}"
+        );
+    }
 }

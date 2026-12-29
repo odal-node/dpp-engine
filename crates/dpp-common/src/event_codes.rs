@@ -123,7 +123,6 @@ pub const MUTABLE_FIELDS: &[&str] = &[
     "seal",
     "qrCodeUrl",
     "publishedAt",
-    "retentionLocked",
     "updatedAt",
     "lintResult",
 ];

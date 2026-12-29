@@ -300,6 +300,11 @@ fn draft_of(product_group: ProductGroup, data: serde_json::Value) -> Passport {
             electronic_address: None,
             country: None,
             did_web_url: None,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: vec![],
         co2e_per_unit: None,
@@ -343,9 +348,13 @@ fn draft_of(product_group: ProductGroup, data: serde_json::Value) -> Passport {
             country: "DE".into(),
             address: None,
             identifier: None,
+            locality: None,
+            region: None,
         }),
         seal: None,
         carrier_serial: None,
+        content_specifications: Default::default(),
+        left_out: Default::default(),
     }
 }
 

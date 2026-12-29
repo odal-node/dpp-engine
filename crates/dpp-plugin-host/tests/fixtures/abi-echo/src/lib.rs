@@ -1,20 +1,13 @@
 //! Minimal `export_plugin!` fixture for the host's `wasm-fixture-tests` suite.
 //!
-//! The plugin echoes its input back as the passport payload and surfaces the
-//! `co2e` field as the CO2e metric. Its only job is to make the SDK-generated
-//! Wasm ABI (`describe`/`calculate_metrics`/`generate_passport` + `alloc`/
-//! `dealloc` + `write_output`/`read_input` packing) observable end-to-end when
-//! driven by the real wasmtime host — something the hand-rolled WAT fixtures
-//! cannot do.
-//!
-//! `meta` and `capabilities` are left to the trait's defaults, built from
-//! `plugin_identity` and `schema_version_range`, so `describe` reports what a
-//! real plugin written against this SDK reports.
+//! The plugin surfaces the `co2e` field as the CO2e metric and warns with the date it was
+//! given. Its only job is to make a component built with the SDK observable end to end in
+//! this host, which the hand-written plugins of `tests/support` cannot.
 
 use dpp_plugin_sdk::export_plugin;
 use dpp_plugin_sdk::traits::{
-    DppProductGroupPlugin, METRIC_CO2E_SCORE, PluginComplianceStatus, PluginError, PluginIdentity,
-    PluginInput, PluginResult, SchemaVersionRange,
+    DppProductGroupPlugin, METRIC_CO2E_SCORE, PluginComplianceStatus, PluginContext, PluginError,
+    PluginFinding, PluginIdentity, PluginInput, PluginResult, SchemaVersionRange,
 };
 use serde_json::Value;
 
@@ -27,7 +20,10 @@ impl DppProductGroupPlugin for EchoPlugin {
             product_group: "abi-echo",
             name: "ABI Echo Fixture",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Echoes its input; exercises the export_plugin! ABI",
+            description: "Echoes its input; exercises the export_plugin! contract",
+            license: env!("CARGO_PKG_LICENSE"),
+            author: "The host's tests",
+            homepage: None,
         }
     }
 
@@ -38,7 +34,11 @@ impl DppProductGroupPlugin for EchoPlugin {
         }
     }
 
-    fn validate_input(&self, input: &PluginInput) -> Result<(), PluginError> {
+    fn validate_input(
+        &self,
+        input: &PluginInput,
+        _context: &PluginContext,
+    ) -> Result<(), PluginError> {
         if input.get("co2e").and_then(Value::as_f64).is_some() {
             Ok(())
         } else {
@@ -48,16 +48,16 @@ impl DppProductGroupPlugin for EchoPlugin {
         }
     }
 
-    fn calculate_metrics(&self, input: &PluginInput) -> Result<PluginResult, PluginError> {
-        self.validate_input(input)?;
+    fn calculate_metrics(
+        &self,
+        input: &PluginInput,
+        context: &PluginContext,
+    ) -> Result<PluginResult, PluginError> {
         let co2e = input.get("co2e").and_then(Value::as_f64);
+        let day = context.law_in_force_on.clone().unwrap_or_default();
         Ok(PluginResult::new(PluginComplianceStatus::NotAssessed)
-            .maybe_metric(METRIC_CO2E_SCORE, co2e))
-    }
-
-    fn generate_passport(&self, input: PluginInput) -> Result<Value, PluginError> {
-        self.validate_input(&input)?;
-        Ok(input)
+            .maybe_metric(METRIC_CO2E_SCORE, co2e)
+            .with_warning(PluginFinding::new("echo.day", "", day)))
     }
 }
 

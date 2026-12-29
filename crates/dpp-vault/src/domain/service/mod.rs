@@ -809,6 +809,15 @@ mod separate_commit_tests {
 
     #[async_trait]
     impl RegistrySyncOutbox for CaptureRegistryOutbox {
+        async fn resubmit(
+            &self,
+            _: PassportId,
+            _: serde_json::Value,
+            _: String,
+        ) -> Result<(), DppError> {
+            Ok(())
+        }
+
         async fn commit_publish(
             &self,
             passport: &Passport,
@@ -1092,6 +1101,11 @@ mod snapshot_render_tests {
                 electronic_address: None,
                 country: None,
                 did_web_url: None,
+                registered_trade_mark: None,
+                website: None,
+                email: None,
+                telephone: None,
+                identifier: None,
             },
             materials: vec![],
             co2e_per_unit: None,
@@ -1124,6 +1138,8 @@ mod snapshot_render_tests {
             facility: None,
             seal: None,
             carrier_serial: None,
+            content_specifications: Default::default(),
+            left_out: Default::default(),
         }
     }
 

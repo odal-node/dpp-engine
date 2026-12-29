@@ -713,6 +713,11 @@ mod label_resolution {
                 electronic_address: None,
                 country: None,
                 did_web_url: None,
+                registered_trade_mark: None,
+                website: None,
+                email: None,
+                telephone: None,
+                identifier: None,
             },
             materials: vec![],
             co2e_per_unit: None,
@@ -745,6 +750,8 @@ mod label_resolution {
             facility: None,
             seal: None,
             carrier_serial: None,
+            content_specifications: Default::default(),
+            left_out: Default::default(),
         }
     }
 

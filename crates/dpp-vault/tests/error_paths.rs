@@ -838,7 +838,6 @@ impl dpp_common::plugin_admin::PluginAdmin for StubPluginAdmin {
         _product_group: &str,
         _artifact: Vec<u8>,
         _sig: Vec<u8>,
-        _precompiled: bool,
     ) -> Result<
         dpp_common::plugin_admin::InstalledPlugin,
         dpp_common::plugin_admin::PluginInstallError,

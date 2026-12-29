@@ -1,14 +1,45 @@
 //! Integration tests for battery product group DPP lifecycle.
 
 #![cfg(feature = "integration-tests")]
-// A complete industrial battery is 38 mandatory fields, and `serde_json::json!`
-// recurses once per token — the default limit of 128 is not enough to expand a
-// body that size.
-#![recursion_limit = "256"]
-
 mod helpers;
 
+use dpp_dal::pg::PgDal;
 use helpers::{TestClient, make_jwt, seed_complete_operator, start_postgres, start_vault};
+use serde_json::{Value, json};
+
+/// The complete industrial battery of the demo, placed on the market once it owes a
+/// passport. The file is what an operator is shown, so it is what is published here.
+fn complete_battery() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../ops/demo/samples/battery-post-cutoff.json"
+    ))
+    .expect("the demo battery is JSON")
+}
+
+async fn create(client: &TestClient, body: &Value) -> String {
+    let resp = client.post_json("/api/v1/dpp", body.clone()).await;
+    let status = resp.status();
+    let made: Value = resp.json().await.expect("an answer in JSON");
+    assert_eq!(status, 201, "{made}");
+    made["id"].as_str().expect("an id").to_owned()
+}
+
+/// Write to a stored passport what an older release would have stored there.
+async fn store(dal: &PgDal, id: &str, change: impl FnOnce(&mut Value)) {
+    let mut doc: Value =
+        dpp_dal::pg::sqlx::query_scalar("SELECT doc FROM odal.passport WHERE id = $1::uuid")
+            .bind(id)
+            .fetch_one(dal.pool())
+            .await
+            .expect("the stored passport");
+    change(&mut doc);
+    dpp_dal::pg::sqlx::query("UPDATE odal.passport SET doc = $2 WHERE id = $1::uuid")
+        .bind(id)
+        .bind(doc)
+        .execute(dal.pool())
+        .await
+        .expect("store it as it was");
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_battery_create_publish_resolve() {
@@ -18,83 +49,11 @@ async fn test_battery_create_publish_resolve() {
     let token = make_jwt("00000000-0000-0000-0000-000000000001");
     let client = TestClient::new(&vault_url, &token);
 
-    // 1. POST /api/v1/dpp — battery product group with all 12 mandatory fields
-    let create_body = serde_json::json!({
-        "productName": "EcoBattery LFP 3000",
-        "manufacturer": {
-            "name": "Example Batteries GmbH",
-            "address": "Prenzlauer Berg, Berlin, DE"
-        },
-        "materials": [
-            {"name": "Lithium Iron Phosphate", "weightKg": 1.2}
-        ],
-        // An industrial battery publishes only with its placing date: the due
-        // diligence row is answered as of it, and the gate refuses without it.
-        "placedOnMarketDate": "2026-07-15",
-        // The complete content the Battery Regulation makes mandatory for an
-        // industrial battery — 38 fields, not the six that merely satisfy the
-        // schema. This is the one test whose subject *is* a battery passport, so
-        // it publishes a complete one; the other suites use `portable`, which the
-        // Commission's guidance does not cover and which is therefore ungated.
-        //
-        // NMC rather than LFP: cobalt and nickel recycled content are mandatory
-        // here, and core refuses a positive declaration for a metal the
-        // chemistry does not contain. An LFP industrial battery cannot satisfy
-        // both rules at once.
-        "productGroupData": {
-            "productGroup": "battery",
-            "productIdentifier": { "scheme": "gs1", "gtin": "09506000134352" },
-            "batteryType": "industrial",
-            "batteryChemistry": "NMC",
-            "batteryPassportNumber": "BP-2026-000042",
-            "batteryModelId": "GC-IND-48/100",
-            "manufacturingPlace": "Berlin, DE",
-            "manufacturingDate": "2026-06-15T00:00:00Z",
-            "batteryStatus": "original",
-            "batteryWeightKg": 24.5,
-            "nominalVoltageV": 48.0,
-            "minimalVoltageV": 40.0,
-            "maximumVoltageV": 54.6,
-            "nominalCapacityAh": 100.0,
-            "co2ePerUnitKg": 45.2,
-            "originalPowerCapabilityW": 4800.0,
-            "powerLimitMinW": 200.0,
-            "powerLimitMaxW": 5200.0,
-            "internalCellResistanceMohm": 1.4,
-            "internalPackResistanceMohm": 12.0,
-            "notInUseTemperatureRange": {"minC": -20.0, "maxC": 60.0},
-            "notInUseTemperatureReferenceTest": "IEC 62660-1:2018 storage",
-            "expectedLifetimeCycles": 3000,
-            "recycledContentCobaltPct": 16.0,
-            "recycledContentLithiumPct": 12.5,
-            "recycledContentNickelPct": 6.0,
-            "recycledContentLeadPct": 0.0,
-            "renewableContentPct": 8.0,
-            "usableExtinguishingAgent": "Water, CO2, ABC dry powder",
-            "hazardousSubstances": [
-                {"name": "Lithium hexafluorophosphate", "casNumber": "21324-40-3", "concentrationPct": 1.2}
-            ],
-            "criticalRawMaterials": [
-                {"name": "Cobalt", "casNumber": "7440-48-4", "weightGrams": 300.0}
-            ],
-            "cathodeMaterial": [{"name": "LiNiMnCoO2", "weightPct": 32.0}],
-            "anodeMaterial": [{"name": "Graphite", "weightPct": 18.0}],
-            "electrolyteMaterial": [{"name": "LiPF6 in EC/DMC", "weightPct": 11.0}],
-            "componentPartNumbers": ["CELL-21700-A", "BMS-4820"],
-            "sparePartsContacts": "parts@batteries.example.com",
-            "disassemblyInstructionsUrl": "https://batteries.example.com/disassembly/ind-48",
-            "safetyMeasures": "Isolate before servicing; do not puncture",
-            "testReportResults": "IEC 62619:2022 — pass",
-            "markingInformation": "CE, separate-collection symbol, capacity label",
-            "euDeclarationOfConformity": "https://batteries.example.com/doc/ind-48.pdf",
-            "wasteBatteryInformation": "Return to an authorised collection point"
-        }
-    });
-
-    let resp = client.post_json("/api/v1/dpp", create_body).await;
+    // 1. POST /api/v1/dpp
+    let resp = client.post_json("/api/v1/dpp", complete_battery()).await;
     assert_eq!(resp.status(), 201, "Failed to create battery passport");
 
-    let passport: serde_json::Value = resp.json().await.expect("parse response");
+    let passport: Value = resp.json().await.expect("parse response");
     let id = passport["id"]
         .as_str()
         .expect("id missing from create response");
@@ -103,16 +62,16 @@ async fn test_battery_create_publish_resolve() {
     let resp = client.get(&format!("/api/v1/dpp/{id}")).await;
     assert_eq!(resp.status(), 200);
 
-    let draft: serde_json::Value = resp.json().await.unwrap();
+    let draft: Value = resp.json().await.unwrap();
     assert_eq!(draft["status"], "draft");
 
     // 3. POST /api/v1/dpp/{id}/publish — assert 200
     let resp = client
-        .post_json(&format!("/api/v1/dpp/{id}/publish"), serde_json::json!({}))
+        .post_json(&format!("/api/v1/dpp/{id}/publish"), json!({}))
         .await;
     assert_eq!(resp.status(), 200, "Failed to publish passport");
 
-    let published: serde_json::Value = resp.json().await.unwrap();
+    let published: Value = resp.json().await.unwrap();
     assert_eq!(published["status"], "active");
     assert!(
         published["jwsSignature"].is_string(),
@@ -123,7 +82,7 @@ async fn test_battery_create_publish_resolve() {
     let resp = client.get(&format!("/public/dpp/{id}")).await;
     assert_eq!(resp.status(), 200);
 
-    let public: serde_json::Value = resp.json().await.unwrap();
+    let public: Value = resp.json().await.unwrap();
     assert_eq!(
         public["productGroupData"]["productIdentifier"]["gtin"], "09506000134352",
         "GTIN mismatch"
@@ -153,7 +112,7 @@ async fn an_incomplete_industrial_battery_cannot_be_published() {
     let resp = client
         .post_json(
             "/api/v1/dpp",
-            serde_json::json!({
+            json!({
                 "productName": "Incomplete Industrial Cell",
                 "manufacturer": {"name": "Example Batteries GmbH", "address": "Berlin, DE"},
                 "materials": [{"name": "Lithium", "weightKg": 0.8}],
@@ -170,13 +129,13 @@ async fn an_incomplete_industrial_battery_cannot_be_published() {
         )
         .await;
     assert_eq!(resp.status(), 201, "create is not the gate — publish is");
-    let id = resp.json::<serde_json::Value>().await.unwrap()["id"]
+    let id = resp.json::<Value>().await.unwrap()["id"]
         .as_str()
         .expect("created passport has an id")
         .to_owned();
 
     let resp = client
-        .post_json(&format!("/api/v1/dpp/{id}/publish"), serde_json::json!({}))
+        .post_json(&format!("/api/v1/dpp/{id}/publish"), json!({}))
         .await;
     assert_eq!(
         resp.status(),
@@ -194,7 +153,8 @@ async fn an_incomplete_industrial_battery_cannot_be_published() {
     for field in [
         "batteryModelId",
         "manufacturingPlace",
-        "cathodeMaterial",
+        "detailedComposition",
+        "wasteBatteryManagement/separateCollectionPoints",
         "placedOnMarketDate",
     ] {
         assert!(
@@ -208,15 +168,14 @@ async fn an_incomplete_industrial_battery_cannot_be_published() {
     // unrepairable — it could never be edited into the state that would let it
     // publish.
     let resp = client.get(&format!("/api/v1/dpp/{id}")).await;
-    let after: serde_json::Value = resp.json().await.unwrap();
+    let after: Value = resp.json().await.unwrap();
     assert_eq!(after["status"], "draft", "a refused publish leaves a draft");
     assert!(
         after["publishedAt"].is_null(),
         "a refused publish must not stamp publishedAt"
     );
     assert!(
-        after["retentionLocked"] == serde_json::Value::Bool(false)
-            || after["retentionLocked"].is_null(),
+        after["retentionLocked"] == Value::Bool(false) || after["retentionLocked"].is_null(),
         "a refused publish must not retention-lock the passport: {after}"
     );
 }
@@ -237,7 +196,7 @@ async fn a_portable_battery_is_outside_the_mandatory_content_scope() {
     let resp = client
         .post_json(
             "/api/v1/dpp",
-            serde_json::json!({
+            json!({
                 "productName": "Portable Cell",
                 "manufacturer": {"name": "Example Batteries GmbH", "address": "Berlin, DE"},
                 "materials": [{"name": "Lithium", "weightKg": 0.02}],
@@ -254,13 +213,13 @@ async fn a_portable_battery_is_outside_the_mandatory_content_scope() {
         )
         .await;
     assert_eq!(resp.status(), 201);
-    let id = resp.json::<serde_json::Value>().await.unwrap()["id"]
+    let id = resp.json::<Value>().await.unwrap()["id"]
         .as_str()
         .expect("created passport has an id")
         .to_owned();
 
     let resp = client
-        .post_json(&format!("/api/v1/dpp/{id}/publish"), serde_json::json!({}))
+        .post_json(&format!("/api/v1/dpp/{id}/publish"), json!({}))
         .await;
     assert_eq!(
         resp.status(),
@@ -268,4 +227,71 @@ async fn a_portable_battery_is_outside_the_mandatory_content_scope() {
         "portable is ungated — a real hole in the source, not in this engine: {}",
         resp.text().await.unwrap_or_default()
     );
+}
+
+/// A battery begun before an upgrade is finished after it. The content its passport owes has
+/// keys only the current schema has, and the draft still says it was written for an older one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_from_before_an_upgrade_is_completed_and_published() {
+    let pg = start_postgres().await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    seed_complete_operator(&pg.dal).await;
+    let client = TestClient::new(&vault_url, make_jwt("00000000-0000-0000-0000-0000000ba120"));
+
+    let complete = complete_battery();
+    let mut begun = complete.clone();
+    begun["productGroupData"] = json!({
+        "productGroup": "battery",
+        "productIdentifier": complete["productGroupData"]["productIdentifier"],
+        "batteryType": "industrial",
+        "batteryChemistry": "LFP",
+        "nominalVoltageV": 48.0,
+        "nominalCapacityAh": 100.0,
+    });
+    let id = create(&client, &begun).await;
+    store(&pg.dal, &id, |doc| doc["schemaVersion"] = "2.10.0".into()).await;
+
+    let patch = json!({ "productGroupData": complete["productGroupData"] });
+    let resp = client.put_json(&format!("/api/v1/dpp/{id}"), patch).await;
+    assert_eq!(resp.status(), 200, "{}", resp.text().await.unwrap());
+
+    let resp = client
+        .post_json(&format!("/api/v1/dpp/{id}/publish"), json!({}))
+        .await;
+    let status = resp.status();
+    let published: Value = resp.json().await.expect("an answer in JSON");
+    assert_eq!(status, 200, "{published}");
+    let current = dpp_domain::ProductGroupCatalog::new();
+    let current = current.current_schema_version("battery").unwrap();
+    assert_eq!(published["schemaVersion"], current);
+}
+
+/// A draft whose data fits the version it declares keeps it. The version also decides who may
+/// read a field, so it does not move without a reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_that_fits_its_older_schema_version_keeps_it() {
+    let pg = start_postgres().await;
+    let vault_url = start_vault(pg.dal.clone()).await;
+    seed_complete_operator(&pg.dal).await;
+    let client = TestClient::new(&vault_url, make_jwt("00000000-0000-0000-0000-0000000ba121"));
+
+    let mut portable = complete_battery();
+    portable["productGroupData"] = json!({
+        "productGroup": "battery",
+        "productIdentifier": { "scheme": "gs1", "gtin": "09506000134352" },
+        "batteryType": "portable",
+        "batteryChemistry": "LFP",
+        "nominalVoltageV": 3.7,
+        "nominalCapacityAh": 2.5,
+    });
+    let id = create(&client, &portable).await;
+    store(&pg.dal, &id, |doc| doc["schemaVersion"] = "2.10.0".into()).await;
+
+    let resp = client
+        .post_json(&format!("/api/v1/dpp/{id}/publish"), json!({}))
+        .await;
+    let status = resp.status();
+    let published: Value = resp.json().await.expect("an answer in JSON");
+    assert_eq!(status, 200, "{published}");
+    assert_eq!(published["schemaVersion"], "2.10.0");
 }

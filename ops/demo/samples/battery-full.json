@@ -22,7 +22,6 @@
     "productIdentifier": { "scheme": "gs1", "gtin": "09506000134352" },
     "batteryType": "industrial",
     "batteryChemistry": "LFP",
-    "co2ePerUnitKg": 45.2,
     "batteryPassportNumber": "URN:ODL:BATT:09506000134352:BATCH-2026-Q2-007",
     "batteryModelId": "GC-REF-LFP48-100",
     "manufacturingPlace": "Berlin, DE (plant BLN-1)",
@@ -38,13 +37,8 @@
     "powerLimitMinW": 150.0,
     "powerLimitMaxW": 6500.0,
     "renewableContentPct": 20.0,
-    "recycledContentCobaltPct": 0.0,
-    "recycledContentLithiumPct": 12.5,
-    "recycledContentNickelPct": 0.0,
-    "recycledContentLeadPct": 0.0,
-    "recycledContentReportingYear": 2026,
     "expectedLifetimeCycles": 3000,
-    "expectedLifetimeReferenceTest": "IEC 61427-1:2013, 25 degC, 80% DoD",
+    "cycleLifeReferenceTest": { "en-IE": "IEC 61427-1:2013, 25 degC, 80% DoD" },
     "initialRoundTripEfficiencyPct": 95.0,
     "roundTripEfficiencyAtHalfCycleLifePct": 90.0,
     "cycleLifeTestCRate": 0.5,
@@ -53,13 +47,12 @@
     "operatingTempMinC": -20.0,
     "operatingTempMaxC": 60.0,
     "notInUseTemperatureRange": { "minC": -20.0, "maxC": 45.0 },
-    "notInUseTemperatureReferenceTest": "IEC 62660-1:2018 storage profile",
+    "notInUseTemperatureRangeTest": { "en-IE": "IEC 62660-1:2018 storage profile" },
     "commercialWarrantyPeriodMonths": 120,
-    "hazardSymbol": null,
     "hazardousSubstances": [
       { "name": "Lithium hexafluorophosphate", "casNumber": "21324-40-3", "concentrationPct": 0.8 }
     ],
-    "usableExtinguishingAgent": "Water mist or ABC dry powder; do not use CO2",
+    "extinguishingAgent": { "en-IE": "Water mist or ABC dry powder; do not use CO2" },
     "criticalRawMaterials": [
       { "name": "Lithium", "casNumber": "7439-93-2", "weightGrams": 2200.0, "countryOfOrigin": "CL" },
       { "name": "Natural graphite", "casNumber": "7782-42-5", "weightGrams": 4000.0, "countryOfOrigin": "CN" }
@@ -78,21 +71,38 @@
       { "name": "Dimethyl carbonate", "weightPct": 47.0, "casNumber": "616-38-6" },
       { "name": "Lithium hexafluorophosphate", "weightPct": 13.0, "casNumber": "21324-40-3" }
     ],
+    "detailedComposition": { "en-IE": "Cathode: LiFePO4 95 %, PVDF binder 3 %, Conductive carbon black 2 %. Anode: Graphite 96 %, SBR/CMC binder 4 %. Electrolyte: Ethylene carbonate 40 %, Dimethyl carbonate 47 %, Lithium hexafluorophosphate 13 %." },
     "componentPartNumbers": ["GC-CELL-32700-LFP", "GC-BMS-16S-V3", "GC-PACK-ENCL-100"],
     "sparePartsContacts": "spares@batteries.example; +49 30 5550 1200",
-    "disassemblyInstructionsUrl": "https://batteries.example/service/ref-lfp48/disassembly",
-    "safetyMeasures": "De-energise and wait 15 min before opening. Class 0 gloves. No conductive tools.",
-    "testReportResults": "IEC 62619:2022 pass; UN 38.3 pass; report GC-TR-2026-0407",
-    "markingInformation": "Separate-collection symbol (crossed-out wheeled bin) per Art. 13(4); capacity 100 Ah / 4.8 kWh",
-    "euDeclarationOfConformity": "EU-DoC GC-2026-IND-0088 dated 2026-04-20, per Regulation (EU) 2023/1542 Art. 18",
-    "wasteBatteryInformation": "Return to an authorised collection point or installer. Do not shred. Contains lithium; fire risk if damaged. Producer registration DE-BATT-00123.",
+    "sparePartsDocument": [{ "url": "https://batteries.example/docs/09506000134352/spare-parts.pdf", "mediaType": "application/pdf", "title": "Spare parts and their sources", "language": "en-IE" }],
+    "dismantlingInformationDocument": [{ "url": "https://batteries.example/service/ref-lfp48/disassembly", "mediaType": "text/html", "title": "Dismantling information", "language": "en-IE" }],
+    "safetyMeasuresDocument": [{ "url": "https://batteries.example/docs/09506000134352/safety-measures.pdf", "mediaType": "application/pdf", "title": "Safety measures", "language": "en-IE" }],
+    "testReportDocument": [{ "url": "https://batteries.example/docs/09506000134352/test-report.pdf", "mediaType": "application/pdf", "title": "Test report", "language": "en-IE" }],
+    "separateCollectionSymbolApplied": true,
+    "euDeclarationOfConformityDocument": { "url": "https://batteries.example/docs/09506000134352/declaration-of-conformity.pdf", "mediaType": "application/pdf", "title": "EU declaration of conformity", "language": "en-IE" },
+    "wasteBatteryManagement": {
+      "endUserRoleInWastePrevention": { "en-IE": "Keep the battery between 15 and 30 degC and within its power limits. Ask the installer about repair before replacing it." },
+      "endUserRoleInSeparateCollection": { "en-IE": "Never put the battery in household or bulky waste. Have it removed by a qualified installer and handed to a collection point." },
+      "separateCollectionPoints": { "en-IE": "Municipal recycling centres that accept industrial batteries. The producer names the nearest one on request." },
+      "takeBackCollectionPoints": { "en-IE": "The producer takes the battery back free of charge at the place of installation." },
+      "preparationForReuseFacilities": { "en-IE": "The producer's service centre tests returned batteries for re-use." },
+      "preparationForRepurposingFacilities": { "en-IE": "Batteries that no longer suit their first use are assessed for repurposing at the same centre." },
+      "wasteBatteryTreatmentFacilities": { "en-IE": "Treatment by a permitted recycler under contract with the producer." },
+      "wasteBatterySafetyInstructions": { "en-IE": "Do not open, crush or burn. Cover the terminals. Keep a damaged battery outdoors, away from anything that burns." },
+      "batteryLabelSymbolMeaning": { "en-IE": "The crossed-out wheeled bin means that the battery is collected separately from other waste." },
+      "batterySubstancesImpact": { "en-IE": "The electrolyte and its fluorine compounds are toxic to people and water, and can form hydrogen fluoride in a fire." }
+    },
     "batteryStatus": "original",
     "dynamicPerformance": {
       "ratedCapacityAh": 99.5,
       "capacityFadePct": 0.5,
+      "powerW": 4780.0,
+      "powerFadePct": 0.4,
       "internalResistanceMohm": 11.1,
+      "internalResistanceIncreasePct": 0.9,
       "roundTripEfficiencyPct": 94.8,
-      "expectedLifetimeCycles": 2990
+      "expectedLifetimeCycles": 2990,
+      "expectedLifetimeYears": 11.5
     },
     "stateOfHealth": {
       "parameterSet": "stationaryOrLmt",
@@ -103,8 +113,7 @@
       "ohmicResistanceMohm": 11.1
     },
     "usageHistory": {
-      "chargeDischargeCycles": 10,
-      "negativeEvents": []
+      "chargeDischargeCycles": 10
     }
   }
 }

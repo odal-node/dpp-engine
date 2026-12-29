@@ -152,7 +152,7 @@ async fn a_date_the_build_overrules_reaches_the_obligations_route_as_a_conflict(
         std::collections::BTreeMap::new(),
         json!({ "obligations": [{
             "id": OBLIGATION,
-            "date": "2027-09-01",
+            "date": "2028-09-01",
             "kind": "contentRequirement",
             "citation": "moved by a bundle",
             "summary": "moved by a bundle",
@@ -192,7 +192,7 @@ async fn a_date_the_build_overrules_reaches_the_obligations_route_as_a_conflict(
     let (status, body) = node
         .admin(
             Method::GET,
-            "/vault/api/v1/obligations?from=2027-08-01&to=2027-09-30",
+            "/vault/api/v1/obligations?from=2028-08-01&to=2028-09-30",
             None,
         )
         .await;
@@ -201,8 +201,8 @@ async fn a_date_the_build_overrules_reaches_the_obligations_route_as_a_conflict(
     let conflicts = body["conflicts"].as_array().expect("conflicts is a list");
     assert_eq!(conflicts.len(), 1, "{body}\n{}", node.log());
     assert_eq!(conflicts[0]["id"], OBLIGATION);
-    assert_eq!(conflicts[0]["buildDate"], "2027-08-18");
-    assert_eq!(conflicts[0]["bundleDate"], "2027-09-01");
+    assert_eq!(conflicts[0]["buildDate"], "2028-08-18");
+    assert_eq!(conflicts[0]["bundleDate"], "2028-09-01");
     assert_eq!(conflicts[0]["bundle"]["bundleVersion"], VERSION);
 
     let dates: Vec<&str> = body["events"]
@@ -214,7 +214,7 @@ async fn a_date_the_build_overrules_reaches_the_obligations_route_as_a_conflict(
         .collect();
     assert_eq!(
         dates,
-        ["2027-08-18"],
+        ["2028-08-18"],
         "the build's own date is the one held"
     );
 }

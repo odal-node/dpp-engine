@@ -19,12 +19,14 @@ use dpp_rules::batteries::{
 
 use crate::domain::battery_fields::{
     parse_battery_status, parse_component_part_numbers, parse_composition,
-    parse_critical_raw_materials, parse_dynamic_performance, parse_hazardous_substances,
-    parse_state_of_health, parse_temperature_range,
+    parse_critical_raw_materials, parse_document, parse_documents, parse_dynamic_performance,
+    parse_hazardous_substances, parse_localized, parse_state_of_health, parse_temperature_range,
+    parse_waste_battery_management,
 };
 use crate::domain::fields::{
-    aliased, optional_carrier_serial, optional_commodity_code, optional_date, optional_f64,
-    optional_str, parse_materials, require_aliased, require_f64, require_str, require_u32,
+    aliased, optional_bool, optional_carrier_serial, optional_commodity_code, optional_date,
+    optional_f64, optional_str, parse_materials, require_aliased, require_f64, require_str,
+    require_u32,
 };
 use crate::domain::request::{CreatePassportRequest, RowError};
 
@@ -292,6 +294,25 @@ pub fn validate_battery_row(
     let hazardous_substances = parse_hazardous_substances(row, row_num, &mut errors);
     let not_in_use_temperature_range = parse_temperature_range(row, row_num, &mut errors);
     let dynamic_performance = parse_dynamic_performance(row, row_num, &mut errors);
+    let mut text = |field: &str| parse_localized(row, field, row_num, &mut errors);
+    let extinguishing_agent = text("extinguishingAgent");
+    let detailed_composition = text("detailedComposition");
+    let cycle_life_reference_test = text("cycleLifeReferenceTest");
+    let not_in_use_temperature_range_test = text("notInUseTemperatureRangeTest");
+    let waste_battery_management = parse_waste_battery_management(row, row_num, &mut errors);
+    let eu_declaration_of_conformity_document = parse_document(
+        row,
+        "euDeclarationOfConformityDocument",
+        row_num,
+        &mut errors,
+    );
+    let mut documents = |field: &str| parse_documents(row, field, row_num, &mut errors);
+    let dismantling_information_document = documents("dismantlingInformationDocument");
+    let spare_parts_document = documents("sparePartsDocument");
+    let safety_measures_document = documents("safetyMeasuresDocument");
+    let test_report_document = documents("testReportDocument");
+    let separate_collection_symbol_applied =
+        optional_bool(row, "separateCollectionSymbolApplied", row_num, &mut errors);
     // Named for the block, not the percentage: `state_of_health` above is the
     // legacy `stateOfHealthPct` scalar and shadowing it silently swapped the two.
     let state_of_health_block = match parse_state_of_health(row, row_num, &mut errors) {
@@ -322,8 +343,8 @@ pub fn validate_battery_row(
     let chemistry_raw =
         battery_chemistry.expect("field verified present by errors.is_empty() guard above");
     let battery_chemistry_parsed: BatteryChemistry =
-        serde_json::from_value(serde_json::Value::String(chemistry_raw))
-            .unwrap_or(BatteryChemistry::Other);
+        serde_json::from_value(serde_json::Value::String(chemistry_raw.clone()))
+            .unwrap_or(BatteryChemistry::Other(chemistry_raw));
 
     let battery_data = ProductGroupData::Battery(Box::new(BatteryData {
         product_identifier: dpp_domain::identifier::ProductIdentifier::gs1(
@@ -363,7 +384,7 @@ pub fn validate_battery_row(
         // date for every product group, and core reads either place.
         placed_on_market_date: None,
         // Core reads the declaration for a battery placed on the market from
-        // 18 August 2027, and refuses that battery's first publish until it is
+        // 18 August 2028, and refuses that battery's first publish until it is
         // declared.
         due_diligence_operator_scope,
         carbon_footprint_class_ruleset_id: None,
@@ -435,6 +456,29 @@ pub fn validate_battery_row(
         power_temperature_range: None,
         usage_history: None,
         voltage_temperature_range: None,
+        eu_declaration_of_conformity_document,
+        dismantling_information_document,
+        spare_parts_document,
+        safety_measures_document,
+        test_report_document,
+        waste_battery_management,
+        chemical_symbols: None,
+        detailed_composition,
+        extinguishing_agent,
+        cycle_life_reference_test,
+        not_in_use_temperature_range_test,
+        cycle_life_discharge_c_rate: None,
+        battery_product_number: None,
+        battery_other_identification_element: None,
+        certified_usable_energy_kwh: None,
+        power_to_energy_ratio_w_per_wh: None,
+        initial_self_discharge_rate: None,
+        due_diligence_assurances: None,
+        carbon_footprint_declaration: None,
+        minimal_voltage_temperature_range: None,
+        nominal_voltage_temperature_range: None,
+        maximum_voltage_temperature_range: None,
+        separate_collection_symbol_applied,
     }));
 
     Ok(CreatePassportRequest {
@@ -455,6 +499,11 @@ pub fn validate_battery_row(
             electronic_address: None,
             country: manufacturer_country,
             did_web_url,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: (!materials.is_empty()).then_some(materials),
         co2e_per_unit: None, // vault derives from BatteryData
@@ -626,7 +675,7 @@ mod tests {
 
     /// The refusal asks core, so it follows core's order: the date is asked
     /// before the operator's Art. 47 declaration, since a battery placed before
-    /// 18 August 2027 is never asked for one. A declared exemption therefore does
+    /// 18 August 2028 is never asked for one. A declared exemption therefore does
     /// not excuse a missing date.
     #[test]
     fn a_declared_exemption_does_not_excuse_a_missing_date() {

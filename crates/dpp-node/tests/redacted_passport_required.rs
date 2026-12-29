@@ -106,6 +106,11 @@ fn passport(product_group_key: &str, schema_version: &str) -> Passport {
             electronic_address: None,
             country: None,
             did_web_url: None,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: Vec::new(),
         co2e_per_unit: None,
@@ -138,6 +143,8 @@ fn passport(product_group_key: &str, schema_version: &str) -> Passport {
         facility: None,
         seal: None,
         carrier_serial: None,
+        content_specifications: Default::default(),
+        left_out: Default::default(),
     }
 }
 

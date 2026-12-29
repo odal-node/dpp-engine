@@ -15,13 +15,12 @@ use dpp_domain::{
     },
     ports::compliance::ComplianceRegistry,
     ports::plugin_host::PluginHost,
-    product_group::{ProductGroup, ProductGroupData},
+    product_group::ProductGroupData,
 };
 use ed25519_dalek::VerifyingKey;
-use serde_json::Value;
 use wasmtime::Engine;
 
-use dpp_plugin_traits::{PluginCapabilities, check_compatibility};
+use dpp_plugin_traits::{PluginContext, PluginDescriptor};
 
 use crate::loader::LoadedPlugin;
 
@@ -125,8 +124,8 @@ impl WasmPluginHost {
     /// was (re)bound.
     ///
     /// Callers build the replacement via [`LoadedPlugin::from_file`] first —
-    /// which verifies the signature, gates the ABI, and instantiate-smokes the
-    /// module by calling `describe()`. A rejected artifact errors there and never
+    /// which verifies the signature, checks the contract and the product group, and
+    /// starts the plugin once by calling `describe()`. A rejected artifact errors there and never
     /// reaches this method, so the previously bound plugin keeps serving.
     pub fn reload_plugin(&self, plugin: LoadedPlugin) -> String {
         let product_group_key = plugin.product_group_key.clone();
@@ -141,8 +140,8 @@ impl WasmPluginHost {
     /// fail-closed, last-good on any rejection.
     ///
     /// Order matters for the last-good guarantee: the artifact is staged and
-    /// verified in a scratch subdirectory (signature → ABI gate → instantiate
-    /// via `describe()`), and only a *verified* artifact is renamed into the live
+    /// verified in a scratch subdirectory (signature → contract → started via
+    /// `describe()` → product group), and only a *verified* artifact is renamed into the live
     /// plugins directory (overwriting the previous file) and swapped in. A
     /// rejected artifact never touches the live file or the registry, so the
     /// previously installed plugin keeps serving.
@@ -151,7 +150,6 @@ impl WasmPluginHost {
         product_group: &str,
         artifact: Vec<u8>,
         sig: Vec<u8>,
-        precompiled: bool,
     ) -> Result<InstalledPlugin, PluginInstallError> {
         let cfg = self
             .install
@@ -176,22 +174,19 @@ impl WasmPluginHost {
 
         std::fs::create_dir_all(&cfg.plugins_dir).map_err(persist)?;
 
-        // A precompiled artifact is persisted as `.cwasm` so `discover_plugins`
-        // and `from_file` treat it as AOT (deserialize) rather than compile.
-        let ext = if precompiled { "cwasm" } else { "wasm" };
-        let file_stem = format!("product-group-{product_group}");
+        let file_name = format!("product-group-{product_group}.wasm");
 
         // Stage inside the plugins dir so the final promotion is a same-filesystem
         // rename. `verify_plugin_signature` derives the `.sig` path by appending
-        // `.sig` to the artifact filename, so the staged artifact keeps its `ext`.
+        // `.sig` to the artifact filename.
         let staging = cfg.plugins_dir.join(staging_dir_name());
         std::fs::create_dir_all(&staging).map_err(persist)?;
-        let staged_artifact = staging.join(format!("{file_stem}.{ext}"));
-        let staged_sig = staging.join(format!("{file_stem}.{ext}.sig"));
+        let staged_artifact = staging.join(&file_name);
+        let staged_sig = staging.join(format!("{file_name}.sig"));
         std::fs::write(&staged_artifact, &artifact).map_err(persist)?;
         std::fs::write(&staged_sig, &sig).map_err(persist)?;
 
-        // Verify (signature → ABI gate → instantiate-smoke). On rejection the live
+        // Verify (signature → contract → started once → product group). On rejection the live
         // file and registry are untouched.
         let loaded = LoadedPlugin::from_file(
             &cfg.engine,
@@ -209,8 +204,8 @@ impl WasmPluginHost {
         })?;
 
         // Promote the verified artifact into the live directory, then swap.
-        let final_artifact = cfg.plugins_dir.join(format!("{file_stem}.{ext}"));
-        let final_sig = cfg.plugins_dir.join(format!("{file_stem}.{ext}.sig"));
+        let final_artifact = cfg.plugins_dir.join(&file_name);
+        let final_sig = cfg.plugins_dir.join(format!("{file_name}.sig"));
         let promote = |from: &Path, to: &Path| {
             std::fs::rename(from, to).map_err(|e| PluginInstallError::Persist(e.to_string()))
         };
@@ -222,27 +217,14 @@ impl WasmPluginHost {
         }
         gone(&staging, std::fs::remove_dir_all(&staging));
 
-        // Retire any stale opposite-format artifact for this product group so a restart
-        // discovers exactly one file per product group (never a `.wasm` and a `.cwasm`).
-        let stale_ext = if precompiled { "wasm" } else { "cwasm" };
-        for stale in [
-            format!("{file_stem}.{stale_ext}"),
-            format!("{file_stem}.{stale_ext}.sig"),
-        ] {
-            let stale = cfg.plugins_dir.join(stale);
-            gone(&stale, std::fs::remove_file(&stale));
-        }
-
-        let abi = loaded.capabilities.abi_version;
         let report = InstalledPlugin {
             product_group: product_group.to_owned(),
-            abi_version: format!("{}.{}", abi.major, abi.minor),
+            abi_version: loaded.contract.to_string(),
         };
         self.reload_plugin(loaded);
         tracing::info!(
             product_group = %report.product_group,
             abi = %report.abi_version,
-            precompiled,
             "Wasm plugin installed and hot-swapped"
         );
         Ok(report)
@@ -251,69 +233,6 @@ impl WasmPluginHost {
     /// Returns true if at least one Wasm plugin is registered.
     pub fn has_any_plugin(&self) -> bool {
         !self.plugins.read().unwrap().is_empty()
-    }
-
-    /// Call the plugin's `generate_passport` export and return the passport payload.
-    ///
-    /// The input is enriched with `__isInForce` before dispatch so the plugin can
-    /// adjust its output for provisional vs. in-force regulatory status.
-    /// The returned value is structurally validated to be a non-null JSON object.
-    pub fn generate_passport_payload(
-        &self,
-        product_group: &ProductGroup,
-        data: &ProductGroupData,
-    ) -> Result<Value, ComplianceError> {
-        let key = product_group.catalog_key();
-        let plugin = self.get_plugin(key).ok_or_else(|| ComplianceError {
-            kind: ComplianceErrorKind::UnknownProductGroup,
-            message: format!("no Wasm plugin loaded for product_group '{key}'"),
-        })?;
-
-        schema_supported(&plugin.capabilities, key)?;
-
-        let input = enrich_input(
-            serde_json::to_value(data).map_err(|e| ComplianceError {
-                kind: ComplianceErrorKind::InvalidInput,
-                message: e.to_string(),
-            })?,
-            key,
-        );
-
-        let mut payload = plugin
-            .invoke_generate_passport(&input)
-            .map_err(|e| ComplianceError {
-                kind: ComplianceErrorKind::Internal,
-                message: format!("generate_passport failed: {e}"),
-            })?;
-
-        // Structural re-validation: the plugin must return a non-null JSON object.
-        if !payload.is_object() {
-            let type_desc = match &payload {
-                Value::Null => "null",
-                Value::Bool(_) => "boolean",
-                Value::Number(_) => "number",
-                Value::String(_) => "string",
-                Value::Array(_) => "array",
-                Value::Object(_) => unreachable!(),
-            };
-            return Err(ComplianceError {
-                kind: ComplianceErrorKind::InvalidInput,
-                message: format!("generate_passport must return a JSON object, got {type_desc}"),
-            });
-        }
-
-        // Host-side backstop mirroring compute()'s determination gate: a
-        // provisional (not-in-force) product group can never surface a binding
-        // compliance claim, even if the plugin ignores the advisory __isInForce
-        // flag and injects one into its generated output.
-        if !passport_obligation_live(key)
-            && let Some(obj) = payload.as_object_mut()
-        {
-            obj.remove("complianceStatus");
-            obj.remove("complianceResult");
-        }
-
-        Ok(payload)
     }
 }
 
@@ -329,9 +248,8 @@ impl PluginAdmin for WasmPluginHost {
         product_group: &str,
         artifact: Vec<u8>,
         sig: Vec<u8>,
-        precompiled: bool,
     ) -> Result<InstalledPlugin, PluginInstallError> {
-        self.install_plugin(product_group, artifact, sig, precompiled)
+        self.install_plugin(product_group, artifact, sig)
     }
 }
 
@@ -366,11 +284,12 @@ impl PluginHost for WasmPluginHost {
         self.plugins.read().unwrap().contains_key(product_group_key)
     }
 
-    #[tracing::instrument(skip(self, data), fields(product_group = %product_group_key))]
+    #[tracing::instrument(skip(self, data, law_in_force_on), fields(product_group = %product_group_key))]
     fn compute(
         &self,
         product_group_key: &str,
         data: &ProductGroupData,
+        law_in_force_on: Option<NaiveDate>,
     ) -> Result<ComplianceResult, ComplianceError> {
         let key = product_group_key;
         let plugin = self.get_plugin(key).ok_or_else(|| ComplianceError {
@@ -378,17 +297,18 @@ impl PluginHost for WasmPluginHost {
             message: format!("no Wasm plugin loaded for product_group '{key}'"),
         })?;
 
-        schema_supported(&plugin.capabilities, key)?;
+        let input = serde_json::to_value(data).map_err(|e| ComplianceError {
+            kind: ComplianceErrorKind::InvalidInput,
+            message: e.to_string(),
+        })?;
+        let context = PluginContext {
+            // `None` when no date is known, and never today's: a product is judged by the
+            // law of the day it was placed on the market.
+            law_in_force_on: law_in_force_on.map(|day| day.format("%Y-%m-%d").to_string()),
+            schema_version: schema_supported(&plugin.descriptor, key)?.map(str::to_owned),
+        };
 
-        let input = enrich_input(
-            serde_json::to_value(data).map_err(|e| ComplianceError {
-                kind: ComplianceErrorKind::InvalidInput,
-                message: e.to_string(),
-            })?,
-            key,
-        );
-
-        let mut result = match plugin.invoke_calculate(&input) {
+        let mut result = match plugin.invoke_calculate(&input, &context) {
             Ok(r) => r,
             Err(e) => {
                 let msg = e.to_string();
@@ -467,35 +387,11 @@ impl ComplianceRegistry for WasmPluginHost {
         law_in_force_on: Option<NaiveDate>,
     ) -> Result<ComplianceResult, ComplianceError> {
         if self.has_plugin(product_group_key) {
-            // The plugin path does not take the date as an argument: a plugin
-            // receives the product group payload as JSON and reads
-            // `placedOnMarketDate` from it directly, because that is the only
-            // channel the Wasm ABI has. The date is passed on the host path,
-            // where the caller holds the passport envelope and the guest does
-            // not.
-            PluginHost::compute(self, product_group_key, data)
+            PluginHost::compute(self, product_group_key, data, law_in_force_on)
         } else {
             self.fallback
                 .compute(product_group_key, data, law_in_force_on)
         }
-    }
-}
-
-/// Inject host-side metadata into the plugin input before dispatch.
-///
-/// `__isInForce` tells the plugin whether the product group regulation is currently
-/// active (in-force) so it can apply strict thresholds vs. provisional behaviour.
-/// The key uses camelCase to match the rest of the JSON field convention.
-pub(crate) fn enrich_input(input: Value, product_group_key: &str) -> Value {
-    match input {
-        Value::Object(mut m) => {
-            m.insert(
-                "__isInForce".into(),
-                passport_obligation_live(product_group_key).into(),
-            );
-            Value::Object(m)
-        }
-        other => other,
     }
 }
 
@@ -512,58 +408,27 @@ fn product_groups() -> &'static ProductGroupCatalog {
     CATALOG.get_or_init(ProductGroupCatalog::new)
 }
 
-/// Refuse a plugin that does not declare support for the schema version it is
-/// about to be handed.
+/// The schema version a plugin is about to be handed, once it is known to declare it.
 ///
-/// 🚨 **This check existed and never ran.** Every plugin declares a
-/// `schema_version_range`, and the only caller of [`check_compatibility`] was
-/// the load-time ABI gate, which passes `None` for the requested version —
-/// and `None` skips the schema comparison entirely. Its own comment called
-/// dispatch-time schema selection "a separate concern"; the separate concern
-/// was never written, so the declarations were decorative. Every one of the ten
-/// shipped plugins had drifted below the version its product group serves, and
-/// nothing said so.
+/// `None` for a product group the catalog does not know. It is not second-guessed: the
+/// dispatch key came from the data, and inventing a refusal for an unknown key would break
+/// the untyped forward-compatibility path rather than protect it.
 ///
 /// The version compared against is the **catalog's current** one rather than
 /// anything on the passport, because that is what the data actually is by the
 /// time it arrives: stored `productGroupData` is upcast through the lens chain
 /// on read, so a plugin is always handed the current shape regardless of the
 /// version the record was written against.
-///
-/// A product group the catalog does not know is not second-guessed here — the
-/// dispatch key came from the data, and inventing a refusal for an unknown key
-/// would break the untyped forward-compatibility path rather than protect it.
 pub(crate) fn schema_supported(
-    capabilities: &PluginCapabilities,
+    descriptor: &PluginDescriptor,
     product_group_key: &str,
-) -> Result<(), ComplianceError> {
+) -> Result<Option<&'static str>, ComplianceError> {
     let Some(version) = product_groups().current_schema_version(product_group_key) else {
-        return Ok(());
+        return Ok(None);
     };
-    // 🚨 An empty `supported_schemas` is "declared nothing", not "supports
-    // nothing", and the two must not be conflated. The loader sets exactly this
-    // when a plugin has no `describe()` export — see the fallback in
-    // `LoadedPlugin::from_file`, which synthesises the host's own ABI and lets
-    // such a plugin through on purpose so unversioned dev and test fixtures
-    // still run.
-    //
-    // Refusing here would therefore not tighten the gate against the defect it
-    // exists for — every real plugin declares a range, and a drifted range is
-    // what this catches — it would silently break every plugin built before
-    // `schema_version_range` existed. The trust boundary for an unknown plugin
-    // is the publisher signature checked at load, not this check.
-    if capabilities.supported_schemas.is_empty() {
-        tracing::warn!(
-            product_group = %product_group_key,
-            schema_version = %version,
-            "plugin declares no supported schema versions; dispatching unchecked"
-        );
-        return Ok(());
-    }
-    let compat = check_compatibility(capabilities, Some(version), &[]);
-    if compat.is_compatible() {
-        return Ok(());
-    }
+    let Err(refusal) = descriptor.check_schema_version(version) else {
+        return Ok(Some(version));
+    };
     metrics::counter!(
         "plugin_schema_unsupported_total",
         "productGroup" => product_group_key.to_owned()
@@ -573,15 +438,12 @@ pub(crate) fn schema_supported(
         code = dpp_common::event_codes::PLUGIN_REFUSED,
         product_group = %product_group_key,
         schema_version = %version,
-        report = ?compat,
+        reason = %refusal,
         "Wasm plugin refused — it does not support the schema version it would be handed"
     );
     Err(ComplianceError {
         kind: ComplianceErrorKind::InvalidInput,
-        message: format!(
-            "plugin for '{product_group_key}' does not support schema version {version}: \
-             {compat:?}"
-        ),
+        message: format!("plugin for '{product_group_key}' refused: {refusal}"),
     })
 }
 
@@ -626,9 +488,10 @@ pub fn plugin_result_to_compliance(pr: &dpp_plugin_traits::PluginResult) -> Comp
         repairability_index: pr.repairability_index(),
         recycled_content_pct: pr.recycled_content_pct(),
         compliance_status: status,
-        // Structured findings from the plugin (ABI 1.1+). `assessed_at` is
+        // Structured findings from the plugin. `assessed_at` is
         // stamped by the engine's `apply_compliance` when the determination is
-        // attached to the passport. Receipts arrive once dpp-calc runs in-plugin.
+        // attached to the passport, and `ruleset_version` by the loader, which knows
+        // which plugin answered.
         violations: map(&pr.violations),
         warnings: map(&pr.warnings),
         ..ComplianceResult::default()

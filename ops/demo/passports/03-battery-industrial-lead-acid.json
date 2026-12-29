@@ -37,21 +37,21 @@
     "renewableContentPct": 2.0,
     "recycledContentReportingYear": 2026,
     "expectedLifetimeCycles": 1200,
-    "expectedLifetimeReferenceTest": "IEC 60896-21/22, 25 degC, 50% DoD",
+    "cycleLifeReferenceTest": { "en-IE": "IEC 60896-21/22, 25 degC, 50% DoD" },
     "initialRoundTripEfficiencyPct": 82.0,
     "roundTripEfficiencyAtHalfCycleLifePct": 74.0,
     "cycleLifeTestCRate": 0.1,
     "internalCellResistanceMohm": 3.5,
     "internalPackResistanceMohm": 4.2,
     "notInUseTemperatureRange": { "minC": -15.0, "maxC": 40.0 },
-    "notInUseTemperatureReferenceTest": "IEC 60896-21:2004 storage clause",
+    "notInUseTemperatureRangeTest": { "en-IE": "IEC 60896-21:2004 storage clause" },
     "commercialWarrantyPeriodMonths": 60,
-    "hazardSymbol": "lead",
+    "chemicalSymbols": ["lead"],
     "hazardousSubstances": [
       { "name": "Lead", "casNumber": "7439-92-1", "concentrationPct": 68.0 },
       { "name": "Sulfuric acid", "casNumber": "7664-93-9", "concentrationPct": 17.0 }
     ],
-    "usableExtinguishingAgent": "CO2, ABC dry powder, or water; neutralise acid spills with soda ash",
+    "extinguishingAgent": { "en-IE": "CO2, ABC dry powder, or water; neutralise acid spills with soda ash" },
     "criticalRawMaterials": [
       { "name": "Antimony", "casNumber": "7440-36-0", "weightGrams": 380.0, "countryOfOrigin": "CN" }
     ],
@@ -65,14 +65,27 @@
       { "name": "Sulfuric acid (aqueous, ~37%)", "weightPct": 37.0, "casNumber": "7664-93-9" },
       { "name": "Water", "weightPct": 63.0, "casNumber": "7732-18-5" }
     ],
+    "detailedComposition": { "en-IE": "Cathode: Lead dioxide (positive active material) 100 %. Anode: Sponge lead (negative active material) 100 %. Electrolyte: Sulfuric acid (aqueous, ~37%) 37 %, Water 63 %." },
     "componentPartNumbers": ["RP-PLATE-POS-200", "RP-PLATE-NEG-200", "RP-CASE-12-200", "RP-VALVE-VRLA"],
     "sparePartsContacts": "service@rheinpower.example; +49 203 5550 800",
-    "disassemblyInstructionsUrl": "https://rheinpower.example/service/vrla-12-200/disassembly",
-    "safetyMeasures": "Acid hazard. Face shield and acid-resistant gloves. Do not tip. Vent hydrogen before servicing.",
-    "testReportResults": "IEC 60896-21/22:2004 pass; UN 2800 (non-spillable) pass; report RP-TR-2026-0021",
-    "markingInformation": "Separate-collection symbol per Art. 13(4); Pb symbol per Art. 13(5); capacity 200 Ah / 12 V",
-    "euDeclarationOfConformity": "EU-DoC RP-2026-IND-0014 dated 2026-01-20, per Regulation (EU) 2023/1542 Art. 18",
-    "wasteBatteryInformation": "Lead-acid battery - return to retailer or authorised collector for recycling. Never dispose in household waste. Producer registration DE-BATT-00457.",
+    "sparePartsDocument": [{ "url": "https://rheinpower.example/docs/09590000000038/spare-parts.pdf", "mediaType": "application/pdf", "title": "Spare parts and their sources", "language": "en-IE" }],
+    "dismantlingInformationDocument": [{ "url": "https://rheinpower.example/service/vrla-12-200/disassembly", "mediaType": "text/html", "title": "Dismantling information", "language": "en-IE" }],
+    "safetyMeasuresDocument": [{ "url": "https://rheinpower.example/docs/09590000000038/safety-measures.pdf", "mediaType": "application/pdf", "title": "Safety measures", "language": "en-IE" }],
+    "testReportDocument": [{ "url": "https://rheinpower.example/docs/09590000000038/test-report.pdf", "mediaType": "application/pdf", "title": "Test report", "language": "en-IE" }],
+    "separateCollectionSymbolApplied": true,
+    "euDeclarationOfConformityDocument": { "url": "https://rheinpower.example/docs/09590000000038/declaration-of-conformity.pdf", "mediaType": "application/pdf", "title": "EU declaration of conformity", "language": "en-IE" },
+    "wasteBatteryManagement": {
+      "endUserRoleInWastePrevention": { "en-IE": "Keep the battery between 15 and 30 degC and within its power limits. Ask the installer about repair before replacing it." },
+      "endUserRoleInSeparateCollection": { "en-IE": "Never put the battery in household or bulky waste. Have it removed by a qualified installer and handed to a collection point." },
+      "separateCollectionPoints": { "en-IE": "Municipal recycling centres that accept industrial batteries. The producer names the nearest one on request." },
+      "takeBackCollectionPoints": { "en-IE": "The producer takes the battery back free of charge at the place of installation." },
+      "preparationForReuseFacilities": { "en-IE": "The producer's service centre tests returned batteries for re-use." },
+      "preparationForRepurposingFacilities": { "en-IE": "Batteries that no longer suit their first use are assessed for repurposing at the same centre." },
+      "wasteBatteryTreatmentFacilities": { "en-IE": "Treatment by a permitted recycler under contract with the producer." },
+      "wasteBatterySafetyInstructions": { "en-IE": "Do not open, crush or burn. Cover the terminals. Keep a damaged battery outdoors, away from anything that burns." },
+      "batteryLabelSymbolMeaning": { "en-IE": "The crossed-out wheeled bin means that the battery is collected separately from other waste." },
+      "batterySubstancesImpact": { "en-IE": "Lead damages the nervous system, above all of children, and builds up in soil and water. The acid burns skin and eyes." }
+    },
     "batteryStatus": "original"
   }
 }

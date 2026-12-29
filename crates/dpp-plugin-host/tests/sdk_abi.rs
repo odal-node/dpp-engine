@@ -1,16 +1,12 @@
-//! Real-ABI integration test for the SDK `export_plugin!` macro.
+//! A plugin built with the SDK, run in this host.
 //!
-//! Compiles the minimal `abi-echo` fixture (`tests/fixtures/abi-echo`) to
-//! wasm32-wasip1 and drives the SDK-generated ABI through the real wasmtime
-//! host. Unlike the WAT fixtures in `integration.rs` — which hand-roll a fake
-//! ABI and hardcode the packed return value — this exercises the macro's actual
-//! linear-memory packing end-to-end: `alloc`/`dealloc`, `write_output`/
-//! `read_input`, and the `describe`/`calculate_metrics`/`generate_passport`
-//! exports as emitted by `export_plugin!`.
+//! Compiles the minimal `abi-echo` fixture (`tests/fixtures/abi-echo`) to a component and
+//! runs it. Unlike the plugins of `support`, which are written by hand, this one is what
+//! `export_plugin!` produces, so it shows that the SDK and this host mean the same contract.
 //!
 //! Run with:
 //! ```sh
-//! rustup target add wasm32-wasip1
+//! rustup target add wasm32-unknown-unknown
 //! cargo test -p dpp-plugin-host --features wasm-fixture-tests --test sdk_abi
 //! ```
 
@@ -20,27 +16,29 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use dpp_plugin_host::{loader::LoadedPlugin, runtime::build_engine};
-use dpp_plugin_traits::AbiVersion;
+use dpp_plugin_traits::{ContractVersion, PluginContext};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
-/// Compile the `abi-echo` fixture to wasm32-wasip1 and return the artifact path.
+/// Compile the `abi-echo` fixture and return the artifact path.
 ///
 /// The fixture is a workspace-detached crate, so this builds into its own
-/// `target/` dir — no contention with the dpp-engine workspace target.
+/// `target/` dir — no contention with the dpp-engine workspace target. It is built from
+/// its own directory, where `.cargo/config.toml` selects the linker that writes components.
 fn build_fixture_wasm() -> PathBuf {
     let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/abi-echo");
     let status = Command::new(env!("CARGO"))
         .current_dir(&fixture_dir)
-        .args(["build", "--release", "--target", "wasm32-wasip1"])
+        .args(["build", "--release", "--target", "wasm32-unknown-unknown"])
         .status()
         .expect("failed to spawn cargo to build the abi-echo fixture");
     assert!(
         status.success(),
-        "abi-echo fixture failed to compile to wasm32-wasip1 \
-         (is the target installed? `rustup target add wasm32-wasip1`)"
+        "abi-echo fixture failed to compile to wasm32-unknown-unknown \
+         (is the target installed? `rustup target add wasm32-unknown-unknown`)"
     );
-    let wasm = fixture_dir.join("target/wasm32-wasip1/release/abi_echo.wasm");
+    let wasm = fixture_dir.join("target/wasm32-unknown-unknown/release/abi_echo.wasm");
     assert!(
         wasm.is_file(),
         "expected fixture wasm at {}",
@@ -68,47 +66,45 @@ fn sign_fixture(wasm: &Path) -> VerifyingKey {
 /// One test, one fixture build: a single `#[test]` avoids parallel cargo
 /// invocations racing on the fixture's target dir.
 #[test]
-fn sdk_generated_abi_round_trips_through_host() {
+fn a_plugin_built_with_the_sdk_runs_in_this_host() {
     let engine = build_engine().expect("build engine");
     let wasm = build_fixture_wasm();
     let publisher = sign_fixture(&wasm);
 
-    // `from_file` calls the macro-generated `describe` export and caches the
-    // result — proving `describe` + alloc/dealloc + write_output round-trip
-    // from a real `export_plugin!` plugin (not a hardcoded WAT return).
     let plugin = LoadedPlugin::from_file(&engine, &wasm, "abi-echo", Some(&publisher))
-        .expect("load real SDK-generated plugin");
+        .expect("load a plugin the SDK built");
     assert!(plugin.signature_verified());
+    assert_eq!(plugin.contract, ContractVersion::CURRENT);
+    assert_eq!(plugin.descriptor.schemas.len(), 1);
+    assert_eq!(plugin.descriptor.schemas[0].max_version, "1.0.0");
 
-    let caps = &plugin.capabilities;
-    assert_eq!(
-        caps.abi_version,
-        AbiVersion::current(),
-        "describe() must report the current ABI version"
-    );
-    assert_eq!(caps.supported_schemas.len(), 1);
-    assert_eq!(caps.supported_schemas[0].max_version, "1.0.0");
+    let context = |day: &str, schema: &str| PluginContext {
+        law_in_force_on: Some(day.to_owned()),
+        schema_version: Some(schema.to_owned()),
+    };
 
-    // `calculate_metrics` on valid input: drives alloc → memory.write → call →
-    // read packed `(ptr << 32) | len` → dealloc against the macro's real
-    // `write_output`, then surfaces the co2e metric back out.
+    // Data goes in, a metric and a finding come out, and the plugin saw the date.
     let ok = plugin
-        .invoke_calculate(&serde_json::json!({ "co2e": 42.5 }))
+        .invoke_calculate(&json!({ "co2e": 42.5 }), &context("2031-05-04", "1.0.0"))
         .expect("calculate on valid input");
     assert_eq!(ok.co2e_score, Some(42.5));
-
-    // The error envelope round-trips too: invalid input → `AbiResult::Error` →
-    // host surfaces it as `Err`, not a panic or a garbage result.
-    let err = plugin.invoke_calculate(&serde_json::json!({ "missing": "co2e" }));
-    assert!(
-        err.is_err(),
-        "plugin AbiResult::Error must surface as Err, got {err:?}"
+    assert_eq!(ok.warnings[0].message, "2031-05-04");
+    assert_eq!(
+        ok.ruleset_version.as_deref(),
+        Some("product-group-abi-echo@0.0.0")
     );
 
-    // `generate_passport`: the passthrough payload survives the full round-trip.
-    let payload = plugin
-        .invoke_generate_passport(&serde_json::json!({ "co2e": 1.0, "tag": "echo" }))
-        .expect("generate_passport on valid input");
-    assert_eq!(payload["tag"], "echo");
-    assert_eq!(payload["co2e"], 1.0);
+    // Data the plugin refuses, and a schema version it does not declare, are errors.
+    for (data, schema) in [
+        (json!({ "missing": "co2e" }), "1.0.0"),
+        (json!({ "co2e": 1.0 }), "1.1.0"),
+    ] {
+        let err = plugin
+            .invoke_calculate(&data, &context("2031-05-04", schema))
+            .expect_err("the plugin refuses this");
+        assert!(
+            err.to_string().starts_with("plugin reported an error"),
+            "{err}"
+        );
+    }
 }

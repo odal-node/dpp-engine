@@ -15,7 +15,7 @@ use serde::Serialize;
 pub struct InstalledPlugin {
     /// ProductGroup catalog key the plugin is bound to (e.g. `"battery"`).
     pub product_group: String,
-    /// ABI version the plugin declared, formatted `"major.minor"`.
+    /// Version of the plugin contract the plugin was built for, formatted `"major.minor"`.
     pub abi_version: String,
 }
 
@@ -29,9 +29,9 @@ pub enum PluginInstallError {
     /// passthrough host built without an engine or install directory).
     #[error("plugin installation is not enabled on this node")]
     NotSupported,
-    /// The artifact was rejected *before* any swap — bad signature, incompatible
-    /// ABI, or a non-instantiable module. The previously installed plugin, if
-    /// any, keeps serving.
+    /// The artifact was rejected *before* any swap — bad signature, another
+    /// contract or product group, or a component that does not start. The previously
+    /// installed plugin, if any, keeps serving.
     #[error("plugin rejected: {0}")]
     Rejected(String),
     /// The artifact verified but persisting it to the install directory failed.
@@ -46,19 +46,15 @@ pub trait PluginAdmin: Send + Sync {
     /// Install `artifact` (with detached signature `sig`, the raw 64-byte or
     /// base64 Ed25519 signature over `SHA-256(artifact)`) for `product_group`.
     ///
-    /// `precompiled` selects the artifact kind: `false` for a portable `.wasm`
-    /// module (compiled on the node), `true` for a precompiled `.cwasm` (loaded
-    /// only if it matches this node's wasmtime engine and target — an incompatible
-    /// one is rejected, never loaded).
+    /// The node compiles the artifact itself. A precompiled one (`.cwasm`) is rejected.
     ///
     /// On success the plugin is verified against the node's pinned publisher key,
-    /// its ABI gated, instantiate-smoked, persisted so a restart re-loads it, and
+    /// its contract and product group checked, persisted so a restart re-loads it, and
     /// hot-swapped into service. On any failure the prior state is unchanged.
     fn install(
         &self,
         product_group: &str,
         artifact: Vec<u8>,
         sig: Vec<u8>,
-        precompiled: bool,
     ) -> Result<InstalledPlugin, PluginInstallError>;
 }

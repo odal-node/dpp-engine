@@ -420,7 +420,7 @@ Background cleanup task runs every 6 hours, deleting completed/failed jobs older
 
 ### Wasm Plugin Host
 
-`dpp-plugin-host` loads `*.wasm` product group plugins from `PLUGINS_DIR`. Implements `ComplianceRegistry` from `dpp-domain::ports`. Sandbox: 10M fuel, 64 MiB memory, deny-all WASI. Falls back to `PassthroughRegistry` when no plugin is available for a product group.
+`dpp-plugin-host` loads `*.wasm` product group plugins from `PLUGINS_DIR`. Implements `ComplianceRegistry` from `dpp-domain::ports`. A plugin is a component that imports nothing. Sandbox: 10M fuel, 64 MiB memory, 4 MiB answer. Falls back to `PassthroughRegistry` when no plugin is available for a product group.
 
 ## All HTTP Routes
 

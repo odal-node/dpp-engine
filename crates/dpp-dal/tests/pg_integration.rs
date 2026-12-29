@@ -64,6 +64,11 @@ fn make_passport() -> Passport {
             electronic_address: None,
             country: None,
             did_web_url: None,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: vec![],
         co2e_per_unit: None,
@@ -96,6 +101,8 @@ fn make_passport() -> Passport {
         facility: None,
         seal: None,
         carrier_serial: None,
+        content_specifications: Default::default(),
+        left_out: Default::default(),
     }
 }
 
@@ -181,6 +188,29 @@ fn battery_passport_with(gtin: &str, batch: Option<&str>, status: PassportStatus
         voltage_temperature_range: None,
         waste_battery_information: None,
         due_diligence_operator_scope: None,
+        eu_declaration_of_conformity_document: None,
+        dismantling_information_document: None,
+        spare_parts_document: None,
+        safety_measures_document: None,
+        test_report_document: None,
+        waste_battery_management: None,
+        chemical_symbols: None,
+        detailed_composition: None,
+        extinguishing_agent: None,
+        cycle_life_reference_test: None,
+        not_in_use_temperature_range_test: None,
+        cycle_life_discharge_c_rate: None,
+        battery_product_number: None,
+        battery_other_identification_element: None,
+        certified_usable_energy_kwh: None,
+        power_to_energy_ratio_w_per_wh: None,
+        initial_self_discharge_rate: None,
+        due_diligence_assurances: None,
+        carbon_footprint_declaration: None,
+        minimal_voltage_temperature_range: None,
+        nominal_voltage_temperature_range: None,
+        maximum_voltage_temperature_range: None,
+        separate_collection_symbol_applied: None,
     })));
     p
 }
@@ -195,6 +225,8 @@ fn facility_with_value(value: &str) -> FacilitySnapshot {
         country: "DE".into(),
         address: None,
         identifier: None,
+        locality: None,
+        region: None,
     }
 }
 

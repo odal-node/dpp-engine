@@ -157,16 +157,19 @@ fn a_number_a_stored_passport_reads_is_one_signing_can_hold() {
                     // JSON reaches a passport. Publish refuses it at
                     // `validate_passport`, the first gate before it signs
                     // anything, so it can never reach the canonicaliser.
+                    //
+                    // The same holds for data its own type cannot read, which core keeps as
+                    // it was stored so that the passport can still be shown.
                     Ok(passport)
                         if matches!(
                             passport.product_group_data,
-                            Some(ProductGroupData::Other(_))
+                            Some(ProductGroupData::Other(_) | ProductGroupData::Unread { .. })
                         ) =>
                     {
                         assert!(
                             dpp_domain::validate_passport(&passport).is_err(),
-                            "{} at {pointer}: a passport of a group core does not type passed \
-                             the publish gate, and its data is carried verbatim",
+                            "{} at {pointer}: data core does not type passed the publish \
+                             gate, and it is carried verbatim",
                             path.display()
                         );
                         tally.refused_at_publish_gate += 1;

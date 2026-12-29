@@ -26,7 +26,7 @@ fn day(y: i32, m: u32, d: u32) -> NaiveDate {
 }
 
 /// Record the battery due-diligence report's 90-day notice, as a pass run on the
-/// 20th of May 2027 would have.
+/// 20th of May 2028 would have.
 async fn record_the_ninety_day_notice(ledger: &PgObligationNoticeRepo) {
     let event = ObligationCalendar::new()
         .events()
@@ -41,7 +41,7 @@ async fn record_the_ninety_day_notice(ledger: &PgObligationNoticeRepo) {
             obligation_date: event.date,
             obligation_kind: event.kind,
             lead_days: Some(90),
-            notice_day: day(2027, 5, 20),
+            notice_day: day(2028, 5, 20),
             basis: event.basis,
             event_type: "dpp.obligation.upcoming".to_owned(),
             body: "{}".to_owned(),
@@ -58,19 +58,19 @@ async fn a_window_lists_each_notice_of_its_obligations_and_whether_the_ledger_ho
     let client = TestClient::new(&base, make_jwt(&op()));
 
     let resp = client
-        .get("/api/v1/obligations?from=2027-08-01&to=2027-08-31")
+        .get("/api/v1/obligations?from=2028-08-01&to=2028-08-31")
         .await;
     assert_eq!(resp.status(), 200);
     let body: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(body["from"], "2027-08-01");
-    assert_eq!(body["to"], "2027-08-31");
+    assert_eq!(body["from"], "2028-08-01");
+    assert_eq!(body["to"], "2028-08-31");
     assert_eq!(body["conflicts"], serde_json::json!([]));
 
     let events = body["events"].as_array().unwrap();
-    assert_eq!(events.len(), 1, "one obligation takes effect in August");
+    assert_eq!(events.len(), 2, "two obligations take effect in August");
     let due = &events[0];
     assert_eq!(due["id"], "battery.due-diligence-report");
-    assert_eq!(due["date"], "2027-08-18");
+    assert_eq!(due["date"], "2028-08-18");
     assert_eq!(due["basis"], "sourced");
     assert_eq!(due["productGroup"], "battery");
 
@@ -89,10 +89,10 @@ async fn a_window_lists_each_notice_of_its_obligations_and_whether_the_ledger_ho
     assert_eq!(
         shown,
         [
-            ("2027-05-20", true),
-            ("2027-07-19", false),
-            ("2027-08-11", false),
-            ("2027-08-18", false),
+            ("2028-05-20", true),
+            ("2028-07-19", false),
+            ("2028-08-11", false),
+            ("2028-08-18", false),
         ]
     );
     assert_eq!(notices[0]["leadDays"], 90);
@@ -117,11 +117,11 @@ async fn a_window_that_is_not_an_ordered_window_of_iso_dates_is_refused() {
 
     for refused in [
         "/api/v1/obligations",
-        "/api/v1/obligations?from=2027-08-01",
-        "/api/v1/obligations?to=2027-08-31",
-        "/api/v1/obligations?from=01-08-2027&to=2027-08-31",
-        "/api/v1/obligations?from=2027-08-01&to=2027-02-30",
-        "/api/v1/obligations?from=2027-08-31&to=2027-08-01",
+        "/api/v1/obligations?from=2028-08-01",
+        "/api/v1/obligations?to=2028-08-31",
+        "/api/v1/obligations?from=01-08-2028&to=2028-08-31",
+        "/api/v1/obligations?from=2028-08-01&to=2028-02-30",
+        "/api/v1/obligations?from=2028-08-31&to=2028-08-01",
         "/api/v1/obligations?from=2016-01-01&to=2027-01-02",
     ] {
         let resp = client.get(refused).await;
@@ -160,7 +160,7 @@ async fn a_key_with_the_read_scope_may_read_the_calendar() {
     let client = TestClient::new(&base, make_jwt_scoped(&op(), "read"));
 
     let resp = client
-        .get("/api/v1/obligations?from=2027-08-01&to=2027-08-31")
+        .get("/api/v1/obligations?from=2028-08-01&to=2028-08-31")
         .await;
     assert_eq!(
         resp.status(),

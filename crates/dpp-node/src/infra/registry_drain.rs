@@ -130,7 +130,7 @@ pub async fn drain_once(
             let outcome = registry_sync.check_submission(correlation_id).await;
             metrics::histogram!("registry_outbox_drain_seconds")
                 .record(started.elapsed().as_secs_f64());
-            apply_report(outbox, pid, outcome, &mut stats).await;
+            apply_report(outbox, pid, row.payload, outcome, &mut stats).await;
             continue;
         }
 
@@ -177,7 +177,9 @@ async fn apply_acknowledgement(
     stats: &mut DrainStats,
 ) {
     match outcome {
-        Ok(SubmissionAcknowledgement::Accepted { correlation_id }) => {
+        Ok(SubmissionAcknowledgement::Accepted {
+            task_id: correlation_id,
+        }) => {
             // The registry has the submission and this is the only place its
             // handle exists. If it cannot be written down the next pass sends the
             // submission again under the same key, which is answered as already
@@ -200,7 +202,7 @@ async fn apply_acknowledgement(
         // drain posting it again; an empty handle tells the outbox to keep
         // whatever the row held and never to record `''`. Then the handle is
         // looked for straight away, rather than a pass later.
-        Ok(SubmissionAcknowledgement::AlreadyHeld) => {
+        Ok(SubmissionAcknowledgement::KeyReused) => {
             recorded(
                 pid,
                 "submitted",
@@ -259,6 +261,7 @@ async fn apply_acknowledgement(
 async fn apply_report(
     outbox: &Arc<dyn RegistrySyncOutbox>,
     pid: dpp_domain::passport::PassportId,
+    payload: Option<serde_json::Value>,
     outcome: Result<SubmissionReport, dpp_domain::DppError>,
     stats: &mut DrainStats,
 ) {
@@ -284,6 +287,34 @@ async fn apply_report(
             } else {
                 stats.retried += 1;
             }
+        }
+        // The registry's own failure, not a ruling: nothing is wrong with the passport, so
+        // it is submitted again. Under a new key, because the old one is answered with
+        // the task that failed.
+        Ok(SubmissionReport::Failed { reason }) => {
+            tracing::warn!(
+                passport_id = %pid,
+                reason = %reason,
+                "the registry could not process the registration and ruled on nothing — \
+                 submitting it again"
+            );
+            let message = format!("the registry could not process the submission: {reason}");
+            let request = payload.map(serde_json::from_value::<RegistrationRequest>);
+            let again = match request {
+                Some(Ok(mut request)) => {
+                    request.request_id = uuid::Uuid::now_v7();
+                    serde_json::to_value(&request).ok()
+                }
+                _ => None,
+            };
+            match again {
+                Some(payload) => {
+                    recorded(pid, "pending", outbox.resubmit(pid, payload, message).await)
+                }
+                // Nothing to submit it from, so a person has to publish it again.
+                None => recorded(pid, "rejected", outbox.mark_rejected(pid, message).await),
+            };
+            stats.retried += 1;
         }
         // A state this node has no name for is not a verdict. Reading it as a
         // refusal would discard a submission that may have succeeded, and as a
@@ -392,7 +423,7 @@ async fn recover_with_request(
 
     match lookup {
         Ok(SubmissionLookup::Found {
-            correlation_id,
+            task_id: correlation_id,
             report,
         }) => {
             // Not recovered until it is written down. A failed write is backed off
@@ -424,14 +455,17 @@ async fn recover_with_request(
             metrics::counter!("registry_outbox_recovered_total").increment(1);
             stats.recovered += 1;
             if report.is_terminal() {
-                apply_report(outbox, pid, Ok(report), stats).await;
+                let payload = serde_json::to_value(request).ok();
+                apply_report(outbox, pid, payload, Ok(report), stats).await;
             } else {
                 stats.submitted += 1;
             }
         }
         // More than one submission reports this passport's identifier, and
         // choosing would give it another passport's registration.
-        Ok(SubmissionLookup::Ambiguous { candidates }) => {
+        Ok(SubmissionLookup::Ambiguous {
+            task_ids: candidates,
+        }) => {
             tracing::warn!(
                 passport_id = %pid,
                 candidates = ?candidates,

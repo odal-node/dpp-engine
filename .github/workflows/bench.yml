@@ -19,8 +19,8 @@ name: Benchmarks
 #
 # The `sdk_*` benches in `dpp-plugin-host` build the `abi-echo` fixture, a plugin
 # written against the published SDK this workspace pins, so they need the
-# wasm32-wasip1 target, added below. They measure what the SDK's generated ABI
-# costs on top of the WAT floor, not any product group's rules: no product group
+# wasm32-unknown-unknown target, added below. They measure what the SDK's generated ABI
+# costs on top of the floor, not any product group's rules: no product group
 # plugin is published, as a crate or as a release artefact, so there is nothing
 # pinned to bench. Building one from a sibling `dpp-core` checkout would bench
 # whatever that tree held, not the release this workspace is pinned to.
@@ -92,12 +92,12 @@ jobs:
           fi
           gh run download "$previous" --name criterion-reports --dir dpp-engine/target/criterion \
             || echo "Run $previous has no criterion-reports artifact left."
-      # The `sdk_*` benches compile a plugin to wasm32-wasip1. The target is added
+      # The `sdk_*` benches compile a plugin to wasm32-unknown-unknown. The target is added
       # here, not in rust-toolchain.toml, which keeps wasm targets out of every other
       # build on purpose.
-      - name: Add the wasm32-wasip1 target
+      - name: Add the wasm32-unknown-unknown target
         working-directory: dpp-engine
-        run: rustup target add wasm32-wasip1
+        run: rustup target add wasm32-unknown-unknown
       - name: just bench
         id: bench
         working-directory: dpp-engine

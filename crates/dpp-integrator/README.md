@@ -29,7 +29,7 @@ first. A second-life battery is asked for one too, although publish would not ne
 portable or starting-lighting-ignition battery, and an industrial battery of 2 kWh or
 less, carry no passport and import without one.
 
-A battery placed on or after 18 August 2027 states the operator's Art. 47
+A battery placed on or after 18 August 2028 states the operator's Art. 47
 declaration in `dueDiligenceOperatorScope`: `subject`, or `belowTurnoverThreshold`
 where the operator is under the turnover threshold. Unless the battery is exempt,
 `dueDiligenceUrl` carries the address of its report. A `belowTurnoverThreshold`

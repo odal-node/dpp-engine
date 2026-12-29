@@ -7,12 +7,14 @@ use anyhow::Result;
 /// The filename convention a plugin artifact must follow.
 const PREFIX: &str = "product-group-";
 
-/// Discover all `.wasm` and precompiled `.cwasm` files in `plugins_dir` and
-/// return (product_group_key, path) pairs.
+/// Discover all plugin files in `plugins_dir` and return (product_group_key, path) pairs.
 ///
 /// The product group key is the file stem with [`PREFIX`] removed, e.g.
-/// `product-group-textile.wasm` → `"textile"` (and likewise
-/// `product-group-battery.cwasm` → `"battery"`).
+/// `product-group-textile.wasm` → `"textile"`.
+///
+/// A precompiled `.cwasm`, which earlier releases took, is found as well. The loader refuses
+/// it, so a node that still has one does not start. Not to find it would leave its product
+/// group without rules and say nothing.
 ///
 /// # Why a file that breaks the convention is skipped rather than loaded
 ///

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use dpp_domain::{
     passport::ManufacturerInfo,
-    product_group::{AluminiumData, ProductGroup, ProductGroupData, ProductionRoute},
+    product_group::{AluminiumData, AluminiumProductionRoute, ProductGroup, ProductGroupData},
 };
 
 use crate::domain::fields::{
@@ -65,10 +65,11 @@ pub fn validate_aluminium_row(
         return Err(errors);
     }
 
-    let production_route: ProductionRoute = serde_json::from_value(serde_json::Value::String(
-        production_route_raw.expect("field verified present by errors.is_empty() guard above"),
-    ))
-    .unwrap_or(ProductionRoute::Other);
+    let production_route: AluminiumProductionRoute =
+        serde_json::from_value(serde_json::Value::String(
+            production_route_raw.expect("field verified present by errors.is_empty() guard above"),
+        ))
+        .unwrap_or(AluminiumProductionRoute::Other);
 
     Ok(CreatePassportRequest {
         product_name: product_name
@@ -90,6 +91,11 @@ pub fn validate_aluminium_row(
             electronic_address: None,
             country: manufacturer_country,
             did_web_url: None,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: None,
         co2e_per_unit: None,
@@ -280,7 +286,7 @@ mod tests {
                 assert_eq!(d.recycled_content_pct, 75.0);
                 assert!(matches!(
                     d.production_route,
-                    ProductionRoute::SecondaryRecycled
+                    AluminiumProductionRoute::SecondaryRecycled
                 ));
             }
             _ => panic!("expected aluminium product_group data"),

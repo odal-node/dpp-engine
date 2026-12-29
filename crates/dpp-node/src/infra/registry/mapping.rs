@@ -3,41 +3,31 @@
 //! types, and makes the actual REST calls via `EuRegistrySync`.
 
 use super::client::{EuRegistrySync, RetryableError};
-use super::dashboard::{Task, TaskPage, order_of, plan_pages, report_for};
+use super::dashboard::{FinishedTask, order_of, plan_pages, report_for};
 use async_trait::async_trait;
+use std::sync::Arc;
+
 use chrono::Utc;
 use dpp_domain::{
+    ProductGroup,
     error::DppError,
     operator::ResponsibleOperator,
     ports::registry_sync::{
         RegistrationGranularity, RegistrationRequest, RegistryRecord, RegistryStatus,
-        RegistrySyncPort, ServiceProviderRef, SubmissionAcknowledgement, SubmissionConfirmation,
-        SubmissionLookup, SubmissionReport, TransferReport,
+        RegistrySyncPort, SubmissionAcknowledgement, SubmissionConfirmation, SubmissionLookup,
+        SubmissionReport, TransferReport,
     },
     transfer::TransferRecord,
 };
 use dpp_registry::{
-    EuRegistryEnvelope, EuRegistryResponse, FacilityIdentifier, Granularity,
-    IDEMPOTENCY_KEY_HEADER, OperatorIdentifier, ProductIdentifier, ProductItemIdentifier,
-    REGISTRATION_PATH, RegistrationLevel, RegistrationPayload, RegistrationSubmission,
-    RegistryErrorBody, RegistryStatusCode, STATUS_IDEMPOTENCY_KEY_REUSED, STATUS_PATH_TEMPLATE,
-    ServiceProviderReference, StatusResponse, SubmissionReceipt, TASK_RESULT_PATH_TEMPLATE,
-    TASKS_PATH, TASKS_SORT_NEWEST_FIRST, TRANSFER_PATH_TEMPLATE, TransferNotification,
+    AcceptedOperation, EuRegistryResponse, FacilityIdentifier, Granularity, IDEMPOTENCY_KEY_HEADER,
+    OperatorIdentifier, Page, ProductIdentifier, ProductItemIdentifier, RECORD_PATH_TEMPLATE,
+    RegistrationDetails, RegistrationLevel, RegistrationPayload, RegistrationSubmission,
+    RegistryErrorBody, RegistryStatusCode, RegistryTask, STATUS_IDEMPOTENCY_KEY_REUSED,
+    SUBMISSION_PATH, SubmissionItem, SubmissionRequest, TASKS_PATH, TASKS_SORT_NEWEST_FIRST,
+    TRANSFER_PATH_TEMPLATE, TaskType, TransferNotification, registry_product_group,
+    registry_product_sub_group,
 };
-
-/// Map the port's service provider onto the registry's reference to one.
-///
-/// Public so the node's configuration can validate a declared provider with the
-/// registry's own rules at boot, rather than finding out when the first
-/// registration is refused.
-pub fn service_provider_reference(provider: &ServiceProviderRef) -> ServiceProviderReference {
-    ServiceProviderReference {
-        name: provider.name.clone(),
-        scheme: provider.scheme.clone(),
-        value: provider.value.clone(),
-        country: provider.country.clone(),
-    }
-}
 
 /// How many tasks one page of the dashboard list asks for.
 const TASK_PAGE_SIZE: usize = 50;
@@ -52,10 +42,8 @@ const MAX_RESULT_READS: usize = 100;
 
 /// What reading the dashboard's task list found.
 struct TaskSearch {
-    /// The tasks read, in the order they were read.
-    tasks: Vec<Task>,
-    /// Where in `tasks` the first one the caller was looking for is.
-    hit: Option<usize>,
+    /// The registration tasks read, in the order they were read.
+    tasks: Vec<RegistryTask>,
     /// Whether every task in the list was read. `false` means the list is longer
     /// than the search reads, so a task that is not in `tasks` may still be on
     /// it.
@@ -72,7 +60,7 @@ struct TaskSearch {
 /// `id` is one the registry gave: a registration identifier, which its guide
 /// describes as a URI, or a task identifier. It is written as a single path
 /// segment and escaped, so a `/` in it cannot add segments to the route.
-fn url_for(base_url: &str, template: &str, id: &str) -> Result<String, DppError> {
+pub(super) fn url_for(base_url: &str, template: &str, id: &str) -> Result<String, DppError> {
     let mut url = reqwest::Url::parse(base_url)
         .map_err(|e| DppError::Internal(format!("registry base URL {base_url:?}: {e}")))?;
     url.path_segments_mut()
@@ -176,11 +164,12 @@ fn refusal_reason(resp: &EuRegistryResponse) -> String {
 }
 
 impl EuRegistrySync {
-    /// One page of the operator's dashboard tasks.
-    async fn task_page(&self, tasks_url: &str, page: u32) -> Result<TaskPage, DppError> {
-        // Newest first, as the registry's own interface asks for it. What comes back
+    /// One page of the operator's registration tasks.
+    async fn task_page(&self, tasks_url: &str, page: u32) -> Result<Page<RegistryTask>, DppError> {
+        // Newest first, which is also what the registry gives unasked. What comes back
         // is checked on the first page ([`order_of`]) and not assumed.
         let query = [
+            ("taskType", TaskType::DppRegistration.wire_str().to_owned()),
             ("page", page.to_string()),
             ("size", TASK_PAGE_SIZE.to_string()),
             ("sort", TASKS_SORT_NEWEST_FIRST.to_owned()),
@@ -190,64 +179,41 @@ impl EuRegistrySync {
             .map_err(RetryableError::into_dpp_error)
     }
 
-    /// Read the dashboard's task list until `is_hit` is satisfied, or until the
-    /// pages worth reading have been.
+    /// Read the dashboard's registration tasks, as many pages as are worth reading.
     ///
     /// The first page says how long the list is and, from its `submittedAt` times,
     /// whether it came back newest first, and [`plan_pages`] decides what else is
     /// read: all of a list that fits the cap, the front of a long one verified
     /// newest first, and both ends of one whose order the page did not show.
-    async fn search_tasks(&self, is_hit: impl Fn(&Task) -> bool) -> Result<TaskSearch, DppError> {
+    async fn registration_tasks(&self) -> Result<TaskSearch, DppError> {
         let tasks_url = url_for(&self.config.endpoint.dashboard_base_url, TASKS_PATH, "")?;
-
         let first = self.task_page(&tasks_url, 0).await?;
-        let total = first.total_elements;
         let plan = plan_pages(
-            total,
+            first.total_elements,
             TASK_PAGE_SIZE,
             MAX_TASK_PAGES,
             order_of(&first.content),
         );
         let mut tasks = first.content;
-        let mut hit = tasks.iter().position(&is_hit);
-        let mut complete = plan.covers_all;
-
-        // A reply that gave no length ends where a page is short: nothing more
-        // is listed, so what was read is all of it.
-        let first_was_last = total.is_none() && tasks.len() < TASK_PAGE_SIZE;
-        if first_was_last {
-            complete = true;
+        for page in plan.pages {
+            tasks.extend(self.task_page(&tasks_url, page).await?.content);
         }
-        if hit.is_none() && !first_was_last {
-            for page in plan.pages {
-                let more = self.task_page(&tasks_url, page).await?.content;
-                let short = more.len() < TASK_PAGE_SIZE;
-                let from = tasks.len();
-                tasks.extend(more);
-                hit = tasks[from..].iter().position(&is_hit).map(|at| from + at);
-                if hit.is_some() {
-                    break;
-                }
-                if total.is_none() && short {
-                    complete = true;
-                    break;
-                }
-            }
-        }
+        // Asked for above, and checked all the same: a list that ignored the filter would
+        // otherwise have other work read as a registration.
+        tasks.retain(|task| task.task_type == TaskType::DppRegistration);
         Ok(TaskSearch {
             tasks,
-            hit,
-            complete,
+            complete: plan.covers_all,
         })
     }
 
-    /// Map a bridge `StatusResponse` to a domain `RegistryRecord`.
-    pub(super) fn status_to_record(resp: &StatusResponse) -> RegistryRecord {
+    /// Map a registration, as the registry answers for it, to the port's record.
+    pub(super) fn status_to_record(record: &RegistrationDetails) -> RegistryRecord {
         RegistryRecord {
-            registration_id: resp.registry_id.clone(),
-            status: record_status(&resp.status),
-            registered_at: resp.updated_at,
-            updated_at: resp.updated_at,
+            registration_id: record.unique_registration_identifier.clone(),
+            status: record_status(&record.status),
+            registered_at: record.registration_date,
+            updated_at: record.last_updated,
         }
     }
 }
@@ -397,53 +363,62 @@ impl RegistrySyncPort for EuRegistrySync {
 
         let product_id = product_id_for(&request)?;
 
-        // Build the bridge envelope from the port request.
-        let envelope = EuRegistryEnvelope {
-            api_version: self.config.endpoint.api_version.clone(),
-            // The request's own key, minted once when the registration was built
-            // and frozen into the queued payload. Generating one here instead
-            // gave every retry a fresh identity, so a submission the registry
-            // had already committed looked like a new one on the next attempt.
-            request_id: request.request_id,
-            timestamp: Utc::now(),
-            submission: RegistrationSubmission::single(RegistrationPayload {
-                passport_id: request.passport_id.0,
-                product_id,
-                level: level_for(&request),
-                item_id: item_id_for(&request),
-                facility_id: facility_identifier_for(&request),
-                operator_id: OperatorIdentifier {
-                    // The scheme the port carries, not a guess. This used to be
-                    // hardcoded `"did"`, which told the registry that every
-                    // VAT/LEI/EORI/DUNS identifier was a DID — a false statement
-                    // no structural check catches, since `did` is the one scheme
-                    // accepted without verification. An empty scheme now fails
-                    // validation rather than defaulting to a claim.
-                    scheme: request.operator_identifier_scheme.clone(),
-                    value: request.operator_identifier.clone(),
-                    // Both sourced from OperatorConfig and carried by the port.
-                    // The registry requires a legal-entity name on the operator
-                    // identifier, so an empty one fails validation below rather
-                    // than reaching the registry.
-                    name: request.operator_name.clone(),
-                    country: request.country_code.clone(),
-                    // Only a DID belongs in the DID field.
-                    did: (request.operator_identifier_scheme == "did")
-                        .then(|| request.operator_identifier.clone()),
-                },
-                product_group: request.product_category.clone(),
-                schema_version: request.schema_version.clone(),
-                digital_link_url: request.data_carrier_uri.clone(),
-                published_at: request.published_at.unwrap_or_else(Utc::now),
-                jws_signature: request.jws_signature.clone(),
-                commodity_code: request.commodity_code.clone(),
-                backup_url: request.backup_url.clone(),
-                service_provider: request
-                    .service_provider
-                    .as_ref()
-                    .map(service_provider_reference),
-            }),
-        };
+        // The registry's code for the group and, for a battery, the sub-group. This
+        // workspace's own name for a group is one the registry does not list.
+        let group = ProductGroup::from_wire_tag(&request.product_category);
+        let group_code = registry_product_group(&group).ok_or_else(|| {
+            DppError::Validation(
+                format!(
+                    "the EU registry publishes no registration for the product group '{}'",
+                    request.product_category
+                )
+                .into(),
+            )
+        })?;
+        let sub_group = request
+            .category_in_group
+            .as_deref()
+            .and_then(|category| registry_product_sub_group(&group, category));
+
+        // Everything the registration states, checked here in full. Only part of it is
+        // sent: the registry reads the rest from the passport it fetches.
+        let submission = RegistrationSubmission::single(RegistrationPayload {
+            passport_id: request.passport_id.0,
+            product_id,
+            level: level_for(&request),
+            item_id: item_id_for(&request),
+            facility_id: facility_identifier_for(&request),
+            operator_id: OperatorIdentifier {
+                // The scheme the port carries, not a guess. This used to be
+                // hardcoded `"did"`, which told the registry that every
+                // VAT/LEI/EORI/DUNS identifier was a DID — a false statement
+                // no structural check catches, since `did` is the one scheme
+                // accepted without verification. An empty scheme now fails
+                // validation rather than defaulting to a claim.
+                scheme: request.operator_identifier_scheme.clone(),
+                value: request.operator_identifier.clone(),
+                // Both sourced from OperatorConfig and carried by the port.
+                // The registry requires a legal-entity name on the operator
+                // identifier, so an empty one fails validation below rather
+                // than reaching the registry.
+                name: request.operator_name.clone(),
+                country: request.country_code.clone(),
+                // Only a DID belongs in the DID field.
+                did: (request.operator_identifier_scheme == "did")
+                    .then(|| request.operator_identifier.clone()),
+            },
+            product_group: group_code.to_owned(),
+            schema_version: request.schema_version.clone(),
+            digital_link_url: request.data_carrier_uri.clone(),
+            published_at: request.published_at.unwrap_or_else(Utc::now),
+            jws_signature: request.jws_signature.clone(),
+            commodity_code: request.commodity_code.clone(),
+            backup_url: request.backup_url.clone(),
+            service_provider: request.service_provider.clone(),
+        });
+        let checked = submission
+            .validate()
+            .and_then(|()| SubmissionRequest::from_submission(&submission, sub_group.clone()));
 
         // Fail closed. A registration is a regulatory submission, and the
         // registry runs its own conformity checks on receipt — sending a payload
@@ -451,8 +426,9 @@ impl RegistrySyncPort for EuRegistrySync {
         // record in front of a live registry. Refusing here also keeps the
         // failure attached to the passport that caused it, rather than surfacing
         // later as an opaque remote rejection.
-        if let Err(e) = envelope.validate() {
-            if !self.config.allow_invalid_payloads {
+        let body = match checked {
+            Ok(body) => body,
+            Err(e) if !self.config.allow_invalid_payloads => {
                 metrics::counter!("registry_payload_rejected_total").increment(1);
                 tracing::error!(
                     passport_id = %request.passport_id,
@@ -463,28 +439,36 @@ impl RegistrySyncPort for EuRegistrySync {
                     format!("EU registry payload failed validation: {e}").into(),
                 ));
             }
-            tracing::warn!(
-                passport_id = %request.passport_id,
-                error = %e,
-                "EU registry payload failed validation — submitting anyway because \
-                 allow_invalid_payloads is set; this override is a deliberate local \
-                 decision and should not be set against the production registry"
-            );
-        }
+            Err(e) => {
+                tracing::warn!(
+                    passport_id = %request.passport_id,
+                    error = %e,
+                    "EU registry payload failed validation — submitting anyway because \
+                     allow_invalid_payloads is set; this override is a deliberate local \
+                     decision and should not be set against the production registry"
+                );
+                SubmissionRequest {
+                    product_group: group_code.to_owned(),
+                    product_sub_group: sub_group,
+                    submission_items: submission
+                        .passports()
+                        .iter()
+                        .map(SubmissionItem::from)
+                        .collect(),
+                }
+            }
+        };
 
         let passport_id = request.passport_id;
-        // The registry's own idempotency key travels as a header. The
-        // envelope's `requestId` is ours and reaches the registry as ordinary
-        // payload, so it de-duplicates nothing there. It is the same value, for
-        // the reason `requestId` exists: minted once, frozen into the queued
-        // payload, so every retry — in this call or a later drain pass — is
-        // recognisably the same submission.
+        // The registry's own idempotency key: minted once when the registration was built and
+        // frozen into the queued request, so every retry, in this call or a later drain pass,
+        // is recognisably the same submission.
         let idempotency_key = request.request_id.to_string();
 
         let result = self
             .with_retry(|| {
-                let url = format!("{base_url}{REGISTRATION_PATH}");
-                let envelope = envelope.clone();
+                let url = format!("{base_url}{SUBMISSION_PATH}");
+                let body = body.clone();
                 let idempotency_key = idempotency_key.clone();
                 async move {
                     let token = self.get_token().await.map_err(|e| {
@@ -496,7 +480,7 @@ impl RegistrySyncPort for EuRegistrySync {
                         .post(&url)
                         .bearer_auth(&token)
                         .header(IDEMPOTENCY_KEY_HEADER, idempotency_key)
-                        .json(&envelope)
+                        .json(&body)
                         .send()
                         .await
                         .map_err(|e| {
@@ -520,12 +504,10 @@ impl RegistrySyncPort for EuRegistrySync {
                     }
                     if !resp.status().is_success() {
                         let body = resp.text().await.unwrap_or_default();
-                        // A replayed key is not a refusal. The registry has this
-                        // submission already — an earlier attempt got through and
-                        // its answer was lost — so resubmitting is wrong and so
-                        // is calling it a failure. Anything else on a 409 says
-                        // nothing about whether a submission exists, and stays
-                        // the refusal it was.
+                        // The key was used before with other content, so nothing was created
+                        // now and the earlier submission is still there. That is not a
+                        // refusal of this passport. Anything else on a 409 says nothing
+                        // about whether a submission exists, and stays the refusal it was.
                         if status == STATUS_IDEMPOTENCY_KEY_REUSED
                             && serde_json::from_str::<RegistryErrorBody>(&body)
                                 .is_ok_and(|b| b.is_idempotency_key_reused())
@@ -533,11 +515,10 @@ impl RegistrySyncPort for EuRegistrySync {
                             tracing::info!(
                                 passport_id = %passport_id,
                                 detail = %refusal_text(&body),
-                                "EU registry already holds this submission (idempotency key \
-                                 replayed) — not resubmitting; the correlation identifier to \
-                                 poll it by is not known"
+                                "the idempotency key was used before with other content; looking for \
+                                 the submission it was used for"
                             );
-                            return Ok(SubmissionAcknowledgement::AlreadyHeld);
+                            return Ok(SubmissionAcknowledgement::KeyReused);
                         }
                         return Err(RetryableError::Fatal(format!(
                             "registration rejected {status}: {}",
@@ -548,10 +529,10 @@ impl RegistrySyncPort for EuRegistrySync {
                     // The registry accepted the request; whether this node can
                     // read what it said back is a separate question, and the
                     // answer must not be "so it failed". Reading the body as an
-                    // error is safe because the retry carries the same key, which
-                    // the registry answers with the replay above — whereas a
+                    // error is safe because the retry carries the same key, which the
+                    // registry answers with the task it opened the first time, whereas a
                     // retry without it would register the product twice.
-                    let receipt: SubmissionReceipt = resp.json().await.map_err(|e| {
+                    let accepted: AcceptedOperation = resp.json().await.map_err(|e| {
                         RetryableError::Fatal(format!(
                             "the registry answered {status} with a body this node cannot read \
                              ({e}); the submission may have been accepted, and the retry \
@@ -565,17 +546,16 @@ impl RegistrySyncPort for EuRegistrySync {
                     // generates the registration identifier. One that answers
                     // without a handle leaves nothing to poll, so it is treated
                     // like a body that could not be read.
-                    if receipt.correlation_id.trim().is_empty() {
+                    if accepted.task_id.trim().is_empty() {
                         return Err(RetryableError::Fatal(
-                            "the registry accepted the submission without a correlation \
-                             identifier; the retry carries the same Idempotency-Key so it is \
-                             recognised, not registered twice"
+                            "the registry accepted the submission without a task identifier; \
+                             the retry carries the same Idempotency-Key so it is recognised, \
+                             not registered twice"
                                 .into(),
                         ));
                     }
-
                     Ok(SubmissionAcknowledgement::Accepted {
-                        correlation_id: receipt.correlation_id,
+                        task_id: accepted.task_id,
                     })
                 }
             })
@@ -597,116 +577,71 @@ impl RegistrySyncPort for EuRegistrySync {
     }
 
     #[tracing::instrument(skip(self))]
-    async fn check_submission(&self, correlation_id: &str) -> Result<SubmissionReport, DppError> {
-        let dashboard = &self.config.endpoint.dashboard_base_url;
-
-        // The registry's interface finds a submission's task by paging the
-        // operator's tasks: no route that takes a correlation identifier has
-        // been seen.
-        let search = self
-            .search_tasks(|task| task.is_submission(correlation_id))
-            .await?;
-        let Some(task) = search.hit.map(|at| &search.tasks[at]) else {
-            // Not a verdict either way, so the poll goes on. A task the list does
-            // not show yet is `Processing`. A search that read only part of a
-            // longer list has not shown it to be unlisted, only that it ran out,
-            // and says so, so the operator is told why it is not resolving.
-            if !search.complete {
-                return Ok(SubmissionReport::Unrecognised {
-                    state: format!(
-                        "not found within the {} tasks the search read; the dashboard list \
-                         is longer than that and may hold it further on",
-                        search.tasks.len()
-                    ),
-                });
-            }
-            return Ok(SubmissionReport::Processing);
-        };
-
-        // A task the registry has not finished has no result worth reading, and
-        // one whose state this node cannot name is reported as it stands.
-        if !task.is_finished() {
-            return Ok(report_for(task, None));
+    async fn check_submission(&self, task_id: &str) -> Result<SubmissionReport, DppError> {
+        if let Some(kept) = self.cached_task(task_id).await {
+            return Ok(report_for(&kept.task, &kept.items));
         }
-        let Some(task_id) = task.id_segment() else {
+        let Some(task) = self.task(task_id).await? else {
+            // Not a verdict either way, so the poll goes on, and says why it does not resolve.
             return Ok(SubmissionReport::Unrecognised {
-                state: "a finished task with no identifier to read its result by".to_owned(),
+                state: "the registry has no task by this identifier".to_owned(),
             });
         };
-        let result_url = url_for(dashboard, TASK_RESULT_PATH_TEMPLATE, &task_id)?;
-        let result = self.finished_result(&result_url, &task_id).await?;
-        Ok(report_for(task, Some(result.as_ref())))
+        if !task.status.is_terminal() {
+            return Ok(report_for(&task, &[]));
+        }
+        let finished = self.finished_task(task).await?;
+        Ok(report_for(&finished.task, &finished.items))
     }
 
-    /// Find the submission a request made, by what the registry reports each
-    /// passport against: the unique product identifier it was submitted under.
-    ///
-    /// For a submission whose handle was lost, which a replayed idempotency key
-    /// leaves: the registry holds it and does not say under which handle. Every
-    /// finished registration task's result lists its passports, and the one that
-    /// lists this request's identifier is the submission.
-    ///
-    /// Three things keep it from guessing. A match is by that identifier and
-    /// nothing nearer. More than one task reporting it is
-    /// [`Ambiguous`](SubmissionLookup::Ambiguous), because a successor can be
-    /// submitted under its predecessor's identifier and choosing would give a
-    /// passport another's registration. And a task still being checked reports no
-    /// passport, so it may be the one and cannot be told from one that is not:
-    /// while any such task is on the list, not finding the identifier does not
-    /// say the registry holds none, and finding it once does not say it is this
-    /// request's. A successor's own task may still be checked while its
-    /// predecessor's finished task matches, so one match is
-    /// [`Found`](SubmissionLookup::Found) only when every task was read.
     #[tracing::instrument(skip(self, request), fields(passport_id = %request.passport_id))]
     async fn find_submission(
         &self,
         request: &RegistrationRequest,
     ) -> Result<SubmissionLookup, DppError> {
-        let dashboard = &self.config.endpoint.dashboard_base_url;
         let upi = request.data_carrier_uri.as_str();
-
-        let search = self.search_tasks(|_| false).await?;
+        let search = self.registration_tasks().await?;
         let mut exhaustive = search.complete;
-        let mut matches: Vec<(&Task, std::sync::Arc<super::dashboard::TaskResult>)> = Vec::new();
+        let mut matches: Vec<Arc<FinishedTask>> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut network_reads = 0usize;
 
-        for task in search.tasks.iter().filter(|task| task.is_registration()) {
-            if !task.is_finished() {
+        for task in search.tasks {
+            // Its items are not written yet, so it may be this one.
+            if !task.status.is_terminal() {
                 exhaustive = false;
                 continue;
             }
-            let (Some(task_id), Some(correlation_id)) =
-                (task.id_segment(), task.correlation_id.as_deref())
-            else {
-                // A finished task with no way to read it, or to poll it by, may
-                // be this one, and nothing here can say.
-                exhaustive = false;
-                continue;
-            };
             // The list is read a page at a time while the registry may add to
             // it, so one task can be listed twice, at the end of one page and the
             // start of the next. One submission is one candidate however often
             // it was listed; counted twice, it would read as two and be left for
             // a person.
-            if !seen.insert(correlation_id) {
+            if !seen.insert(task.task_id.clone()) {
                 continue;
             }
-            let result = if let Some(kept) = self.cached_finished_result(&task_id).await {
+            let finished = if let Some(kept) = self.cached_task(&task.task_id).await {
                 kept
             } else if network_reads < MAX_RESULT_READS {
                 network_reads += 1;
-                let url = url_for(dashboard, TASK_RESULT_PATH_TEMPLATE, &task_id)?;
-                self.read_finished_result(&url, &task_id).await?
+                // A row of the list leaves the outcome out unless it is asked for, and the
+                // report is read from the outcome.
+                match self.task(&task.task_id).await? {
+                    Some(task) => self.finished_task(task).await?,
+                    None => {
+                        exhaustive = false;
+                        continue;
+                    }
+                }
             } else {
                 exhaustive = false;
                 continue;
             };
-            if result
+            if finished
                 .unique_product_identifiers()
                 .any(|reported| reported == upi)
             {
-                matches.push((task, result));
+                matches.push(finished);
             }
         }
 
@@ -714,18 +649,18 @@ impl RegistrySyncPort for EuRegistrySync {
             [] => Ok(SubmissionLookup::NotFound { exhaustive }),
             // A second match may be among the tasks not read. Named, so the
             // operator who reconciles the row by hand has the candidate.
-            [(task, _)] if !exhaustive => {
+            [only] if !exhaustive => {
                 tracing::warn!(
-                    candidate = task.correlation_id.as_deref().unwrap_or_default(),
+                    candidate = only.task.task_id,
                     "one registry submission reports this passport's unique product identifier, \
                      and not every task was read, so it is not known to be this request's — not \
                      recording it"
                 );
                 Ok(SubmissionLookup::NotFound { exhaustive })
             }
-            [(task, result)] => Ok(SubmissionLookup::Found {
-                correlation_id: task.correlation_id.clone().unwrap_or_default(),
-                report: report_for(task, Some(result.as_ref())),
+            [only] => Ok(SubmissionLookup::Found {
+                task_id: only.task.task_id.clone(),
+                report: report_for(&only.task, &only.items),
             }),
             several => {
                 tracing::warn!(
@@ -734,68 +669,40 @@ impl RegistrySyncPort for EuRegistrySync {
                      identifier — not choosing between them"
                 );
                 Ok(SubmissionLookup::Ambiguous {
-                    candidates: several
-                        .iter()
-                        .filter_map(|(task, _)| task.correlation_id.clone())
-                        .collect(),
+                    task_ids: several.iter().map(|f| f.task.task_id.clone()).collect(),
                 })
             }
         }
     }
 
-    /// Whether a handle a person supplied is this request's submission, by reading
-    /// the submission it names and the identifiers it reports.
-    ///
-    /// The opposite question to [`find_submission`](Self::find_submission), which
-    /// has an answer only while the registry's records hold exactly one candidate.
-    /// This one has an answer whenever the registry will say what the submission
-    /// contains: its task is found by the handle, and a finished one lists each
-    /// passport against the unique product identifier it was submitted under.
-    ///
-    /// A task still being checked reports no passport, so it is
-    /// [`StillChecking`](SubmissionConfirmation::StillChecking) and not a
-    /// mismatch. A handle no task carries is
-    /// [`Unlisted`](SubmissionConfirmation::Unlisted), and says whether the whole
-    /// list was read, because a list too long to read may hold it further on.
     #[tracing::instrument(skip(self, request), fields(passport_id = %request.passport_id))]
     async fn confirm_submission(
         &self,
         request: &RegistrationRequest,
-        correlation_id: &str,
+        task_id: &str,
     ) -> Result<SubmissionConfirmation, DppError> {
-        let dashboard = &self.config.endpoint.dashboard_base_url;
         let upi = request.data_carrier_uri.as_str();
-
-        let search = self
-            .search_tasks(|task| task.is_submission(correlation_id))
-            .await?;
-        let Some(task) = search.hit.map(|at| &search.tasks[at]) else {
-            return Ok(SubmissionConfirmation::Unlisted {
-                exhaustive: search.complete,
-            });
+        let finished = match self.cached_task(task_id).await {
+            Some(kept) => kept,
+            None => {
+                let Some(task) = self.task(task_id).await? else {
+                    // The registry was asked for this one task, so there is no list left
+                    // unread that could hold it.
+                    return Ok(SubmissionConfirmation::Unlisted { exhaustive: true });
+                };
+                if !task.status.is_terminal() {
+                    return Ok(SubmissionConfirmation::StillChecking);
+                }
+                self.finished_task(task).await?
+            }
         };
-        if !task.is_finished() {
-            return Ok(SubmissionConfirmation::StillChecking);
-        }
-        let Some(task_id) = task.id_segment() else {
-            // A finished task with nothing to read its result by: what it
-            // contains cannot be seen, which is neither a match nor a mismatch.
-            tracing::warn!(
-                correlation_id,
-                "a finished registry task carries no identifier to read its result by"
-            );
-            return Ok(SubmissionConfirmation::Unsupported);
-        };
-        let result_url = url_for(dashboard, TASK_RESULT_PATH_TEMPLATE, &task_id)?;
-        let result = self.finished_result(&result_url, &task_id).await?;
-
-        let reported: Vec<String> = result
+        let reported: Vec<String> = finished
             .unique_product_identifiers()
             .map(str::to_owned)
             .collect();
         if reported.iter().any(|identifier| identifier == upi) {
             Ok(SubmissionConfirmation::Confirmed {
-                report: report_for(task, Some(result.as_ref())),
+                report: report_for(&finished.task, &finished.items),
             })
         } else {
             Ok(SubmissionConfirmation::Mismatch { reported })
@@ -805,14 +712,14 @@ impl RegistrySyncPort for EuRegistrySync {
     async fn check_status(&self, registration_id: &str) -> Result<RegistryRecord, DppError> {
         let url = url_for(
             &self.config.endpoint.base_url,
-            STATUS_PATH_TEMPLATE,
+            RECORD_PATH_TEMPLATE,
             registration_id,
         )?;
-        let status_resp: StatusResponse = self
-            .with_retry(|| self.get_json(&url, &[], "status check"))
+        let record: RegistrationDetails = self
+            .with_retry(|| self.get_json(&url, &[], "registration record"))
             .await
             .map_err(RetryableError::into_dpp_error)?;
-        Ok(Self::status_to_record(&status_resp))
+        Ok(Self::status_to_record(&record))
     }
 
     async fn notify_transfer(
@@ -883,8 +790,8 @@ impl RegistrySyncPort for EuRegistrySync {
         // The handover's own identity, which is stable across every attempt at
         // telling the registry about it. Sending it as the idempotency key is what
         // makes a notification sent again, after an answer this node could not
-        // settle on, the same notification and not a second: a replay is answered
-        // with the conflict below, which is read as "the registry already holds it".
+        // settle on, the same notification and not a second: a replay with
+        // the same content is answered with where the first one stands.
         let idempotency_key = record.transfer_id.to_string();
         self.with_retry(|| {
             let url = url.clone();
@@ -925,21 +832,26 @@ impl RegistrySyncPort for EuRegistrySync {
                 }
                 if !resp.status().is_success() {
                     let body = resp.text().await.unwrap_or_default();
-                    // A replayed key is not a failure: an earlier attempt reached
-                    // the registry and its answer was lost, or was one this node
-                    // could not settle on. The notification is held, and sending
-                    // it a third time would be wrong, as it is for a submission.
+                    // The key was used before with other content, and nothing was created now.
+                    // Closing the notification on that would record a handover the
+                    // registry never took, so it goes to a person.
                     if status_code == STATUS_IDEMPOTENCY_KEY_REUSED
                         && serde_json::from_str::<RegistryErrorBody>(&body)
                             .is_ok_and(|b| b.is_idempotency_key_reused())
                     {
-                        tracing::info!(
+                        tracing::warn!(
                             passport_id = %passport_id,
                             detail = %refusal_text(&body),
-                            "EU registry already holds this transfer notification \
-                             (idempotency key replayed) — not sending it again"
+                            "the EU registry holds another transfer notification under this \
+                             idempotency key"
                         );
-                        return Ok(TransferReport::AlreadyHeld);
+                        return Ok(TransferReport::Refused {
+                            reason: format!(
+                                "the registry holds another notification under this transfer's \
+                                 key: {}",
+                                refusal_text(&body)
+                            ),
+                        });
                     }
                     return Err(RetryableError::Fatal(format!(
                         "transfer notification failed {status_code}: {}",

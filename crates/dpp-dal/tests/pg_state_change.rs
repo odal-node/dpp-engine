@@ -51,6 +51,11 @@ fn passport(status: PassportStatus) -> Passport {
             electronic_address: None,
             country: None,
             did_web_url: None,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: vec![],
         co2e_per_unit: None,
@@ -83,6 +88,8 @@ fn passport(status: PassportStatus) -> Passport {
         facility: None,
         seal: None,
         carrier_serial: None,
+        content_specifications: Default::default(),
+        left_out: Default::default(),
     }
 }
 
@@ -696,6 +703,8 @@ fn handover(id: PassportId, to: &str) -> TransferRecord {
         rejected_at: None,
         cancelled_at: None,
         notes: None,
+        effective_at: None,
+        evidence_refs: None,
     }
 }
 

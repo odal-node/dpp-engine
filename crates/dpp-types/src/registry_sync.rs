@@ -369,6 +369,21 @@ pub trait RegistrySyncOutbox: Send + Sync {
         message: String,
     ) -> Result<(), DppError>;
 
+    /// The registry could not process a `submitted` row and ruled on nothing: queue it
+    /// again as `payload`, the same registration under a **new** `requestId`.
+    ///
+    /// The old key is answered with the task that failed, so a retry that kept it would
+    /// only be shown the same failure. The row gives up the identifier of that task, goes
+    /// back to `pending` and is backed off as a failed attempt is, with `message` kept.
+    ///
+    /// Only a `submitted` row takes it, so a ruling that arrived meanwhile stands.
+    async fn resubmit(
+        &self,
+        passport_id: PassportId,
+        payload: serde_json::Value,
+        message: String,
+    ) -> Result<(), DppError>;
+
     /// The current row for a passport, if any (reconciliation/inspection).
     async fn pending_for(
         &self,

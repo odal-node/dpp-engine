@@ -356,6 +356,8 @@ mod tests {
                 rejected_at: None,
                 cancelled_at: None,
                 notes: None,
+                effective_at: None,
+                evidence_refs: None,
             })
             .expect("append the pending waste handover");
         if complete {

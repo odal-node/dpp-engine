@@ -21,9 +21,8 @@ use crate::middleware::scope::RequireAdmin;
 /// `POST /api/v1/plugins` — verify, persist, and hot-swap a signed product group plugin.
 ///
 /// `multipart/form-data` with:
-/// - `wasm` (required, file) — the `.wasm` (or precompiled `.cwasm`) artifact. A
-///   `.cwasm` filename selects the AOT path (loaded only if it matches this
-///   node's engine).
+/// - `wasm` (required, file) — the `.wasm` artifact. The node compiles it; a precompiled
+///   one (`.cwasm`) is refused.
 /// - `sig` (required) — its detached Ed25519 signature over `SHA-256(artifact)`.
 /// - `productGroup` (optional, text) — the product group key; if omitted it is derived from
 ///   the `wasm` part's filename (`product-group-<key>.wasm`). Spelled camelCase, as the
@@ -98,21 +97,13 @@ pub async fn install_plugin_handler(
         product_group.or_else(|| wasm_filename.as_deref().and_then(derive_product_group))
     else {
         return bad(
-            "product_group could not be determined — pass a 'product_group' field or name the file \
+            "product_group could not be determined — pass a 'productGroup' field or name the file \
              'product-group-<key>.wasm'."
                 .to_owned(),
         );
     };
-    // A `.cwasm` filename marks a precompiled (AOT) artifact; anything else is a
-    // portable `.wasm` compiled on the node.
-    let precompiled = wasm_filename
-        .as_deref()
-        .is_some_and(|f| f.ends_with(".cwasm"));
-
     // Install is blocking (wasm compile + disk IO); keep it off the async worker.
-    match tokio::task::spawn_blocking(move || admin.install(&product_group, wasm, sig, precompiled))
-        .await
-    {
+    match tokio::task::spawn_blocking(move || admin.install(&product_group, wasm, sig)).await {
         Ok(Ok(report)) => (StatusCode::CREATED, Json(report)).into_response(),
         Ok(Err(e)) => install_error(e),
         Err(e) => api_error(

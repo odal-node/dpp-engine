@@ -528,7 +528,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "The fields being changed. Each one replaces the stored value as a\nwhole, `productGroupData` included: send all of it, not only the fact\nthat changes.\n\n`carrierSerial` is fixed when the passport is created. A value other\nthan the serial the passport prints is refused with `422` naming\n`/carrierSerial`, not ignored, because it is what the label carries.\nThe same value is accepted.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This\nnode release does not expose the versioned `lifeStatus` transition\nroute. The transfer route accepts reason `wasteHandover` for the\nhandover, but does not change either status.\n"
+                "description": "The fields being changed. Each one replaces the stored value as a\nwhole, `productGroupData` included: send all of it, not only the fact\nthat changes.\n\n`carrierSerial` is fixed when the passport is created. A value other\nthan the serial the passport prints is refused with `422` naming\n`/carrierSerial`, not ignored, because it is what the label carries.\nThe same value is accepted.\n\n`placedOnMarketDate` is fixed in the same way, because it decides\nwhich law governs the product: another date is refused with `422`\nnaming `/placedOnMarketDate`. Any other field that is fixed when the\npassport is created (`manufacturer`, `materials`, `batchId`,\n`commodityCode`) is left as it is, so a whole create body can be sent\nagain.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This\nnode release does not expose the versioned `lifeStatus` transition\nroute. The transfer route accepts reason `wasteHandover` for the\nhandover, but does not change either status.\n"
               }
             }
           }
@@ -4447,7 +4447,7 @@
       "post": {
         "operationId": "installPlugin",
         "summary": "Install a signed product group plugin",
-        "description": "Verify, persist, and hot-swap a signed product group plugin: no node restart.\n\nThe node verifies the uploaded artifact's detached signature against its\npinned publisher key, gates the plugin's declared ABI, instantiate-smokes\nthe module, persists it (so a restart re-loads it), and atomically swaps\nit into service. Any rejection is fail-closed: the previously installed\nplugin keeps serving. Admin-scoped.\n\nBoth a portable `.wasm` (compiled on the node) and a precompiled `.cwasm`\n(loaded only if it matches this node's engine) are accepted.\n",
+        "description": "Verify, persist, and hot-swap a signed product group plugin: no node restart.\n\nThe node verifies the uploaded artifact's detached signature against its\npinned publisher key, checks that the plugin asks this node for nothing, was built\nfor a plugin contract this node speaks and serves the product group, persists it\n(so a restart re-loads it), and atomically swaps it into service. Any rejection is fail-closed: the previously installed\nplugin keeps serving. Admin-scoped.\n\nThe node compiles the `.wasm` itself. A precompiled plugin (`.cwasm`) is refused.\n",
         "tags": [
           "Plugins"
         ],
@@ -4478,7 +4478,7 @@
                   "wasm": {
                     "type": "string",
                     "format": "binary",
-                    "description": "The `.wasm` or precompiled `.cwasm` plugin artifact. Its filename determines the product group when `productGroup` is omitted (`product-group-<key>.wasm`) and whether it is treated as precompiled (`.cwasm`).\n"
+                    "description": "The `.wasm` plugin artifact. Its filename determines the product group when `productGroup` is omitted (`product-group-<key>.wasm`).\n"
                   },
                   "sig": {
                     "type": "string",
@@ -8266,7 +8266,8 @@
           },
           "rulesetVersion": {
             "type": "string",
-            "description": "Version of the resolved calculation ruleset, when one ran."
+            "description": "What made the determination, and its version: the calculation ruleset, or the product group plugin.",
+            "example": "product-group-battery@0.26.0"
           },
           "assessedAt": {
             "type": "string",
@@ -12157,8 +12158,8 @@
           },
           "abiVersion": {
             "type": "string",
-            "description": "ABI version the plugin declared, formatted `major.minor`.",
-            "example": "1.0"
+            "description": "Version of the plugin contract the plugin was built for, formatted `major.minor`.",
+            "example": "2.0"
           }
         }
       },
@@ -13342,7 +13343,7 @@
       },
       "PublishReadiness": {
         "type": "object",
-        "description": "Whether the passport would clear the publish gates that can be answered\nwithout attempting the transition: the category **mandatory-content** gate and\nthe product-group data/schema gates.\n\nDeliberately not the whole of publish. The registry-identity requirement is\noperator state rather than passport state, and the binding-compliance gate\nneeds a determination this route does not run, so `ready: true` means \"these\ngates pass\", not \"publish will certainly succeed\".\n\nThe mandatory-content half is the reason this exists. It is the gate that most\noften refuses a battery (41 data points for an electric-vehicle one, 40 for\nan LMT battery, 33 for an industrial one, and one more for each placed from\n18 August 2027, when the due diligence report falls due unless Art. 47 exempts\nthe battery) and it could not previously be previewed anywhere: it is\nreachable only from a stored passport, and the only dry-run the API offered\ntakes an unsaved request body.\n",
+        "description": "Whether the passport would clear the publish gates that can be answered\nwithout attempting the transition: the category **mandatory-content** gate and\nthe product-group data/schema gates.\n\nDeliberately not the whole of publish. The registry-identity requirement is\noperator state rather than passport state, and the binding-compliance gate\nneeds a determination this route does not run, so `ready: true` means \"these\ngates pass\", not \"publish will certainly succeed\".\n\nThe mandatory-content half is the reason this exists. It is the gate that most\noften refuses a battery (53 data points for an electric-vehicle one, 52 for\nan LMT battery, 38 for an industrial one, and one more for each placed from\n18 August 2028, when the due diligence report falls due unless Art. 47 exempts\nthe battery) and it could not previously be previewed anywhere: it is\nreachable only from a stored passport, and the only dry-run the API offered\ntakes an unsaved request body.\n",
         "required": [
           "ready",
           "blockers",

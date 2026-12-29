@@ -1,50 +1,28 @@
-//! Wasm plugin sandbox: capability whitelist and policy version constant.
+//! The plugin sandbox: what a plugin may do, and the version of that policy.
 
-/// Capability whitelist documentation for the Odal Node plugin sandbox.
-///
-/// The sandbox is enforced at the wasmtime store level:
+/// What a plugin may do on this node.
 ///
 /// ALLOWED:
-/// - CPU instructions up to `DEFAULT_FUEL` per invocation
-/// - Linear memory up to `DEFAULT_MEMORY_CAP_BYTES` (64 MiB)
-/// - Table growth up to `MAX_TABLE_ELEMENTS`
-/// - `odal::log` — emit tracing events, up to
-///   `host_funcs::MAX_LOG_BYTES` per call. The cap is on the *host* allocation,
-///   not just the message: the length is a guest-chosen `u32` and the buffer is
-///   host memory, which the `ResourceLimiter` does not cover.
-/// - `odal::now_ms` — the instant pinned at store creation
+/// - CPU instructions up to `runtime::DEFAULT_FUEL` per call
+/// - One memory of up to `runtime::DEFAULT_MEMORY_CAP_BYTES` (64 MiB)
+/// - A limited number of tables and instances, each table of a limited size
+/// - An answer of up to `runtime::MAX_ANSWER_BYTES` (4 MiB)
 ///
-/// SANDBOXED WASI (preview1):
-/// A no-capability `WasiP1Ctx` is wired into the linker so that real
-/// `wasm32-wasip1` plugins can instantiate (their std emits ambient imports).
-/// It grants:
-/// - `wasi::clocks` — **pinned**, to the same instant as `odal::now_ms`. Both
-///   doors, one value. `SystemTime::now()` in a plugin compiles to this import,
-///   so leaving it host-real made the determinism `odal::now_ms` exists for a
-///   convention rather than a property. See `runtime::PinnedClock`.
-/// - `wasi::random` — OS entropy is available. Deliberately **not** pinned:
-///   `random_get` is what std seeds `HashMap` from, and a fixed seed would make
-///   iteration order predictable to a plugin without making any determination
-///   more reproducible. A determination that varies with entropy is a plugin
-///   bug the host cannot paper over; compliance output must remain input-derived.
-/// - `wasi::environ` — available and empty
+/// NOTHING ELSE. A plugin is a component that imports nothing, and
+/// `LoadedPlugin::from_file` refuses one that does, so there is no file, socket, clock,
+/// random number, environment variable or log it could reach. The same data and the same
+/// date therefore give the same determination.
 ///
-/// DENIED:
-/// - `wasi::filesystem` — no preopened directories, so no file reads or writes
-/// - `wasi::sockets` — no socket capability, so no TCP/UDP
-/// - Thread spawning (single-threaded Wasm execution model)
-/// - Loading an **unsigned precompiled** (`.cwasm`) artifact. It is native code,
-///   so none of the limits above apply to it; `ALLOW_UNSIGNED_PLUGINS` waives
-///   signature verification for a portable `.wasm` and never for this.
+/// Every call starts a new instance, so nothing is left over from one product for the
+/// next.
 ///
-/// FUEL ENFORCEMENT:
-/// A plugin that loops indefinitely will exhaust its fuel budget and be
-/// trapped with `wasmtime::Trap::OutOfFuel`. The host returns
-/// `ComplianceErrorKind::Internal` to the caller.
+/// A **precompiled** plugin (`.cwasm`) is denied, signed or not. It is native code, so none
+/// of the limits above apply to loading it, and it does not get the fixes of the runtime.
 ///
-/// This module is documentation-only. Enforcement is in `runtime::build_store`,
-/// `host_funcs::build_linker` and `loader::plugin::LoadedPlugin::from_file`.
+/// This module is documentation. Enforcement is in `runtime` and in
+/// `loader::plugin::LoadedPlugin::from_file`.
 ///
-/// `1.1.0`: the `odal::log` host allocation is capped, the ambient WASI clock is
-/// pinned alongside `odal::now_ms`, and an unsigned `.cwasm` is refused.
-pub const SANDBOX_POLICY_VERSION: &str = "1.1.0";
+/// `2.0.0`: plugins are components without imports. The WASI context, `odal::log` and
+/// `odal::now_ms` are gone, the answer's size and the number of memories, tables and
+/// instances are limited, and precompiled plugins are refused.
+pub const SANDBOX_POLICY_VERSION: &str = "2.0.0";

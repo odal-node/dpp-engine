@@ -7,22 +7,24 @@
 //! # Sandbox guarantees
 //!
 //! Every plugin invocation runs inside a fresh `wasmtime::Store` (see
-//! [`runtime`]) bounded by a 10M fuel budget and a 64 MiB memory cap — both
-//! actively enforced (`runtime::build_store`'s `ResourceLimiter`, see the W-9
-//! regression test in `tests.rs`), with a WASI context that grants no
-//! filesystem, network or environment access. The clock it shows is pinned to one
-//! instant per call, and random numbers come from the host; see
-//! [`runtime::build_store`] for why. Loading is gated by [`loader`]'s
+//! [`runtime`]) bounded by a 10M fuel budget, a 64 MiB memory cap and a cap on the answer,
+//! and is granted nothing: a plugin is a component that imports nothing, so it
+//! has no filesystem, network, clock or environment (see [`sandbox`]). Loading is gated by [`loader`]'s
 //! signing policy — see `loader::signing`'s doc comment for exactly when
 //! that refusal is enforced vs. merely warned.
 
+mod answer;
 pub mod host;
-pub mod host_funcs;
 pub mod loader;
 pub mod runtime;
 pub mod sandbox;
 
 pub use host::{WasmPluginHost, plugin_result_to_compliance};
 
+/// A plugin made of canned answers. Dev-only: gated behind `test-harness`, which nothing
+/// outside a `[dev-dependencies]` entry may enable.
+#[cfg(any(test, feature = "test-harness"))]
+#[path = "../tests/support/mod.rs"]
+pub mod support;
 #[cfg(test)]
 mod tests;

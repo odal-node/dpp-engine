@@ -349,6 +349,39 @@ impl RegistrySyncOutbox for PgRegistrySyncRepo {
         require_updated(&res, "registry_sync row for passport", passport_id.0)
     }
 
+    async fn resubmit(
+        &self,
+        passport_id: PassportId,
+        payload: serde_json::Value,
+        message: String,
+    ) -> Result<(), DppError> {
+        // Backed off exactly as `mark_attempt_failed` is, below.
+        let res = sqlx::query(
+            r#"UPDATE odal.registry_sync SET
+                 status = 'pending',
+                 registry_id = NULL,
+                 payload = $2,
+                 attempts = attempts + 1,
+                 message = $3,
+                 last_attempt_at = now(),
+                 next_attempt_at = now()
+                   + (LEAST(power(2, attempts + 1), 3600) * (0.75 + random() * 0.5))
+                     * interval '1 second'
+               WHERE passport_id = $1 AND status = 'submitted'"#,
+        )
+        .bind(passport_id.0)
+        .bind(&payload)
+        .bind(&message)
+        .execute(self.dal.pool())
+        .await
+        .map_err(db_err)?;
+        require_updated(
+            &res,
+            "submitted registry_sync row for passport",
+            passport_id.0,
+        )
+    }
+
     async fn mark_attempt_failed(
         &self,
         passport_id: PassportId,

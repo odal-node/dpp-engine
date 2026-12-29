@@ -2,9 +2,9 @@
 //!
 //! `fields.rs` holds the generic helpers every product group uses. These are
 //! battery-specific and there are enough of them to be worth their own module:
-//! four shapes, all following the `material_N_*` convention the bill of
+//! six shapes, all following the `material_N_*` convention the bill of
 //! materials already established, so an operator meets one idea rather than
-//! four.
+//! six.
 //!
 //! - **Repeating groups** — `cathode_1_name`, `cathode_1_weightPct`, … A blank
 //!   name ends the group, which is what lets a template ship empty trailing
@@ -16,6 +16,10 @@
 //! - **A delimited list** — `componentPartNumbers`, semicolon-separated because
 //!   the separator has to survive a spreadsheet writing the file back out as
 //!   comma-delimited CSV.
+//! - **A text in several languages** — `extinguishingAgent_en-IE`,
+//!   `extinguishingAgent_de-DE`, one column per language, the tag in the header.
+//! - **A document** — `testReportDocument_1_url`, `…_1_mediaType`, … A blank `url`
+//!   ends nothing: later slots are still read, as for every group.
 //!
 //! # Absence is not zero
 //!
@@ -24,11 +28,13 @@
 //! and for these fields — recycled cobalt content, remaining capacity — an
 //! invented zero is a false declaration rather than a harmless placeholder.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use dpp_domain::document::{DocumentList, DocumentReference};
+use dpp_domain::localized_text::LocalizedText;
 use dpp_domain::product_group::{
     BatteryStatus, CriticalRawMaterial, DynamicPerformance, HazardousSubstance,
-    MaterialComposition, StateOfHealth, TemperatureRange,
+    MaterialComposition, StateOfHealth, TemperatureRange, WasteBatteryManagement,
 };
 
 use super::fields::{optional_f64, optional_str};
@@ -176,6 +182,139 @@ pub(super) fn parse_component_part_numbers(row: &HashMap<String, String>) -> Opt
     (!parts.is_empty()).then_some(parts)
 }
 
+/// Parse a text an operator states once per language, from the columns
+/// `<field>_<language tag>`.
+///
+/// The tag is whatever follows the field, and core decides whether it is one: a header
+/// such as `extinguishingAgent_english` is refused with its column and never dropped.
+pub(super) fn parse_localized(
+    row: &HashMap<String, String>,
+    field: &str,
+    row_num: usize,
+    errors: &mut Vec<RowError>,
+) -> Option<LocalizedText> {
+    let texts: BTreeMap<String, String> = row
+        .iter()
+        .filter_map(|(column, text)| {
+            let tag = column.strip_prefix(field)?.strip_prefix('_')?;
+            let text = text.trim();
+            (!text.is_empty()).then(|| (tag.to_owned(), text.to_owned()))
+        })
+        .collect();
+    if texts.is_empty() {
+        return None;
+    }
+    LocalizedText::new(texts)
+        .map_err(|e| {
+            errors.push(RowError {
+                row: row_num,
+                field: field.to_owned(),
+                message: format!(
+                    "{e}. A column is named `{field}_` and a language tag, `{field}_en-IE`"
+                ),
+            });
+        })
+        .ok()
+}
+
+/// Parse the ten texts of Art. 74(1) from `wasteBatteryManagement_<item>_<language tag>`.
+///
+/// Absent when the row states none of them, for the reason `dynamicPerformance` is.
+pub(super) fn parse_waste_battery_management(
+    row: &HashMap<String, String>,
+    row_num: usize,
+    errors: &mut Vec<RowError>,
+) -> Option<WasteBatteryManagement> {
+    let mut text = |item: &str| {
+        parse_localized(
+            row,
+            &format!("wasteBatteryManagement_{item}"),
+            row_num,
+            errors,
+        )
+    };
+    let mut block = WasteBatteryManagement::default();
+    block.end_user_role_in_waste_prevention = text("endUserRoleInWastePrevention");
+    block.end_user_role_in_separate_collection = text("endUserRoleInSeparateCollection");
+    block.separate_collection_points = text("separateCollectionPoints");
+    block.take_back_collection_points = text("takeBackCollectionPoints");
+    block.preparation_for_reuse_facilities = text("preparationForReuseFacilities");
+    block.preparation_for_repurposing_facilities = text("preparationForRepurposingFacilities");
+    block.waste_battery_treatment_facilities = text("wasteBatteryTreatmentFacilities");
+    block.waste_battery_safety_instructions = text("wasteBatterySafetyInstructions");
+    block.battery_label_symbol_meaning = text("batteryLabelSymbolMeaning");
+    block.battery_substances_impact = text("batterySubstancesImpact");
+    (block != WasteBatteryManagement::default()).then_some(block)
+}
+
+/// Parse one document from `<at>_url`, `_mediaType`, `_title`, `_language` and
+/// `_integrity`.
+///
+/// A row that says anything about a document and leaves out its address or its media type
+/// is refused: neither can be guessed, and dropping the rest would lose what was written.
+pub(super) fn parse_document(
+    row: &HashMap<String, String>,
+    at: &str,
+    row_num: usize,
+    errors: &mut Vec<RowError>,
+) -> Option<DocumentReference> {
+    let stated: serde_json::Map<String, serde_json::Value> =
+        ["url", "mediaType", "title", "language", "integrity"]
+            .into_iter()
+            .filter_map(|part| {
+                let value = cell(row, &format!("{at}_{part}"))?;
+                Some((part.to_owned(), value.trim().into()))
+            })
+            .collect();
+    if stated.is_empty() {
+        return None;
+    }
+    if let Some(part) = ["url", "mediaType"]
+        .into_iter()
+        .find(|part| !stated.contains_key(*part))
+    {
+        errors.push(RowError {
+            row: row_num,
+            field: format!("{at}_{part}"),
+            message: format!("{at}_{part} is required for a document"),
+        });
+        return None;
+    }
+    serde_json::from_value(stated.into())
+        .map_err(|e| {
+            errors.push(RowError {
+                row: row_num,
+                field: at.to_owned(),
+                message: e.to_string(),
+            });
+        })
+        .ok()
+}
+
+/// Parse `<field>_N_*` into a list of documents.
+pub(super) fn parse_documents(
+    row: &HashMap<String, String>,
+    field: &str,
+    row_num: usize,
+    errors: &mut Vec<RowError>,
+) -> Option<DocumentList> {
+    let documents: Vec<DocumentReference> = (1..=MAX_GROUP_SLOTS)
+        .filter_map(|i| parse_document(row, &format!("{field}_{i}"), row_num, errors))
+        .collect();
+    if documents.is_empty() {
+        return None;
+    }
+    DocumentList::new(documents)
+        .map_err(|e| {
+            errors.push(RowError {
+                row: row_num,
+                field: field.to_owned(),
+                message: e.to_string(),
+            });
+        })
+        .ok()
+}
+
 /// Parse the `dynamicPerformance_*` block.
 ///
 /// Omitted entirely when every member is blank, rather than emitted as a block
@@ -267,6 +406,9 @@ pub(super) fn parse_state_of_health(
                      lists items 1 and 4 unconditionally, unlike items 2, 3 and 5.");
             };
             Ok(Some(Box::new(StateOfHealth::StationaryOrLmt {
+                remaining_capacity_ah: None,
+                remaining_power_capability_w: None,
+                self_discharge_rate_series: Default::default(),
                 remaining_capacity_pct,
                 remaining_power_capability_pct: optional_f64(
                     row,
@@ -417,6 +559,80 @@ mod tests {
         .expect("block");
         assert_eq!(some.power_w, Some(4800.0));
         assert_eq!(some.capacity_fade_pct, None);
+    }
+
+    #[test]
+    fn a_text_is_read_in_every_language_that_has_a_column() {
+        let r = row(&[
+            ("extinguishingAgent_en-IE", "Water"),
+            ("extinguishingAgent_de-DE", " Wasser "),
+            ("extinguishingAgent_fr-FR", "  "),
+        ]);
+        let mut errors = errs();
+        let text = parse_localized(&r, "extinguishingAgent", 1, &mut errors).expect("a text");
+        assert_eq!(text.get("en-IE"), Some("Water"));
+        assert_eq!(text.get("de-DE"), Some("Wasser"));
+        assert_eq!(text.iter().count(), 2, "a blank cell is no text");
+        assert!(errors.is_empty());
+    }
+
+    /// A header that names no language is a mistake the operator has to see. Dropping the
+    /// column would lose what it says.
+    #[test]
+    fn a_text_under_a_header_that_is_no_language_is_refused() {
+        for column in ["extinguishingAgent_english", "extinguishingAgent_"] {
+            let mut errors = errs();
+            let r = row(&[(column, "Water")]);
+            assert!(parse_localized(&r, "extinguishingAgent", 4, &mut errors).is_none());
+            assert_eq!(errors.len(), 1, "{column}");
+            assert_eq!(
+                (errors[0].row, errors[0].field.as_str()),
+                (4, "extinguishingAgent")
+            );
+        }
+    }
+
+    #[test]
+    fn the_waste_texts_are_a_block_only_when_one_is_stated() {
+        assert!(parse_waste_battery_management(&row(&[]), 1, &mut errs()).is_none());
+        let r = row(&[(
+            "wasteBatteryManagement_separateCollectionPoints_en-IE",
+            "Any dealer",
+        )]);
+        let block = parse_waste_battery_management(&r, 1, &mut errs()).expect("a block");
+        let points = block.separate_collection_points.expect("the stated one");
+        assert_eq!(points.get("en-IE"), Some("Any dealer"));
+        assert!(block.take_back_collection_points.is_none());
+    }
+
+    #[test]
+    fn documents_are_read_from_their_slots_and_never_half() {
+        let r = row(&[
+            ("testReportDocument_1_url", "https://acme.example/a.pdf"),
+            ("testReportDocument_1_mediaType", "application/pdf"),
+            ("testReportDocument_3_url", "https://acme.example/b.pdf"),
+            ("testReportDocument_3_mediaType", "application/pdf"),
+            ("testReportDocument_3_language", "de-DE"),
+        ]);
+        let mut errors = errs();
+        let list = parse_documents(&r, "testReportDocument", 1, &mut errors).expect("documents");
+        assert_eq!(list.as_slice().len(), 2, "{errors:?}");
+        assert_eq!(list.as_slice()[1].language(), Some("de-DE"));
+
+        for (stated, missing) in [
+            (
+                ("testReportDocument_1_url", "https://acme.example/a.pdf"),
+                "_mediaType",
+            ),
+            (("testReportDocument_1_title", "Report"), "_url"),
+        ] {
+            let mut errors = errs();
+            assert!(
+                parse_documents(&row(&[stated]), "testReportDocument", 2, &mut errors).is_none()
+            );
+            assert_eq!(errors.len(), 1, "{stated:?}");
+            assert_eq!(errors[0].field, format!("testReportDocument_1{missing}"));
+        }
     }
 
     /// The two Annex VII Part A lists are alternatives, and a row carrying both

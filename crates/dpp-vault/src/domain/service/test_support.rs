@@ -55,6 +55,11 @@ pub(crate) fn draft() -> Passport {
             electronic_address: None,
             country: Some("DE".into()),
             did_web_url: None,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: vec![],
         co2e_per_unit: None,
@@ -87,6 +92,8 @@ pub(crate) fn draft() -> Passport {
         facility: None,
         seal: None,
         carrier_serial: None,
+        content_specifications: Default::default(),
+        left_out: Default::default(),
     }
 }
 
@@ -286,6 +293,15 @@ impl RacedRegistryOutbox {
 
 #[async_trait]
 impl dpp_types::RegistrySyncOutbox for RacedRegistryOutbox {
+    async fn resubmit(
+        &self,
+        _: PassportId,
+        _: serde_json::Value,
+        _: String,
+    ) -> Result<(), DppError> {
+        Ok(())
+    }
+
     async fn commit_publish(&self, _: &Passport, _: serde_json::Value) -> Result<(), DppError> {
         Ok(())
     }
@@ -429,6 +445,7 @@ pub(crate) fn registry_row(
         facility_identifier: "4012345000009".into(),
         facility: None,
         product_category: "battery".into(),
+        category_in_group: None,
         data_carrier_uri: "https://id.example.com/01/09506000134352/21/abc123".into(),
         schema_version: "2.7.0".into(),
         jws_signature: None,
