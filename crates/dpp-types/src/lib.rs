@@ -106,7 +106,8 @@ pub use transfer::{TransferStore, VersionedChain};
 pub use trust::{NodeProfile, NodeTrustReport, TrustMode, TrustPort};
 pub use unsold_goods::{
     AttachOutcome, DiscardRecordStore, EVIDENCE_FILE_MAX_BYTES, EvidenceCitation, EvidenceStore,
-    StoredDiscardRecord,
+    NewUnsoldGoodsDisclosure, StoredDiscardRecord, StoredUnsoldGoodsDisclosure,
+    UnsoldGoodsDisclosureForm, UnsoldGoodsDisclosurePublishError, UnsoldGoodsDisclosureStore,
 };
 pub use webhook::{
     CreateWebhookRequest, WebhookCounts, WebhookDeliveryRow, WebhookDeliveryStatus, WebhookOutbox,

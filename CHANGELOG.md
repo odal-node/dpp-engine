@@ -50,6 +50,17 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   records it holds and stores nothing. The answer also has core's findings and schema errors,
   the records left out and why, the records whose derogation lacks a document, and a
   comparison with the delivery documents.
+- **A year's disclosure can be published, and corrected by a new version (#646, #788).** A
+  report is signed when it is published and stored as its JWS. A link to the operator's
+  sustainability report can be published in its place. A published version never changes: a
+  correction names the version it replaces. The list for the operator has every version, and
+  marks a year's latest one when a discard record was added after it.
+
+### Removed
+
+- **`odal.unsold_goods_report` is dropped where it is empty (#646, #788).** No release from
+  0.17.0 on reads or writes this table of quarter-based lines. A node that holds lines in
+  it keeps the table and the lines.
 
 ### Fixed
 

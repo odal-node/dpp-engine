@@ -893,6 +893,15 @@ async fn record_a_discard(person: &mut Person) {
     year(c);
     c.answer("Path to the JSON file", "report.json");
     c.said("≡ odal unsold-goods disclosure draft");
+    c.pick(DISCLOSURE, "Publish");
+    year(c);
+    c.pick("Where is the year disclosed?", "this node");
+    c.answer("Path to the JSON file", "report.json");
+    c.enter("Id of the version it corrects");
+    c.yes("Publish it?");
+    c.said("Published version 1 (report)");
+    c.pick(DISCLOSURE, "List");
+    c.said("1 version(s).");
     c.leave(DISCLOSURE);
     c.leave(GOODS);
 }

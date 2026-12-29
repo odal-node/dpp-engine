@@ -108,6 +108,13 @@ const KEYED: &[(Method, &str, RoutePolicy)] = &[
         "/vault/api/v1/discard-records",
         RoutePolicy::verbatim(),
     ),
+    // Publishing creates an append-only version and signs a report. A lost
+    // response must replay the same version rather than minting a correction.
+    (
+        Method::POST,
+        "/vault/api/v1/unsold-goods/disclosures",
+        RoutePolicy::verbatim(),
+    ),
     // Issuance mints a credential and stores nothing: the node keeps no record
     // of what it signed, and publishes no status list, so a duplicate cannot be
     // found afterwards and could not be withdrawn if it were. A lost response
@@ -271,12 +278,11 @@ mod tests {
     /// and `dpp-node`'s `idempotency_policy` suite asserts every template here
     /// is a route the assembled node actually serves.
     ///
-    /// Ten creates, the additive scan ingest, the signing-key rotation and
-    /// amend's lost-result recovery — the set the design note first counted,
-    /// now that `POST /credentials` and `POST /discard-records` have both landed.
+    /// Eleven creates, the additive scan ingest, the signing-key rotation and
+    /// amend's lost-result recovery.
     #[test]
-    fn the_keyed_set_is_thirteen_routes() {
-        assert_eq!(KEYED.len(), 13);
+    fn the_keyed_set_is_fourteen_routes() {
+        assert_eq!(KEYED.len(), 14);
     }
 
     /// Two entries for the same operation would make `policy_for` depend on

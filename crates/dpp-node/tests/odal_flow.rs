@@ -742,6 +742,13 @@ async fn record_a_discard(walk: &Walk) {
     let draft: Value = serde_json::from_str(&draft).expect("JSON");
     let lines = draft["report"]["lines"].as_array().map(Vec::len);
     assert_eq!(lines, Some(1), "{draft}");
+    let published = odal.ok(&[&disclosure[..], &["publish"], &of_the_year].concat());
+    assert!(
+        published.contains("Published version 1 (report)"),
+        "{published}"
+    );
+    let versions = odal.ok(&[&disclosure[..], &["list"]].concat());
+    assert!(versions.contains("1 version(s)."), "{versions}");
 }
 
 fn ask_what_the_node_knows(walk: &Walk) {

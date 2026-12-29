@@ -280,6 +280,8 @@ may have to be erased is held outside it, in a record the passport names.
 | `odal unsold-goods record <file.json> [--passport <id>]...` | Record one discard of unsold products; the file holds the record as dpp-core's discard-record schema describes it, and the node checks it as sent | write |
 | `odal unsold-goods list --start <YYYY-MM-DD> --end <YYYY-MM-DD> [--json]` | List the discard records of a financial year, earliest discard first; the table shows each record's lint count and `--json` includes findings | admin |
 | `odal unsold-goods disclosure draft --financial-year-start <date> --financial-year-end <date> --input <file> [--json]` | Draft a disclosure from stored discard records; the input file holds the entity, line descriptions and measures | admin |
+| `odal unsold-goods disclosure publish --financial-year-start <date> --financial-year-end <date> (--input <file> \| --sustainability-report-url <url> --published-on <date>) [--supersedes <id>]` | Publish an immutable report version; use global `--idempotency-key` for retries | admin |
+| `odal unsold-goods disclosure list [--json]` | List every published version; a year's latest one is marked when a discard record was added after the node stored it. What a sustainability report covers the node cannot tell | admin |
 | `odal unsold-goods attach <record-id> --kind <kind> --file <path> [--units <count>] [--grams <grams>]` | Attach a document (at most 25 MiB) and optionally state its delivery figure | write |
 | `odal unsold-goods missing <record-id>` | Show the evidence a discard record still lacks, read against the operator's enterprise size | admin |
 

@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use crate::core::unsold_goods::{
     action_discard_attach, action_discard_list, action_discard_missing, action_discard_record,
-    action_disclosure_draft, attached_sha256, missing_requirements, stored_record_id,
+    action_disclosure_draft, action_disclosure_list, action_disclosure_publish, attached_sha256,
+    missing_requirements, stored_record_id,
 };
 
 /// `odal unsold-goods record` — record one discard from a file.
@@ -109,6 +110,16 @@ pub async fn run_discard_missing(record_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// A member as text a person reads, or copies into the next command: a string without its
+/// quotes, and `-` where there is none.
+fn plain(object: &Value, member: &str) -> String {
+    match object.get(member) {
+        None | Some(Value::Null) => "-".to_owned(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
 /// `odal unsold-goods disclosure draft` — compute a year's disclosure without storing it.
 pub async fn run_disclosure_draft(start: &str, end: &str, input: &Path, json: bool) -> Result<()> {
     let text =
@@ -124,11 +135,8 @@ pub async fn run_disclosure_draft(start: &str, end: &str, input: &Path, json: bo
     }
 
     println!("Unsold-goods disclosure draft: {start} to {end}");
-    println!("Exempt: {}", draft.get("exempt").unwrap_or(&Value::Null));
-    println!(
-        "Disclosure due by: {}",
-        draft.get("disclosureDueBy").unwrap_or(&Value::Null)
-    );
+    println!("Exempt: {}", plain(&draft, "exempt"));
+    println!("Disclosure due by: {}", plain(&draft, "disclosureDueBy"));
     println!("\nLines:");
     if let Some(lines) = draft.pointer("/report/lines").and_then(Value::as_array) {
         if lines.is_empty() {
@@ -145,11 +153,7 @@ pub async fn run_disclosure_draft(start: &str, end: &str, input: &Path, json: bo
             println!("  (none)");
         } else {
             for record in excluded {
-                println!(
-                    "  {} — {}",
-                    record.get("id").unwrap_or(&Value::Null),
-                    record.get("why").unwrap_or(&Value::Null)
-                );
+                println!("  {} — {}", plain(record, "id"), plain(record, "why"));
             }
         }
     }
@@ -161,8 +165,8 @@ pub async fn run_disclosure_draft(start: &str, end: &str, input: &Path, json: bo
             for finding in findings {
                 println!(
                     "  {} — {}",
-                    finding.get("code").unwrap_or(&Value::Null),
-                    finding.get("message").unwrap_or(&Value::Null)
+                    plain(finding, "code"),
+                    plain(finding, "message")
                 );
             }
         }
@@ -190,5 +194,94 @@ pub async fn run_disclosure_draft(start: &str, end: &str, input: &Path, json: bo
         "{}",
         serde_json::to_string_pretty(draft.get("schemaErrors").unwrap_or(&Value::Null))?
     );
+    Ok(())
+}
+
+/// `odal unsold-goods disclosure publish` — publish a computed report or sustainability-report link.
+pub async fn run_disclosure_publish(
+    start: &str,
+    end: &str,
+    input: Option<&Path>,
+    sustainability_report_url: Option<&str>,
+    published_on: Option<&str>,
+    supersedes: Option<&str>,
+) -> Result<()> {
+    let mut body = match (input, sustainability_report_url, published_on) {
+        (Some(input), None, None) => {
+            let text = std::fs::read_to_string(input)
+                .with_context(|| format!("reading {}", input.display()))?;
+            serde_json::from_str::<Value>(&text)
+                .with_context(|| format!("{} is not JSON", input.display()))?
+        }
+        (None, Some(url), Some(published_on)) => serde_json::json!({
+            "sustainabilityReport": { "url": url, "publishedOn": published_on }
+        }),
+        _ => anyhow::bail!(
+            "choose either --input FILE or both --sustainability-report-url URL and --published-on DATE"
+        ),
+    };
+    if !body.is_object() {
+        anyhow::bail!("the report input must be a JSON object");
+    }
+    body["financialYear"] = serde_json::json!({ "start": start, "end": end });
+    if let Some(supersedes) = supersedes {
+        body["supersedes"] = serde_json::json!(supersedes);
+    }
+    let (client, cfg) = crate::http::load_client()?;
+    let publication = action_disclosure_publish(&body, &client, &cfg).await?;
+    println!(
+        "Published version {} ({}) for {} to {} as {}.",
+        plain(&publication, "version"),
+        plain(&publication, "form"),
+        start,
+        end,
+        plain(&publication, "id"),
+    );
+    Ok(())
+}
+
+/// `odal unsold-goods disclosure list` — all published versions, newest first.
+pub async fn run_disclosure_list(json: bool) -> Result<()> {
+    let (client, cfg) = crate::http::load_client()?;
+    let publications = action_disclosure_list(&client, &cfg).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&publications)?);
+        return Ok(());
+    }
+    let entries = publications
+        .as_array()
+        .context("the node's disclosure list was not an array")?;
+    if entries.is_empty() {
+        println!("No published unsold-goods disclosures.");
+        return Ok(());
+    }
+    println!(
+        "{:<21}  {:>7}  {:<22}  {:<10}  {:<7}  ID",
+        "FINANCIAL YEAR", "VERSION", "FORM", "PUBLISHED", "CHANGED"
+    );
+    for publication in entries {
+        let year = publication.get("financialYear");
+        let year = format!(
+            "{}..{}",
+            year.and_then(|value| value.get("start"))
+                .and_then(Value::as_str)
+                .unwrap_or("-"),
+            year.and_then(|value| value.get("end"))
+                .and_then(Value::as_str)
+                .unwrap_or("-")
+        );
+        let changed = publication
+            .get("changedSincePublication")
+            .and_then(Value::as_bool)
+            .map_or_else(|| "-", |changed| if changed { "yes" } else { "no" });
+        println!(
+            "{year:<21}  {:>7}  {:<22}  {:<10}  {changed:<7}  {}",
+            plain(publication, "version"),
+            plain(publication, "form"),
+            plain(publication, "publishedOn"),
+            plain(publication, "id"),
+        );
+    }
+    println!("\n{} version(s).", entries.len());
     Ok(())
 }
