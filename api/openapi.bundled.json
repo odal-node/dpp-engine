@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Odal Node API",
-    "version": "0.17.0",
+    "version": "0.18.0",
     "description": "The HTTP API of a self-hosted Odal Node: create, validate, sign, publish and\nserve EU Digital Product Passports. Pre-production: the API can still change\nbetween minor versions.\n\nTwo deployables serve it:\n\n- **Node** (`http://localhost:8001`): one process with three route groups,\n  `/vault/*` (passport lifecycle), `/identity/*` (`did:web` document) and\n  `/integrator/*` (CSV/XLSX import).\n- **Resolver** (`http://localhost:8003`): the public, unauthenticated reader\n  that GS1 Digital Link scans land on.\n\nAuthenticated vault routes are under `/vault/api/v1/`. Send an API key as\n`Authorization: Bearer odal_sk_...`; each key has the scope `read`, `write`\nor `admin`. The local admin credential (HTTP Basic) exists to mint the first\nkey. Errors are RFC 9457 problem documents.\n\nRegulations implemented: Regulation (EU) 2024/1781 (ESPR) and Regulation\n(EU) 2023/1542 (batteries). Identity follows W3C DID Core 1.0 and the W3C\nVerifiable Credentials Data Model 2.0.\n",
     "contact": {
       "name": "Odal Support",
@@ -499,8 +499,8 @@
       },
       "put": {
         "operationId": "updateDpp",
-        "summary": "Update a DPP",
-        "description": "JSON merge-patch on a `draft` or `active` DPP.\nThe request body is a free-form JSON object; only supplied\nfields are changed. Returns `409 Conflict` if the DPP is\n`suspended` or `retired`.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This node\nrelease does not expose the versioned `lifeStatus` waste-transition route.\nThe transfer route accepts reason `wasteHandover` for the responsibility\nhandover, but does not change either status.\n",
+        "summary": "Update a draft DPP",
+        "description": "Change fields of a `draft`. The request body is a free-form JSON object;\nonly supplied fields are changed, and each one is replaced as a whole. This\nis not a JSON merge-patch: a supplied `productGroupData` takes the place of\nthe stored one, and a fact it leaves out is gone. Send all of it.\n\nReturns `409 Conflict` if the DPP is in any other state. A published DPP is\ncorrected with `POST /vault/api/v1/dpp/{dppId}/amend`.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This node\nrelease does not expose the versioned `lifeStatus` waste-transition route.\nThe transfer route accepts reason `wasteHandover` for the responsibility\nhandover, but does not change either status.\n",
         "tags": [
           "DPP Management"
         ],
@@ -528,7 +528,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "Free-form merge-patch. Supply only the fields being changed.\n\n`carrierSerial` is fixed when the passport is created. A value other\nthan the serial the passport prints is refused with `422` naming\n`/carrierSerial`, not ignored, because it is what the label carries.\nThe same value is accepted.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This\nnode release does not expose the versioned `lifeStatus` transition\nroute. The transfer route accepts reason `wasteHandover` for the\nhandover, but does not change either status.\n"
+                "description": "The fields being changed. Each one replaces the stored value as a\nwhole, `productGroupData` included: send all of it, not only the fact\nthat changes.\n\n`carrierSerial` is fixed when the passport is created. A value other\nthan the serial the passport prints is refused with `422` naming\n`/carrierSerial`, not ignored, because it is what the label carries.\nThe same value is accepted.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This\nnode release does not expose the versioned `lifeStatus` transition\nroute. The transfer route accepts reason `wasteHandover` for the\nhandover, but does not change either status.\n"
               }
             }
           }
@@ -763,7 +763,7 @@
       "get": {
         "operationId": "verifyDppTree",
         "summary": "Recursively verify a passport's component tree (BOM)",
-        "description": "Walks the passport's `componentRefs` breadth-first, fetching each node\nand checking its public JWS against the pinned hash. Fails closed on\nevery ambiguity, bounded by a depth cap and a total-node cap; the report\nnames the path from the root to any broken node.\n\nIntegrity only: this proves each node's signed public view is unchanged\n(hash pin), not the cryptographic validity of the signature.\n",
+        "description": "Walks the passport's `componentRefs` breadth-first, fetching each node\nand checking its public JWS against the pinned hash. Fails closed on\nevery ambiguity, bounded by a depth cap, a total-node cap and a cap on the\nsize of the report; the report names the path from the root to any broken\nnode.\n\nA supplier decides how long its components' addresses are, and each entry\nrepeats the ones above it. The walk therefore ends when the paths in the\nreport reach 4 MB as JSON, or when the references queued to be walked do.\nThe last entry then has the reason `nodeCapExceeded`, `verified` is false,\nand what was still to be walked has no entry. A tree within the other two\ncaps, with addresses of up to 2 KB and 1,900 references in all, never gets\nthere.\n\nIntegrity only: this proves each node's signed public view is unchanged\n(hash pin), not the cryptographic validity of the signature.\n",
         "tags": [
           "DPP Management"
         ],
@@ -976,7 +976,7 @@
       "post": {
         "operationId": "publishDpp",
         "summary": "Publish a DPP",
-        "description": "Transition a DPP from `draft` to `active`.\n\nOn success:\n1. `qrCodeUrl` is set to the passport's GS1 Digital Link carrier:\n   `{resolverBase}/01/{gtin}/21/{serial}` for a trade item, else\n   `{resolverBase}/dpp/{id}`\n2. The identity service signs the VC payload with Ed25519. Publishing fails\n   closed: when the signer cannot sign, the answer is `500` and the passport\n   stays a `draft` with no `jwsSignature`, rather than being published\n   without a signature the resolver would then refuse to serve\n3. `retentionLocked` is set to `true` permanently\n4. `status` = `active`, `publishedAt` = now\n5. A `dpp.published` NATS event is emitted (fire-after-commit)\n\nNo request body is required.\n\nRefused with `422` naming `/carrierSerial` when another published passport\nalready prints the same carrier serial under the same GTIN and is not in\nthis one's amendment chain. Create refuses that too, but two creates that\narrive together can both pass it; this is where the label goes live, so\nthe second to publish stays a draft rather than making one label name two\npassports.\n\nA draft states its `responsibleOperator` here, from the operator as it\nstands now and the role and legal basis it was given. Where the product\ngroup's passport obligation is live, a passport whose responsible operator\ncannot be stated is refused with `422`, naming what the node lacks: no role\nand basis were stated for the node or with the passport, or the operator's\n`legalName` or `country` is not configured. Nothing is defaulted, because a\npublished passport is corrected by a successor and not an edit. Any other\nproduct group publishes without one.\n\nA battery passport whose `productGroupData.batteryStatus` is `waste` is\nrefused with `422`, including a legacy draft written before that value was\nrefused on create and update. This node release does not expose the versioned\n`lifeStatus` waste-transition route. The transfer route accepts reason\n`wasteHandover` for the responsibility handover, but does not change either\nstatus.\n",
+        "description": "Transition a DPP from `draft` to `active`.\n\nOn success:\n1. `qrCodeUrl` is set to the passport's GS1 Digital Link carrier:\n   `{resolverBase}/01/{gtin}/21/{serial}` for a trade item, else\n   `{resolverBase}/dpp/{id}`\n2. The identity service signs the VC payload with Ed25519. Publishing fails\n   closed: when the signer cannot sign, the answer is `500` and the passport\n   stays a `draft` with no `jwsSignature`, rather than being published\n   without a signature the resolver would then refuse to serve\n3. `retentionLocked` is set to `true` permanently\n4. `status` = `active`, `publishedAt` = now\n5. A `dpp.published` NATS event is emitted (fire-after-commit)\n\nNo request body is required.\n\nRefused with `422` naming `/carrierSerial` when another published passport\nalready prints the same carrier serial under the same GTIN and is not in\nthis one's amendment chain. Create refuses that too, but two creates that\narrive together can both pass it; this is where the label goes live, so\nthe second to publish stays a draft rather than making one label name two\npassports.\n\nA draft states its `responsibleOperator` here, from the operator as it\nstands now and the role and legal basis it was given. Where the product\ngroup's passport obligation is live, a passport whose responsible operator\ncannot be stated is refused with `422`, naming what the node lacks: no role\nand basis were stated for the node or with the passport, or the operator's\n`legalName` or `country` is not configured. Nothing is defaulted, because a\npublished passport is corrected by a successor and not an edit. Any other\nproduct group publishes without one.\n\nRefused with `409` when another request changed the passport while this one\nwas signing: a retirement, an end of life, an edit or another publish.\nNothing is written then, so read the passport again and decide.\n\nA battery passport whose `productGroupData.batteryStatus` is `waste` is\nrefused with `422`, including a legacy draft written before that value was\nrefused on create and update. This node release does not expose the versioned\n`lifeStatus` waste-transition route. The transfer route accepts reason\n`wasteHandover` for the responsibility handover, but does not change either\nstatus.\n",
         "tags": [
           "DPP Lifecycle"
         ],
@@ -1096,7 +1096,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "One of two conflicts, told apart by the problem document.\n\n**An earlier attempt carrying this `Idempotency-Key` is still running.**\nReturned instead of letting a duplicate execute alongside it. Retry\nshortly with the same key and the same body; `Retry-After` carries the\nsuggested delay. A claim left behind by a process that died mid-request\nis reclaimed automatically after 60 seconds, so this can never wedge a\nkey permanently.\n\n**The predecessor is not published.** The problem detail says only a\npublished DPP can be amended; drafts are edited in place, and a\nsuspended, retired, superseded or deactivated DPP cannot be superseded.\nA committed amend whose outcome was not recorded can also leave the\npredecessor superseded; read its history and follow `successorId` to\nrecover the committed successor.\n",
+            "description": "One of three conflicts, told apart by the problem document.\n\n**An earlier attempt carrying this `Idempotency-Key` is still running.**\nReturned instead of letting a duplicate execute alongside it. Retry\nshortly with the same key and the same body; `Retry-After` carries the\nsuggested delay. A claim left behind by a process that died mid-request\nis reclaimed automatically after 60 seconds, so this can never wedge a\nkey permanently.\n\n**The predecessor is not published.** The problem detail says only a\npublished DPP can be amended; drafts are edited in place, and a\nsuspended, retired, superseded or deactivated DPP cannot be superseded.\nA committed amend whose outcome was not recorded can also leave the\npredecessor superseded; read its history and follow `successorId` to\nrecover the committed successor.\n\n**The successor is published and the predecessor was not superseded.**\nAnother request suspended or ended the predecessor while the successor was\nbeing published. The detail names the successor, which is live. Do not\namend again, which would publish another one: finish with\n`POST /vault/api/v1/dpp/{dppId}/supersede` once the predecessor is\n`active`, or suspend the successor.\n",
             "headers": {
               "Retry-After": {
                 "description": "Present for an identical keyed request that is still in flight; its\nvalue suggests when to retry.\n",
@@ -2075,7 +2075,7 @@
       "post": {
         "operationId": "verifyStoredEvidenceDossier",
         "summary": "Verify a stored dossier",
-        "description": "An integrity check against the stored dossier's own signatures and\nhash chains. A tamper is still a `200` response: the report's\n`checks` name which check failed.\n\nA dossier whose transfer chain dpp-core refuses to read is reported the\nsame way: the `transfer_chain` check fails, naming the passport and the\nrecord dpp-core cited, and every other check is reported as usual. That\nreport also carries an `input_fidelity` check, which compares the stored\ndocument with what was read from it; the report of a dossier that reads\nnormally does not.\n",
+        "description": "An integrity check against the stored dossier's own signatures and\nhash chains, and a comparison of the signing keys with the issuer's DID\ndocument (`issuer_key`). A tamper is still a `200` response: the report's\n`checks` name which check failed. A dossier signed with a key that was\nrevoked since fails `issuer_key`.\n\nA dossier whose transfer chain dpp-core refuses to read is reported the\nsame way: the `transfer_chain` check fails, naming the passport and the\nrecord dpp-core cited, and every other check is reported as usual. That\nreport also carries an `input_fidelity` check, which compares the stored\ndocument with what was read from it; the report of a dossier that reads\nnormally does not.\n",
         "tags": [
           "Evidence Dossiers"
         ],
@@ -2138,7 +2138,7 @@
       "post": {
         "operationId": "verifyUploadedEvidenceDossier",
         "summary": "Verify an uploaded dossier document",
-        "description": "Same checks as the stored-dossier verify endpoint, run against an uploaded\ndocument instead.\n\nA `transferChain` member that dpp-core refuses to read is a failed\n`transfer_chain` check in a `200` report, naming the passport and the\nrecord dpp-core cited, with every other check reported as usual. A\n`transferChain` that is malformed in any other way is a `422`, like any\nother malformed dossier.\n",
+        "description": "Same checks as the stored-dossier verify endpoint, run against an uploaded\ndocument instead.\n\n`issuer_key` compares the keys that signed the document with the issuer's DID\ndocument: this node's own when the dossier is in its name, otherwise the one\nat the address the issuer's DID names. When that cannot be read the check is\n`unconfirmed` and the dossier is not verified, though no check failed. The\naddress is asked only once the document has been read as a dossier.\n\nA `transferChain` member that dpp-core refuses to read is a failed\n`transfer_chain` check in a `200` report, naming the passport and the\nrecord dpp-core cited, with every other check reported as usual. A\n`transferChain` that is malformed in any other way is a `422`, like any\nother malformed dossier.\n",
         "tags": [
           "Evidence Dossiers"
         ],
@@ -2791,7 +2791,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "$ref": "#/components/responses/IdempotentRequestInFlight"
+            "$ref": "#/components/responses/OperatorNotSetUp"
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
@@ -3039,7 +3039,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "$ref": "#/components/responses/IdempotentRequestInFlight"
+            "$ref": "#/components/responses/OperatorNotSetUp"
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
@@ -3637,11 +3637,213 @@
         }
       }
     },
+    "/vault/api/v1/discard-records/export": {
+      "get": {
+        "operationId": "exportDiscardRecords",
+        "summary": "Export discard records and their evidence for a period",
+        "description": "The period is inclusive and selected by each record's day of discard. Returns one ZIP containing `manifest.json` and one `files/<sha256>` entry per distinct cited evidence file. The manifest contains `from`, `to`, `generatedAt`, and records with `id`, `schemaVersion`, `record`, `passportIds`, and evidence citations (`sha256`, core `kind`, `attachedAt`, the file's optional delivery `figure`, and `erasedOn` where its bytes were erased). An erased file has no `files/<sha256>` entry.\n\nThe archive is written while it is sent, and the manifest is its last entry. If a document cannot be read, the download breaks off.",
+        "tags": [
+          "Unsold goods"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": true,
+            "description": "First discard date to include, as `YYYY-MM-DD`.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "description": "Last discard date to include, as `YYYY-MM-DD`.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ZIP archive of the manifest and distinct cited evidence files.",
+            "headers": {
+              "Content-Disposition": {
+                "description": "The archive filename includes the requested date range.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "attachment; filename=\"discard-records-2026-01-01-2026-12-31.zip\""
+              }
+            },
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "description": "The `from` date is after the `to` date.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A stored record, evidence citation or delivery figure could not be read.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vault/api/v1/evidence-files/erasable": {
+      "get": {
+        "operationId": "listErasableEvidenceFiles",
+        "summary": "List evidence files eligible for erasure",
+        "description": "Returns files eligible under core's keep-until calculation, and files that nothing has cited for more than seven days since they were stored. Every citation source is considered; a source other than a discard record is not erasable.",
+        "tags": [
+          "Unsold goods"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Hash, erasure basis and citations for each currently eligible file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ErasableEvidenceFileView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "description": "Retention inputs or evidence citations could not be read.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vault/api/v1/evidence-files/erasable/erase": {
+      "post": {
+        "operationId": "eraseErasableEvidenceFiles",
+        "summary": "Erase the evidence bytes of the named files",
+        "description": "Erases the files the request names, and no other. Each is checked again, and one that may not be erased is left as it is and listed in `kept`. For each of the others the bytes are deleted together with an immutable record of the erasure. The hash and all citations remain.\n\nA request whose answer was lost can be sent again: `erased` also has the named files an earlier request erased.",
+        "tags": [
+          "Unsold goods"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EraseEvidenceFilesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What became of each named file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceErasureView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "500": {
+            "description": "Retention inputs, evidence bytes, or the erasure ledger could not be updated.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/vault/api/v1/discard-records/{id}/evidence": {
       "post": {
         "operationId": "attachDiscardRecordEvidence",
         "summary": "Attach a document to a discard record",
-        "description": "Attaches a document to a discard record under an evidence kind. The request\nis `multipart/form-data` with two fields: `kind`, the evidence kind as\ndpp-core names it, and `file`, the document.\n\n**Stored once.** The document is stored under the SHA-256 of its bytes. A\ndocument cited by two records is one stored file, and the attachment is\nrecorded against each record.\n\n**Size.** A file may be at most 25 MiB. A larger one is refused with `413`.\n\n**Once per kind.** A record holds a given document under a given kind once.\nAttaching the same document under the same kind again is refused with `409`.\n\nRequires a write-scoped key.\n",
+        "description": "Attaches a document to a discard record under an evidence kind. The request\nis `multipart/form-data` with `kind`, the evidence kind as dpp-core names it,\nand `file`, the document. Optional `units` and `grams` fields state the\ndelivery figure from the file; each must be a non-negative integer.\n\n**Stored once.** The document and its first stated delivery figure are\nstored under the SHA-256 of its bytes. A document cited by two records is\none stored file, and the attachment is recorded against each record.\nAnother citation of the file may state the same figure or none; a different\nfigure is refused with `409` and the stored figure stays.\n\n**Once per record and kind.** Sending a document the record already holds\nunder that kind is refused with `409`, unless it states the figure the\nfile does not have yet. A refusal stores neither an attachment nor a figure.\n\n**Size.** A file may be at most 25 MiB. A larger one is refused with `413`.\n\n**Once per kind.** A record holds a given document under a given kind once.\nAttaching the same document under the same kind again is refused with `409`.\n\nRequires a write-scoped key.\n",
         "tags": [
           "Unsold goods"
         ],
@@ -3683,6 +3885,18 @@
                     "type": "string",
                     "format": "binary",
                     "description": "The document, at most 25 MiB."
+                  },
+                  "units": {
+                    "type": "string",
+                    "pattern": "^[0-9]+$",
+                    "maxLength": 19,
+                    "description": "The number of units the document states, at most 9223372036854775807."
+                  },
+                  "grams": {
+                    "type": "string",
+                    "pattern": "^[0-9]+$",
+                    "maxLength": 19,
+                    "description": "The weight the document states, in grams, at most 9223372036854775807."
                   }
                 }
               }
@@ -3713,7 +3927,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "The record already holds this document under this kind.",
+            "description": "The record already holds this document under this kind, the file already has a different delivery figure, or the document's bytes were erased.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3788,6 +4002,176 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/vault/api/v1/unsold-goods/disclosures/draft": {
+      "post": {
+        "operationId": "draftUnsoldGoodsDisclosure",
+        "summary": "Draft a financial year's unsold-goods disclosure",
+        "description": "Computes a draft from the operator's discard records for the stated\nfinancial year. Nothing is stored and the request is not keyed.\n\ndpp-core aggregates the records, lints the report, checks it against its\nversioned disclosure schema, identifies undocumented derogations and\ncompares the cited delivery documents with the disclosed totals. A `200`\nresponse may contain lint findings and `schemaErrors`; they do not prevent\na draft. Publishing is a separate operation.\n\nTwo `lineDescriptions` entries with the same category set are refused with\n`422`. Requires an admin-scoped key because this is financial data.\n",
+        "tags": [
+          "Unsold goods"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftUnsoldGoodsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The computed draft; it is not persisted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsoldGoodsDraftResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "description": "The request has a member this route does not know, or an invalid, empty or duplicate line-description category set.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vault/api/v1/unsold-goods/disclosures": {
+      "get": {
+        "operationId": "listUnsoldGoodsDisclosures",
+        "summary": "List published unsold-goods disclosure versions",
+        "description": "Lists all published versions, newest financial year first and newest version\nfirst within a year. Report rows contain the report decoded from its stored\nJWS, never the JWS itself. `changedSincePublication` appears only on each\nyear's latest version and is true when a discard record was added after the\npublication snapshot.\n",
+        "tags": [
+          "Unsold goods"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "All immutable disclosure versions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UnsoldGoodsDisclosureView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "publishUnsoldGoodsDisclosure",
+        "summary": "Publish the next version of a financial year's disclosure",
+        "description": "Publishes either a core-assembled report or a link to the operator's\nsustainability report. A report that fails core's versioned schema is\nrefused with `422`; advisory lint does not prevent publication. Later\nversions must name the current latest version in `supersedes`.\n\nThis append-only operation accepts an `Idempotency-Key`: replaying the same\nrequest under the same key returns the original publication, while a\ndifferent request under that key is refused with `422`.\n\nA year's first version names no `supersedes`: one is refused with `422`. A\nlater version has to name the latest: none, or an older one, is `409`.\n",
+        "tags": [
+          "Unsold goods"
+        ],
+        "security": [
+          {
+            "BearerApiKey": []
+          },
+          {
+            "BasicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnsoldGoodsDisclosurePublishRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The immutable publication; report payloads are decoded from their JWS.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsoldGoodsDisclosureView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "`supersedes` is missing on a later version or does not name the latest one, or an earlier request under the same key is still in flight.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid publication form, a financial year that ends before it starts, a `publishedOn` in the future, `supersedes` on a first version, or a report that fails core's schema. The last lists what failed in `errors`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -4416,7 +4800,7 @@
       "get": {
         "operationId": "publicGetDpp",
         "summary": "Public read of a published DPP",
-        "description": "Unauthenticated read of a published passport. Used by the resolver\nservice internally. Returns 404 for drafts, 410 for suspended.\n\nA passport that has been superseded serves the record that replaced it,\nso the body's `id` is not always `dppId`: see the 200 below.\n",
+        "description": "Unauthenticated read of a published passport. Used by the resolver\nservice internally. Returns 404 for drafts, 410 for suspended.\n\nA passport that has been superseded answers with the record that replaced\nit, so the body's `id` is not always `dppId`, and a 410 can be about the\nreplacement: see the 200 and the 410 below.\n",
         "tags": [
           "Public (Vault)"
         ],
@@ -4443,7 +4827,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Published passport record. With `?schema_view`, the body is instead `{ passport, schemaView }` (`SchemaViewResponse`).\n\n**The body's `id` is not always the `dppId` that was asked for.** A passport in the `superseded` status serves the published record that replaced it. ESPR Art. 9(1) has the data carrier link to *the* passport for the product, and a carrier is printed on a physical thing and cannot be recalled, so this door has to keep landing on whichever record is current, which is what `/01/{gtin}` beside it has always done.\n\nWhat is served is the successor's own signed public view, and its `supersedesId` names the passport that was asked for: the pointer is part of a document the reader can verify rather than a claim beside one. The chain is followed rather than stepped once, so `A → B → C` serves `C` when `A` is scanned.\n\nA superseded passport whose successor is **not published yet** keeps serving its own frozen view, as does one retired or deactivated with no replacement at all. In that view `status` reads as it did at publish, because the body is the payload `publicJwsSignature` was computed over.\n\nWhen (and only when) the body is a different record from the one asked for, the response carries `Content-Location` naming where that record lives (RFC 9110 §8.7). Its **presence** is the signal: a client can tell \"this is your record\" from \"this is the record that replaced it\" without comparing `id` against what it sent. It is a relative reference, so it resolves correctly wherever this API is mounted.",
+            "description": "Published passport record. With `?schema_view`, the body is instead `{ passport, schemaView }` (`SchemaViewResponse`).\n\n**The body's `id` is not always the `dppId` that was asked for.** A passport in the `superseded` status serves the published record that replaced it. ESPR Art. 9(1) has the data carrier link to *the* passport for the product, and a carrier is printed on a physical thing and cannot be recalled, so this door has to keep landing on whichever record is current, which is what `/01/{gtin}` beside it has always done.\n\nWhat is served is the successor's own signed public view, and its `supersedesId` names the passport that was asked for: the pointer is part of a document the reader can verify rather than a claim beside one. The chain is followed rather than stepped once, so `A → B → C` serves `C` when `A` is scanned.\n\nA replacement that is itself at the end of its life or its retention still stands for the passport it replaced, and is what is served.\n\nA superseded passport whose successor is **not published yet** keeps serving its own frozen view, as does one retired or deactivated with no replacement at all. In that view `status` reads as it did at publish, because the body is the payload `publicJwsSignature` was computed over.\n\nWhen (and only when) the body is a different record from the one asked for, the response carries `Content-Location` naming where that record lives (RFC 9110 §8.7). Its **presence** is the signal: a client can tell \"this is your record\" from \"this is the record that replaced it\" without comparing `id` against what it sent. It is a relative reference, so it resolves correctly wherever this API is mounted.",
             "headers": {
               "Content-Location": {
                 "description": "Present only on a superseded read, naming the record actually served, relative to the request URI (e.g. `./0b6b…`). Absent on an ordinary read.",
@@ -4482,7 +4866,7 @@
             }
           },
           "410": {
-            "description": "Passport has been suspended.",
+            "description": "The passport has been suspended, or it was superseded and the record that replaced it has been. A label printed before an amendment is on the same product, so a recall of the replacement is its recall too.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4589,6 +4973,237 @@
           },
           "422": {
             "description": "The GTIN is not a valid GTIN-14, or the requested `schema_view` is unavailable.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vault/public/unsold-goods/disclosures": {
+      "get": {
+        "operationId": "publicListUnsoldGoodsDisclosures",
+        "summary": "View published unsold-goods disclosures",
+        "description": "Unauthenticated HTML page of every published financial year, newest first. Each year shows its latest Annex I report or sustainability-report link, with earlier report versions and their JSON/JWS artifacts linked below.",
+        "tags": [
+          "Public (Vault)"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Public disclosure page, including an empty page when none have been published.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Short-lived public cache, matching the public passport page.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=30, stale-while-revalidate=15"
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Stored publication could not be read or rendered.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vault/public/unsold-goods/disclosures/{id}": {
+      "get": {
+        "operationId": "publicGetUnsoldGoodsDisclosure",
+        "summary": "Fetch a published unsold-goods report",
+        "description": "Returns the exact JSON payload bytes signed at publication, base64url-decoded from the stored JWS and never re-serialized. The payload is validated against dpp-core 0.25.0's versioned unsold-goods report schema. Sustainability-report publications have no JSON artifact and return 404.",
+        "tags": [
+          "Public (Vault)"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact signed report payload.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Short-lived public cache, matching the public passport page.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=30, stale-while-revalidate=15"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsoldGoodsReport"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown publication id or a sustainability-report publication with no report payload.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Stored JWS or its JSON payload is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vault/public/unsold-goods/disclosures/{id}/table": {
+      "get": {
+        "operationId": "publicGetUnsoldGoodsDisclosureTable",
+        "summary": "Fetch an embeddable Annex I table",
+        "description": "Returns only the HTML table rendered from dpp-core's preformatted Annex I column headings and row cells. Sustainability-report publications have no table and return 404.",
+        "tags": [
+          "Public (Vault)"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Embeddable Annex I table fragment.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Short-lived public cache, matching the public passport page.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=30, stale-while-revalidate=15"
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown publication id or a sustainability-report publication with no table.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Stored JWS or its JSON payload is malformed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/vault/public/unsold-goods/disclosures/{id}/jws": {
+      "get": {
+        "operationId": "publicGetUnsoldGoodsDisclosureJws",
+        "summary": "Fetch a published report's detached JWS",
+        "description": "Returns the stored compact JWS with its payload segment removed, as `<header>..<signature>` per RFC 7515 Appendix F. Reattach the exact JSON bytes from `/{id}` as the base64url payload to verify it. Sustainability-report publications have no JWS and return 404.",
+        "tags": [
+          "Public (Vault)"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Detached compact JWS of the report payload.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Short-lived public cache, matching the public passport page.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=30, stale-while-revalidate=15"
+              }
+            },
+            "content": {
+              "application/jose": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown publication id or a sustainability-report publication with no JWS.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Stored JWS is malformed.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5420,7 +6035,7 @@
       "get": {
         "operationId": "resolveDpp",
         "summary": "Resolve a public DPP",
-        "description": "Resolve a published Digital Product Passport by ID. This endpoint\nis the target of QR code scans. No authentication required.\n\nEvery representation is built from the **signed** public payload, not\nthe live database row, so the body and the proof it carries agree by\nconstruction.\n\nContent negotiation via `Accept` header:\n- `application/json` / `application/ld+json` (default): JSON-LD\n  passport data\n- `text/html`: the consumer-facing HTML passport page with operator\n  branding (logo, colours)\n- `application/aas+json`: an IDTA Asset Administration Shell\n  Environment (see below)\n\nAn absent, empty, `*/*`, `application/*`, `application/json` or\n`application/ld+json` header all reach the JSON-LD default. Only a\nheader naming something this route cannot produce gets `406`.\n\nResponses carry `Vary: Accept`.\n\n**Errors follow the door.** A request that reached the HTML view gets an\nHTML error page carrying the same status; every other view answers\n`application/problem+json`. So each error below has two representations,\nand which one arrives depends on the same `Accept` header that chose the\nsuccess representation.\n\n**Serving is conditional on verification, so verification failures are\nstatuses of this route.** The resolver holds no passport data: it fetches\nfrom the vault's public tier and verifies the public signature against the\noperator's DID before building any representation. A passport it cannot\nverify is never served unmarked: `409` when the signature does not check\nout, `503` when the DID document could not be reached to try.\n",
+        "description": "Resolve a published Digital Product Passport by ID. This endpoint\nis the target of QR code scans. No authentication required.\n\nEvery representation is built from the **signed** public payload, not\nthe live database row, so the body and the proof it carries agree by\nconstruction.\n\nContent negotiation via `Accept` header:\n- `application/json` (default): the signed public payload itself, byte\n  for byte\n- `application/ld+json`: the same payload as JSON-LD, with its\n  `@context` and, in `publicJwsSignature`, its proof\n- `application/jose`: the proof, a compact JWS whose payload is the\n  `application/json` representation\n- `text/html`: the consumer-facing HTML passport page with operator\n  branding (logo, colours)\n- `application/aas+json`: an IDTA Asset Administration Shell\n  Environment (see below)\n\nAn absent, empty, `*/*` or `application/*` header reaches the\n`application/json` default. Between the first three the highest `q`\nwins. At equal `q` a type given by name goes before a wildcard, and\nthen the one written first. Only a header naming nothing this route\ncan produce gets `406`.\n\nResponses carry `Vary: Accept`.\n\n**Errors follow the door.** A request that reached the HTML view gets an\nHTML error page carrying the same status; every other view answers\n`application/problem+json`. So each error below has two representations,\nand which one arrives depends on the same `Accept` header that chose the\nsuccess representation.\n\n**Serving is conditional on verification, so verification failures are\nstatuses of this route.** The resolver holds no passport data: it fetches\nfrom the vault's public tier and verifies the public signature against the\noperator's DID before building any representation. A passport it cannot\nverify is never served unmarked: `409` when the signature does not check\nout, `503` when the DID document could not be reached to try.\n",
         "tags": [
           "Public Resolver"
         ],
@@ -5444,6 +6059,22 @@
                   "$ref": "#/components/schemas/RedactedPassportResponse"
                 }
               },
+              "application/ld+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/RedactedPassportResponse"
+                    }
+                  ],
+                  "description": "The same payload with two members added: `@context`, and `publicJwsSignature`, the proof that covers the payload without them."
+                }
+              },
+              "application/jose": {
+                "schema": {
+                  "type": "string",
+                  "description": "The passport's public proof, a compact JWS. Its decoded payload is the `application/json` representation, byte for byte. The key is the one its `kid` names in the operator's DID document."
+                }
+              },
               "text/html": {
                 "schema": {
                   "type": "string",
@@ -5453,7 +6084,7 @@
               "application/aas+json": {
                 "schema": {
                   "type": "object",
-                  "description": "An IDTA Asset Administration Shell `Environment`: shells\nand submodels in one self-contained document.\n\n`conceptDescriptions` is **absent**, not empty. This node\ncoins no concept descriptions, and the metamodel constrains\nthat member to `minItems: 1`, so an empty array would make\nthe whole document invalid.\n\n**Public tier only.** The passport is filtered through the\ndisclosure seam before any AAS mapper sees it, so this door\nnever carries a field the JSON-LD door would withhold.\nRestricted and conformity-tier data require a credentialed\nchannel and a different projection.\n\n**Schema-valid, not conformance-certified.** Every\nEnvironment is validated in `dpp-core`'s CI against IDTA's\npublished AAS JSON Schemas for metamodel **3.0, 3.1 and\n3.2**, and must satisfy all three: no single revision is\nthe strictest, so the intersection is the only target that\nmeans \"loadable whichever revision your toolchain\nimplements\".\n\nThat establishes metamodel validity only: it is not a claim\nof IDTA conformance, and it asserts nothing about whether a\nsubmodel matches a published submodel template. Note also\nthat no AAS JSON Schema sets `additionalProperties`, so\nschema validity alone cannot rule out a member the metamodel\ndoes not define; `dpp-core` gates that separately.\n\n**Unsigned, and it says so in a header.** This is a derived\nrepresentation of the signed canonical public view, which is\nwhat `application/ld+json` returns for this same URL. The\npublic proof covers that payload, not this serialisation of\nit, so attaching the signature here would hand a verifier a\nproof that fails against the bytes it arrived with.\n\nEvery `200` therefore carries:\n\n```\nLink: <{resolverBase}/dpp/{dppId}>; rel=\"alternate\"; type=\"application/ld+json\"\n```\n\n`alternate` rather than `canonical`: the two representations\nshare one URL and are separated only by `Accept`, so a\n`canonical` relation would point this resource at itself.\nFollow the link with that `Accept` to obtain the signed\npayload and its proof.\n\n`resolverBase` is per-deployment (`RESOLVER_BASE_URL`,\nrequired, no default). Error responses carry no\n`Link`: an error is not a representation of the passport.\n"
+                  "description": "An IDTA Asset Administration Shell `Environment`: shells\nand submodels in one self-contained document.\n\n`conceptDescriptions` is **absent**, not empty. This node\ncoins no concept descriptions, and the metamodel constrains\nthat member to `minItems: 1`, so an empty array would make\nthe whole document invalid.\n\n**Public tier only.** The passport is filtered through the\ndisclosure seam before any AAS mapper sees it, so this door\nnever carries a field the resolver does not hold to be public.\nRestricted and conformity-tier data require a credentialed\nchannel and a different projection.\n\n**Schema-valid, not conformance-certified.** Every\nEnvironment is validated in `dpp-core`'s CI against IDTA's\npublished AAS JSON Schemas for metamodel **3.0, 3.1 and\n3.2**, and must satisfy all three: no single revision is\nthe strictest, so the intersection is the only target that\nmeans \"loadable whichever revision your toolchain\nimplements\".\n\nThat establishes metamodel validity only: it is not a claim\nof IDTA conformance, and it asserts nothing about whether a\nsubmodel matches a published submodel template. Note also\nthat no AAS JSON Schema sets `additionalProperties`, so\nschema validity alone cannot rule out a member the metamodel\ndoes not define; `dpp-core` gates that separately.\n\n**Unsigned, and it says so in a header.** This is a derived\nrepresentation of the signed canonical public view, which is\nwhat `application/ld+json` returns for this same URL. The\npublic proof covers that payload, not this serialisation of\nit, so attaching the signature here would hand a verifier a\nproof that fails against the bytes it arrived with.\n\nEvery `200` therefore carries:\n\n```\nLink: <{resolverBase}/dpp/{dppId}>; rel=\"alternate\"; type=\"application/ld+json\"\n```\n\n`alternate` rather than `canonical`: the two representations\nshare one URL and are separated only by `Accept`, so a\n`canonical` relation would point this resource at itself.\nFollow the link with that `Accept` to obtain the signed\npayload and its proof.\n\n`resolverBase` is per-deployment (`RESOLVER_BASE_URL`,\nrequired, no default). Error responses carry no\n`Link`: an error is not a representation of the passport.\n"
                 }
               }
             }
@@ -5509,18 +6140,21 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
-            "description": "The HTML view could not be rendered. Only the HTML door produces this;\nthe data doors have no rendering step to fail.\n",
+            "description": "The Asset Administration Shell environment could not be built from this\npassport. Only that representation produces this; the others need no\nprojection.\n",
             "content": {
-              "text/html": {
+              "application/problem+json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
           },
           "502": {
-            "description": "The vault this resolver fronts could not be read. Deliberately not\n`404`: the identifier may be perfectly good, so a consumer should\nretry rather than conclude the product has no passport.\n",
+            "description": "The vault this resolver fronts could not be reached, failed, or gave an\nanswer that could not be read. Or the view it signed holds a field this\nresolver does not know to be public, as when the resolver is older than\nits node. Such a view is not cut to fit, since its proof covers all of\nit: `application/json`, `application/ld+json` and `application/jose`\nare refused. Deliberately not `404`: the identifier may be perfectly\ngood, so a consumer should retry rather than conclude the product has no\npassport.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5629,6 +6263,9 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "description": "QR encoding failed. Empty body.",
             "content": {
@@ -5728,6 +6365,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -5809,6 +6449,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -5889,6 +6532,9 @@
           },
           "410": {
             "$ref": "#/components/responses/Gone"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
@@ -5980,6 +6626,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6060,6 +6709,9 @@
           },
           "410": {
             "$ref": "#/components/responses/Gone"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
@@ -6151,6 +6803,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6240,6 +6895,9 @@
           },
           "410": {
             "$ref": "#/components/responses/Gone"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
@@ -6340,6 +6998,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6421,6 +7082,9 @@
           "410": {
             "$ref": "#/components/responses/Gone"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "502": {
             "$ref": "#/components/responses/ResolverUpstreamFailure"
           },
@@ -6449,6 +7113,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -6964,7 +7631,7 @@
             "$ref": "#/components/schemas/RedactedPassportRequired"
           }
         ],
-        "description": "A Digital Product Passport as a **redacted** read serves it: the public reads, the audience-scoped credential read and the resolver's JSON representation. It is the same record as `PassportResponse`, filtered by the disclosure policy for the audience asking, so fewer fields are always present.\nWhich fields a redacted view always carries is not written by hand. The list is derived from the disclosure policy, for every product group, every schema version and every audience these routes serve, and kept in `RedactedPassportRequired.yaml`. A field the policy withholds from any of them, such as `retentionLocked`, is not in it.\nProofs are not part of a redacted payload: the redaction removes `jwsSignature`, `seal` and `disclosureSignatures` for every audience, and the route attaches the one proof that covers the bytes it serves."
+        "description": "A Digital Product Passport as a **redacted** read serves it: the public reads, the audience-scoped credential read and the resolver's JSON and JSON-LD representations. It is the same record as `PassportResponse`, filtered by the disclosure policy for the audience asking, so fewer fields are always present.\nWhich fields a redacted view always carries is not written by hand. The list is derived from the disclosure policy, for every product group, every schema version and every audience these routes serve, and kept in `RedactedPassportRequired.yaml`. A field the policy withholds from any of them, such as `retentionLocked`, is not in it.\nProofs are not part of a redacted payload: the redaction removes `jwsSignature`, `seal` and `disclosureSignatures` for every audience, and the route attaches the one proof that covers the bytes it serves. The resolver's `application/json` attaches none: it is the signed payload, and the proof has a representation of its own."
       },
       "RedactedPassportRequired": {
         "required": [
@@ -8448,7 +9115,7 @@
               "nodeCapExceeded",
               "malformedRef"
             ],
-            "description": "The failure reason when `verified` is false."
+            "description": "The failure reason when `verified` is false. `nodeCapExceeded` stands for each limit of the walk: the nodes fetched, the components one node may list, the references queued, and the size of the report."
           }
         }
       },
@@ -8486,7 +9153,7 @@
               "string",
               "null"
             ],
-            "description": "Compact JWS from the outgoing operator, authorising the handover."
+            "description": "Compact JWS over the handover's terms, authorising it for the outgoing\noperator. The hosting node signs it with its own key, so it is verified\nagainst the node's DID document and not against `fromOperator.did`.\n"
           },
           "nodeAcceptanceAttestation": {
             "type": [
@@ -9008,6 +9675,13 @@
             ],
             "description": "Present iff the passport has ever changed responsible operator."
           },
+          "earlierTransferChains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceTransferChain"
+            },
+            "description": "The transfer chains of the passports this one replaced, oldest first, each\nnaming its own passport. A correction gets a new id and starts a chain of\nits own, so handovers from before it are found here. Omitted when no\nreplaced passport changed responsible operator.\n"
+          },
           "eolEvent": {
             "type": [
               "object",
@@ -9069,6 +9743,7 @@
         "properties": {
           "formatVersion": {
             "type": "string",
+            "description": "`2` for a dossier that carries `earlierTransferChains`, `1` for every other.",
             "example": "1"
           },
           "passportId": {
@@ -9253,6 +9928,130 @@
           }
         }
       },
+      "EvidenceFileCitationView": {
+        "type": "object",
+        "description": "One source and identifier that cites an evidence hash.",
+        "required": [
+          "source",
+          "citedBy"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "citedBy": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ErasableEvidenceFileView": {
+        "type": "object",
+        "description": "Evidence bytes eligible for explicit erasure.",
+        "required": [
+          "sha256",
+          "basis",
+          "citedBy"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "keepUntilPassed",
+              "uncited"
+            ]
+          },
+          "citedBy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceFileCitationView"
+            }
+          }
+        }
+      },
+      "ErasedEvidenceFileView": {
+        "type": "object",
+        "description": "Evidence bytes erased by an explicit admin action; citations and the hash remain.",
+        "required": [
+          "sha256",
+          "basis",
+          "citedBy",
+          "erasedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "keepUntilPassed",
+              "uncited"
+            ]
+          },
+          "citedBy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceFileCitationView"
+            }
+          },
+          "erasedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "EraseEvidenceFilesRequest": {
+        "type": "object",
+        "description": "The files to erase.",
+        "required": [
+          "sha256"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "sha256": {
+            "type": "array",
+            "minItems": 1,
+            "description": "Hashes out of the list of erasable files.",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "EvidenceErasureView": {
+        "type": "object",
+        "description": "What became of the files a request named.",
+        "required": [
+          "erased",
+          "kept"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "erased": {
+            "type": "array",
+            "description": "The files whose bytes are gone, by this request or an earlier one.",
+            "items": {
+              "$ref": "#/components/schemas/ErasedEvidenceFileView"
+            }
+          },
+          "kept": {
+            "type": "array",
+            "description": "The files that may not be erased, or that the node does not know.",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "VerificationReport": {
         "type": "object",
         "required": [
@@ -9262,7 +10061,7 @@
         "properties": {
           "trustAnchorNote": {
             "type": "string",
-            "example": "trust anchored to the dossier's embedded DID-document snapshot dated 2026-07-10T00:00:00Z"
+            "example": "the issuer's key was compared with this node's own DID document"
           },
           "checks": {
             "type": "array",
@@ -9289,12 +10088,13 @@
             "enum": [
               "pass",
               "fail",
-              "absent"
+              "absent",
+              "unconfirmed"
             ]
           },
           "detail": {
             "type": "string",
-            "description": "Present when status is `fail` or `absent`."
+            "description": "Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check\nthat does not apply to this dossier. `unconfirmed` is one that applies and\ncould not be made, and the dossier is not verified without it: `issuer_key`,\nwhen the issuer's published DID document could not be read.\n"
           }
         }
       },
@@ -10581,7 +11381,8 @@
           "schemaVersion",
           "record",
           "passportIds",
-          "createdAt"
+          "createdAt",
+          "lint"
         ],
         "additionalProperties": false,
         "properties": {
@@ -10610,6 +11411,13 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "lint": {
+            "type": "array",
+            "description": "Advisory findings computed by dpp-core for this response; not persisted and never a storage gate.",
+            "items": {
+              "$ref": "#/components/schemas/LintFinding"
+            }
           }
         }
       },
@@ -10640,6 +11448,9 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "figure": {
+            "$ref": "#/components/schemas/DeliveryFigure"
           }
         }
       },
@@ -10709,6 +11520,517 @@
           "deliveryDocumentation",
           "treatmentStatement",
           "derogationStatement"
+        ]
+      },
+      "DeliveryFigure": {
+        "type": "object",
+        "description": "The delivery figure dpp-core reads from an evidence file.",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "units": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "grams": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "DraftUnsoldGoodsRequest": {
+        "type": "object",
+        "description": "Inputs for a draft; the report itself is assembled and checked by dpp-core.",
+        "required": [
+          "financialYear",
+          "entity",
+          "lineDescriptions",
+          "measuresTaken",
+          "measuresPlanned"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "financialYear": {
+            "$ref": "#/components/schemas/UnsoldGoodsFinancialYear"
+          },
+          "entity": {
+            "$ref": "#/components/schemas/UnsoldGoodsDisclosingEntity"
+          },
+          "lineDescriptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsoldGoodsLineDescriptionInput"
+            }
+          },
+          "measuresTaken": {
+            "type": "string"
+          },
+          "measuresPlanned": {
+            "type": "string"
+          }
+        }
+      },
+      "UnsoldGoodsDraftResponse": {
+        "type": "object",
+        "description": "A non-persisted draft computed from stored discard records and evidence.",
+        "required": [
+          "report",
+          "excluded",
+          "lint",
+          "schemaErrors",
+          "undocumentedDerogations",
+          "deliveryComparison",
+          "exempt",
+          "disclosureDueBy"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "report": {
+            "$ref": "#/components/schemas/UnsoldGoodsReport"
+          },
+          "excluded": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsoldGoodsExcludedRecord"
+            }
+          },
+          "lint": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LintFinding"
+            }
+          },
+          "schemaErrors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProblemFieldError"
+            }
+          },
+          "undocumentedDerogations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsoldGoodsUndocumentedDerogation"
+            }
+          },
+          "deliveryComparison": {
+            "$ref": "#/components/schemas/UnsoldGoodsDeliveryComparison"
+          },
+          "exempt": {
+            "type": "boolean"
+          },
+          "disclosureDueBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        }
+      },
+      "UnsoldGoodsFinancialYear": {
+        "type": "object",
+        "description": "dpp-core FinancialYear.",
+        "required": [
+          "start",
+          "end"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date"
+          },
+          "end": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
+      "UnsoldGoodsDisclosingEntity": {
+        "type": "object",
+        "description": "dpp-core DisclosingEntity used as the report header. The node parses this as the core type and validates the assembled report against core's versioned disclosure schema."
+      },
+      "UnsoldGoodsLineDescriptionInput": {
+        "type": "object",
+        "description": "The operator's wording for one set of dpp-core CN categories.",
+        "required": [
+          "cnCategories",
+          "description"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "cnCategories": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "description": "dpp-core CnCategory."
+            }
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      },
+      "UnsoldGoodsExcludedRecord": {
+        "type": "object",
+        "description": "A stored discard record the core aggregation left out and why.",
+        "required": [
+          "id",
+          "why"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "why": {
+            "type": "string",
+            "description": "dpp-core ExclusionReason."
+          }
+        }
+      },
+      "UnsoldGoodsMissingRecordDocuments": {
+        "type": "object",
+        "description": "A stored discard record and the documents its derogation still lacks.",
+        "required": [
+          "id",
+          "missing"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRequirement"
+            }
+          }
+        }
+      },
+      "UnsoldGoodsUndocumentedDerogation": {
+        "type": "object",
+        "description": "A core disclosure line whose derogation lacks required documents.",
+        "required": [
+          "line",
+          "records"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "line": {
+            "type": "object",
+            "description": "dpp-core DiscardedProductLine."
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsoldGoodsMissingRecordDocuments"
+            }
+          }
+        }
+      },
+      "UnsoldGoodsFigureComparison": {
+        "type": "object",
+        "description": "One core figure comparison and the values derived from it.",
+        "required": [
+          "disclosed",
+          "documented",
+          "documents",
+          "difference",
+          "share",
+          "isWithinTolerance"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "disclosed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "documented": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "documents": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "difference": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "share": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "isWithinTolerance": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UnsoldGoodsDeliveryComparison": {
+        "type": "object",
+        "required": [
+          "documents",
+          "withoutFigure",
+          "units",
+          "weight",
+          "conflictingDocuments"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "documents": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "withoutFigure": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "units": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnsoldGoodsFigureComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnsoldGoodsFigureComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "conflictingDocuments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UnsoldGoodsSustainabilityReport": {
+        "type": "object",
+        "description": "A link to the sustainability report in which the operator published this year's information.",
+        "required": [
+          "url",
+          "publishedOn"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "publishedOn": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
+      "UnsoldGoodsReportPublishRequest": {
+        "type": "object",
+        "description": "Publish a report assembled from the operator's discard records.",
+        "required": [
+          "financialYear",
+          "entity",
+          "lineDescriptions",
+          "measuresTaken",
+          "measuresPlanned"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "financialYear": {
+            "$ref": "#/components/schemas/UnsoldGoodsFinancialYear"
+          },
+          "entity": {
+            "$ref": "#/components/schemas/UnsoldGoodsDisclosingEntity"
+          },
+          "lineDescriptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsoldGoodsLineDescriptionInput"
+            }
+          },
+          "measuresTaken": {
+            "type": "string"
+          },
+          "measuresPlanned": {
+            "type": "string"
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The latest stored version of this financial year being corrected."
+          }
+        }
+      },
+      "UnsoldGoodsSustainabilityPublishRequest": {
+        "type": "object",
+        "description": "Publish a link to the operator's sustainability report instead of a computed report.",
+        "required": [
+          "financialYear",
+          "sustainabilityReport"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "financialYear": {
+            "$ref": "#/components/schemas/UnsoldGoodsFinancialYear"
+          },
+          "sustainabilityReport": {
+            "$ref": "#/components/schemas/UnsoldGoodsSustainabilityReport"
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The latest stored version of this financial year being corrected."
+          }
+        }
+      },
+      "UnsoldGoodsDisclosurePublishRequest": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/UnsoldGoodsReportPublishRequest"
+          },
+          {
+            "$ref": "#/components/schemas/UnsoldGoodsSustainabilityPublishRequest"
+          }
+        ]
+      },
+      "UnsoldGoodsDisclosureReportView": {
+        "type": "object",
+        "required": [
+          "id",
+          "financialYear",
+          "version",
+          "supersedes",
+          "publishedOn",
+          "form",
+          "report"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "financialYear": {
+            "$ref": "#/components/schemas/UnsoldGoodsFinancialYear"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "publishedOn": {
+            "type": "string",
+            "format": "date"
+          },
+          "form": {
+            "type": "string",
+            "enum": [
+              "report"
+            ]
+          },
+          "report": {
+            "$ref": "#/components/schemas/UnsoldGoodsReport"
+          },
+          "changedSincePublication": {
+            "type": "boolean",
+            "description": "Whether a discard record of the year was added after this version. Only the year's latest version has it."
+          }
+        }
+      },
+      "UnsoldGoodsReport": {
+        "type": "object",
+        "description": "dpp-core 0.25.0's v2.1.0 versioned unsold-goods report schema. The vault validates the complete document against this core schema at publication and serves its signed payload unchanged; the node deliberately does not copy the document's fields or validation rules into OpenAPI."
+      },
+      "UnsoldGoodsDisclosureSustainabilityView": {
+        "type": "object",
+        "required": [
+          "id",
+          "financialYear",
+          "version",
+          "supersedes",
+          "publishedOn",
+          "form",
+          "sustainabilityReport"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "financialYear": {
+            "$ref": "#/components/schemas/UnsoldGoodsFinancialYear"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "publishedOn": {
+            "type": "string",
+            "format": "date"
+          },
+          "form": {
+            "type": "string",
+            "enum": [
+              "sustainabilityReport"
+            ]
+          },
+          "sustainabilityReport": {
+            "$ref": "#/components/schemas/UnsoldGoodsSustainabilityReport"
+          },
+          "changedSincePublication": {
+            "type": "boolean",
+            "description": "Whether a discard record of the year was added after the node stored this version. Only the year's latest version has it. The node does not know what the report covers, so `false` does not say that every record is in it."
+          }
+        }
+      },
+      "UnsoldGoodsDisclosureView": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/UnsoldGoodsDisclosureReportView"
+          },
+          {
+            "$ref": "#/components/schemas/UnsoldGoodsDisclosureSustainabilityView"
+          }
         ]
       },
       "CreatedApiKeyResponse": {
@@ -11480,7 +12802,7 @@
               "object",
               "null"
             ],
-            "description": "Populated on completion (created/errors) or failure (reason)."
+            "description": "Populated on completion (created/updated/errors) or failure (reason). `errors` lists every rejected row, whether validation refused it before anything was sent or the vault refused it."
           },
           "report": {
             "type": [
@@ -12112,9 +13434,15 @@
             "enum": [
               "sigCryptoFailure",
               "hashFailure",
+              "revoked",
+              "expired",
+              "notYetValid",
+              "revokedNoPoe",
+              "outOfBoundsNoPoe",
+              "tryLater",
               null
             ],
-            "description": "The table 6 value qualifying the indication, where one applies.\n\n`sigCryptoFailure`: the signature value could not be verified with the public key in the signing certificate: a seal this node reports as `notIntact`.\n\n`hashFailure`: a hash of signed data does not match. Reported for a seal that is intact over a *different* digest, because validating **this passport's current signature** against it fails on the hash. The seal remains a sound attestation of the signature it does cover, which is why the node counts it apart and refuses to repair it.\n\n`null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. The two `null` cases are different diagnostics (\"the certificate was never checked\" and \"these bytes could not be read\") and `binding` keeps them apart."
+            "description": "The table 6 value qualifying the indication, where one applies.\n\n`sigCryptoFailure`: the signature value could not be verified with the public key in the signing certificate: a seal this node reports as `notIntact`.\n\n`hashFailure`: a hash of signed data does not match. Reported for a seal that is intact over a *different* digest, because validating **this passport's current signature** against it fails on the hash. The seal remains a sound attestation of the signature it does cover, which is why the node counts it apart and refuses to repair it.\n\n`revoked`, `expired`, `notYetValid`: with `totalFailed`. At the time a time stamp in the seal states, the signing certificate was already revoked, had expired, or was not valid yet.\n\n`revokedNoPoe`: with `indeterminate`. The certificate is revoked, and nothing in the seal proves on which side of the revocation it was made.\n\n`outOfBoundsNoPoe`: with `indeterminate`. The certificate is outside its validity window, and nothing in the seal proves that it was made inside it. The ordinary state of an old seal without a time stamp this node believes.\n\n`tryLater`: with `indeterminate`. The seal carries no usable revocation information, so the question could not be asked. **The ordinary answer for a sound seal** below `B-LT`, and not a defect.\n\n`null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. With `coversThisSignature`, the certificate was not checked, or every check of it passed, which is not a validation. With `unknown`, the bytes could not be read."
           }
         }
       },
@@ -12662,16 +13990,22 @@
         "properties": {
           "patch": {
             "type": "object",
-            "description": "The correction, in the same shape the draft-update body takes: only the\npatchable content fields (`productName`, `co2ePerUnit`,\n`repairabilityScore`, `productGroupData`, `componentRefs`, `personalData`) take\neffect.\n\nOther keys are ignored rather than refused, so a client that sends a full\ncreate-shaped body still works and still cannot make a create-time field\ntake effect. Fields fixed at issuance (the product group, the schema\nversion, the manufacturer, the lineage edges) are not amendable; a\npassport whose product group is wrong is not the same product.\n\n`carrierSerial` is fixed at issuance too, and is the one such key that is\nrefused rather than ignored when it differs from the serial the passport\nprints, with `422` naming `/carrierSerial`. It is what the label carries,\nand the successor keeps the predecessor's so that the label stays the\nsame. The same value is accepted.\n",
+            "description": "The correction, in the same shape the draft-update body takes: only the\npatchable content fields (`productName`, `co2ePerUnit`,\n`repairabilityScore`, `productGroupData`, `componentRefs`, `personalData`) take\neffect.\n\nEach one replaces the predecessor's value as a whole. A `productGroupData`\nwith only the corrected fact is not merged into the old one: the successor\nis published without everything it leaves out, and the predecessor is\nsuperseded, which is final. Send all of it.\n\nOther keys are ignored rather than refused, so a client that sends a full\ncreate-shaped body still works and still cannot make a create-time field\ntake effect. Fields fixed at issuance (the product group, the schema\nversion, the manufacturer, the lineage edges) are not amendable; a\npassport whose product group is wrong is not the same product.\n\n`carrierSerial` is fixed at issuance too, and is the one such key that is\nrefused rather than ignored when it differs from the serial the passport\nprints, with `422` naming `/carrierSerial`. It is what the label carries,\nand the successor keeps the predecessor's so that the label stays the\nsame. The same value is accepted.\n",
             "additionalProperties": true,
             "example": {
               "productName": "Model X Battery Pack (rev B)",
               "productGroupData": {
+                "productGroup": "battery",
                 "productIdentifier": {
                   "scheme": "gs1",
-                  "gtin": "01234567890128"
+                  "gtin": "09506000134352"
                 },
-                "batteryType": "industrial"
+                "batteryChemistry": "NiMH",
+                "batteryType": "portable",
+                "nominalVoltageV": 12,
+                "nominalCapacityAh": 40,
+                "expectedLifetimeCycles": 900,
+                "co2ePerUnitKg": 20
               }
             }
           },
@@ -13016,7 +14350,7 @@
         "name": "Idempotency-Key",
         "in": "header",
         "required": false,
-        "description": "An opaque, client-minted string that makes this write safe to retry.\nIt must contain 1–255 printable ASCII characters and not consist only of\nspaces; leading and trailing spaces are trimmed.\nA malformed value is rejected with `400` before the operation runs.\n\nSend the same key with the same body and the first outcome is returned\ninstead of a second resource being created. The replayed response carries\n`Idempotency-Replayed: true`, so a client can tell a replay from a first\nexecution without comparing anything.\n\nOnly the routes that document this parameter accept it. Sending it to any\nother route is a `400` rather than being ignored: a route that is idempotent\nby shape records nothing, and silently accepting the header would suggest a\nprotection that is not there.\n\n**A retry must resend byte-identical bytes.** The key is bound to a SHA-256\nof the raw request body, not of a canonicalised form, so re-serialising with\ndifferent member order or whitespace counts as a different request and is\nrefused with `422`. Use a fresh key whenever the body changes.\n\nOn a `multipart/form-data` route this includes the **boundary**: the whole\nencoded body is what is hashed. Most HTTP clients generate a fresh boundary\nper request, which makes the retry differ in bytes and be refused. Either\npin the boundary across attempts, or omit the key on multipart uploads.\n\nKeys are scoped to the authenticated caller and to this route, so the same\nkey may safely be reused across different operations, and one caller can\nnever observe another's. A key is honoured for **24 hours**; after that the\nsame key starts a new request.\n\nWhile a first attempt is still running, a duplicate receives `409` with\n`Retry-After`.\n",
+        "description": "An opaque, client-minted string that makes this write safe to retry.\nIt must contain 1–255 printable ASCII characters and not consist only of\nspaces; leading and trailing spaces are trimmed.\nA malformed value is rejected with `400` before the operation runs.\n\nSend the same key with the same body and the first outcome is returned\ninstead of a second resource being created. The replayed response carries\n`Idempotency-Replayed: true`, so a client can tell a replay from a first\nexecution without comparing anything.\n\nOnly the routes that document this parameter accept it. Sending it to any\nother route is a `400` rather than being ignored: a route that is idempotent\nby shape records nothing, and silently accepting the header would suggest a\nprotection that is not there.\n\n**A retry must resend byte-identical bytes to the same path.** The key is\nbound to a SHA-256 of the path, the query and the raw request body, not of a\ncanonicalised form, so re-serialising with different member order or\nwhitespace counts as a different request and is refused with `422`. So is the\nsame body sent to another passport. Use a fresh key whenever either changes.\n\n**That `422` says nothing about the first request**, which may have taken\neffect. A key first used on release 0.17.0 or earlier is refused too when it\nis retried after the upgrade. Look at what the first request did before\nsending it again with a fresh key.\n\nOn a `multipart/form-data` route this includes the **boundary**: the whole\nencoded body is what is hashed. Most HTTP clients generate a fresh boundary\nper request, which makes the retry differ in bytes and be refused. Either\npin the boundary across attempts, or omit the key on multipart uploads.\n\nKeys are scoped to the authenticated caller and to this route, so the same\nkey may safely be reused across different operations, and one caller can\nnever observe another's. A key is honoured for **24 hours**; after that the\nsame key starts a new request.\n\nWhile a first attempt is still running, a duplicate receives `409` with\n`Retry-After`.\n\nA `409` from the operation itself, a `429` and a `5xx` are not kept, since the\nsame request can succeed later: sending the key again runs it again. Every\nother outcome is, a refusal included.\n",
         "schema": {
           "type": "string",
           "minLength": 1,
@@ -13027,7 +14361,7 @@
     },
     "responses": {
       "BadRequest": {
-        "description": "The request is malformed, and never reaches the resource. The most common case\nis a path parameter that is not a UUID (a `{dppId}` or `{id}`); the others are\na query value the node cannot read or refuses (text with a NUL byte), a body\nthat is not valid JSON, and an `Idempotency-Key` header that is empty, too\nlong, or not accepted on the route. This is distinct from `404`, which means\nthe request was well-formed and nothing matched it, and from `422`, which means\nit was well-formed and broke a rule.\n",
+        "description": "The request is malformed, and never reaches the resource. The most common case\nis a path parameter that is not a UUID (a `{dppId}` or `{id}`); the others are\na query value the node cannot read or refuses (text with a NUL byte), a body\nthat is not valid JSON, holds a NUL in a string or is nested deeper than 64\nlevels, and an `Idempotency-Key` header that is empty, too\nlong, or not accepted on the route. This is distinct from `404`, which means\nthe request was well-formed and nothing matched it, and from `422`, which means\nit was well-formed and broke a rule.\n",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -13148,6 +14482,31 @@
           }
         }
       },
+      "OperatorNotSetUp": {
+        "description": "One of two conflicts, told apart by the problem document.\n\n**The operator is not set up yet.** The record refers to it, so nothing was\nstored. Set it up with `PATCH /vault/api/v1/operator`, then send this again,\nunder the same `Idempotency-Key` if it carried one.\n\n**An earlier attempt carrying this `Idempotency-Key` is still running.**\nReturned instead of letting a duplicate execute alongside it. Retry shortly\nwith the same key and the same body; `Retry-After` carries the suggested\ndelay. A claim left behind by a process that died mid-request is reclaimed\nautomatically after 60 seconds, so this can never wedge a key permanently.\n",
+        "headers": {
+          "Retry-After": {
+            "description": "Present for an identical keyed request that is still in flight; its value\nsuggests when to retry.\n",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "example": {
+              "type": "https://problems.odal-node.io/conflict",
+              "title": "Conflict",
+              "status": 409,
+              "detail": "The operator is not set up yet, and this record refers to it. Set it up with PATCH /vault/api/v1/operator, then send this again."
+            }
+          }
+        }
+      },
       "IdempotentRequestInFlight": {
         "description": "An earlier attempt carrying this `Idempotency-Key` is still running.\n\nReturned instead of letting a duplicate execute alongside it. Retry shortly\nwith the same key and the same body; `Retry-After` carries the suggested\ndelay.\n\nA claim left behind by a process that died mid-request is reclaimed\nautomatically after 60 seconds, so this can never wedge a key permanently.\n",
         "headers": {
@@ -13225,7 +14584,32 @@
               "type": "https://problems.odal-node.io/not-acceptable",
               "title": "Not Acceptable",
               "status": 406,
-              "detail": "No representation matches 'application/pdf'. This resource is available as text/html, application/ld+json, or application/aas+json."
+              "detail": "No representation matches 'application/pdf'. This resource is available as text/html, application/json, application/ld+json, application/jose, or application/aas+json."
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "This address has sent more requests than the resolver allows it in a minute.\n\nThe limit is `RATE_LIMIT_RPM` (default 120), counted for each client address.\nIt is checked before the path is read, so nothing is said about the passport.\nRetry after the delay in `Retry-After`.\n",
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds to wait before retrying.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "example": {
+              "type": "https://problems.odal-node.io/too-many-requests",
+              "title": "Too Many Requests",
+              "status": 429,
+              "detail": "This address has sent more requests than it may in one minute. Try again when `Retry-After` has passed."
             }
           }
         }

@@ -21,9 +21,9 @@ const DOCUMENTED_EXCEPTIONS: &[(&str, &str)] = &[
     ),
     (
         "odal.unsold_goods_report",
-        "the disclosure-line table of ops/pg/0008, kept and documented unused: no repo \
-         reads or writes it since the discard records of 0051. It is not dropped, because \
-         a node that has run 0008 may hold rows, and a migration does not remove data.",
+        "the disclosure-line table of ops/pg/0008: no repo reads or writes it since the \
+         discard records of 0051. 0057 drops it where it is empty. A node that holds \
+         lines in it keeps it, because a migration does not remove data.",
     ),
     (
         "identity.did_document",

@@ -1,0 +1,14 @@
+type: object
+description: A stored discard record and the documents its derogation still lacks.
+required:
+  - id
+  - missing
+additionalProperties: false
+properties:
+  id:
+    type: string
+    format: uuid
+  missing:
+    type: array
+    items:
+      $ref: ./EvidenceRequirement.yaml

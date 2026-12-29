@@ -29,6 +29,7 @@ use crate::{
             generate_evidence_handler, get_evidence_handler, list_evidence_handler,
             verify_document_handler, verify_evidence_handler,
         },
+        evidence_files::{evidence_files_erasable_handler, evidence_files_erase_handler},
         find_by_identity::find_by_identity_handler,
         health::{health_handler, ready_handler},
         history::history_handler,
@@ -73,6 +74,14 @@ use crate::{
             discard_record_attach_handler, discard_record_create_handler,
             discard_record_list_handler, discard_record_missing_handler, evidence_body_limit,
         },
+        unsold_goods_disclosure::{
+            unsold_goods_disclosure_draft_handler, unsold_goods_disclosure_list_handler,
+            unsold_goods_disclosure_public_json_handler,
+            unsold_goods_disclosure_public_jws_handler,
+            unsold_goods_disclosure_public_page_handler,
+            unsold_goods_disclosure_public_table_handler, unsold_goods_disclosure_publish_handler,
+        },
+        unsold_goods_export::discard_record_export_handler,
         update::update_handler,
         validate::validate_handler,
         verify_tree::verify_tree_handler,
@@ -209,12 +218,32 @@ pub fn build(state: AppState) -> Router {
             get(discard_record_list_handler).post(discard_record_create_handler),
         )
         .route(
+            "/discard-records/export",
+            get(discard_record_export_handler),
+        )
+        .route(
+            "/evidence-files/erasable",
+            get(evidence_files_erasable_handler),
+        )
+        .route(
+            "/evidence-files/erasable/erase",
+            post(evidence_files_erase_handler),
+        )
+        .route(
             "/discard-records/{id}/evidence",
             post(discard_record_attach_handler).layer(evidence_body_limit()),
         )
         .route(
             "/discard-records/{id}/missing-evidence",
             get(discard_record_missing_handler),
+        )
+        .route(
+            "/unsold-goods/disclosures/draft",
+            post(unsold_goods_disclosure_draft_handler),
+        )
+        .route(
+            "/unsold-goods/disclosures",
+            get(unsold_goods_disclosure_list_handler).post(unsold_goods_disclosure_publish_handler),
         )
         // ── Dated obligations (the calendar, and the notices announced from it) ──
         // Any scope: a read, like `/stats`. It reports what the calendar holds,
@@ -316,6 +345,22 @@ pub fn build(state: AppState) -> Router {
         .route("/ready", get(ready_handler))
         .route("/api/v1/info", get(info_handler))
         .route("/public/dpp/{dppId}", get(public_read_handler))
+        .route(
+            "/public/unsold-goods/disclosures",
+            get(unsold_goods_disclosure_public_page_handler),
+        )
+        .route(
+            "/public/unsold-goods/disclosures/{id}",
+            get(unsold_goods_disclosure_public_json_handler),
+        )
+        .route(
+            "/public/unsold-goods/disclosures/{id}/table",
+            get(unsold_goods_disclosure_public_table_handler),
+        )
+        .route(
+            "/public/unsold-goods/disclosures/{id}/jws",
+            get(unsold_goods_disclosure_public_jws_handler),
+        )
         .route(
             "/public/dpp/by-gtin/{gtin}",
             get(public_read_by_gtin_handler),

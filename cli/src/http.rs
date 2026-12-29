@@ -10,6 +10,10 @@ use reqwest::{Client, StatusCode, header::AUTHORIZATION};
 /// 10-second limit.
 const EVIDENCE_UPLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// How long one archive may take to arrive. It holds every document of its period, each
+/// up to 25 MiB, so it can be gigabytes.
+const ARCHIVE_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// The `--idempotency-key` value for this invocation, set once from the parsed
 /// arguments in `main`.
 ///
@@ -21,7 +25,7 @@ static IDEMPOTENCY_KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLoc
 
 /// Record the `--idempotency-key` flag. Called once, from `main`.
 pub fn set_idempotency_key(key: Option<String>) {
-    let _ = IDEMPOTENCY_KEY.set(key.filter(|s| !s.trim().is_empty()));
+    IDEMPOTENCY_KEY.get_or_init(|| key.filter(|s| !s.trim().is_empty()));
 }
 
 /// The key for this invocation, if one was given.
@@ -43,6 +47,30 @@ pub fn idempotency_key() -> Option<&'static str> {
 /// created in file order.
 fn indexed_idempotency_key(index: usize) -> Option<String> {
     idempotency_key().map(|k| format!("{k}#{index}"))
+}
+
+/// The node's definite no to a write. It stored nothing, so whoever sends something
+/// else next starts afresh. Any other failure leaves that open.
+#[derive(Debug)]
+pub struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The error for a write the node answered with `status`, which is no success.
+pub fn write_failed(what: &str, status: StatusCode, body: &str) -> anyhow::Error {
+    let said = format!("{what}: {}", describe_error(status, body));
+    // A conflict can be the same request, still running.
+    if status.is_client_error() && status != StatusCode::CONFLICT {
+        Refused(said).into()
+    } else {
+        anyhow::anyhow!(said)
+    }
 }
 
 /// A request that got no answer: nothing is listening, the name did not
@@ -241,6 +269,21 @@ impl OdalClient {
         Ok((status, body))
     }
 
+    /// GET an archive with the client's credential. Returns its bytes unchanged.
+    pub async fn get_archive(&self, url: &str) -> Result<(StatusCode, Vec<u8>)> {
+        let resp = self.archive_request(url).send_to_node().await?;
+        let status = resp.status();
+        let body = resp.bytes().await?.to_vec();
+        Ok((status, body))
+    }
+
+    fn archive_request(&self, url: &str) -> reqwest::RequestBuilder {
+        self.inner
+            .get(url)
+            .timeout(ARCHIVE_DOWNLOAD_TIMEOUT)
+            .header(AUTHORIZATION, &self.authorization)
+    }
+
     /// POST JSON `payload` to `url` with the client's credential.
     pub async fn post_json(
         &self,
@@ -273,6 +316,18 @@ impl OdalClient {
         payload: &serde_json::Value,
     ) -> Result<(StatusCode, String)> {
         self.post_json_keyed(url, payload, idempotency_key().map(str::to_owned))
+            .await
+    }
+
+    /// As [`Self::post_json_creating`], under a key of the caller's own: the console
+    /// makes many things in one invocation.
+    pub async fn post_json_creating_as(
+        &self,
+        url: &str,
+        payload: &serde_json::Value,
+        key: &str,
+    ) -> Result<(StatusCode, String)> {
+        self.post_json_keyed(url, payload, Some(key.to_owned()))
             .await
     }
 
@@ -368,6 +423,24 @@ impl OdalClient {
         Ok((status, body))
     }
 
+    /// PUT JSON `payload` to `url` with the client's credential.
+    pub async fn put_json(
+        &self,
+        url: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(StatusCode, String)> {
+        let resp = self
+            .inner
+            .put(url)
+            .header(AUTHORIZATION, &self.authorization)
+            .json(payload)
+            .send_to_node()
+            .await?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        Ok((status, body))
+    }
+
     /// PATCH JSON `payload` to `url` with the client's credential.
     pub async fn patch_json(
         &self,
@@ -435,20 +508,27 @@ impl OdalClient {
         Ok((status, body))
     }
 
-    /// Attach a document to a discard record: a `kind` part naming the evidence
-    /// kind, then the `file` part. Carries no idempotency key, for the reason
-    /// [`Self::upload_file`] gives: a fresh boundary per request.
+    /// Attach a document to a discard record: a `kind` part, optional `units`
+    /// and `grams` counts, then the `file` part. Carries no idempotency key, for
+    /// the reason [`Self::upload_file`] gives: a fresh boundary per request.
     pub async fn upload_evidence(
         &self,
         url: &str,
         kind: &str,
         filename: &str,
         bytes: Vec<u8>,
+        units: Option<u64>,
+        grams: Option<u64>,
     ) -> Result<(StatusCode, String)> {
         let part = reqwest::multipart::Part::bytes(bytes).file_name(filename.to_owned());
-        let form = reqwest::multipart::Form::new()
-            .text("kind", kind.to_owned())
-            .part("file", part);
+        let mut form = reqwest::multipart::Form::new().text("kind", kind.to_owned());
+        if let Some(units) = units {
+            form = form.text("units", units.to_string());
+        }
+        if let Some(grams) = grams {
+            form = form.text("grams", grams.to_string());
+        }
+        let form = form.part("file", part);
         let resp = self
             .inner
             .post(url)
@@ -604,8 +684,11 @@ struct ProblemFieldError {
 /// rendered one per line instead of as `detail`'s semicolon-joined sentence.
 /// The result is multi-line: callers embedding it inside a wider line should
 /// pass it through [`crate::stateless::render::indent_continuation`].
+///
+/// Whatever answered wrote these words, and every command prints them, so nothing in
+/// them but a new line steers the terminal.
 pub fn describe_error(status: StatusCode, body: &str) -> String {
-    match serde_json::from_str::<ProblemBody>(body) {
+    let said = match serde_json::from_str::<ProblemBody>(body) {
         Ok(p) if !p.errors.is_empty() => render_field_errors(&p),
         Ok(p) => match p.detail.filter(|d| !d.is_empty()) {
             Some(d) => format!("{} — {d}", p.title),
@@ -615,7 +698,12 @@ pub fn describe_error(status: StatusCode, body: &str) -> String {
             "HTTP {status}: {}",
             crate::stateless::render::truncate(body, 300)
         ),
-    }
+    };
+    let lines: Vec<String> = said
+        .split('\n')
+        .map(crate::stateless::render::plain)
+        .collect();
+    lines.join("\n")
 }
 
 /// One line per rejected field, with any clause every message repeats lifted
@@ -672,7 +760,7 @@ fn shared_trailing_clause(errors: &[ProblemFieldError]) -> Option<String> {
 
 #[cfg(test)]
 mod transport {
-    use super::{local_admin_client, require_secure_transport};
+    use super::{ARCHIVE_DOWNLOAD_TIMEOUT, local_admin_client, require_secure_transport};
 
     /// Bootstrap and guided setup send the node's admin password, and they build
     /// their client here rather than through `load_client`, so the same rule is
@@ -682,6 +770,19 @@ mod transport {
         assert!(local_admin_client("https://node.example/vault", "admin", "pw").is_ok());
         assert!(local_admin_client("http://localhost:8001/vault", "admin", "pw").is_ok());
         assert!(local_admin_client("http://node.example/vault", "admin", "pw").is_err());
+    }
+
+    /// The client gives every request 10 seconds, end to end. A year's documents take
+    /// longer to arrive.
+    #[test]
+    fn an_archive_has_longer_to_arrive_than_other_answers() {
+        let client = local_admin_client("http://localhost:8001/vault", "admin", "pw")
+            .expect("a client for localhost");
+        let request = client
+            .archive_request("http://localhost:8001/vault/export")
+            .build()
+            .expect("a request");
+        assert_eq!(request.timeout(), Some(&ARCHIVE_DOWNLOAD_TIMEOUT));
     }
 
     #[test]
@@ -761,6 +862,25 @@ mod tests {
             describe_error(StatusCode::NOT_FOUND, body),
             "Not Found — passport abc123 does not exist"
         );
+    }
+
+    #[test]
+    fn describe_error_lets_no_answer_steer_the_terminal() {
+        let problem = r#"{"title":"No\u001b[2J","detail":"a\nb\u0007","status":400}"#;
+        let field =
+            r#"{"title":"No","status":422,"errors":[{"field":"x\u001b[H","message":"\u009bbad"}]}"#;
+        for (body, words) in [
+            (problem, "No[2J — a\nb"),
+            (field, "x[H  bad"),
+            ("\u{1b}]0;title\u{7}", "]0;title"),
+        ] {
+            let said = describe_error(StatusCode::BAD_REQUEST, body);
+            assert!(said.contains(words), "{said:?}");
+            assert!(
+                !said.chars().any(|c| c.is_control() && c != '\n'),
+                "{said:?}"
+            );
+        }
     }
 
     #[test]

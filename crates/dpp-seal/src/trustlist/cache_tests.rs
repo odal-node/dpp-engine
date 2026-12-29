@@ -261,3 +261,41 @@ fn the_expiry_reason_does_not_contradict_the_limit() {
         "the cached copy was verified at 2026-11-30T10:00:00Z, more than 14 days ago"
     );
 }
+
+/// A list that grows too old takes its own country out of what was verified, and leaves
+/// every other country where it was.
+#[test]
+fn a_list_that_expires_moves_its_own_country_and_no_other() {
+    let now = chrono::Utc::now();
+    let age = |entry: CachedTrustedList, at| match entry {
+        CachedTrustedList::Verified {
+            content, signed_by, ..
+        } => CachedTrustedList::Verified {
+            content,
+            signed_by,
+            verified_at: at,
+        },
+        other => other,
+    };
+    let unavailable = CachedTrustedList::Unavailable {
+        reason: "did not verify".to_owned(),
+    };
+    let snapshot = from_cache_at(
+        &cache(vec![
+            ("DE", unavailable),
+            ("FI", age(verified("FI"), now - MAX_CACHED_LIST_AGE)),
+            ("SE", age(verified("SE"), now)),
+        ]),
+        now - chrono::Duration::hours(1),
+    );
+    assert_eq!(snapshot.coverage.verified, ["FI", "SE"]);
+
+    let later = coverage_at(
+        &snapshot.coverage,
+        &snapshot.lists,
+        now + chrono::Duration::hours(1),
+    );
+    let unavailable: Vec<_> = later.unavailable.iter().map(|u| &u.territory).collect();
+    assert_eq!(later.verified, ["SE"]);
+    assert_eq!(unavailable, ["DE", "FI"]);
+}

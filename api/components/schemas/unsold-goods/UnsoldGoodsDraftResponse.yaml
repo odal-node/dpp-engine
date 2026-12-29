@@ -1,0 +1,38 @@
+type: object
+description: A non-persisted draft computed from stored discard records and evidence.
+required:
+  - report
+  - excluded
+  - lint
+  - schemaErrors
+  - undocumentedDerogations
+  - deliveryComparison
+  - exempt
+  - disclosureDueBy
+additionalProperties: false
+properties:
+  report:
+    $ref: ./UnsoldGoodsReport.yaml
+  excluded:
+    type: array
+    items:
+      $ref: ./UnsoldGoodsExcludedRecord.yaml
+  lint:
+    type: array
+    items:
+      $ref: ../passport/LintFinding.yaml
+  schemaErrors:
+    type: array
+    items:
+      $ref: ../errors/ProblemFieldError.yaml
+  undocumentedDerogations:
+    type: array
+    items:
+      $ref: ./UnsoldGoodsUndocumentedDerogation.yaml
+  deliveryComparison:
+    $ref: ./UnsoldGoodsDeliveryComparison.yaml
+  exempt:
+    type: boolean
+  disclosureDueBy:
+    type: [string, 'null']
+    format: date

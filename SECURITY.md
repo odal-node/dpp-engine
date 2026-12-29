@@ -31,7 +31,7 @@ This policy covers every crate in the `dpp-engine` workspace:
 | `dpp-node` | Service assembly, boot checks, configuration, NATS credentials, mTLS on internal routes |
 | `dpp-vault` | Authentication middleware, API key hashing, passport access control, evidence dossiers, webhook delivery |
 | `dpp-dal` | SQL query construction, database credentials, role grants |
-| `dpp-identity` | Ed25519 key management, JWS signing, `did:web` documents |
+| `dpp-identity` | Signing key management (Ed25519, or P-256, P-384 and P-521), JWS signing, `did:web` documents |
 | `dpp-resolver` | Public, unauthenticated request handling; signature verification before serving |
 | `dpp-render` | HTML rendering of passport content |
 | `dpp-integrator` | File upload handling, CSV and XLSX parsing |
@@ -47,7 +47,7 @@ Findings that matter most:
 - API key hash timing attacks or lookup bypasses.
 - SQL injection.
 - Wasm sandbox escape: a plugin gaining host access.
-- Private key leakage: Ed25519 keys in logs, responses or events.
+- Private key leakage: signing keys in logs, responses or events.
 - Privilege escalation: a read-only or write key performing admin actions.
 - Server-side request forgery through webhook targets, credential issuers or other
   outbound calls.
@@ -88,14 +88,16 @@ characters are kept as a prefix for an indexed lookup.
 
 ### Credential handling
 
-- API keys, passwords and Ed25519 private keys are never logged.
+- API keys, passwords and private signing keys are never logged.
 - No development or unsigned bypass auth provider ships. Integration tests define their own
   test-only provider; see [AUTH.md](docs/architecture/AUTH.md).
 - The local admin credential (`Authorization: Basic base64(user:pass)`) comes from the
   `ADMIN_USERNAME` and `ADMIN_PASSWORD` environment variables, never from the database or a
   configuration file, and is matched only for the `Basic` scheme, so a Bearer token can
   never authenticate as local admin. With either variable unset, no Basic credential is
-  accepted. The node refuses to start on known placeholder values.
+  accepted. The node refuses to start on known placeholder values;
+  `ALLOW_DEV_CREDENTIALS=true` lifts that only under `NODE_PROFILE=development`, and a
+  production or sandbox node refuses to start with it set.
 
 ### PostgreSQL access
 
@@ -122,7 +124,8 @@ Product group plugins run in a sandboxed Wasm environment:
 |---|---|
 | Filesystem | Denied |
 | Network | Denied |
-| System random | Denied |
+| System random | Available, from the host. A plugin whose answer depends on it is a faulty plugin |
+| Clock | Fixed: one instant for the whole call |
 | Threads | Denied (single-threaded) |
 | CPU | Capped by fuel metering (10M fuel) |
 | Memory | Capped per instance (64 MiB) |
@@ -131,6 +134,10 @@ Plugins communicate only through JSON in Wasm linear memory. A plugin must carry
 Ed25519 signature from `PLUGIN_SIGNING_KEY` to load; `ALLOW_UNSIGNED_PLUGINS=true` lifts
 that only under `NODE_PROFILE=development`, and a production or sandbox node refuses to
 start with it set.
+
+## Independent audit
+
+Nobody outside the project has audited this software or tested it for intrusion.
 
 ## Security checks
 
@@ -157,7 +164,8 @@ The engine adds:
 |---|---|---|
 | API key storage | SHA-256 | `sha2` |
 | Webhook payload signatures | HMAC-SHA256 | `hmac`, `sha2` |
-| Plugin and ruleset bundle signatures | Ed25519 verification | `ed25519-dalek` |
+| Plugin signatures | Ed25519 verification | `ed25519-dalek` |
+| Ruleset bundle signatures | JWS verification under the pinned key's algorithm | `dpp-crypto` |
 | Seal envelopes and certificates | CMS (CAdES), X.509 | `cms`, `x509-cert`, `der`, `rcgen` |
 | EU Trusted List signatures | XMLDSig | `xml-sec` |
 

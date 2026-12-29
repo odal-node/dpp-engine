@@ -253,6 +253,7 @@ pub struct Recorded {
     /// The `Authorization` header, for the suites that pin which credential
     /// reaches which node.
     pub authorization: Option<String>,
+    /// The stable retry key, when a creating command sends one.
     pub idempotency_key: Option<String>,
     pub body: Vec<u8>,
 }
@@ -268,28 +269,7 @@ pub fn recording_server(
     status_line: &'static str,
     body: &'static str,
 ) -> (String, std::sync::mpsc::Receiver<Recorded>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port");
-    let port = listener.local_addr().expect("read the bound port").port();
-    let (sent, received) = std::sync::mpsc::channel();
-
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let recorded = read_request(&mut stream);
-            let _ = sent.send(recorded);
-            let response = format!(
-                "HTTP/1.1 {status_line}\r\n\
-                 Content-Type: application/json\r\n\
-                 Content-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
-        }
-    });
-
-    (format!("http://127.0.0.1:{port}"), received)
+    answering_server(move |_| Some((status_line, body.to_owned())))
 }
 
 /// Start a server that reads each request whole and closes the connection without
@@ -298,6 +278,37 @@ pub fn recording_server(
 /// Returns its origin and the requests it received. The thread runs until the test
 /// process exits.
 pub fn hang_up_server() -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    answering_server(|_| None)
+}
+
+/// Start a server that gives each request the status line and the JSON body `answer` has
+/// for it, or closes the connection where it has none.
+///
+/// Returns its origin and the requests it received. The thread runs until the test
+/// process exits.
+pub fn answering_server(
+    mut answer: impl FnMut(&Recorded) -> Option<(&'static str, String)> + Send + 'static,
+) -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    serve(move |request| {
+        let (status_line, body) = answer(request)?;
+        Some((status_line, "application/json", body.into_bytes()))
+    })
+}
+
+/// Start a server that answers every request with these bytes under this media type.
+pub fn recording_server_bytes(
+    status_line: &'static str,
+    content_type: &'static str,
+    body: Vec<u8>,
+) -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    serve(move |_| Some((status_line, content_type, body.clone())))
+}
+
+/// The server behind the helpers above: a status line, a media type and a body for each
+/// request, or no answer at all.
+fn serve(
+    mut answer: impl FnMut(&Recorded) -> Option<(&'static str, &'static str, Vec<u8>)> + Send + 'static,
+) -> (String, std::sync::mpsc::Receiver<Recorded>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port");
     let port = listener.local_addr().expect("read the bound port").port();
     let (sent, received) = std::sync::mpsc::channel();
@@ -305,8 +316,22 @@ pub fn hang_up_server() -> (String, std::sync::mpsc::Receiver<Recorded>) {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let _ = sent.send(read_request(&mut stream));
-            drop(stream);
+            let recorded = read_request(&mut stream);
+            let answered = answer(&recorded);
+            let _ = sent.send(recorded);
+            let Some((status_line, content_type, body)) = answered else {
+                continue;
+            };
+            let head = format!(
+                "HTTP/1.1 {status_line}\r\n\
+                 Content-Type: {content_type}\r\n\
+                 Content-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
         }
     });
 

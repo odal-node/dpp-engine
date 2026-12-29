@@ -7,17 +7,20 @@
 use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::Row;
 use uuid::Uuid;
 
 use dpp_domain::{
     DppError, FieldError, ValidationErrors,
-    unsold_goods::{DiscardRecord, EvidenceKind, FinancialYear},
+    unsold_goods::{DeliveryFigure, DiscardRecord, EvidenceKind, FinancialYear},
 };
-use dpp_types::{DiscardRecordStore, StoredDiscardRecord};
+use dpp_types::{AttachOutcome, DiscardRecordStore, EvidenceCitation, StoredDiscardRecord};
 
-use super::{PgDal, db_err};
+use super::{
+    PgDal, db_err,
+    repo_evidence_file::{figure_of, state_first_figure},
+};
 
 /// PostgreSQL implementation of the discard-record store.
 pub struct PgDiscardRecordRepo {
@@ -241,13 +244,73 @@ impl DiscardRecordStore for PgDiscardRecordRepo {
         Ok(records)
     }
 
+    async fn list_between(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<StoredDiscardRecord>, DppError> {
+        let rows = sqlx::query(
+            "SELECT id, schema_version, record, created_at
+               FROM odal.discard_record
+              WHERE discarded_on BETWEEN $1 AND $2
+              ORDER BY discarded_on, id",
+        )
+        .bind(from)
+        .bind(to)
+        .fetch_all(self.dal.pool())
+        .await
+        .map_err(db_err)?;
+        let mut records = rows
+            .iter()
+            .map(row_to_record)
+            .collect::<Result<Vec<_>, _>>()?;
+        let ids: Vec<Uuid> = records.iter().map(|record| record.id).collect();
+        let mut passports = self.passport_ids_of(&ids).await?;
+        for record in &mut records {
+            record.passport_ids = passports.remove(&record.id).unwrap_or_default();
+        }
+        Ok(records)
+    }
+
     async fn attach(
         &self,
         record_id: Uuid,
         kind: EvidenceKind,
         sha256: &str,
-    ) -> Result<bool, DppError> {
-        let result = sqlx::query(
+        figure: Option<DeliveryFigure>,
+    ) -> Result<AttachOutcome, DppError> {
+        // Dropped without a commit, which every refusal below does, it leaves
+        // nothing behind.
+        let mut tx = self.dal.pool().begin().await.map_err(db_err)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(sha256)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let held: Option<String> =
+            sqlx::query_scalar("SELECT sha256 FROM odal.evidence_file WHERE sha256 = $1")
+                .bind(sha256)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        if held.is_none() {
+            return Err(DppError::Internal(
+                "evidence file metadata is missing during attach".into(),
+            ));
+        }
+        let erased_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT erased_at FROM odal.evidence_file_erasure WHERE sha256 = $1",
+        )
+        .bind(sha256)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if let Some(erased_at) = erased_at {
+            return Err(DppError::Internal(format!(
+                "evidence file was erased on {erased_at}"
+            )));
+        }
+        let cited = sqlx::query(
             "INSERT INTO odal.discard_record_evidence (discard_record_id, evidence_sha256, kind)
              VALUES ($1, $2, $3)
              ON CONFLICT DO NOTHING",
@@ -255,10 +318,26 @@ impl DiscardRecordStore for PgDiscardRecordRepo {
         .bind(record_id)
         .bind(sha256)
         .bind(kind_name(kind)?)
-        .execute(self.dal.pool())
+        .execute(&mut *tx)
         .await
-        .map_err(db_err)?;
-        Ok(result.rows_affected() == 1)
+        .map_err(db_err)?
+        .rows_affected()
+            == 1;
+        let stated = match figure {
+            Some(figure) => state_first_figure(&mut tx, sha256, figure).await?,
+            None => false,
+        };
+        let held = figure_of(&mut *tx, sha256).await?;
+        if let (Some(held), Some(figure)) = (held, figure)
+            && held != figure
+        {
+            return Ok(AttachOutcome::FigureDiffers(held));
+        }
+        if !cited && !stated {
+            return Ok(AttachOutcome::AlreadyAttached);
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(AttachOutcome::Attached(held))
     }
 
     async fn held_kinds(&self, record_id: Uuid) -> Result<Vec<EvidenceKind>, DppError> {
@@ -274,6 +353,28 @@ impl DiscardRecordStore for PgDiscardRecordRepo {
         .map_err(db_err)?;
         rows.iter()
             .map(|row| kind_from_name(&row.get::<String, _>("kind")))
+            .collect()
+    }
+
+    async fn evidence_citations(&self, record_id: Uuid) -> Result<Vec<EvidenceCitation>, DppError> {
+        let rows = sqlx::query(
+            "SELECT evidence_sha256, kind, attached_at
+               FROM odal.discard_record_evidence
+              WHERE discard_record_id = $1
+              ORDER BY evidence_sha256, kind",
+        )
+        .bind(record_id)
+        .fetch_all(self.dal.pool())
+        .await
+        .map_err(db_err)?;
+        rows.iter()
+            .map(|row| {
+                Ok(EvidenceCitation {
+                    sha256: row.get("evidence_sha256"),
+                    kind: kind_from_name(&row.get::<String, _>("kind"))?,
+                    attached_at: row.get("attached_at"),
+                })
+            })
             .collect()
     }
 }

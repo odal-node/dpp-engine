@@ -2,9 +2,10 @@
 
 use crate::cli_args::{
     Commands, CredentialCommands, FacilityCommands, KeyCommands, OperatorCommands,
-    OperatorIdCommands, PassportCommands, PluginCommands, ProductGroupCommands, ProfileCommands,
-    RegistryCommands, RulesetCommands, SchemaCommands, SealCommands, SnapshotCommands,
-    TransferCommands, UnsoldGoodsCommands, WebhookCommands,
+    OperatorIdCommands, PassportCommands, PersonalDataCommands, PluginCommands,
+    ProductGroupCommands, ProfileCommands, RegistryCommands, RulesetCommands, SchemaCommands,
+    SealCommands, SnapshotCommands, TransferCommands, UnsoldGoodsCommands,
+    UnsoldGoodsDisclosureCommands, WebhookCommands,
 };
 use crate::commands::{
     bootstrap::run_bootstrap,
@@ -13,6 +14,7 @@ use crate::commands::{
         run_template,
     },
     credential::run_credential_issue,
+    document::{run_passport_show, run_passport_update, run_passport_versions},
     down::run_down,
     evidence::run_evidence,
     export::run_export,
@@ -25,11 +27,13 @@ use crate::commands::{
     key::{run_key_create, run_key_list, run_key_revoke, run_key_rotate, run_key_use},
     lifecycle::{run_amend, run_history, run_retire, run_supersede, run_suspend},
     list::run_passport_list,
+    obligations::run_obligations,
     operator::{run_operator_set, run_operator_show},
     operator_id::{
         run_operator_id_add, run_operator_id_list, run_operator_id_remove,
         run_operator_id_set_primary,
     },
+    personal_data::{run_personal_data_add, run_personal_data_erase, run_personal_data_list},
     plugin::run_plugin_install,
     profile::{
         run_profile_create, run_profile_list, run_profile_remove, run_profile_rename,
@@ -47,7 +51,11 @@ use crate::commands::{
     stats::{run_operator_stats, run_passport_stats},
     status::run_status,
     transfer::{run_transfer_initiate, run_transfer_resolve},
-    unsold_goods::{run_discard_attach, run_discard_list, run_discard_missing, run_discard_record},
+    unsold_goods::{
+        run_discard_attach, run_discard_erasable, run_discard_erase, run_discard_export,
+        run_discard_list, run_discard_missing, run_discard_record, run_disclosure_draft,
+        run_disclosure_list, run_disclosure_publish,
+    },
     up::run_up,
     update::run_update,
     validate::run_validate,
@@ -247,10 +255,49 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
             UnsoldGoodsCommands::List { start, end, json } => {
                 run_discard_list(&start, &end, json).await
             }
-            UnsoldGoodsCommands::Attach { record, kind, file } => {
-                run_discard_attach(&record, &kind, &file).await
+            UnsoldGoodsCommands::Export { from, to, out } => {
+                run_discard_export(&from, &to, &out).await
             }
+            UnsoldGoodsCommands::Erasable => run_discard_erasable().await,
+            UnsoldGoodsCommands::Erase { sha256, yes } => run_discard_erase(&sha256, yes).await,
+            UnsoldGoodsCommands::Attach {
+                record,
+                kind,
+                file,
+                units,
+                grams,
+            } => run_discard_attach(&record, &kind, &file, units, grams).await,
             UnsoldGoodsCommands::Missing { record } => run_discard_missing(&record).await,
+            UnsoldGoodsCommands::Disclosure { command } => match command {
+                UnsoldGoodsDisclosureCommands::Draft {
+                    financial_year_start,
+                    financial_year_end,
+                    input,
+                    json,
+                } => {
+                    run_disclosure_draft(&financial_year_start, &financial_year_end, &input, json)
+                        .await
+                }
+                UnsoldGoodsDisclosureCommands::Publish {
+                    financial_year_start,
+                    financial_year_end,
+                    input,
+                    sustainability_report_url,
+                    published_on,
+                    supersedes,
+                } => {
+                    run_disclosure_publish(
+                        &financial_year_start,
+                        &financial_year_end,
+                        input.as_deref(),
+                        sustainability_report_url.as_deref(),
+                        published_on.as_deref(),
+                        supersedes.as_deref(),
+                    )
+                    .await
+                }
+                UnsoldGoodsDisclosureCommands::List { json } => run_disclosure_list(json).await,
+            },
         },
         Commands::Webhook {
             command: WebhookCommands::List,
@@ -357,6 +404,15 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
                 },
         } => run_export(&format, status.as_deref(), output.as_deref()).await,
         Commands::Passport {
+            command: PassportCommands::Show { id, json },
+        } => run_passport_show(&id, json).await,
+        Commands::Passport {
+            command: PassportCommands::Update { id, patch },
+        } => run_passport_update(&id, &patch).await,
+        Commands::Passport {
+            command: PassportCommands::Versions { id, as_of, json },
+        } => run_passport_versions(&id, as_of.as_deref(), json).await,
+        Commands::Passport {
             command: PassportCommands::Lint { id, json },
         } => run_lint(&id, json).await,
         Commands::Passport {
@@ -460,7 +516,12 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
             ..
         } => run_registry_abandon(&id, &reason, json).await,
         Commands::Registry { id, json, .. } => run_registry(id.as_deref(), json).await,
-        Commands::Verify { target, offline } => run_verify(&target, offline).await,
+        Commands::Verify {
+            target,
+            offline,
+            did_file,
+            did_url,
+        } => run_verify(&target, offline, did_file.as_deref(), did_url.as_deref()).await,
         Commands::Snapshot {
             command:
                 SnapshotCommands::Verify {
@@ -477,5 +538,21 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
             command: SealCommands::Repair { id, json },
         } => run_seal_repair(&id, json).await,
         Commands::Stats { days, json } => run_operator_stats(days, json).await,
+        Commands::Obligations { from, to, json } => run_obligations(from, to, json).await,
+        Commands::PersonalData {
+            command:
+                PersonalDataCommands::Add {
+                    id,
+                    field,
+                    basis,
+                    file,
+                },
+        } => run_personal_data_add(&id, &field, &basis, &file).await,
+        Commands::PersonalData {
+            command: PersonalDataCommands::List { id, json },
+        } => run_personal_data_list(&id, json).await,
+        Commands::PersonalData {
+            command: PersonalDataCommands::Erase { record },
+        } => run_personal_data_erase(&record).await,
     }
 }

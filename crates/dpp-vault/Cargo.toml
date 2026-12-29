@@ -26,9 +26,13 @@ dpp-registry = { workspace = true }
 dpp-types   = { workspace = true }
 dpp-dal      = { path = "../dpp-dal" }
 dpp-common   = { path = "../dpp-common" }
+dpp-render   = { path = "../dpp-render" }
+# Writes the archive of a discard-record export; nothing here reads one.
+zip          = { version = "9.8.2", default-features = false, features = ["deflate"] }
 
 axum          = { workspace = true }
 tokio         = { workspace = true }
+futures       = { workspace = true }
 tower         = { workspace = true }
 tower-http    = { workspace = true }
 serde         = { workspace = true }

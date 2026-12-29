@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Odal Node API
-  version: 0.17.0
+  version: 0.18.0
   description: |
     The HTTP API of a self-hosted Odal Node: create, validate, sign, publish and
     serve EU Digital Product Passports. Pre-production: the API can still change
@@ -403,12 +403,15 @@ paths:
           $ref: '#/components/responses/NotFound'
     put:
       operationId: updateDpp
-      summary: Update a DPP
+      summary: Update a draft DPP
       description: |
-        JSON merge-patch on a `draft` or `active` DPP.
-        The request body is a free-form JSON object; only supplied
-        fields are changed. Returns `409 Conflict` if the DPP is
-        `suspended` or `retired`.
+        Change fields of a `draft`. The request body is a free-form JSON object;
+        only supplied fields are changed, and each one is replaced as a whole. This
+        is not a JSON merge-patch: a supplied `productGroupData` takes the place of
+        the stored one, and a fact it leaves out is gone. Send all of it.
+
+        Returns `409 Conflict` if the DPP is in any other state. A published DPP is
+        corrected with `POST /vault/api/v1/dpp/{dppId}/amend`.
 
         `productGroupData.batteryStatus: waste` is refused with `422`. This node
         release does not expose the versioned `lifeStatus` waste-transition route.
@@ -432,7 +435,9 @@ paths:
             schema:
               type: object
               description: |
-                Free-form merge-patch. Supply only the fields being changed.
+                The fields being changed. Each one replaces the stored value as a
+                whole, `productGroupData` included: send all of it, not only the fact
+                that changes.
 
                 `carrierSerial` is fixed when the passport is created. A value other
                 than the serial the passport prints is refused with `422` naming
@@ -683,8 +688,17 @@ paths:
       description: |
         Walks the passport's `componentRefs` breadth-first, fetching each node
         and checking its public JWS against the pinned hash. Fails closed on
-        every ambiguity, bounded by a depth cap and a total-node cap; the report
-        names the path from the root to any broken node.
+        every ambiguity, bounded by a depth cap, a total-node cap and a cap on the
+        size of the report; the report names the path from the root to any broken
+        node.
+
+        A supplier decides how long its components' addresses are, and each entry
+        repeats the ones above it. The walk therefore ends when the paths in the
+        report reach 4 MB as JSON, or when the references queued to be walked do.
+        The last entry then has the reason `nodeCapExceeded`, `verified` is false,
+        and what was still to be walked has no entry. A tree within the other two
+        caps, with addresses of up to 2 KB and 1,900 references in all, never gets
+        there.
 
         Integrity only: this proves each node's signed public view is unchanged
         (hash pin), not the cryptographic validity of the signature.
@@ -948,6 +962,10 @@ paths:
         published passport is corrected by a successor and not an edit. Any other
         product group publishes without one.
 
+        Refused with `409` when another request changed the passport while this one
+        was signing: a retirement, an end of life, an edit or another publish.
+        Nothing is written then, so read the passport again and decide.
+
         A battery passport whose `productGroupData.batteryStatus` is `waste` is
         refused with `422`, including a legacy draft written before that value was
         refused on create and update. This node release does not expose the versioned
@@ -1078,7 +1096,7 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: |
-            One of two conflicts, told apart by the problem document.
+            One of three conflicts, told apart by the problem document.
 
             **An earlier attempt carrying this `Idempotency-Key` is still running.**
             Returned instead of letting a duplicate execute alongside it. Retry
@@ -1093,6 +1111,13 @@ paths:
             A committed amend whose outcome was not recorded can also leave the
             predecessor superseded; read its history and follow `successorId` to
             recover the committed successor.
+
+            **The successor is published and the predecessor was not superseded.**
+            Another request suspended or ended the predecessor while the successor was
+            being published. The detail names the successor, which is live. Do not
+            amend again, which would publish another one: finish with
+            `POST /vault/api/v1/dpp/{dppId}/supersede` once the predecessor is
+            `active`, or suspend the successor.
           headers:
             Retry-After:
               description: |
@@ -1945,8 +1970,10 @@ paths:
       summary: Verify a stored dossier
       description: |
         An integrity check against the stored dossier's own signatures and
-        hash chains. A tamper is still a `200` response: the report's
-        `checks` name which check failed.
+        hash chains, and a comparison of the signing keys with the issuer's DID
+        document (`issuer_key`). A tamper is still a `200` response: the report's
+        `checks` name which check failed. A dossier signed with a key that was
+        revoked since fails `issuer_key`.
 
         A dossier whose transfer chain dpp-core refuses to read is reported the
         same way: the `transfer_chain` check fails, naming the passport and the
@@ -1998,6 +2025,12 @@ paths:
       description: |
         Same checks as the stored-dossier verify endpoint, run against an uploaded
         document instead.
+
+        `issuer_key` compares the keys that signed the document with the issuer's DID
+        document: this node's own when the dossier is in its name, otherwise the one
+        at the address the issuer's DID names. When that cannot be read the check is
+        `unconfirmed` and the dossier is not verified, though no check failed. The
+        address is asked only once the document has been read as a dossier.
 
         A `transferChain` member that dpp-core refuses to read is a failed
         `transfer_chain` check in a `200` report, naming the passport and the
@@ -2563,7 +2596,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          $ref: '#/components/responses/IdempotentRequestInFlight'
+          $ref: '#/components/responses/OperatorNotSetUp'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -2723,7 +2756,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          $ref: '#/components/responses/IdempotentRequestInFlight'
+          $ref: '#/components/responses/OperatorNotSetUp'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -3226,18 +3259,154 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /vault/api/v1/discard-records/export:
+    get:
+      operationId: exportDiscardRecords
+      summary: Export discard records and their evidence for a period
+      description: |-
+        The period is inclusive and selected by each record's day of discard. Returns one ZIP containing `manifest.json` and one `files/<sha256>` entry per distinct cited evidence file. The manifest contains `from`, `to`, `generatedAt`, and records with `id`, `schemaVersion`, `record`, `passportIds`, and evidence citations (`sha256`, core `kind`, `attachedAt`, the file's optional delivery `figure`, and `erasedOn` where its bytes were erased). An erased file has no `files/<sha256>` entry.
+
+        The archive is written while it is sent, and the manifest is its last entry. If a document cannot be read, the download breaks off.
+      tags:
+        - Unsold goods
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: First discard date to include, as `YYYY-MM-DD`.
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: true
+          description: Last discard date to include, as `YYYY-MM-DD`.
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: ZIP archive of the manifest and distinct cited evidence files.
+          headers:
+            Content-Disposition:
+              description: The archive filename includes the requested date range.
+              schema:
+                type: string
+              example: attachment; filename="discard-records-2026-01-01-2026-12-31.zip"
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: The `from` date is after the `to` date.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: A stored record, evidence citation or delivery figure could not be read.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /vault/api/v1/evidence-files/erasable:
+    get:
+      operationId: listErasableEvidenceFiles
+      summary: List evidence files eligible for erasure
+      description: Returns files eligible under core's keep-until calculation, and files that nothing has cited for more than seven days since they were stored. Every citation source is considered; a source other than a discard record is not erasable.
+      tags:
+        - Unsold goods
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      responses:
+        '200':
+          description: Hash, erasure basis and citations for each currently eligible file.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ErasableEvidenceFileView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          description: Retention inputs or evidence citations could not be read.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /vault/api/v1/evidence-files/erasable/erase:
+    post:
+      operationId: eraseErasableEvidenceFiles
+      summary: Erase the evidence bytes of the named files
+      description: |-
+        Erases the files the request names, and no other. Each is checked again, and one that may not be erased is left as it is and listed in `kept`. For each of the others the bytes are deleted together with an immutable record of the erasure. The hash and all citations remain.
+
+        A request whose answer was lost can be sent again: `erased` also has the named files an earlier request erased.
+      tags:
+        - Unsold goods
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EraseEvidenceFilesRequest'
+      responses:
+        '200':
+          description: What became of each named file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidenceErasureView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          description: Retention inputs, evidence bytes, or the erasure ledger could not be updated.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /vault/api/v1/discard-records/{id}/evidence:
     post:
       operationId: attachDiscardRecordEvidence
       summary: Attach a document to a discard record
       description: |
         Attaches a document to a discard record under an evidence kind. The request
-        is `multipart/form-data` with two fields: `kind`, the evidence kind as
-        dpp-core names it, and `file`, the document.
+        is `multipart/form-data` with `kind`, the evidence kind as dpp-core names it,
+        and `file`, the document. Optional `units` and `grams` fields state the
+        delivery figure from the file; each must be a non-negative integer.
 
-        **Stored once.** The document is stored under the SHA-256 of its bytes. A
-        document cited by two records is one stored file, and the attachment is
-        recorded against each record.
+        **Stored once.** The document and its first stated delivery figure are
+        stored under the SHA-256 of its bytes. A document cited by two records is
+        one stored file, and the attachment is recorded against each record.
+        Another citation of the file may state the same figure or none; a different
+        figure is refused with `409` and the stored figure stays.
+
+        **Once per record and kind.** Sending a document the record already holds
+        under that kind is refused with `409`, unless it states the figure the
+        file does not have yet. A refusal stores neither an attachment nor a figure.
 
         **Size.** A file may be at most 25 MiB. A larger one is refused with `413`.
 
@@ -3274,6 +3443,16 @@ paths:
                   type: string
                   format: binary
                   description: The document, at most 25 MiB.
+                units:
+                  type: string
+                  pattern: ^[0-9]+$
+                  maxLength: 19
+                  description: The number of units the document states, at most 9223372036854775807.
+                grams:
+                  type: string
+                  pattern: ^[0-9]+$
+                  maxLength: 19
+                  description: The weight the document states, in grams, at most 9223372036854775807.
       responses:
         '201':
           description: The attachment.
@@ -3290,7 +3469,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: The record already holds this document under this kind.
+          description: The record already holds this document under this kind, the file already has a different delivery figure, or the document's bytes were erased.
           content:
             application/problem+json:
               schema:
@@ -3342,6 +3521,133 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /vault/api/v1/unsold-goods/disclosures/draft:
+    post:
+      operationId: draftUnsoldGoodsDisclosure
+      summary: Draft a financial year's unsold-goods disclosure
+      description: |
+        Computes a draft from the operator's discard records for the stated
+        financial year. Nothing is stored and the request is not keyed.
+
+        dpp-core aggregates the records, lints the report, checks it against its
+        versioned disclosure schema, identifies undocumented derogations and
+        compares the cited delivery documents with the disclosed totals. A `200`
+        response may contain lint findings and `schemaErrors`; they do not prevent
+        a draft. Publishing is a separate operation.
+
+        Two `lineDescriptions` entries with the same category set are refused with
+        `422`. Requires an admin-scoped key because this is financial data.
+      tags:
+        - Unsold goods
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftUnsoldGoodsRequest'
+      responses:
+        '200':
+          description: The computed draft; it is not persisted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnsoldGoodsDraftResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: The request has a member this route does not know, or an invalid, empty or duplicate line-description category set.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /vault/api/v1/unsold-goods/disclosures:
+    get:
+      operationId: listUnsoldGoodsDisclosures
+      summary: List published unsold-goods disclosure versions
+      description: |
+        Lists all published versions, newest financial year first and newest version
+        first within a year. Report rows contain the report decoded from its stored
+        JWS, never the JWS itself. `changedSincePublication` appears only on each
+        year's latest version and is true when a discard record was added after the
+        publication snapshot.
+      tags:
+        - Unsold goods
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      responses:
+        '200':
+          description: All immutable disclosure versions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UnsoldGoodsDisclosureView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: publishUnsoldGoodsDisclosure
+      summary: Publish the next version of a financial year's disclosure
+      description: |
+        Publishes either a core-assembled report or a link to the operator's
+        sustainability report. A report that fails core's versioned schema is
+        refused with `422`; advisory lint does not prevent publication. Later
+        versions must name the current latest version in `supersedes`.
+
+        This append-only operation accepts an `Idempotency-Key`: replaying the same
+        request under the same key returns the original publication, while a
+        different request under that key is refused with `422`.
+
+        A year's first version names no `supersedes`: one is refused with `422`. A
+        later version has to name the latest: none, or an older one, is `409`.
+      tags:
+        - Unsold goods
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UnsoldGoodsDisclosurePublishRequest'
+      responses:
+        '201':
+          description: The immutable publication; report payloads are decoded from their JWS.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnsoldGoodsDisclosureView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: '`supersedes` is missing on a later version or does not name the latest one, or an earlier request under the same key is still in flight.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid publication form, a financial year that ends before it starts, a `publishedOn` in the future, `supersedes` on a first version, or a report that fails core's schema. The last lists what failed in `errors`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /vault/api/v1/obligations:
     get:
       operationId: listObligations
@@ -3850,8 +4156,9 @@ paths:
         Unauthenticated read of a published passport. Used by the resolver
         service internally. Returns 404 for drafts, 410 for suspended.
 
-        A passport that has been superseded serves the record that replaced it,
-        so the body's `id` is not always `dppId`: see the 200 below.
+        A passport that has been superseded answers with the record that replaced
+        it, so the body's `id` is not always `dppId`, and a 410 can be about the
+        replacement: see the 200 and the 410 below.
       tags:
         - Public (Vault)
       security: []
@@ -3877,6 +4184,8 @@ paths:
 
             What is served is the successor's own signed public view, and its `supersedesId` names the passport that was asked for: the pointer is part of a document the reader can verify rather than a claim beside one. The chain is followed rather than stepped once, so `A → B → C` serves `C` when `A` is scanned.
 
+            A replacement that is itself at the end of its life or its retention still stands for the passport it replaced, and is what is served.
+
             A superseded passport whose successor is **not published yet** keeps serving its own frozen view, as does one retired or deactivated with no replacement at all. In that view `status` reads as it did at publish, because the body is the payload `publicJwsSignature` was computed over.
 
             When (and only when) the body is a different record from the one asked for, the response carries `Content-Location` naming where that record lives (RFC 9110 §8.7). Its **presence** is the signal: a client can tell "this is your record" from "this is the record that replaced it" without comparing `id` against what it sent. It is a relative reference, so it resolves correctly wherever this API is mounted.
@@ -3901,7 +4210,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '410':
-          description: Passport has been suspended.
+          description: The passport has been suspended, or it was superseded and the record that replaced it has been. A label printed before an amendment is on the same product, so a recall of the replacement is its recall too.
           content:
             application/problem+json:
               schema:
@@ -4010,6 +4319,153 @@ paths:
           $ref: '#/components/responses/Gone'
         '422':
           description: The GTIN is not a valid GTIN-14, or the requested `schema_view` is unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /vault/public/unsold-goods/disclosures:
+    get:
+      operationId: publicListUnsoldGoodsDisclosures
+      summary: View published unsold-goods disclosures
+      description: Unauthenticated HTML page of every published financial year, newest first. Each year shows its latest Annex I report or sustainability-report link, with earlier report versions and their JSON/JWS artifacts linked below.
+      tags:
+        - Public (Vault)
+      security: []
+      responses:
+        '200':
+          description: Public disclosure page, including an empty page when none have been published.
+          headers:
+            Cache-Control:
+              description: Short-lived public cache, matching the public passport page.
+              schema:
+                type: string
+              example: public, max-age=30, stale-while-revalidate=15
+          content:
+            text/html:
+              schema:
+                type: string
+        '500':
+          description: Stored publication could not be read or rendered.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /vault/public/unsold-goods/disclosures/{id}:
+    get:
+      operationId: publicGetUnsoldGoodsDisclosure
+      summary: Fetch a published unsold-goods report
+      description: Returns the exact JSON payload bytes signed at publication, base64url-decoded from the stored JWS and never re-serialized. The payload is validated against dpp-core 0.25.0's versioned unsold-goods report schema. Sustainability-report publications have no JSON artifact and return 404.
+      tags:
+        - Public (Vault)
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Exact signed report payload.
+          headers:
+            Cache-Control:
+              description: Short-lived public cache, matching the public passport page.
+              schema:
+                type: string
+              example: public, max-age=30, stale-while-revalidate=15
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnsoldGoodsReport'
+        '404':
+          description: Unknown publication id or a sustainability-report publication with no report payload.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Stored JWS or its JSON payload is malformed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /vault/public/unsold-goods/disclosures/{id}/table:
+    get:
+      operationId: publicGetUnsoldGoodsDisclosureTable
+      summary: Fetch an embeddable Annex I table
+      description: Returns only the HTML table rendered from dpp-core's preformatted Annex I column headings and row cells. Sustainability-report publications have no table and return 404.
+      tags:
+        - Public (Vault)
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Embeddable Annex I table fragment.
+          headers:
+            Cache-Control:
+              description: Short-lived public cache, matching the public passport page.
+              schema:
+                type: string
+              example: public, max-age=30, stale-while-revalidate=15
+          content:
+            text/html:
+              schema:
+                type: string
+        '404':
+          description: Unknown publication id or a sustainability-report publication with no table.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Stored JWS or its JSON payload is malformed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /vault/public/unsold-goods/disclosures/{id}/jws:
+    get:
+      operationId: publicGetUnsoldGoodsDisclosureJws
+      summary: Fetch a published report's detached JWS
+      description: Returns the stored compact JWS with its payload segment removed, as `<header>..<signature>` per RFC 7515 Appendix F. Reattach the exact JSON bytes from `/{id}` as the base64url payload to verify it. Sustainability-report publications have no JWS and return 404.
+      tags:
+        - Public (Vault)
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detached compact JWS of the report payload.
+          headers:
+            Cache-Control:
+              description: Short-lived public cache, matching the public passport page.
+              schema:
+                type: string
+              example: public, max-age=30, stale-while-revalidate=15
+          content:
+            application/jose:
+              schema:
+                type: string
+        '404':
+          description: Unknown publication id or a sustainability-report publication with no JWS.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          description: Stored JWS is malformed.
           content:
             application/problem+json:
               schema:
@@ -4807,16 +5263,22 @@ paths:
         construction.
 
         Content negotiation via `Accept` header:
-        - `application/json` / `application/ld+json` (default): JSON-LD
-          passport data
+        - `application/json` (default): the signed public payload itself, byte
+          for byte
+        - `application/ld+json`: the same payload as JSON-LD, with its
+          `@context` and, in `publicJwsSignature`, its proof
+        - `application/jose`: the proof, a compact JWS whose payload is the
+          `application/json` representation
         - `text/html`: the consumer-facing HTML passport page with operator
           branding (logo, colours)
         - `application/aas+json`: an IDTA Asset Administration Shell
           Environment (see below)
 
-        An absent, empty, `*/*`, `application/*`, `application/json` or
-        `application/ld+json` header all reach the JSON-LD default. Only a
-        header naming something this route cannot produce gets `406`.
+        An absent, empty, `*/*` or `application/*` header reaches the
+        `application/json` default. Between the first three the highest `q`
+        wins. At equal `q` a type given by name goes before a wildcard, and
+        then the one written first. Only a header naming nothing this route
+        can produce gets `406`.
 
         Responses carry `Vary: Accept`.
 
@@ -4848,6 +5310,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RedactedPassportResponse'
+            application/ld+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/RedactedPassportResponse'
+                description: 'The same payload with two members added: `@context`, and `publicJwsSignature`, the proof that covers the payload without them.'
+            application/jose:
+              schema:
+                type: string
+                description: The passport's public proof, a compact JWS. Its decoded payload is the `application/json` representation, byte for byte. The key is the one its `kid` names in the operator's DID document.
             text/html:
               schema:
                 type: string
@@ -4866,7 +5337,7 @@ paths:
 
                   **Public tier only.** The passport is filtered through the
                   disclosure seam before any AAS mapper sees it, so this door
-                  never carries a field the JSON-LD door would withhold.
+                  never carries a field the resolver does not hold to be public.
                   Restricted and conformity-tier data require a credentialed
                   channel and a different projection.
 
@@ -4950,19 +5421,27 @@ paths:
               schema:
                 type: string
                 description: Consumer-facing withdrawal page.
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
-            The HTML view could not be rendered. Only the HTML door produces this;
-            the data doors have no rendering step to fail.
+            The Asset Administration Shell environment could not be built from this
+            passport. Only that representation produces this; the others need no
+            projection.
           content:
-            text/html:
+            application/problem+json:
               schema:
-                type: string
+                $ref: '#/components/schemas/Problem'
         '502':
           description: |
-            The vault this resolver fronts could not be read. Deliberately not
-            `404`: the identifier may be perfectly good, so a consumer should
-            retry rather than conclude the product has no passport.
+            The vault this resolver fronts could not be reached, failed, or gave an
+            answer that could not be read. Or the view it signed holds a field this
+            resolver does not know to be public, as when the resolver is older than
+            its node. Such a view is not cut to fit, since its proof covers all of
+            it: `application/json`, `application/ld+json` and `application/jose`
+            are refused. Deliberately not `404`: the identifier may be perfectly
+            good, so a consumer should retry rather than conclude the product has no
+            passport.
           content:
             application/problem+json:
               schema:
@@ -5049,6 +5528,8 @@ paths:
               schema:
                 type: string
                 format: binary
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: QR encoding failed. Empty body.
           content:
@@ -5141,6 +5622,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5202,6 +5685,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5262,6 +5747,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5329,6 +5816,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5387,6 +5876,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5452,6 +5943,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5517,6 +6010,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5588,6 +6083,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5648,6 +6145,8 @@ paths:
           $ref: '#/components/responses/PassportSignatureUnverified'
         '410':
           $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '502':
           $ref: '#/components/responses/ResolverUpstreamFailure'
         '503':
@@ -5676,6 +6175,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ResolverDescription'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /vault/health:
     get:
       operationId: vaultHealth
@@ -6178,9 +6679,9 @@ components:
         - $ref: '#/components/schemas/PassportProperties'
         - $ref: '#/components/schemas/RedactedPassportRequired'
       description: |-
-        A Digital Product Passport as a **redacted** read serves it: the public reads, the audience-scoped credential read and the resolver's JSON representation. It is the same record as `PassportResponse`, filtered by the disclosure policy for the audience asking, so fewer fields are always present.
+        A Digital Product Passport as a **redacted** read serves it: the public reads, the audience-scoped credential read and the resolver's JSON and JSON-LD representations. It is the same record as `PassportResponse`, filtered by the disclosure policy for the audience asking, so fewer fields are always present.
         Which fields a redacted view always carries is not written by hand. The list is derived from the disclosure policy, for every product group, every schema version and every audience these routes serve, and kept in `RedactedPassportRequired.yaml`. A field the policy withholds from any of them, such as `retentionLocked`, is not in it.
-        Proofs are not part of a redacted payload: the redaction removes `jwsSignature`, `seal` and `disclosureSignatures` for every audience, and the route attaches the one proof that covers the bytes it serves.
+        Proofs are not part of a redacted payload: the redaction removes `jwsSignature`, `seal` and `disclosureSignatures` for every audience, and the route attaches the one proof that covers the bytes it serves. The resolver's `application/json` attaches none: it is the signed payload, and the proof has a representation of its own.
     RedactedPassportRequired:
       required:
         - id
@@ -7491,7 +7992,7 @@ components:
             - depthExceeded
             - nodeCapExceeded
             - malformedRef
-          description: The failure reason when `verified` is false.
+          description: 'The failure reason when `verified` is false. `nodeCapExceeded` stands for each limit of the walk: the nodes fetched, the components one node may list, the references queued, and the size of the report.'
     TransferRecord:
       type: object
       required:
@@ -7519,7 +8020,10 @@ components:
           type:
             - string
             - 'null'
-          description: Compact JWS from the outgoing operator, authorising the handover.
+          description: |
+            Compact JWS over the handover's terms, authorising it for the outgoing
+            operator. The hosting node signs it with its own key, so it is verified
+            against the node's DID document and not against `fromOperator.did`.
         nodeAcceptanceAttestation:
           type:
             - string
@@ -7969,6 +8473,15 @@ components:
             - $ref: '#/components/schemas/EvidenceTransferChain'
             - type: 'null'
           description: Present iff the passport has ever changed responsible operator.
+        earlierTransferChains:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceTransferChain'
+          description: |
+            The transfer chains of the passports this one replaced, oldest first, each
+            naming its own passport. A correction gets a new id and starts a chain of
+            its own, so handovers from before it are found here. Omitted when no
+            replaced passport changed responsible operator.
         eolEvent:
           type:
             - object
@@ -8023,6 +8536,7 @@ components:
       properties:
         formatVersion:
           type: string
+          description: '`2` for a dossier that carries `earlierTransferChains`, `1` for every other.'
           example: '1'
         passportId:
           type: string
@@ -8169,6 +8683,96 @@ components:
           format: date-time
         docHash:
           type: string
+    EvidenceFileCitationView:
+      type: object
+      description: One source and identifier that cites an evidence hash.
+      required:
+        - source
+        - citedBy
+      additionalProperties: false
+      properties:
+        source:
+          type: string
+        citedBy:
+          type: string
+          format: uuid
+    ErasableEvidenceFileView:
+      type: object
+      description: Evidence bytes eligible for explicit erasure.
+      required:
+        - sha256
+        - basis
+        - citedBy
+      additionalProperties: false
+      properties:
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        basis:
+          type: string
+          enum:
+            - keepUntilPassed
+            - uncited
+        citedBy:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceFileCitationView'
+    ErasedEvidenceFileView:
+      type: object
+      description: Evidence bytes erased by an explicit admin action; citations and the hash remain.
+      required:
+        - sha256
+        - basis
+        - citedBy
+        - erasedAt
+      additionalProperties: false
+      properties:
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        basis:
+          type: string
+          enum:
+            - keepUntilPassed
+            - uncited
+        citedBy:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceFileCitationView'
+        erasedAt:
+          type: string
+          format: date-time
+    EraseEvidenceFilesRequest:
+      type: object
+      description: The files to erase.
+      required:
+        - sha256
+      additionalProperties: false
+      properties:
+        sha256:
+          type: array
+          minItems: 1
+          description: Hashes out of the list of erasable files.
+          items:
+            type: string
+    EvidenceErasureView:
+      type: object
+      description: What became of the files a request named.
+      required:
+        - erased
+        - kept
+      additionalProperties: false
+      properties:
+        erased:
+          type: array
+          description: The files whose bytes are gone, by this request or an earlier one.
+          items:
+            $ref: '#/components/schemas/ErasedEvidenceFileView'
+        kept:
+          type: array
+          description: The files that may not be erased, or that the node does not know.
+          items:
+            type: string
     VerificationReport:
       type: object
       required:
@@ -8177,7 +8781,7 @@ components:
       properties:
         trustAnchorNote:
           type: string
-          example: trust anchored to the dossier's embedded DID-document snapshot dated 2026-07-10T00:00:00Z
+          example: the issuer's key was compared with this node's own DID document
         checks:
           type: array
           items:
@@ -8198,9 +8802,14 @@ components:
             - pass
             - fail
             - absent
+            - unconfirmed
         detail:
           type: string
-          description: Present when status is `fail` or `absent`.
+          description: |
+            Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check
+            that does not apply to this dossier. `unconfirmed` is one that applies and
+            could not be made, and the dossier is not verified without it: `issuer_key`,
+            when the issuer's published DID document could not be read.
     PassportRegistryView:
       type: object
       description: 'EU-registry state for one passport. `configured: false` means this deployment has no registry queues at all: reported instead of a row of zeros, which would read as "everything is registered".'
@@ -9302,6 +9911,7 @@ components:
         - record
         - passportIds
         - createdAt
+        - lint
       additionalProperties: false
       properties:
         id:
@@ -9324,6 +9934,11 @@ components:
         createdAt:
           type: string
           format: date-time
+        lint:
+          type: array
+          description: Advisory findings computed by dpp-core for this response; not persisted and never a storage gate.
+          items:
+            $ref: '#/components/schemas/LintFinding'
     AttachedEvidence:
       type: object
       description: A document attached to a discard record.
@@ -9347,6 +9962,8 @@ components:
           type: integer
           format: int64
           minimum: 0
+        figure:
+          $ref: '#/components/schemas/DeliveryFigure'
     MissingEvidence:
       type: object
       description: |
@@ -9414,6 +10031,368 @@ components:
         - deliveryDocumentation
         - treatmentStatement
         - derogationStatement
+    DeliveryFigure:
+      type: object
+      description: The delivery figure dpp-core reads from an evidence file.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        units:
+          type: integer
+          format: int64
+          minimum: 0
+        grams:
+          type: integer
+          format: int64
+          minimum: 0
+    DraftUnsoldGoodsRequest:
+      type: object
+      description: Inputs for a draft; the report itself is assembled and checked by dpp-core.
+      required:
+        - financialYear
+        - entity
+        - lineDescriptions
+        - measuresTaken
+        - measuresPlanned
+      additionalProperties: false
+      properties:
+        financialYear:
+          $ref: '#/components/schemas/UnsoldGoodsFinancialYear'
+        entity:
+          $ref: '#/components/schemas/UnsoldGoodsDisclosingEntity'
+        lineDescriptions:
+          type: array
+          items:
+            $ref: '#/components/schemas/UnsoldGoodsLineDescriptionInput'
+        measuresTaken:
+          type: string
+        measuresPlanned:
+          type: string
+    UnsoldGoodsDraftResponse:
+      type: object
+      description: A non-persisted draft computed from stored discard records and evidence.
+      required:
+        - report
+        - excluded
+        - lint
+        - schemaErrors
+        - undocumentedDerogations
+        - deliveryComparison
+        - exempt
+        - disclosureDueBy
+      additionalProperties: false
+      properties:
+        report:
+          $ref: '#/components/schemas/UnsoldGoodsReport'
+        excluded:
+          type: array
+          items:
+            $ref: '#/components/schemas/UnsoldGoodsExcludedRecord'
+        lint:
+          type: array
+          items:
+            $ref: '#/components/schemas/LintFinding'
+        schemaErrors:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProblemFieldError'
+        undocumentedDerogations:
+          type: array
+          items:
+            $ref: '#/components/schemas/UnsoldGoodsUndocumentedDerogation'
+        deliveryComparison:
+          $ref: '#/components/schemas/UnsoldGoodsDeliveryComparison'
+        exempt:
+          type: boolean
+        disclosureDueBy:
+          type:
+            - string
+            - 'null'
+          format: date
+    UnsoldGoodsFinancialYear:
+      type: object
+      description: dpp-core FinancialYear.
+      required:
+        - start
+        - end
+      additionalProperties: false
+      properties:
+        start:
+          type: string
+          format: date
+        end:
+          type: string
+          format: date
+    UnsoldGoodsDisclosingEntity:
+      type: object
+      description: dpp-core DisclosingEntity used as the report header. The node parses this as the core type and validates the assembled report against core's versioned disclosure schema.
+    UnsoldGoodsLineDescriptionInput:
+      type: object
+      description: The operator's wording for one set of dpp-core CN categories.
+      required:
+        - cnCategories
+        - description
+      additionalProperties: false
+      properties:
+        cnCategories:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            description: dpp-core CnCategory.
+        description:
+          type: string
+    UnsoldGoodsExcludedRecord:
+      type: object
+      description: A stored discard record the core aggregation left out and why.
+      required:
+        - id
+        - why
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        why:
+          type: string
+          description: dpp-core ExclusionReason.
+    UnsoldGoodsMissingRecordDocuments:
+      type: object
+      description: A stored discard record and the documents its derogation still lacks.
+      required:
+        - id
+        - missing
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        missing:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceRequirement'
+    UnsoldGoodsUndocumentedDerogation:
+      type: object
+      description: A core disclosure line whose derogation lacks required documents.
+      required:
+        - line
+        - records
+      additionalProperties: false
+      properties:
+        line:
+          type: object
+          description: dpp-core DiscardedProductLine.
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/UnsoldGoodsMissingRecordDocuments'
+    UnsoldGoodsFigureComparison:
+      type: object
+      description: One core figure comparison and the values derived from it.
+      required:
+        - disclosed
+        - documented
+        - documents
+        - difference
+        - share
+        - isWithinTolerance
+      additionalProperties: false
+      properties:
+        disclosed:
+          type: integer
+          format: int64
+          minimum: 0
+        documented:
+          type: integer
+          format: int64
+          minimum: 0
+        documents:
+          type: integer
+          minimum: 0
+        difference:
+          type: integer
+          format: int64
+          minimum: 0
+        share:
+          type:
+            - number
+            - 'null'
+        isWithinTolerance:
+          type: boolean
+    UnsoldGoodsDeliveryComparison:
+      type: object
+      required:
+        - documents
+        - withoutFigure
+        - units
+        - weight
+        - conflictingDocuments
+      additionalProperties: false
+      properties:
+        documents:
+          type: integer
+          minimum: 0
+        withoutFigure:
+          type: integer
+          minimum: 0
+        units:
+          anyOf:
+            - $ref: '#/components/schemas/UnsoldGoodsFigureComparison'
+            - type: 'null'
+        weight:
+          anyOf:
+            - $ref: '#/components/schemas/UnsoldGoodsFigureComparison'
+            - type: 'null'
+        conflictingDocuments:
+          type: array
+          items:
+            type: string
+    UnsoldGoodsSustainabilityReport:
+      type: object
+      description: A link to the sustainability report in which the operator published this year's information.
+      required:
+        - url
+        - publishedOn
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          format: uri
+        publishedOn:
+          type: string
+          format: date
+    UnsoldGoodsReportPublishRequest:
+      type: object
+      description: Publish a report assembled from the operator's discard records.
+      required:
+        - financialYear
+        - entity
+        - lineDescriptions
+        - measuresTaken
+        - measuresPlanned
+      additionalProperties: false
+      properties:
+        financialYear:
+          $ref: '#/components/schemas/UnsoldGoodsFinancialYear'
+        entity:
+          $ref: '#/components/schemas/UnsoldGoodsDisclosingEntity'
+        lineDescriptions:
+          type: array
+          items:
+            $ref: '#/components/schemas/UnsoldGoodsLineDescriptionInput'
+        measuresTaken:
+          type: string
+        measuresPlanned:
+          type: string
+        supersedes:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: The latest stored version of this financial year being corrected.
+    UnsoldGoodsSustainabilityPublishRequest:
+      type: object
+      description: Publish a link to the operator's sustainability report instead of a computed report.
+      required:
+        - financialYear
+        - sustainabilityReport
+      additionalProperties: false
+      properties:
+        financialYear:
+          $ref: '#/components/schemas/UnsoldGoodsFinancialYear'
+        sustainabilityReport:
+          $ref: '#/components/schemas/UnsoldGoodsSustainabilityReport'
+        supersedes:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: The latest stored version of this financial year being corrected.
+    UnsoldGoodsDisclosurePublishRequest:
+      oneOf:
+        - $ref: '#/components/schemas/UnsoldGoodsReportPublishRequest'
+        - $ref: '#/components/schemas/UnsoldGoodsSustainabilityPublishRequest'
+    UnsoldGoodsDisclosureReportView:
+      type: object
+      required:
+        - id
+        - financialYear
+        - version
+        - supersedes
+        - publishedOn
+        - form
+        - report
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        financialYear:
+          $ref: '#/components/schemas/UnsoldGoodsFinancialYear'
+        version:
+          type: integer
+          minimum: 1
+        supersedes:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        publishedOn:
+          type: string
+          format: date
+        form:
+          type: string
+          enum:
+            - report
+        report:
+          $ref: '#/components/schemas/UnsoldGoodsReport'
+        changedSincePublication:
+          type: boolean
+          description: Whether a discard record of the year was added after this version. Only the year's latest version has it.
+    UnsoldGoodsReport:
+      type: object
+      description: dpp-core 0.25.0's v2.1.0 versioned unsold-goods report schema. The vault validates the complete document against this core schema at publication and serves its signed payload unchanged; the node deliberately does not copy the document's fields or validation rules into OpenAPI.
+    UnsoldGoodsDisclosureSustainabilityView:
+      type: object
+      required:
+        - id
+        - financialYear
+        - version
+        - supersedes
+        - publishedOn
+        - form
+        - sustainabilityReport
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        financialYear:
+          $ref: '#/components/schemas/UnsoldGoodsFinancialYear'
+        version:
+          type: integer
+          minimum: 1
+        supersedes:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        publishedOn:
+          type: string
+          format: date
+        form:
+          type: string
+          enum:
+            - sustainabilityReport
+        sustainabilityReport:
+          $ref: '#/components/schemas/UnsoldGoodsSustainabilityReport'
+        changedSincePublication:
+          type: boolean
+          description: Whether a discard record of the year was added after the node stored this version. Only the year's latest version has it. The node does not know what the report covers, so `false` does not say that every record is in it.
+    UnsoldGoodsDisclosureView:
+      oneOf:
+        - $ref: '#/components/schemas/UnsoldGoodsDisclosureReportView'
+        - $ref: '#/components/schemas/UnsoldGoodsDisclosureSustainabilityView'
     CreatedApiKeyResponse:
       type: object
       required:
@@ -10040,7 +11019,7 @@ components:
           type:
             - object
             - 'null'
-          description: Populated on completion (created/errors) or failure (reason).
+          description: Populated on completion (created/updated/errors) or failure (reason). `errors` lists every rejected row, whether validation refused it before anything was sent or the vault refused it.
         report:
           type:
             - object
@@ -10779,6 +11758,12 @@ components:
           enum:
             - sigCryptoFailure
             - hashFailure
+            - revoked
+            - expired
+            - notYetValid
+            - revokedNoPoe
+            - outOfBoundsNoPoe
+            - tryLater
             - null
           description: |-
             The table 6 value qualifying the indication, where one applies.
@@ -10787,7 +11772,15 @@ components:
 
             `hashFailure`: a hash of signed data does not match. Reported for a seal that is intact over a *different* digest, because validating **this passport's current signature** against it fails on the hash. The seal remains a sound attestation of the signature it does cover, which is why the node counts it apart and refuses to repair it.
 
-            `null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. The two `null` cases are different diagnostics ("the certificate was never checked" and "these bytes could not be read") and `binding` keeps them apart.
+            `revoked`, `expired`, `notYetValid`: with `totalFailed`. At the time a time stamp in the seal states, the signing certificate was already revoked, had expired, or was not valid yet.
+
+            `revokedNoPoe`: with `indeterminate`. The certificate is revoked, and nothing in the seal proves on which side of the revocation it was made.
+
+            `outOfBoundsNoPoe`: with `indeterminate`. The certificate is outside its validity window, and nothing in the seal proves that it was made inside it. The ordinary state of an old seal without a time stamp this node believes.
+
+            `tryLater`: with `indeterminate`. The seal carries no usable revocation information, so the question could not be asked. **The ordinary answer for a sound seal** below `B-LT`, and not a defect.
+
+            `null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. With `coversThisSignature`, the certificate was not checked, or every check of it passed, which is not a validation. With `unknown`, the bytes could not be read.
     ValidityWindow:
       type: object
       description: |-
@@ -11374,6 +12367,11 @@ components:
             `repairabilityScore`, `productGroupData`, `componentRefs`, `personalData`) take
             effect.
 
+            Each one replaces the predecessor's value as a whole. A `productGroupData`
+            with only the corrected fact is not merged into the old one: the successor
+            is published without everything it leaves out, and the predecessor is
+            superseded, which is final. Send all of it.
+
             Other keys are ignored rather than refused, so a client that sends a full
             create-shaped body still works and still cannot make a create-time field
             take effect. Fields fixed at issuance (the product group, the schema
@@ -11389,10 +12387,16 @@ components:
           example:
             productName: Model X Battery Pack (rev B)
             productGroupData:
+              productGroup: battery
               productIdentifier:
                 scheme: gs1
-                gtin: '01234567890128'
-              batteryType: industrial
+                gtin: '09506000134352'
+              batteryChemistry: NiMH
+              batteryType: portable
+              nominalVoltageV: 12
+              nominalCapacityAh: 40
+              expectedLifetimeCycles: 900
+              co2ePerUnitKg: 20
         reason:
           type: string
           description: |
@@ -11687,10 +12691,16 @@ components:
         by shape records nothing, and silently accepting the header would suggest a
         protection that is not there.
 
-        **A retry must resend byte-identical bytes.** The key is bound to a SHA-256
-        of the raw request body, not of a canonicalised form, so re-serialising with
-        different member order or whitespace counts as a different request and is
-        refused with `422`. Use a fresh key whenever the body changes.
+        **A retry must resend byte-identical bytes to the same path.** The key is
+        bound to a SHA-256 of the path, the query and the raw request body, not of a
+        canonicalised form, so re-serialising with different member order or
+        whitespace counts as a different request and is refused with `422`. So is the
+        same body sent to another passport. Use a fresh key whenever either changes.
+
+        **That `422` says nothing about the first request**, which may have taken
+        effect. A key first used on release 0.17.0 or earlier is refused too when it
+        is retried after the upgrade. Look at what the first request did before
+        sending it again with a fresh key.
 
         On a `multipart/form-data` route this includes the **boundary**: the whole
         encoded body is what is hashed. Most HTTP clients generate a fresh boundary
@@ -11704,6 +12714,10 @@ components:
 
         While a first attempt is still running, a duplicate receives `409` with
         `Retry-After`.
+
+        A `409` from the operation itself, a `429` and a `5xx` are not kept, since the
+        same request can succeed later: sending the key again runs it again. Every
+        other outcome is, a refusal included.
       schema:
         type: string
         minLength: 1
@@ -11715,7 +12729,8 @@ components:
         The request is malformed, and never reaches the resource. The most common case
         is a path parameter that is not a UUID (a `{dppId}` or `{id}`); the others are
         a query value the node cannot read or refuses (text with a NUL byte), a body
-        that is not valid JSON, and an `Idempotency-Key` header that is empty, too
+        that is not valid JSON, holds a NUL in a string or is nested deeper than 64
+        levels, and an `Idempotency-Key` header that is empty, too
         long, or not accepted on the route. This is distinct from `404`, which means
         the request was well-formed and nothing matched it, and from `422`, which means
         it was well-formed and broke a rule.
@@ -11811,6 +12826,36 @@ components:
             title: Internal Server Error
             status: 500
             detail: An internal error occurred.
+    OperatorNotSetUp:
+      description: |
+        One of two conflicts, told apart by the problem document.
+
+        **The operator is not set up yet.** The record refers to it, so nothing was
+        stored. Set it up with `PATCH /vault/api/v1/operator`, then send this again,
+        under the same `Idempotency-Key` if it carried one.
+
+        **An earlier attempt carrying this `Idempotency-Key` is still running.**
+        Returned instead of letting a duplicate execute alongside it. Retry shortly
+        with the same key and the same body; `Retry-After` carries the suggested
+        delay. A claim left behind by a process that died mid-request is reclaimed
+        automatically after 60 seconds, so this can never wedge a key permanently.
+      headers:
+        Retry-After:
+          description: |
+            Present for an identical keyed request that is still in flight; its value
+            suggests when to retry.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://problems.odal-node.io/conflict
+            title: Conflict
+            status: 409
+            detail: The operator is not set up yet, and this record refers to it. Set it up with PATCH /vault/api/v1/operator, then send this again.
     IdempotentRequestInFlight:
       description: |
         An earlier attempt carrying this `Idempotency-Key` is still running.
@@ -11892,7 +12937,29 @@ components:
             type: https://problems.odal-node.io/not-acceptable
             title: Not Acceptable
             status: 406
-            detail: No representation matches 'application/pdf'. This resource is available as text/html, application/ld+json, or application/aas+json.
+            detail: No representation matches 'application/pdf'. This resource is available as text/html, application/json, application/ld+json, application/jose, or application/aas+json.
+    RateLimited:
+      description: |
+        This address has sent more requests than the resolver allows it in a minute.
+
+        The limit is `RATE_LIMIT_RPM` (default 120), counted for each client address.
+        It is checked before the path is read, so nothing is said about the passport.
+        Retry after the delay in `Retry-After`.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://problems.odal-node.io/too-many-requests
+            title: Too Many Requests
+            status: 429
+            detail: This address has sent more requests than it may in one minute. Try again when `Retry-After` has passed.
     PassportSignatureUnverified:
       description: |
         The passport was fetched but its public signature did not verify against the

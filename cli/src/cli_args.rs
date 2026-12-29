@@ -2,6 +2,17 @@
 
 use clap::{Parser, Subcommand};
 
+/// A count as the node takes it: digits only, and no more than its store can hold.
+fn parse_delivery_count(value: &str) -> Result<u64, String> {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| value.parse::<u64>().ok())
+        .flatten()
+        .filter(|count| i64::try_from(*count).is_ok())
+        .ok_or_else(|| format!("must be a whole number from 0 to {}", i64::MAX))
+}
+
 /// Odal Node — self-hosted installation manager
 #[derive(Parser)]
 #[command(name = "odal", version, about, long_about = None)]
@@ -117,6 +128,12 @@ pub enum Commands {
         #[command(subcommand)]
         command: CredentialCommands,
     },
+    /// Hold personal data outside a passport, where it can be erased (GDPR Art. 17)
+    #[command(name = "personal-data")]
+    PersonalData {
+        #[command(subcommand)]
+        command: PersonalDataCommands,
+    },
     /// Record the ESPR Art. 24 and Art. 25 discards of unsold consumer products,
     /// and the documents that stand behind them.
     ///
@@ -164,17 +181,33 @@ pub enum Commands {
     /// Verify an evidence dossier against the node, or locally with --offline
     /// (see `odal passport evidence` to generate one)
     ///
-    /// VERIFIED means the dossier is consistent with the DID document snapshot
-    /// embedded in it. It does not show that snapshot is the issuer's current DID
-    /// document.
+    /// VERIFIED means that nothing changed since the dossier was signed, and that
+    /// the issuer publishes the key that signed it. The node looks the issuer up.
+    /// With --offline, --did-file or --did-url says where the issuer's key is.
+    /// Without either the answer is INTACT, SIGNER NOT CONFIRMED: anybody can put
+    /// a key of their own into a dossier and sign it again.
+    ///
+    /// Exit 0 verified, 1 a check failed, 2 the dossier or the file given with
+    /// --did-file could not be read, 3 intact and the signer not confirmed.
     Verify {
         /// Stored dossier id, or path to a file holding a dossier or the record
         /// `odal passport evidence -o` wrote
         target: String,
-        /// Verify a dossier file without contacting the node; uses its embedded
-        /// DID snapshot and does not establish current key trust
+        /// Verify a dossier file without contacting the node
         #[arg(long)]
         offline: bool,
+        /// The issuer's DID document in a file, got from the issuer and not
+        /// together with the dossier
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "offline",
+            conflicts_with = "did_url"
+        )]
+        did_file: Option<String>,
+        /// Fetch the issuer's DID document from this address
+        #[arg(long, value_name = "URL", requires = "offline")]
+        did_url: Option<String>,
     },
     // ── Continuity snapshots ─────────────────────────────────────────────────
     /// Continuity-snapshot inspection — the static tier a passport is served
@@ -195,6 +228,18 @@ pub enum Commands {
     ProductGroup {
         #[command(subcommand)]
         command: ProductGroupCommands,
+    },
+    /// Which dated obligations are coming, and the act behind each
+    Obligations {
+        /// First day to look at, as YYYY-MM-DD (today if omitted)
+        #[arg(long)]
+        from: Option<chrono::NaiveDate>,
+        /// Last day to look at, as YYYY-MM-DD (five years on if omitted)
+        #[arg(long)]
+        to: Option<chrono::NaiveDate>,
+        /// Output raw JSON, with every notice, instead of a list
+        #[arg(long)]
+        json: bool,
     },
     /// Download the CSV import template for a product group (the header row
     /// `odal passport import` expects; import it with `--product-group`)
@@ -253,6 +298,37 @@ pub enum PassportCommands {
         #[arg(long, default_value = "50")]
         limit: u32,
         /// Output raw JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one passport
+    Show {
+        /// Passport ID
+        id: String,
+        /// Output the whole passport as JSON instead of a summary
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change a draft. A published passport is corrected with `amend` instead.
+    Update {
+        /// Passport ID of the draft
+        id: String,
+        /// Path to a JSON file holding the change: productName, co2ePerUnit,
+        /// repairabilityScore, productGroupData, componentRefs or personalData.
+        /// Each one replaces the stored one as a whole, so give a
+        /// `productGroupData` complete (`odal passport show <id> --json` prints it)
+        #[arg(long)]
+        patch: String,
+    },
+    /// List the earlier versions of a passport: how it stood before each change
+    Versions {
+        /// Passport ID
+        id: String,
+        /// Only the version that was current at this instant, for example
+        /// 2027-02-18T09:00:00Z
+        #[arg(long = "as-of", value_name = "INSTANT")]
+        as_of: Option<String>,
+        /// Output the versions whole, as JSON, instead of a table
         #[arg(long)]
         json: bool,
     },
@@ -532,6 +608,10 @@ fn operator_role_values() -> clap::builder::PossibleValuesParser {
 
 fn transfer_reason_values() -> clap::builder::PossibleValuesParser {
     enum_values(dpp_domain::transfer::TransferReason::ALL)
+}
+
+fn lawful_basis_values() -> clap::builder::PossibleValuesParser {
+    enum_values(&crate::commands::personal_data::LAWFUL_BASES)
 }
 
 #[derive(Subcommand)]
@@ -903,6 +983,43 @@ pub enum CredentialCommands {
 }
 
 #[derive(Subcommand)]
+pub enum PersonalDataCommands {
+    /// Hold personal data for one field of a draft, and say so in the draft
+    ///
+    /// A published passport is signed and copied, so nothing can be taken out of it.
+    /// Data that may have to be erased is held outside it, in a record the passport
+    /// names. No command gives the content out again.
+    Add {
+        /// Passport ID of the draft
+        id: String,
+        /// The field it is about, as the product group's schema names it, for
+        /// example repairHistoryUrl or usageHistory.negativeEvents. The node
+        /// lists the fields it accepts when it refuses one
+        #[arg(long)]
+        field: String,
+        /// The lawful basis of GDPR Art. 6(1) for holding it
+        #[arg(long, value_parser = lawful_basis_values())]
+        basis: String,
+        /// A file holding the content as JSON, or `-` to read it from stdin
+        #[arg(long)]
+        file: String,
+    },
+    /// List the records held for a passport, never their content
+    List {
+        /// Passport ID
+        id: String,
+        /// Output raw JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
+    /// Erase a record's content for good, as a withdrawn consent requires
+    Erase {
+        /// The record, as `list` prints it
+        record: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum UnsoldGoodsCommands {
     /// Record one discard of unsold consumer products from a JSON file.
     ///
@@ -928,6 +1045,29 @@ pub enum UnsoldGoodsCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Export discard records and their evidence files for an inclusive date range
+    Export {
+        /// First discard date to include, as YYYY-MM-DD
+        #[arg(long)]
+        from: String,
+        /// Last discard date to include, as YYYY-MM-DD
+        #[arg(long)]
+        to: String,
+        /// Destination ZIP file
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// List evidence files whose bytes have passed their retention period
+    Erasable,
+    /// Erase evidence files that `erasable` lists; requires --yes
+    Erase {
+        /// The files, by the hashes `erasable` prints
+        #[arg(required = true)]
+        sha256: Vec<String>,
+        /// Confirm that the bytes of these files are erased for good
+        #[arg(long)]
+        yes: bool,
+    },
     /// Attach a document to a discard record under an evidence kind
     Attach {
         /// The discard record's id
@@ -938,11 +1078,68 @@ pub enum UnsoldGoodsCommands {
         /// The document to attach
         #[arg(long)]
         file: std::path::PathBuf,
+        /// Delivery count stated by the document
+        #[arg(long, value_name = "COUNT", value_parser = parse_delivery_count)]
+        units: Option<u64>,
+        /// Delivery mass stated by the document, in grams
+        #[arg(long, value_name = "GRAMS", value_parser = parse_delivery_count)]
+        grams: Option<u64>,
     },
     /// Show the evidence a discard record still lacks
     Missing {
         /// The discard record's id
         record: String,
+    },
+    /// Draft a financial year's unsold-goods disclosure
+    Disclosure {
+        #[command(subcommand)]
+        command: UnsoldGoodsDisclosureCommands,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum UnsoldGoodsDisclosureCommands {
+    /// Compute a draft from the operator's discard records without storing it
+    Draft {
+        /// First day of the financial year, as YYYY-MM-DD
+        #[arg(long)]
+        financial_year_start: String,
+        /// Last day of the financial year, as YYYY-MM-DD
+        #[arg(long)]
+        financial_year_end: String,
+        /// JSON file holding entity, lineDescriptions and the measures
+        #[arg(long)]
+        input: std::path::PathBuf,
+        /// Output the full draft as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Publish the next immutable version of a financial year's disclosure
+    Publish {
+        /// First day of the financial year, as YYYY-MM-DD
+        #[arg(long)]
+        financial_year_start: String,
+        /// Last day of the financial year, as YYYY-MM-DD
+        #[arg(long)]
+        financial_year_end: String,
+        /// JSON file holding entity, lineDescriptions and the two measures
+        #[arg(long)]
+        input: Option<std::path::PathBuf>,
+        /// Link to the sustainability report instead of publishing a computed report
+        #[arg(long, requires = "published_on")]
+        sustainability_report_url: Option<String>,
+        /// Publication date of the linked sustainability report
+        #[arg(long, requires = "sustainability_report_url")]
+        published_on: Option<String>,
+        /// The latest stored version being corrected
+        #[arg(long)]
+        supersedes: Option<String>,
+    },
+    /// List every published disclosure version
+    List {
+        /// Output raw JSON instead of a table
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1073,4 +1270,61 @@ pub enum SealCommands {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::{Cli, Commands, UnsoldGoodsCommands};
+
+    #[test]
+    fn attach_accepts_delivery_figure_counts() {
+        let cli = Cli::try_parse_from([
+            "odal",
+            "unsold-goods",
+            "attach",
+            "record-id",
+            "--kind",
+            "deliveryDocumentation",
+            "--file",
+            "delivery-note.pdf",
+            "--units",
+            "12",
+            "--grams",
+            "8600",
+        ])
+        .expect("valid delivery counts");
+
+        match cli.command.expect("a command") {
+            Commands::UnsoldGoods {
+                command:
+                    UnsoldGoodsCommands::Attach {
+                        units: Some(12),
+                        grams: Some(8600),
+                        ..
+                    },
+            } => {}
+            _ => panic!("the delivery counts reach the attach command"),
+        }
+    }
+
+    #[test]
+    fn attach_refuses_delivery_counts_outside_bigint() {
+        for value in ["", "-1", "+1", "9223372036854775808", "1.5"] {
+            let result = Cli::try_parse_from([
+                "odal",
+                "unsold-goods",
+                "attach",
+                "record-id",
+                "--kind",
+                "deliveryDocumentation",
+                "--file",
+                "delivery-note.pdf",
+                "--units",
+                value,
+            ]);
+            assert!(result.is_err(), "`{value}` is not a valid delivery count");
+        }
+    }
 }

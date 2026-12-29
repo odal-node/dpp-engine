@@ -171,10 +171,8 @@ impl SealBackend for EideasyClient {
         // The digest doubles as the correlation label: eID Easy echoes `fileName`
         // back, so deriving it from the digest makes a mismatched response visible
         // without holding request state. No extension — see `EsealFile::file_name`.
-        let file_name = format!(
-            "dpp-{}",
-            &req.payload_hash[..req.payload_hash.len().min(16)]
-        );
+        let label: String = req.payload_hash.chars().take(16).collect();
+        let file_name = format!("dpp-{label}");
         let seal_value = self.seal_digest(&file_name, &req.payload_hash).await?;
 
         // Which certificate the provider actually sealed with, read out of the

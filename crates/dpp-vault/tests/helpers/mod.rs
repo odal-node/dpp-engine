@@ -113,6 +113,13 @@ pub struct PgContainer {
     _pg: dpp_dal::test_harness::TestPg,
 }
 
+impl PgContainer {
+    /// The superuser's connection, for what the app role is not allowed to do.
+    pub fn admin_url(&self) -> &str {
+        &self._pg.admin_url
+    }
+}
+
 /// A migrated database with an app-role `PgDal` connected to it.
 ///
 /// Delegates to the shared harness. This used to start its own `postgres:17`
@@ -293,6 +300,8 @@ impl IdentityPort for MockIdentity {
 /// could check the proof against the operator.
 pub struct RealSigner {
     pub identity: Arc<dpp_vc::LocalIdentityService>,
+    /// The DID document whose verification method signs publications.
+    pub did_document: serde_json::Value,
     /// The key as a verifier gets it: resolved from the DID document by the
     /// `kid` a token this signer made names.
     pub public_key: dpp_crypto::jws::PublicKey,
@@ -323,6 +332,7 @@ pub async fn real_signer() -> RealSigner {
         .expect("did document carries the signing key");
     RealSigner {
         identity,
+        did_document,
         public_key,
         _key_dir: key_dir,
     }
@@ -461,6 +471,23 @@ pub async fn start_vault_with_signer(dal: PgDal, identity: Arc<dyn IdentityPort>
     .await
 }
 
+/// A vault with a real signer and the idempotency layer wired to PostgreSQL.
+pub async fn start_vault_with_signer_and_idempotency(
+    dal: PgDal,
+    identity: Arc<dyn IdentityPort>,
+) -> String {
+    start_vault_wired(
+        dal,
+        identity,
+        None,
+        SealWiring::default(),
+        RegistryWiring::default(),
+        OptionalPorts::default(),
+        true,
+    )
+    .await
+}
+
 /// A vault whose seal ports are wired to order — for the routes whose answers
 /// turn on whether this node can read a seal, or buy one.
 pub async fn start_vault_with_seal(dal: PgDal, seal: SealWiring) -> String {
@@ -581,6 +608,7 @@ pub async fn start_vault_with_ports(dal: PgDal, ports: OptionalPorts) -> String 
         SealWiring::default(),
         RegistryWiring::default(),
         ports,
+        false,
     )
     .await
 }
@@ -599,6 +627,7 @@ async fn start_vault_with_identity(
         seal,
         registry,
         OptionalPorts::default(),
+        false,
     )
     .await
 }
@@ -610,6 +639,7 @@ async fn start_vault_wired(
     seal: SealWiring,
     registry: RegistryWiring,
     ports: OptionalPorts,
+    with_idempotency: bool,
 ) -> String {
     struct PgPing(PgDal);
     #[async_trait]
@@ -706,10 +736,16 @@ async fn start_vault_wired(
     let scan_repo = Arc::new(PgScanTelemetryRepo::new(dal.clone()));
     let discard_records = Arc::new(dpp_dal::pg::PgDiscardRecordRepo::new(dal.clone()));
     let evidence_store = Arc::new(dpp_dal::pg::PgEvidenceFileRepo::new(dal.clone()));
+    let unsold_goods_disclosures =
+        Arc::new(dpp_dal::pg::PgUnsoldGoodsDisclosureRepo::new(dal.clone()));
     let personal_data: Arc<dyn dpp_domain::PersonalDataPort> = ports
         .personal_data
         .unwrap_or_else(|| Arc::new(dpp_dal::pg::PgPersonalDataRepo::new(dal.clone())));
     let obligation_notices = Arc::new(dpp_dal::pg::PgObligationNoticeRepo::new(dal.clone()));
+    let idempotency = with_idempotency.then(|| {
+        Arc::new(dpp_dal::pg::PgIdempotencyRepo::new(dal.clone()))
+            as Arc<dyn dpp_common::idempotency::IdempotencyStore>
+    });
 
     let state = AppState {
         service,
@@ -727,6 +763,7 @@ async fn start_vault_wired(
         scan_repo,
         discard_records,
         evidence_store,
+        unsold_goods_disclosures,
         personal_data,
         obligation_notices,
         obligation_schedule: Arc::new(dpp_vault::state::BuiltInObligationSchedule),
@@ -741,10 +778,18 @@ async fn start_vault_wired(
         signing_key_admin: ports.signing_key_admin,
         // Off by default: these suites exercise handlers, not retry semantics.
         // `dpp-common`'s `idempotency_flow` suite drives the middleware itself.
-        idempotency: None,
+        idempotency,
     };
 
-    let app = router::build(state).layer(axum::middleware::from_fn(track_requests));
+    let vault = router::build(state);
+    let vault = if with_idempotency {
+        // The policy keys the full path the node registers after mounting the
+        // vault, so this harness mounts it at the production `/vault` prefix.
+        axum::Router::new().nest("/vault", vault)
+    } else {
+        vault
+    };
+    let app = vault.layer(axum::middleware::from_fn(track_requests));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("failed to bind");
@@ -756,7 +801,12 @@ async fn start_vault_wired(
             .expect("vault server error");
     });
 
-    format!("http://127.0.0.1:{}", addr.port())
+    let origin = format!("http://127.0.0.1:{}", addr.port());
+    if with_idempotency {
+        format!("{origin}/vault")
+    } else {
+        origin
+    }
 }
 
 // ---------------------------------------------------------------------------

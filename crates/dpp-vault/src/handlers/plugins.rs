@@ -79,7 +79,9 @@ pub async fn install_plugin_handler(
                         product_group = field.text().await.ok().filter(|s| !s.is_empty())
                     }
                     _ => {
-                        // Drain and ignore unknown parts.
+                        // An unknown part is read past, and its error let go: a body that was cut
+                        // short never reaches its closing boundary, and ends in an error below.
+                        #[allow(clippy::let_underscore_must_use, reason = "see above")]
                         let _ = field.bytes().await;
                     }
                 }

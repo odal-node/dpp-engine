@@ -417,8 +417,36 @@ const UNCHECKED: &[(&str, &str)] = &[
     (
         "DiscardReceiverIdentifier",
         "an externally-tagged `oneOf`; the generic object checker cannot union its \
-         EUID and other-scheme variants. `discard_receiver_identifier_variants_are_\
-         documented` serialises both core variants and checks their required keys",
+        EUID and other-scheme variants. `discard_receiver_identifier_variants_are_\
+        documented` serialises both core variants and checks their required keys",
+    ),
+    (
+        "UnsoldGoodsDisclosingEntity",
+        "the core DisclosingEntity embedded in the versioned unsold-goods report; \
+         the node parses the request as that core type and validates the assembled \
+         report against core's authoritative schema rather than maintaining a \
+         second copy of the entity union here",
+    ),
+    (
+        "UnsoldGoodsReport",
+        "dpp-core 0.25.0's v2.1.0 versioned JSON Schema is authoritative and is \
+         applied to the report at publication. The public route serves the exact \
+         signed payload, and the publication integration test validates it against \
+         that core schema; copying its fields here would create a second schema \
+         to drift",
+    ),
+    (
+        "UnsoldGoodsDisclosurePublishRequest",
+        "a `oneOf` of two strict publication forms, not an object schema; the report \
+         and sustainability request variants are checked against their concrete \
+         Rust structs in `object_cases`, and both are exercised end-to-end by \
+         `sustainability_links_are_one_of_the_two_strict_publication_forms`",
+    ),
+    (
+        "UnsoldGoodsDisclosureView",
+        "a `oneOf` whose report and sustainability variants both serialize from \
+         `UnsoldGoodsDisclosureView`; `object_cases` checks the same Rust response \
+         type against each concrete form schema",
     ),
 ];
 
@@ -437,6 +465,71 @@ fn object_cases() -> Vec<ObjectCase> {
             });
         };
     }
+
+    let financial_year: dpp_domain::unsold_goods::FinancialYear =
+        serde_json::from_value(json!({ "start": "2026-01-01", "end": "2026-12-31" }))
+            .expect("a financial year fixture");
+    let entity: dpp_domain::unsold_goods::DisclosingEntity = serde_json::from_value(json!({
+        "name": "Test Operator GmbH",
+        "identifier": { "type": "euid", "value": "DE-TEST-123" },
+        "scope": { "type": "standalone" }
+    }))
+    .expect("a disclosing entity fixture");
+    let line: dpp_domain::unsold_goods::DiscardedProductLine = serde_json::from_value(json!({
+        "cnCategories": ["42"],
+        "description": "Clothing",
+        "unitsDiscarded": { "value": 100, "estimated": false },
+        "weightKg": { "value": 10, "estimated": false },
+        "packagingIncluded": false,
+        "treatment": {
+            "preparingForReusePct": 0,
+            "recyclingPct": 100,
+            "otherRecoveryPct": 0,
+            "disposalPct": 0,
+            "unknownPct": 0
+        }
+    }))
+    .expect("a core disclosure line fixture");
+    let record_id =
+        uuid::Uuid::parse_str("0198f000-0000-7000-8000-000000000001").expect("a record id");
+    let published_on = NaiveDate::from_ymd_opt(2027, 1, 2).expect("a publication date");
+    let line_description = dpp_vault::handlers::unsold_goods_disclosure::LineDescriptionInput {
+        cn_categories: vec!["42".to_owned()],
+        description: "Clothing".to_owned(),
+    };
+    let excluded = dpp_vault::handlers::unsold_goods_disclosure::ExcludedRecordView {
+        id: record_id,
+        why: dpp_domain::unsold_goods::ExclusionReason::NoCnCode,
+    };
+    let missing = dpp_vault::handlers::unsold_goods_disclosure::UndocumentedRecordView {
+        id: record_id,
+        missing: Vec::new(),
+    };
+    let undocumented = dpp_vault::handlers::unsold_goods_disclosure::UndocumentedLineView {
+        line: line.clone(),
+        records: vec![missing.clone()],
+    };
+    let figure = dpp_vault::handlers::unsold_goods_disclosure::FigureComparisonView {
+        disclosed: 100,
+        documented: 95,
+        documents: 1,
+        difference: 5,
+        share: Some(0.05),
+        is_within_tolerance: true,
+    };
+    let delivery_comparison =
+        dpp_vault::handlers::unsold_goods_disclosure::DeliveryComparisonView {
+            documents: 1,
+            without_figure: 0,
+            units: Some(figure.clone()),
+            weight: None,
+            conflicting_documents: Vec::new(),
+        };
+    let sustainability_report =
+        dpp_vault::handlers::unsold_goods_disclosure::SustainabilityReportReference {
+            url: "https://reports.example.test/2026".to_owned(),
+            published_on,
+        };
 
     // ── the passport as served, and the core parts it embeds ──────────────
     //
@@ -566,8 +659,12 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("DiscardUnits", fixtures::discard_record().units);
     case!("DiscardWeight", fixtures::discard_record().weight);
     case!("DiscardReceiver", fixtures::discard_record().receiver);
-    case!("StoredDiscardRecord", fixtures::stored_discard_record());
+    case!(
+        "StoredDiscardRecord",
+        fixtures::stored_discard_record_response()
+    );
     case!("AttachedEvidence", fixtures::attached_evidence());
+    case!("DeliveryFigure", fixtures::delivery_figure());
     case!("MissingEvidence", fixtures::missing_evidence());
     case!("EvidenceRequirement", fixtures::evidence_requirement());
     case!("PassportAuditEntry", fixtures::audit_entry());
@@ -597,6 +694,48 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("EvidenceDossier", fixtures::dossier());
     case!("EvidenceDossierRecord", fixtures::dossier_record());
     case!("EvidenceDossierSummary", fixtures::dossier_summary());
+    case!(
+        "EvidenceFileCitationView",
+        dpp_vault::handlers::evidence_files::EvidenceFileCitationView {
+            source: "discardRecord".to_owned(),
+            cited_by: uuid(),
+        }
+    );
+    case!(
+        "ErasableEvidenceFileView",
+        dpp_vault::handlers::evidence_files::ErasableEvidenceFileView {
+            sha256: "a".repeat(64),
+            basis: "keepUntilPassed".to_owned(),
+            cited_by: vec![
+                dpp_vault::handlers::evidence_files::EvidenceFileCitationView {
+                    source: "discardRecord".to_owned(),
+                    cited_by: uuid(),
+                }
+            ],
+        }
+    );
+    case!(
+        "ErasedEvidenceFileView",
+        dpp_vault::handlers::evidence_files::ErasedEvidenceFileView {
+            sha256: "b".repeat(64),
+            basis: "uncited".to_owned(),
+            cited_by: Vec::new(),
+            erased_at: chrono::Utc::now(),
+        }
+    );
+    case!(
+        "EraseEvidenceFilesRequest",
+        dpp_vault::handlers::evidence_files::EraseEvidenceFilesRequest {
+            sha256: vec!["b".repeat(64)],
+        }
+    );
+    case!(
+        "EvidenceErasureView",
+        dpp_vault::handlers::evidence_files::EvidenceErasureView {
+            erased: Vec::new(),
+            kept: vec!["b".repeat(64)],
+        }
+    );
     case!("CheckResult", fixtures::check_result());
     case!("VerificationReport", fixtures::verification_report());
 
@@ -671,6 +810,93 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("EolRequest", fixtures::eol_request());
     case!("SuspendRequest", fixtures::suspend_request());
     case!("AmendRequest", fixtures::amend_request());
+    case!(
+        "DraftUnsoldGoodsRequest",
+        dpp_vault::handlers::unsold_goods_disclosure::DraftUnsoldGoodsRequest {
+            financial_year,
+            entity: entity.clone(),
+            line_descriptions: vec![line_description.clone()],
+            measures_taken: "Measures taken.".to_owned(),
+            measures_planned: "Measures planned.".to_owned(),
+        }
+    );
+    case!("UnsoldGoodsFinancialYear", financial_year);
+    case!("UnsoldGoodsLineDescriptionInput", line_description);
+    case!("UnsoldGoodsExcludedRecord", excluded.clone());
+    case!("UnsoldGoodsMissingRecordDocuments", missing);
+    case!("UnsoldGoodsUndocumentedDerogation", undocumented.clone());
+    case!("UnsoldGoodsFigureComparison", figure);
+    case!("UnsoldGoodsDeliveryComparison", delivery_comparison.clone());
+    case!(
+        "UnsoldGoodsSustainabilityReport",
+        sustainability_report.clone()
+    );
+    case!(
+        "UnsoldGoodsReportPublishRequest",
+        dpp_vault::handlers::unsold_goods_disclosure::ReportPublishRequest {
+            financial_year,
+            entity: entity.clone(),
+            line_descriptions: vec![line_description.clone()],
+            measures_taken: "Measures taken.".to_owned(),
+            measures_planned: "Measures planned.".to_owned(),
+            supersedes: Some(record_id),
+        }
+    );
+    case!(
+        "UnsoldGoodsSustainabilityPublishRequest",
+        dpp_vault::handlers::unsold_goods_disclosure::SustainabilityPublishRequest {
+            financial_year,
+            sustainability_report: sustainability_report.clone(),
+            supersedes: Some(record_id),
+        }
+    );
+    case!(
+        "UnsoldGoodsDisclosureReportView",
+        dpp_vault::handlers::unsold_goods_disclosure::UnsoldGoodsDisclosureView {
+            id: record_id,
+            financial_year,
+            version: 2,
+            supersedes: Some(record_id),
+            published_on,
+            form: dpp_types::UnsoldGoodsDisclosureForm::Report,
+            report: Some(json!({ "lines": [] })),
+            sustainability_report: None,
+            changed_since_publication: Some(false),
+        }
+    );
+    case!(
+        "UnsoldGoodsDisclosureSustainabilityView",
+        dpp_vault::handlers::unsold_goods_disclosure::UnsoldGoodsDisclosureView {
+            id: record_id,
+            financial_year,
+            version: 2,
+            supersedes: Some(record_id),
+            published_on,
+            form: dpp_types::UnsoldGoodsDisclosureForm::SustainabilityReport,
+            report: None,
+            sustainability_report: Some(sustainability_report),
+            changed_since_publication: Some(false),
+        }
+    );
+    case!(
+        "UnsoldGoodsDraftResponse",
+        dpp_vault::handlers::unsold_goods_disclosure::UnsoldGoodsDraftResponse {
+            report: dpp_domain::unsold_goods::UnsoldGoodsReport {
+                entity: entity.clone(),
+                financial_year,
+                lines: vec![line.clone()],
+                measures_taken: "Measures taken.".to_owned(),
+                measures_planned: "Measures planned.".to_owned(),
+            },
+            excluded: vec![excluded],
+            lint: Vec::new(),
+            schema_errors: Vec::new(),
+            undocumented_derogations: vec![undocumented],
+            delivery_comparison,
+            exempt: false,
+            disclosure_due_by: financial_year.disclosure_due_by(),
+        }
+    );
     case!("SupersedeRequest", fixtures::supersede_request());
     case!("NodeState", fixtures::node_state());
     case!("NodeHealth", fixtures::node_health());
@@ -938,6 +1164,14 @@ fn query_cases() -> Vec<QueryCase> {
         "get",
         "/vault/api/v1/discard-records",
         fixtures::discard_list_query()
+    );
+    case!(
+        "get",
+        "/vault/api/v1/discard-records/export",
+        dpp_vault::handlers::unsold_goods_export::ExportQuery {
+            from: date(),
+            to: date(),
+        }
     );
     case!(
         "get",
@@ -1304,6 +1538,85 @@ fn enum_schemas_list_every_variant_the_server_can_emit() {
         "OpenAPI enum schemas disagree with the Rust enums behind them:\n  {}",
         failures.join("\n  ")
     );
+}
+
+/// Every seal status the node can answer is one the published schema lists.
+///
+/// The schema listed two sub-indications while the code answered eight, and the
+/// commonest answer for a sound seal was among the six missing. So the statuses
+/// are not listed here either: they are computed from every combination of what a
+/// seal and its certificate can show, and a new one cannot be forgotten.
+#[test]
+fn seal_validation_status_lists_every_status_the_node_can_answer() {
+    use dpp_types::{
+        CertificateStanding, JudgedTime, RevocationStanding, SealBinding, SealValidationStatus,
+        ValidityWindow, WindowStanding,
+    };
+
+    let at = chrono::Utc::now();
+    let day = chrono::Duration::days(1);
+    let mut certificates = vec![None];
+    for standing in [
+        WindowStanding::Inside,
+        WindowStanding::Expired,
+        WindowStanding::NotYetValid,
+    ] {
+        for attested in [true, false] {
+            for revocation in [
+                RevocationStanding::NotRevoked { as_of: at },
+                RevocationStanding::Revoked { at: at - day },
+                RevocationStanding::Revoked { at: at + day },
+                RevocationStanding::NotAvailable,
+                RevocationStanding::Unusable {
+                    reason: "unparseable".into(),
+                },
+            ] {
+                certificates.push(Some(CertificateStanding {
+                    validity: ValidityWindow {
+                        not_before: at,
+                        not_after: at,
+                        standing,
+                    },
+                    judged_at: JudgedTime { at, attested },
+                    revocation,
+                }));
+            }
+        }
+    }
+
+    let mut answered = [BTreeSet::new(), BTreeSet::new()];
+    for binding in [
+        SealBinding::CoversThisSignature,
+        SealBinding::CoversAnotherDigest {
+            covered: "7".repeat(64),
+        },
+        SealBinding::NotIntact,
+        SealBinding::Unknown,
+    ] {
+        for certificate in &certificates {
+            let status =
+                serde_json::to_value(SealValidationStatus::of(&binding, certificate.as_ref()))
+                    .expect("a status serialises");
+            for (values, field) in answered.iter_mut().zip(["indication", "subIndication"]) {
+                values.insert(status[field].to_string());
+            }
+        }
+    }
+
+    let spec = spec();
+    let properties = &schemas(&spec)["SealValidationStatus"]["properties"];
+    for (values, field) in answered.iter().zip(["indication", "subIndication"]) {
+        let listed: BTreeSet<String> = properties[field]["enum"]
+            .as_array()
+            .expect("an enum")
+            .iter()
+            .map(Value::to_string)
+            .collect();
+        assert_eq!(
+            *values, listed,
+            "{field}: what the node answers, then the schema"
+        );
+    }
 }
 
 #[test]
@@ -2696,6 +3009,7 @@ mod handler_sources {
         include_str!("../../dpp-vault/src/handlers/create.rs"),
         include_str!("../../dpp-vault/src/handlers/credentials.rs"),
         include_str!("../../dpp-vault/src/handlers/eol.rs"),
+        include_str!("../../dpp-vault/src/handlers/evidence_files.rs"),
         include_str!("../../dpp-vault/src/handlers/evidence.rs"),
         include_str!("../../dpp-vault/src/handlers/find_by_identity.rs"),
         include_str!("../../dpp-vault/src/handlers/health.rs"),
@@ -2727,6 +3041,8 @@ mod handler_sources {
         include_str!("../../dpp-vault/src/handlers/suspend.rs"),
         include_str!("../../dpp-vault/src/handlers/transfer.rs"),
         include_str!("../../dpp-vault/src/handlers/unsold_goods.rs"),
+        include_str!("../../dpp-vault/src/handlers/unsold_goods_disclosure.rs"),
+        include_str!("../../dpp-vault/src/handlers/unsold_goods_export.rs"),
         include_str!("../../dpp-vault/src/handlers/update.rs"),
         include_str!("../../dpp-vault/src/handlers/validate.rs"),
         include_str!("../../dpp-vault/src/handlers/versions.rs"),
@@ -3715,12 +4031,24 @@ mod fixtures {
         }
     }
 
+    pub fn stored_discard_record_response()
+    -> dpp_vault::handlers::unsold_goods::DiscardRecordResponse {
+        let record = stored_discard_record();
+        let lint = dpp_domain::lint::lint_discard_record(&record.record);
+        dpp_vault::handlers::unsold_goods::DiscardRecordResponse { record, lint }
+    }
+
+    pub fn delivery_figure() -> dpp_domain::unsold_goods::DeliveryFigure {
+        serde_json::from_value(json!({"units": 12, "grams": 8600})).expect("a delivery figure")
+    }
+
     pub fn attached_evidence() -> dpp_vault::handlers::unsold_goods::AttachedEvidence {
         dpp_vault::handlers::unsold_goods::AttachedEvidence {
             discard_record_id: uuid(),
             kind: dpp_domain::unsold_goods::EvidenceKind::DeliveryDocumentation,
             sha256: "a".repeat(64),
             size_bytes: 40_960,
+            figure: Some(delivery_figure()),
         }
     }
 
@@ -3956,6 +4284,7 @@ mod fixtures {
             did_documents,
             audit_entries: vec![audit_entry()],
             transfer_chain: Some(transfer_chain()),
+            earlier_transfer_chains: vec![transfer_chain()],
             eol_event: Some(json!({ "kind": "recycled" })),
             checkpoint: Some(json!({})),
             calc_receipts: vec![json!({})],

@@ -30,6 +30,10 @@ use dpp_resolver::{infra::cache::Cache, router, state::AppState};
 
 const BASE: &str = "https://id.odal-node.io";
 const GTIN: &str = "09506000134352";
+/// The passports on record: of one unit, of its batch and of the model.
+const UNIT: &str = "0192e8a4-7c3d-7b2a-9f10-000000000001";
+const LOT: &str = "0192e8a4-7c3d-7b2a-9f10-000000000002";
+const MODEL: &str = "0192e8a4-7c3d-7b2a-9f10-000000000003";
 const PIP: &str = "https://ref.gs1.org/voc/pip";
 const DPP: &str = "https://ref.gs1.org/voc/dpp";
 const DEFAULT_LINK: &str = "https://ref.gs1.org/voc/defaultLink";
@@ -204,7 +208,7 @@ fn every_gtin_path() -> Vec<String> {
 /// Criterion 1: every qualifier of a supported primary key is supported.
 #[tokio::test]
 async fn every_qualifier_combination_of_a_gtin_is_served() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     for path in every_gtin_path() {
         let answer = fetch(&app, &path).await;
         assert_eq!(answer.status, StatusCode::TEMPORARY_REDIRECT, "{path}");
@@ -216,7 +220,7 @@ async fn every_qualifier_combination_of_a_gtin_is_served() {
 /// Criterion 2: GET, HEAD and OPTIONS.
 #[tokio::test]
 async fn get_head_and_options_are_all_answered() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     let path = format!("/01/{GTIN}");
 
     let got = send(&app, "GET", &path, &[]).await;
@@ -238,7 +242,7 @@ async fn get_head_and_options_are_all_answered() {
 /// process speaks no protocol at all.
 #[tokio::test]
 async fn the_resolver_is_served_over_http_1_1() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -269,7 +273,7 @@ async fn the_resolver_is_served_over_http_1_1() {
 /// Criterion 4: CORS, for a simple request and for a preflight.
 #[tokio::test]
 async fn cross_origin_requests_are_allowed() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     let path = format!("/01/{GTIN}");
 
     let simple = send(&app, "GET", &path, &[("origin", "https://app.example")]).await;
@@ -303,7 +307,7 @@ async fn cross_origin_requests_are_allowed() {
 #[tokio::test]
 async fn an_epc_binary_uri_is_decompressed_before_it_is_resolved() {
     let mut records = Records::default();
-    records.serials.insert("123456789123", "unit-1");
+    records.serials.insert("123456789123", UNIT);
     let (app, records) = start(records).await;
 
     for compressed in ["/eh30164596f40c0e5cbe991a83", "/exMBZFlvQMDly-mRqD"] {
@@ -313,7 +317,7 @@ async fn an_epc_binary_uri_is_decompressed_before_it_is_resolved() {
             StatusCode::TEMPORARY_REDIRECT,
             "{compressed}"
         );
-        assert_eq!(answer.header("location"), format!("{BASE}/dpp/unit-1"));
+        assert_eq!(answer.header("location"), format!("{BASE}/dpp/{UNIT}"));
     }
     let asked = records.asked.lock().unwrap();
     assert!(
@@ -333,7 +337,7 @@ async fn an_epc_binary_uri_is_decompressed_before_it_is_resolved() {
 /// of date, and may now be a claim.
 #[tokio::test]
 async fn an_epc_scheme_this_resolver_does_not_decode_is_a_404() {
-    let (app, records) = start(Records::model("model-1")).await;
+    let (app, records) = start(Records::model(MODEL)).await;
     for compressed in [
         // SSCC-96.
         "/eh3166c4409047e140075bcd15",
@@ -350,7 +354,7 @@ async fn an_epc_scheme_this_resolver_does_not_decode_is_a_404() {
 /// like any other malformed identifier.
 #[tokio::test]
 async fn an_epc_with_an_impossible_field_is_a_bad_request() {
-    let (app, records) = start(Records::model("model-1")).await;
+    let (app, records) = start(Records::model(MODEL)).await;
     // SGTIN-96 with partition value 7, which the partition table lacks.
     let answer = fetch(&app, "/eh301c00000000000000000000").await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
@@ -362,7 +366,7 @@ async fn an_epc_with_an_impossible_field_is_a_bad_request() {
 /// reason that matters, that a redirect never leaves the resolver's own host.
 #[tokio::test]
 async fn a_redirect_never_leaves_the_resolver_s_own_host() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     for path in every_gtin_path() {
         let answer = fetch(&app, &path).await;
         assert!(
@@ -379,7 +383,7 @@ async fn a_redirect_never_leaves_the_resolver_s_own_host() {
 /// Each of these is refused before the vault is asked.
 #[tokio::test]
 async fn an_identifier_that_cannot_be_valid_is_a_bad_request_and_is_not_looked_up() {
-    let (app, records) = start(Records::model("model-1")).await;
+    let (app, records) = start(Records::model(MODEL)).await;
     let too_long = "A".repeat(21);
     for path in [
         // A wrong check digit.
@@ -428,7 +432,7 @@ async fn a_valid_link_nobody_published_is_a_404() {
 #[tokio::test]
 async fn no_failure_is_answered_with_a_200() {
     let (app, _) = start(Records::default()).await;
-    let (offered, _) = start(Records::model("model-1")).await;
+    let (offered, _) = start(Records::model(MODEL)).await;
     let broken = {
         let state = AppState {
             vault_base_url: "http://127.0.0.1:1".into(),
@@ -464,9 +468,9 @@ async fn no_failure_is_answered_with_a_200() {
 /// redirect, and it validates against GS1's linkset schema.
 #[tokio::test]
 async fn a_linkset_is_returned_without_redirecting_and_validates_against_gs1_s_schema() {
-    let mut records = Records::model("model-1");
-    records.batches.insert("LOT-1", "lot-1");
-    records.serials.insert("SN-1", "unit-1");
+    let mut records = Records::model(MODEL);
+    records.batches.insert("LOT-1", LOT);
+    records.serials.insert("SN-1", UNIT);
     let (app, _) = start(records).await;
     let schema = linkset_schema();
 
@@ -501,7 +505,7 @@ async fn a_linkset_is_returned_without_redirecting_and_validates_against_gs1_s_s
 #[tokio::test]
 async fn the_linkset_subject_is_the_uncompressed_uri() {
     let mut records = Records::default();
-    records.serials.insert("123456789123", "unit-1");
+    records.serials.insert("123456789123", UNIT);
     let (app, _) = start(records).await;
 
     let from_compressed = linkset(&app, "/eh30164596f40c0e5cbe991a83").await;
@@ -512,8 +516,8 @@ async fn the_linkset_subject_is_the_uncompressed_uri() {
 
     // A shorter GTIN is padded, and the host is the resolver's own, not the
     // request's.
-    let mut records = Records::model("model-1");
-    records.serials.insert("SN-1", "unit-1");
+    let mut records = Records::model(MODEL);
+    records.serials.insert("SN-1", UNIT);
     let (app, _) = start(records).await;
     let from_gtin_13 = send(
         &app,
@@ -536,16 +540,16 @@ async fn the_linkset_subject_is_the_uncompressed_uri() {
 /// in the linkset, nearest first (2.5.10).
 #[tokio::test]
 async fn the_linkset_holds_the_links_of_every_level_up_to_the_gtin() {
-    let mut records = Records::model("model-1");
-    records.batches.insert("LOT-1", "lot-1");
-    records.serials.insert("SN-1", "unit-1");
+    let mut records = Records::model(MODEL);
+    records.batches.insert("LOT-1", LOT);
+    records.serials.insert("SN-1", UNIT);
     let (app, records) = start(records).await;
 
     let full = linkset(&app, &format!("/01/{GTIN}/22/2A/10/LOT-1/21/SN-1")).await;
     let all = [
-        format!("{BASE}/dpp/unit-1"),
-        format!("{BASE}/dpp/lot-1"),
-        format!("{BASE}/dpp/model-1"),
+        format!("{BASE}/dpp/{UNIT}"),
+        format!("{BASE}/dpp/{LOT}"),
+        format!("{BASE}/dpp/{MODEL}"),
     ];
     assert_eq!(hrefs(&full, PIP), all);
     assert_eq!(hrefs(&full, DPP), all);
@@ -569,10 +573,10 @@ async fn the_linkset_holds_the_links_of_every_level_up_to_the_gtin() {
     let lot_only = linkset(&app, &format!("/01/{GTIN}/10/LOT-1")).await;
     assert_eq!(
         hrefs(&lot_only, PIP),
-        [format!("{BASE}/dpp/lot-1"), format!("{BASE}/dpp/model-1")]
+        [format!("{BASE}/dpp/{LOT}"), format!("{BASE}/dpp/{MODEL}")]
     );
     let model_only = linkset(&app, &format!("/01/{GTIN}/10/OTHER")).await;
-    assert_eq!(hrefs(&model_only, PIP), [format!("{BASE}/dpp/model-1")]);
+    assert_eq!(hrefs(&model_only, PIP), [format!("{BASE}/dpp/{MODEL}")]);
 }
 
 /// Criterion 10: a level the vault cannot answer fails the request. Leaving it
@@ -591,7 +595,7 @@ async fn a_level_the_vault_cannot_answer_fails_the_linkset() {
                     *calls += 1;
                     // The label's own record answers; the model level fails.
                     if q.contains_key("serial") {
-                        Json(json!({ "id": "unit-1" })).into_response()
+                        Json(json!({ "id": UNIT })).into_response()
                     } else {
                         StatusCode::INTERNAL_SERVER_ERROR.into_response()
                     }
@@ -629,8 +633,8 @@ async fn a_level_the_vault_cannot_answer_fails_the_linkset() {
 /// under, and a media type, where one is given, is one IANA registers.
 #[tokio::test]
 async fn every_link_has_a_target_a_type_and_a_title() {
-    let mut records = Records::model("model-1");
-    records.serials.insert("SN-1", "unit-1");
+    let mut records = Records::model(MODEL);
+    records.serials.insert("SN-1", UNIT);
     let (app, _) = start(records).await;
     let body = linkset(&app, &format!("/01/{GTIN}/21/SN-1")).await;
 
@@ -664,7 +668,7 @@ async fn every_link_has_a_target_a_type_and_a_title() {
 /// Criterion 12: the default link is also described by a descriptive link type.
 #[tokio::test]
 async fn the_default_link_is_also_described_by_a_descriptive_type() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     let body = linkset(&app, &format!("/01/{GTIN}")).await;
     let default = hrefs(&body, DEFAULT_LINK);
     assert_eq!(default.len(), 1);
@@ -678,7 +682,7 @@ async fn the_default_link_is_also_described_by_a_descriptive_type() {
 /// header, and the description file declares where it is.
 #[tokio::test]
 async fn a_linkset_points_at_a_json_ld_context() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     let answer = send(
         &app,
         "GET",
@@ -707,9 +711,9 @@ async fn a_linkset_points_at_a_json_ld_context() {
 /// Criterion 14: exactly one default link, with a title and nothing else.
 #[tokio::test]
 async fn exactly_one_default_link_carries_no_optional_attribute() {
-    let mut records = Records::model("model-1");
-    records.batches.insert("LOT-1", "lot-1");
-    records.serials.insert("SN-1", "unit-1");
+    let mut records = Records::model(MODEL);
+    records.batches.insert("LOT-1", LOT);
+    records.serials.insert("SN-1", UNIT);
     let (app, _) = start(records).await;
     for path in every_gtin_path() {
         let body = linkset(&app, &path).await;
@@ -728,8 +732,8 @@ async fn exactly_one_default_link_carries_no_optional_attribute() {
 /// the default link.
 #[tokio::test]
 async fn without_a_link_type_the_reader_is_sent_to_the_default_link() {
-    let mut records = Records::model("model-1");
-    records.serials.insert("SN-1", "unit-1");
+    let mut records = Records::model(MODEL);
+    records.serials.insert("SN-1", UNIT);
     let (app, _) = start(records).await;
     for path in [format!("/01/{GTIN}"), format!("/01/{GTIN}/21/SN-1")] {
         let default = linkset(&app, &path).await["linkset"][0][DEFAULT_LINK][0]["href"]
@@ -746,12 +750,12 @@ async fn without_a_link_type_the_reader_is_sent_to_the_default_link() {
 /// A unit with no record of its own gets its model's.
 #[tokio::test]
 async fn a_request_with_no_record_of_its_own_gets_the_default_of_a_level_above() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     for path in every_gtin_path() {
         let body = linkset(&app, &path).await;
         assert_eq!(
             hrefs(&body, DEFAULT_LINK),
-            [format!("{BASE}/dpp/model-1")],
+            [format!("{BASE}/dpp/{MODEL}")],
             "{path}"
         );
     }
@@ -761,8 +765,8 @@ async fn a_request_with_no_record_of_its_own_gets_the_default_of_a_level_above()
 /// it, spelled either way.
 #[tokio::test]
 async fn a_requested_link_type_the_linkset_offers_is_redirected_to() {
-    let mut records = Records::model("model-1");
-    records.serials.insert("SN-1", "unit-1");
+    let mut records = Records::model(MODEL);
+    records.serials.insert("SN-1", UNIT);
     let (app, _) = start(records).await;
     let path = format!("/01/{GTIN}/21/SN-1");
     let body = linkset(&app, &path).await;
@@ -785,7 +789,7 @@ async fn a_requested_link_type_the_linkset_offers_is_redirected_to() {
 /// link type at all, and `gs1:epil` is an electronic patient leaflet.
 #[tokio::test]
 async fn a_link_type_the_linkset_does_not_offer_is_a_404() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     for requested in [
         "gs1:nosuchlt",
         "gs1:recyclingInfo",
@@ -804,7 +808,7 @@ async fn a_link_type_the_linkset_does_not_offer_is_a_404() {
 /// are and whichever way the redirect was chosen.
 #[tokio::test]
 async fn the_query_string_is_handed_on_when_redirecting() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     for uri in [
         format!("/01/{GTIN}?foo=bar"),
         format!("/01/{GTIN}?foo=bar&17=220630&name=a%20b"),
@@ -813,11 +817,11 @@ async fn the_query_string_is_handed_on_when_redirecting() {
         let answer = fetch(&app, &uri).await;
         let location = answer.header("location");
         let query = uri.split_once('?').unwrap().1;
-        assert_eq!(location, format!("{BASE}/dpp/model-1?{query}"), "{uri}");
+        assert_eq!(location, format!("{BASE}/dpp/{MODEL}?{query}"), "{uri}");
     }
     // And a redirect without a query string has none.
     let plain = fetch(&app, &format!("/01/{GTIN}")).await;
-    assert_eq!(plain.header("location"), format!("{BASE}/dpp/model-1"));
+    assert_eq!(plain.header("location"), format!("{BASE}/dpp/{MODEL}"));
 }
 
 /// Criterion 20 (recommended), not applicable: a passport has no language
@@ -826,7 +830,7 @@ async fn the_query_string_is_handed_on_when_redirecting() {
 /// values.
 #[tokio::test]
 async fn language_and_context_choose_between_nothing() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     let plain = fetch(&app, &format!("/01/{GTIN}?linkType=gs1:pip")).await;
     let french = send(
         &app,
@@ -841,7 +845,7 @@ async fn language_and_context_choose_between_nothing() {
         assert!(
             answer
                 .header("location")
-                .starts_with(&format!("{BASE}/dpp/model-1?")),
+                .starts_with(&format!("{BASE}/dpp/{MODEL}?")),
             "{}",
             answer.header("location")
         );
@@ -900,8 +904,8 @@ async fn the_description_lists_gtin_and_no_other_primary_key() {
 /// this is the rest.
 #[tokio::test]
 async fn the_gtin_qualifier_rules_are_kept() {
-    let mut records = Records::model("model-1");
-    records.serials.insert("SN-1", "unit-1");
+    let mut records = Records::model(MODEL);
+    records.serials.insert("SN-1", UNIT);
     let (app, _) = start(records).await;
 
     // AI 235 allows no further qualifier, before it or after it.
@@ -922,7 +926,7 @@ async fn the_gtin_qualifier_rules_are_kept() {
     // with the lot and the model beneath it. The registration is never both: a
     // passport's carrier is a model, a lot or a serial (`CarrierQualifier`).
     let both = linkset(&app, &format!("/01/{GTIN}/10/LOT-1/21/SN-1")).await;
-    assert_eq!(hrefs(&both, DEFAULT_LINK), [format!("{BASE}/dpp/unit-1")]);
+    assert_eq!(hrefs(&both, DEFAULT_LINK), [format!("{BASE}/dpp/{UNIT}")]);
 }
 
 // ── 24 ──────────────────────────────────────────────────────────────────────
@@ -932,8 +936,8 @@ async fn the_gtin_qualifier_rules_are_kept() {
 /// are in the GS1 Web Vocabulary's list of link types (read 2026-11-05).
 #[tokio::test]
 async fn only_link_types_of_the_gs1_vocabulary_are_offered() {
-    let mut records = Records::model("model-1");
-    records.serials.insert("SN-1", "unit-1");
+    let mut records = Records::model(MODEL);
+    records.serials.insert("SN-1", UNIT);
     let (app, _) = start(records).await;
     let body = linkset(&app, &format!("/01/{GTIN}/21/SN-1")).await;
     let mut offered: Vec<&str> = body["linkset"][0]
@@ -978,9 +982,9 @@ fn gs1_linkset_schema_cannot_carry_a_hyphenated_relation_host() {
 /// on a compressed link, and resolves to what the same path without one does.
 #[tokio::test]
 async fn a_trailing_slash_is_tolerated() {
-    let mut records = Records::model("model-1");
-    records.serials.insert("123456789123", "unit-1");
-    records.serials.insert("SN-1", "unit-1");
+    let mut records = Records::model(MODEL);
+    records.serials.insert("123456789123", UNIT);
+    records.serials.insert("SN-1", UNIT);
     let (app, _) = start(records).await;
     for path in every_gtin_path()
         .into_iter()
@@ -1013,7 +1017,7 @@ async fn a_trailing_slash_is_tolerated() {
 /// deployed node.
 #[tokio::test]
 async fn the_requests_gs1_s_test_page_makes_are_answered_as_it_expects() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -1044,7 +1048,7 @@ async fn the_requests_gs1_s_test_page_makes_are_answered_as_it_expects() {
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned)
     };
-    let default = format!("{BASE}/dpp/model-1");
+    let default = format!("{BASE}/dpp/{MODEL}");
 
     // `corsCheck` and `methodsCheck`: an OPTIONS request from that origin is
     // answered with the allowed origin and the three methods.
@@ -1165,8 +1169,8 @@ async fn the_requests_gs1_s_test_page_makes_are_answered_as_it_expects() {
 /// answer). If that changes, the conformance record's reading of it changes too.
 #[tokio::test]
 async fn several_levels_of_one_link_type_redirect_to_the_nearest_and_never_return_a_300() {
-    let mut records = Records::model("model-1");
-    records.serials.insert("SN-1", "unit-1");
+    let mut records = Records::model(MODEL);
+    records.serials.insert("SN-1", UNIT);
     let (app, _) = start(records).await;
     let path = format!("/01/{GTIN}/21/SN-1");
 
@@ -1178,7 +1182,7 @@ async fn several_levels_of_one_link_type_redirect_to_the_nearest_and_never_retur
         let answer = fetch(&app, &format!("{path}?linkType={requested}")).await;
         assert_eq!(answer.status, StatusCode::TEMPORARY_REDIRECT, "{requested}");
         let target = answer.header("location").split('?').next().unwrap();
-        assert_eq!(target, format!("{BASE}/dpp/unit-1"), "{requested}");
+        assert_eq!(target, format!("{BASE}/dpp/{UNIT}"), "{requested}");
     }
 }
 
@@ -1190,7 +1194,7 @@ async fn several_levels_of_one_link_type_redirect_to_the_nearest_and_never_retur
 /// last field. None of them is looked up.
 #[tokio::test]
 async fn a_compressed_link_that_cannot_be_decompressed_is_a_bad_request() {
-    let (app, records) = start(Records::model("model-1")).await;
+    let (app, records) = start(Records::model(MODEL)).await;
     for compressed in [
         // Not validly encoded.
         "/ehzz",
@@ -1215,7 +1219,7 @@ async fn a_compressed_link_that_cannot_be_decompressed_is_a_bad_request() {
 /// answer `404` with the problem document every other public route uses.
 #[tokio::test]
 async fn an_unserved_path_is_a_404_problem_document() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     for path in ["/not-a-route", "/eh3166c4409047e140075bcd15"] {
         let answer = fetch(&app, path).await;
         assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
@@ -1231,7 +1235,7 @@ async fn an_unserved_path_is_a_404_problem_document() {
 /// no link type at all, which would redirect to the default.
 #[tokio::test]
 async fn a_link_type_given_twice_is_a_bad_request() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     let answer = fetch(
         &app,
         &format!("/01/{GTIN}?linkType=gs1:pip&linkType=gs1:dpp"),
@@ -1266,7 +1270,7 @@ async fn an_unoffered_link_type_is_a_404_even_when_the_vault_is_down() {
 /// of the header.
 #[tokio::test]
 async fn a_linkset_media_type_refused_with_q_0_is_not_served() {
-    let (app, _) = start(Records::model("model-1")).await;
+    let (app, _) = start(Records::model(MODEL)).await;
     let path = format!("/01/{GTIN}");
     let refused = send(
         &app,

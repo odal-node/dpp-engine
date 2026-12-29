@@ -208,58 +208,79 @@ fn reject_if_disallowed(ip: IpAddr) -> Result<(), String> {
     }
 }
 
-/// True if `ip` must never be an outbound target: loopback, private, link-local,
-/// unique-local, CGNAT, multicast, unspecified, or the cloud metadata address.
+/// Every IPv4 range that is not a public destination, as its first address and the
+/// length of its prefix.
+///
+/// These are the ranges the IANA IPv4 Special-Purpose Address Registry does not mark
+/// as globally reachable, with multicast, the space reserved for later use, and two
+/// small exceptions left in: `192.0.0.9` and `192.0.0.10` are reachable, but only as
+/// anycast addresses of a protocol.
+const NOT_PUBLIC_V4: &[(Ipv4Addr, u32)] = &[
+    (Ipv4Addr::new(0, 0, 0, 0), 8),       // "this network"
+    (Ipv4Addr::new(10, 0, 0, 0), 8),      // private
+    (Ipv4Addr::new(100, 64, 0, 0), 10),   // carrier-grade NAT (RFC 6598)
+    (Ipv4Addr::new(127, 0, 0, 0), 8),     // loopback
+    (Ipv4Addr::new(169, 254, 0, 0), 16),  // link-local, with the metadata address
+    (Ipv4Addr::new(172, 16, 0, 0), 12),   // private
+    (Ipv4Addr::new(192, 0, 0, 0), 24),    // protocol assignments
+    (Ipv4Addr::new(192, 0, 2, 0), 24),    // documentation
+    (Ipv4Addr::new(192, 88, 99, 0), 24),  // 6to4 relays, withdrawn
+    (Ipv4Addr::new(192, 168, 0, 0), 16),  // private
+    (Ipv4Addr::new(198, 18, 0, 0), 15),   // benchmarking
+    (Ipv4Addr::new(198, 51, 100, 0), 24), // documentation
+    (Ipv4Addr::new(203, 0, 113, 0), 24),  // documentation
+    (Ipv4Addr::new(224, 0, 0, 0), 4),     // multicast
+    (Ipv4Addr::new(240, 0, 0, 0), 4),     // reserved, with the broadcast address
+];
+
+/// The only IPv6 space allocated to public hosts. Loopback, unique-local, link-local,
+/// site-local, multicast and what is not allocated at all are outside it.
+const GLOBAL_UNICAST_V6: (Ipv6Addr, u32) = (Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 0), 3);
+
+/// The ranges inside [`GLOBAL_UNICAST_V6`] that are not a public destination, from the
+/// IANA IPv6 Special-Purpose Address Registry.
+const NOT_PUBLIC_V6: &[(Ipv6Addr, u32)] = &[
+    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 23), // protocol assignments, Teredo
+    (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32), // documentation
+    (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16), // 6to4, which carries an IPv4 address
+    (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20), // documentation
+];
+
+/// The IPv6 forms that stand for the IPv4 address in their last 32 bits: `::ffff:a.b.c.d`,
+/// and NAT64 (RFC 6052), which is how a host without IPv4 reaches one.
+const CARRIES_V4: &[(Ipv6Addr, u32)] = &[
+    (Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96),
+    (Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
+];
+
+/// True if `ip` must never be an outbound target: any address that is not a public
+/// host, such as loopback, a private network, or the cloud metadata address.
+///
+/// Decided from the tables above and not from the predicates of the standard library,
+/// which name single ranges and left several out.
 #[must_use]
 pub fn ip_is_disallowed(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4_is_disallowed(v4),
         IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_ula_v6(v6)
-                || is_link_local_v6(v6)
-                // ::ffff:a.b.c.d — apply the v4 rules to the embedded address.
-                || v6.to_ipv4_mapped().is_some_and(v4_is_disallowed)
+            let within = |range: &(Ipv6Addr, u32)| v6_is_in(v6, *range);
+            if CARRIES_V4.iter().any(within) {
+                let [.., a, b, c, d] = v6.octets();
+                return v4_is_disallowed(Ipv4Addr::new(a, b, c, d));
+            }
+            !within(&GLOBAL_UNICAST_V6) || NOT_PUBLIC_V6.iter().any(within)
         }
     }
 }
 
 fn v4_is_disallowed(ip: Ipv4Addr) -> bool {
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local() // 169.254.0.0/16 — includes the 169.254.169.254 metadata IP
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || is_cgnat_v4(ip)
-        || is_benchmarking_v4(ip)
+    NOT_PUBLIC_V4
+        .iter()
+        .any(|(first, prefix)| (ip.to_bits() ^ first.to_bits()) >> (32 - prefix) == 0)
 }
 
-/// 100.64.0.0/10 — carrier-grade NAT (RFC 6598).
-fn is_cgnat_v4(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    o[0] == 100 && (o[1] & 0xc0) == 64
-}
-
-/// 198.18.0.0/15 — reserved for network benchmarking and not globally routable.
-/// The standard library's `is_benchmarking` is still unstable, so the range is
-/// written out here.
-fn is_benchmarking_v4(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    o[0] == 198 && (o[1] & 0xfe) == 18
-}
-
-/// fc00::/7 — unique local addresses.
-fn is_ula_v6(ip: Ipv6Addr) -> bool {
-    (ip.segments()[0] & 0xfe00) == 0xfc00
-}
-
-/// fe80::/10 — link-local unicast.
-fn is_link_local_v6(ip: Ipv6Addr) -> bool {
-    (ip.segments()[0] & 0xffc0) == 0xfe80
+fn v6_is_in(ip: Ipv6Addr, (first, prefix): (Ipv6Addr, u32)) -> bool {
+    (ip.to_bits() ^ first.to_bits()) >> (128 - prefix) == 0
 }
 
 #[cfg(test)]
@@ -411,6 +432,94 @@ mod tests {
         }
     }
 
+    /// Each range ends where it should: its first and last address are refused, and the
+    /// address before and after it is allowed where no other range begins there.
+    #[test]
+    fn each_refused_range_ends_where_the_registry_ends_it() {
+        // First, last, whether the neighbour before is public, and the one after.
+        for (first, last, before, after) in [
+            ("0.0.0.0", "0.255.255.255", false, true),
+            ("10.0.0.0", "10.255.255.255", true, true),
+            ("100.64.0.0", "100.127.255.255", true, true),
+            ("127.0.0.0", "127.255.255.255", true, true),
+            ("169.254.0.0", "169.254.255.255", true, true),
+            ("172.16.0.0", "172.31.255.255", true, true),
+            ("192.0.0.0", "192.0.0.255", true, true),
+            ("192.0.2.0", "192.0.2.255", true, true),
+            ("192.88.99.0", "192.88.99.255", true, true),
+            ("192.168.0.0", "192.168.255.255", true, true),
+            ("198.18.0.0", "198.19.255.255", true, true),
+            ("198.51.100.0", "198.51.100.255", true, true),
+            ("203.0.113.0", "203.0.113.255", true, true),
+            // Multicast runs into the reserved space, and that to the last address.
+            ("224.0.0.0", "239.255.255.255", true, false),
+            ("240.0.0.0", "255.255.255.255", false, false),
+        ] {
+            let bits = |ip: &str| ip.parse::<Ipv4Addr>().unwrap().to_bits();
+            let refused = |bits: u32| ip_is_disallowed(Ipv4Addr::from_bits(bits).into());
+            assert!(refused(bits(first)), "{first}");
+            assert!(refused(bits(last)), "{last}");
+            if let Some(ip) = bits(first).checked_sub(1) {
+                assert_eq!(!refused(ip), before, "before {first}");
+            }
+            if let Some(ip) = bits(last).checked_add(1) {
+                assert_eq!(!refused(ip), after, "after {last}");
+            }
+        }
+    }
+
+    /// Public IPv6 is `2000::/3` without four ranges, so an address nobody has thought
+    /// of is refused, and one of those four is refused although it lies inside.
+    #[test]
+    fn only_allocated_ipv6_outside_the_special_ranges_is_public() {
+        for ip in [
+            "1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // the last before 2000::/3
+            "4000::",                                  // the first after it
+            "100::1",                                  // discard only
+            "5f00::1",                                 // segment routing
+            "fec0::1",                                 // site-local, withdrawn
+            "64:ff9b:1::1",                            // NAT64 for local use
+            "2001::1",                                 // Teredo
+            "2001:1ff:ffff::1",
+            "2001:db8::1",
+            "2002:808:808::1", // 6to4, even of a public IPv4 address
+            "3fff:fff::1",
+            "::7f00:1", // 127.0.0.1 in the withdrawn compatible form
+        ] {
+            assert!(ip_is_disallowed(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "2000::1",
+            "2001:200::1",
+            "2001:db7::1",
+            "2001:db9::1",
+            "2003::1",
+            "3fff:1000::1",
+            "2a00:1450:4001:82a::200e",
+        ] {
+            assert!(!ip_is_disallowed(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    /// An IPv6 form that stands for an IPv4 address is judged as that address. NAT64
+    /// has to stay open for the public ones: on a network without IPv4 it is how every
+    /// receiver that has only IPv4 resolves.
+    #[test]
+    fn an_ipv4_address_inside_an_ipv6_one_is_judged_as_itself() {
+        for prefix in ["::ffff:", "64:ff9b::"] {
+            for (v4, refused) in [
+                ("127.0.0.1", true),
+                ("169.254.169.254", true),
+                ("10.0.0.1", true),
+                ("240.0.0.1", true),
+                ("8.8.8.8", false),
+            ] {
+                let ip: IpAddr = format!("{prefix}{v4}").parse().unwrap();
+                assert_eq!(ip_is_disallowed(ip), refused, "{ip}");
+            }
+        }
+    }
+
     #[test]
     fn range_predicate_covers_the_usual_suspects() {
         for ip in [
@@ -420,8 +529,14 @@ mod tests {
             "172.16.0.1",
             "169.254.169.254",
             "100.64.0.1",
+            "100.127.255.255",
             "0.0.0.0",
+            "255.255.255.255",
+            "192.0.2.1",
+            "224.0.0.1",
+            "::",
             "::1",
+            "ff02::1",
             "fe80::1",
             "fc00::1",
             "::ffff:10.0.0.1",
@@ -435,6 +550,10 @@ mod tests {
             "8.8.8.8",
             "1.1.1.1",
             "93.184.216.34",
+            // Beside the shared address space, and with its second byte only.
+            "100.63.255.255",
+            "100.128.0.1",
+            "8.64.0.1",
             "2606:4700:4700::1111",
         ] {
             assert!(

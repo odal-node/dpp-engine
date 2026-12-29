@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use crate::{
     config::Config,
-    http::{OdalClient, describe_error},
+    http::{OdalClient, describe_error, write_failed},
 };
 
 /// Appended to an error raised after the node has stored a record or a
@@ -29,21 +29,27 @@ use crate::{
 const STORED_NO_DELETE: &str = "; the record is stored and there is no delete, so do not record it again unless you pass the same --idempotency-key";
 
 /// Record a discard: the record as the file holds it, and the passports of the
-/// units it discards. Returns the stored record.
+/// units it discards. Returns the stored record. `key` is its `Idempotency-Key`, or the
+/// invocation's own when there is none.
 pub async fn action_discard_record(
     record: &Value,
     passport_ids: &[String],
+    key: Option<&str>,
     client: &OdalClient,
     cfg: &Config,
 ) -> Result<Value> {
     let url = format!("{}/api/v1/discard-records", cfg.vault_url);
     let body = serde_json::json!({ "record": record, "passportIds": passport_ids });
-    let (status, response) = client.post_json_creating(&url, &body).await?;
+    let (status, response) = match key {
+        Some(key) => client.post_json_creating_as(&url, &body, key).await?,
+        None => client.post_json_creating(&url, &body).await?,
+    };
     if !status.is_success() {
-        anyhow::bail!(
-            "recording the discard failed: {}",
-            describe_error(status, &response)
-        );
+        return Err(write_failed(
+            "recording the discard failed",
+            status,
+            &response,
+        ));
     }
     serde_json::from_str(&response).with_context(|| {
         format!("the node recorded the discard but its response was not JSON{STORED_NO_DELETE}")
@@ -68,11 +74,62 @@ pub async fn action_discard_list(
     serde_json::from_str(&response).context("the node answered but its response was not JSON")
 }
 
+/// Export the inclusive discard-date range and its evidence files as raw ZIP bytes.
+pub async fn action_discard_export(
+    from: &str,
+    to: &str,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<Vec<u8>> {
+    let url = export_url(&cfg.vault_url, from, to)?;
+    let (status, response) = client.get_archive(&url).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "exporting discard records failed: {}",
+            describe_error(status, &String::from_utf8_lossy(&response))
+        );
+    }
+    Ok(response)
+}
+
+/// List evidence files whose retention periods have passed.
+pub async fn action_discard_erasable(client: &OdalClient, cfg: &Config) -> Result<Value> {
+    let url = format!("{}/api/v1/evidence-files/erasable", cfg.vault_url);
+    let (status, response) = client.get(&url).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "listing erasable evidence files failed: {}",
+            describe_error(status, &response)
+        );
+    }
+    serde_json::from_str(&response).context("the node answered but its response was not JSON")
+}
+
+/// Erase the named files, those of them that may be erased.
+pub async fn action_discard_erase(
+    sha256: &[String],
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<Value> {
+    let url = format!("{}/api/v1/evidence-files/erasable/erase", cfg.vault_url);
+    let named = serde_json::json!({ "sha256": sha256 });
+    let (status, response) = client.post_json(&url, &named).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "erasing evidence files failed: {}",
+            describe_error(status, &response)
+        );
+    }
+    serde_json::from_str(&response).context("the node answered but its response was not JSON")
+}
+
 /// Attach the file at `path` to a record under `kind`. Returns the attachment.
 pub async fn action_discard_attach(
     record_id: &str,
     kind: &str,
     path: &Path,
+    units: Option<u64>,
+    grams: Option<u64>,
     client: &OdalClient,
     cfg: &Config,
 ) -> Result<Value> {
@@ -83,7 +140,9 @@ pub async fn action_discard_attach(
         .unwrap_or("evidence")
         .to_owned();
     let url = record_url(&cfg.vault_url, record_id, Some("evidence"))?;
-    let (status, response) = client.upload_evidence(&url, kind, &filename, bytes).await?;
+    let (status, response) = client
+        .upload_evidence(&url, kind, &filename, bytes, units, grams)
+        .await?;
     if !status.is_success() {
         anyhow::bail!(
             "attaching the document failed: {}",
@@ -111,6 +170,68 @@ pub async fn action_discard_missing(
     serde_json::from_str(&response).context("the node answered but its response was not JSON")
 }
 
+/// Draft an unsold-goods disclosure from the supplied header, descriptions and measures.
+pub async fn action_disclosure_draft(
+    input: &Value,
+    financial_year_start: &str,
+    financial_year_end: &str,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<Value> {
+    if !input.is_object() {
+        anyhow::bail!("the draft input must be a JSON object");
+    }
+    let mut body = input.clone();
+    body["financialYear"] = serde_json::json!({
+        "start": financial_year_start,
+        "end": financial_year_end
+    });
+    let url = format!("{}/api/v1/unsold-goods/disclosures/draft", cfg.vault_url);
+    let (status, response) = client.post_json(&url, &body).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "drafting the disclosure failed: {}",
+            describe_error(status, &response)
+        );
+    }
+    serde_json::from_str(&response).context("the node answered but the draft was not JSON")
+}
+
+/// Publish a report or sustainability-report reference with the client's stable request key.
+pub async fn action_disclosure_publish(
+    body: &Value,
+    client: &OdalClient,
+    cfg: &Config,
+) -> Result<Value> {
+    let url = format!("{}/api/v1/unsold-goods/disclosures", cfg.vault_url);
+    let (status, response) = client.post_json_creating(&url, body).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "publishing the disclosure failed: {}",
+            describe_error(status, &response)
+        );
+    }
+    serde_json::from_str(&response).context("the node answered but the publication was not JSON")
+}
+
+/// List every published version of the operator's unsold-goods disclosures.
+pub async fn action_disclosure_list(client: &OdalClient, cfg: &Config) -> Result<Value> {
+    let url = format!("{}/api/v1/unsold-goods/disclosures", cfg.vault_url);
+    let (status, response) = client.get(&url).await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "listing disclosures failed: {}",
+            describe_error(status, &response)
+        );
+    }
+    let publications: Value =
+        serde_json::from_str(&response).context("the node's disclosure list was not JSON")?;
+    if !publications.is_array() {
+        anyhow::bail!("the node's disclosure list was not a JSON array");
+    }
+    Ok(publications)
+}
+
 /// `…/api/v1/discard-records`, with the year as two query parameters.
 fn list_url(base: &str, start: &str, end: &str) -> Result<String> {
     let mut url = reqwest::Url::parse(&format!("{base}/api/v1/discard-records"))
@@ -118,6 +239,16 @@ fn list_url(base: &str, start: &str, end: &str) -> Result<String> {
     url.query_pairs_mut()
         .append_pair("financialYearStart", start)
         .append_pair("financialYearEnd", end);
+    Ok(url.to_string())
+}
+
+/// `…/api/v1/discard-records/export`, with its inclusive range as query pairs.
+fn export_url(base: &str, from: &str, to: &str) -> Result<String> {
+    let mut url = reqwest::Url::parse(&format!("{base}/api/v1/discard-records/export"))
+        .with_context(|| format!("the configured vault URL is not a usable URL: {base}"))?;
+    url.query_pairs_mut()
+        .append_pair("from", from)
+        .append_pair("to", to);
     Ok(url.to_string())
 }
 
@@ -210,7 +341,7 @@ fn read_evidence_file(path: &Path) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod url_tests {
-    use super::{list_url, record_url};
+    use super::{export_url, list_url, record_url};
 
     const BASE: &str = "http://localhost:8001/vault";
 
@@ -235,6 +366,21 @@ mod url_tests {
         let url = list_url(BASE, "2026-01-01&x=1", "2026-12-31").expect("a valid base");
         let parsed = reqwest::Url::parse(&url).expect("valid");
         assert_eq!(parsed.query_pairs().count(), 2);
+    }
+
+    #[test]
+    fn an_export_range_is_encoded_as_two_query_parameters() {
+        let url = export_url(BASE, "2026-01-01&x=1", "2026-12-31").expect("a valid base");
+        let parsed = reqwest::Url::parse(&url).expect("valid");
+        let pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("from".to_owned(), "2026-01-01&x=1".to_owned()),
+                ("to".to_owned(), "2026-12-31".to_owned()),
+            ]
+        );
+        assert_eq!(parsed.path(), "/vault/api/v1/discard-records/export");
     }
 
     /// The record id is one path segment. A `/`, `?` or `#` in what the operator

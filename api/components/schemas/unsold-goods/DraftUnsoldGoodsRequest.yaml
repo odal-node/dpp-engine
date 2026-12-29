@@ -1,0 +1,22 @@
+type: object
+description: Inputs for a draft; the report itself is assembled and checked by dpp-core.
+required:
+  - financialYear
+  - entity
+  - lineDescriptions
+  - measuresTaken
+  - measuresPlanned
+additionalProperties: false
+properties:
+  financialYear:
+    $ref: ./UnsoldGoodsFinancialYear.yaml
+  entity:
+    $ref: ./UnsoldGoodsDisclosingEntity.yaml
+  lineDescriptions:
+    type: array
+    items:
+      $ref: ./UnsoldGoodsLineDescriptionInput.yaml
+  measuresTaken:
+    type: string
+  measuresPlanned:
+    type: string

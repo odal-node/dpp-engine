@@ -1,0 +1,35 @@
+type: object
+required:
+  - id
+  - financialYear
+  - version
+  - supersedes
+  - publishedOn
+  - form
+  - report
+additionalProperties: false
+properties:
+  id:
+    type: string
+    format: uuid
+  financialYear:
+    $ref: ./UnsoldGoodsFinancialYear.yaml
+  version:
+    type: integer
+    minimum: 1
+  supersedes:
+    type: [string, 'null']
+    format: uuid
+  publishedOn:
+    type: string
+    format: date
+  form:
+    type: string
+    enum: [report]
+  report:
+    $ref: ./UnsoldGoodsReport.yaml
+  changedSincePublication:
+    type: boolean
+    description: >-
+      Whether a discard record of the year was added after this version. Only the
+      year's latest version has it.

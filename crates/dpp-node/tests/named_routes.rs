@@ -44,15 +44,23 @@ const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
 const CLI_HELP: &str = "cli/src/cli_args.rs";
 
 /// Every method and path `text` names, whether they are quoted together, apart or
-/// not at all, and whether or not a line ends between them.
+/// not at all, and whether or not a line ends between them. The first line of an HTTP
+/// request, which a test sends, tells nobody to use a route.
 fn named(text: &str) -> Vec<(String, String)> {
     let words: Vec<&str> = text.split_whitespace().collect();
     words
         .windows(2)
-        .filter_map(|pair| {
+        .enumerate()
+        .filter_map(|(index, pair)| {
             let method = pair[0].trim_matches(|c: char| !c.is_ascii_alphabetic());
             let path = pair[1].trim_start_matches(['`', '\'', '"', '\\']);
             if !METHODS.contains(&method) || !path.starts_with('/') || path == "/" {
+                return None;
+            }
+            if words
+                .get(index + 2)
+                .is_some_and(|next| next.starts_with("HTTP/"))
+            {
                 return None;
             }
             let end = path
@@ -245,6 +253,7 @@ fn what_only_looks_like_a_route_is_not_one() {
         "Method::GET => \"/vault\"",
         "the POST / PUT pair",
         "GET {url}/api/v1/dpp",
+        "GET /01/09506000134352?name=a HTTP/1.1",
     ] {
         assert!(named(text).is_empty(), "{text:?} was read as a route");
     }

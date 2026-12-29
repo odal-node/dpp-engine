@@ -21,7 +21,7 @@ This page summarises the terms. The [`LICENSE`](../../LICENSE) file is authorita
 
 | Term | Value |
 |---|---|
-| Licensor | Aleksandar Temelkov, trading as "Odal Node" |
+| Licensor | Named in the [`LICENSE`](../../LICENSE) file |
 | Licensed Work | Odal Node |
 | Change Date | Four years after each release |
 | Change Licence | Apache License, Version 2.0 |
@@ -38,7 +38,7 @@ conditions, so anyone can build their own implementation on it.
 
 | Repository | Licence | Contains |
 |---|---|---|
-| `dpp-core` | Apache-2.0 | Domain types and port traits, schema validation, regulatory rules, Ed25519 and JWS, `did:web`, product identifiers and GS1 Digital Link, AAS, calculators, the Wasm plugin ABI |
+| `dpp-core` | Apache-2.0 | Domain types and port traits, schema validation, regulatory rules, signing keys and JWS, `did:web`, product identifiers and GS1 Digital Link, AAS, calculators, the Wasm plugin ABI |
 | `dpp-engine` | BSL-1.1 | HTTP services, PostgreSQL persistence, authentication, event bus, plugin host, operator administration, the `odal` CLI |
 
 ## Why the engine is BSL-1.1

@@ -784,11 +784,13 @@ async fn t8_app_role_can_read_every_table() {
         "odal.passport_audit",
         "odal.registry_sync",
         "odal.import_job",
-        "odal.unsold_goods_report",
         "odal.discard_record",
         "odal.discard_record_passport",
         "odal.evidence_file",
+        "odal.evidence_file_content",
+        "odal.evidence_file_erasure",
         "odal.discard_record_evidence",
+        "odal.unsold_goods_disclosure",
         "odal.registry_identity_audit",
         "odal.passport_transfer",
         "odal.personal_data_record",
@@ -809,6 +811,17 @@ async fn t8_app_role_can_read_every_table() {
         .await
         .unwrap_or_else(|e| panic!("odal_app cannot SELECT from {table}: {e}"));
     }
+}
+
+#[tokio::test]
+async fn unused_quarter_report_table_is_dropped_by_migration() {
+    let pg = start_pg().await;
+    let dropped: bool =
+        sqlx::query_scalar("SELECT to_regclass('odal.unsold_goods_report') IS NULL")
+            .fetch_one(pg.dal.pool())
+            .await
+            .expect("query for the old report table");
+    assert!(dropped, "the obsolete quarter-based table must be absent");
 }
 
 // T9 — find_by_identity matches an exact (product group, identifier, batch) across both
@@ -958,6 +971,7 @@ fn minimal_dossier(passport_id: &str) -> DossierV1 {
         did_documents: std::collections::BTreeMap::new(),
         audit_entries: vec![],
         transfer_chain: None,
+        earlier_transfer_chains: vec![],
         eol_event: None,
         checkpoint: None,
         calc_receipts: vec![],
@@ -1132,11 +1146,11 @@ async fn t13_snapshot_outbox_upsert_rearm_and_due_filter() {
 
     // A transient failure backs the row off: still pending, but no longer due
     // (minimum backoff is 2^1 * 0.75 = 1.5s), so a hot loop cannot spin on it.
-    let row_id = due[0].id;
-    outbox
-        .mark_attempt_failed(row_id, "object store unavailable".into())
+    let written = outbox
+        .mark_attempt_failed(&due[0], "object store unavailable".into())
         .await
         .expect("mark failed");
+    assert!(written, "nothing queued it since it was read");
     assert!(
         outbox.due(50).await.expect("due").is_empty(),
         "a backed-off row must not be immediately due again"
@@ -1148,10 +1162,13 @@ async fn t13_snapshot_outbox_upsert_rearm_and_due_filter() {
     );
 
     // Terminal success removes it from the queue.
-    outbox
-        .mark_reconciled(row_id)
+    outbox.enqueue(passport.id).await.expect("make it due");
+    let due = outbox.due(50).await.expect("due");
+    let written = outbox
+        .mark_reconciled(&due[0])
         .await
         .expect("mark reconciled");
+    assert!(written, "nothing queued it since it was read");
     assert!(outbox.due(50).await.expect("due").is_empty());
     let counts = outbox.status_counts().await.expect("counts");
     assert_eq!(counts.pending, 0);
@@ -1172,11 +1189,11 @@ async fn t13_snapshot_outbox_upsert_rearm_and_due_filter() {
 
     // Re-arm from `exhausted` too: giving up on a stale state must never make a
     // passport permanently unreconcilable once it changes again.
-    let row_id = due[0].id;
-    outbox
-        .mark_exhausted(row_id, "gave up".into())
+    let written = outbox
+        .mark_exhausted(&due[0], "gave up".into())
         .await
         .expect("mark exhausted");
+    assert!(written, "nothing queued it since it was read");
     assert!(outbox.due(50).await.expect("due").is_empty());
     assert_eq!(outbox.status_counts().await.expect("counts").exhausted, 1);
 
@@ -1193,6 +1210,47 @@ async fn t13_snapshot_outbox_upsert_rearm_and_due_filter() {
     let counts = outbox.status_counts().await.expect("counts");
     assert_eq!(counts.exhausted, 0);
     assert_eq!(counts.pending, 1);
+}
+
+// T13b — a change queued while its passport was being reconciled outlives the
+// outcome of that reconcile, whichever of the three it was. There is one row per
+// passport, so an outcome written regardless settles the change along with it: the
+// snapshot of a passport suspended during its upload then stays public, and the
+// sweep does not find it, because the row says it was reconciled after the
+// suspension.
+#[tokio::test]
+async fn t13b_a_change_queued_during_a_reconcile_outlives_its_outcome() {
+    let pg = start_pg().await;
+    let passport = PgPassportRepo::new(pg.dal.clone())
+        .create(make_passport())
+        .await
+        .expect("create passport");
+    let outbox = PgSnapshotOutboxRepo::new(pg.dal.clone());
+
+    for outcome in ["reconciled", "failed attempt", "exhausted"] {
+        outbox.enqueue(passport.id).await.expect("enqueue");
+        let read = outbox.due(50).await.expect("due").remove(0);
+
+        // The passport changes while the object is being written.
+        outbox.enqueue(passport.id).await.expect("enqueue again");
+
+        let written = match outcome {
+            "reconciled" => outbox.mark_reconciled(&read).await,
+            "failed attempt" => outbox.mark_attempt_failed(&read, "late".into()).await,
+            _ => outbox.mark_exhausted(&read, "late".into()).await,
+        }
+        .expect("an overtaken outcome is not an error");
+        assert!(!written, "{outcome}: the row was queued since it was read");
+
+        let due = outbox.due(50).await.expect("due");
+        assert_eq!(due.len(), 1, "{outcome}: the change must still be due");
+        assert_eq!(due[0].attempts, 0, "{outcome}: with all of its attempts");
+    }
+
+    // Nothing queued it this time, so its outcome is written.
+    let read = outbox.due(50).await.expect("due").remove(0);
+    assert!(outbox.mark_reconciled(&read).await.expect("reconcile"));
+    assert!(outbox.due(50).await.expect("due").is_empty());
 }
 
 // T14 — the continuity tier's repair sweep: which passports it considers
@@ -1240,7 +1298,7 @@ async fn t14_snapshot_sweep_requeues_only_divergent_passports() {
     // Reconcile it. A converged passport must not be swept again — this is what
     // keeps a steady-state deployment doing zero work.
     outbox
-        .mark_reconciled(due[0].id)
+        .mark_reconciled(&due[0])
         .await
         .expect("mark reconciled");
     assert_eq!(
@@ -1265,9 +1323,9 @@ async fn t14_snapshot_sweep_requeues_only_divergent_passports() {
 
     // An exhausted row means the tier may still be serving something stale, so
     // the sweep must re-arm it rather than leave it terminally given-up.
-    let row_id = outbox.due(500).await.expect("due")[0].id;
+    let row = outbox.due(500).await.expect("due").remove(0);
     outbox
-        .mark_exhausted(row_id, "gave up".into())
+        .mark_exhausted(&row, "gave up".into())
         .await
         .expect("exhaust");
     assert!(outbox.due(500).await.expect("due").is_empty());
@@ -1280,9 +1338,9 @@ async fn t14_snapshot_sweep_requeues_only_divergent_passports() {
 
     // A row already `pending` is the drain's to own. Re-arming it every sweep
     // would reset its backoff and turn a failing reconcile into a hot loop.
-    let before = outbox.due(500).await.expect("due")[0].id;
+    let before = outbox.due(500).await.expect("due").remove(0);
     outbox
-        .mark_attempt_failed(before, "transient".into())
+        .mark_attempt_failed(&before, "transient".into())
         .await
         .expect("fail once");
     assert_eq!(
@@ -1293,6 +1351,45 @@ async fn t14_snapshot_sweep_requeues_only_divergent_passports() {
     assert!(
         outbox.due(500).await.expect("due").is_empty(),
         "the backed-off row must stay backed off after a sweep"
+    );
+}
+
+// T14b — the sweep finds a change that came during a reconcile and was never
+// queued: the node stopped between committing it and queueing it. The row says
+// when it was read, not when the object was finished, so the change is later.
+#[tokio::test]
+async fn t14b_snapshot_sweep_finds_a_change_made_during_a_reconcile() {
+    let pg = start_pg().await;
+    let mut p = make_passport();
+    p.status = PassportStatus::Published;
+    let p = PgPassportRepo::new(pg.dal.clone())
+        .create(p)
+        .await
+        .expect("create");
+    sqlx::query("UPDATE odal.passport SET published_at = now(), updated_at = now() WHERE id = $1")
+        .bind(p.id.0)
+        .execute(pg.dal.pool())
+        .await
+        .expect("mark published");
+
+    let outbox = PgSnapshotOutboxRepo::new(pg.dal.clone());
+    outbox.enqueue(p.id).await.expect("enqueue");
+    let read = outbox.due(500).await.expect("due").remove(0);
+
+    sqlx::query("UPDATE odal.passport SET updated_at = now() WHERE id = $1")
+        .bind(p.id.0)
+        .execute(pg.dal.pool())
+        .await
+        .expect("change it while its object is written");
+    assert!(
+        outbox.mark_reconciled(&read).await.expect("reconcile"),
+        "the change was not queued, so nothing overtook the row"
+    );
+
+    assert_eq!(
+        outbox.enqueue_divergent(500).await.expect("sweep"),
+        1,
+        "the reconcile did not include that change, and nothing else will"
     );
 }
 
@@ -1323,7 +1420,7 @@ async fn t18_snapshot_refresh_renews_only_live_stale_snapshots() {
         outbox.enqueue(p.id).await.expect("enqueue");
         let row = outbox.due(500).await.expect("due");
         let row = row.iter().find(|r| r.passport_id == p.id).expect("row");
-        outbox.mark_reconciled(row.id).await.expect("reconcile");
+        outbox.mark_reconciled(row).await.expect("reconcile");
         ids.push(p.id);
     }
     let (stale, fresh) = (ids[0], ids[1]);
@@ -1358,7 +1455,7 @@ async fn t18_snapshot_refresh_renews_only_live_stale_snapshots() {
     // filter every suspended, retired and deactivated passport would be
     // re-armed on every scan for the life of the deployment, each one driving a
     // delete against an object that is already gone.
-    outbox.mark_reconciled(due[0].id).await.expect("reconcile");
+    outbox.mark_reconciled(&due[0]).await.expect("reconcile");
     sqlx::query("UPDATE odal.passport SET status = 'suspended' WHERE id = $1")
         .bind(stale.0)
         .execute(pg.dal.pool())
@@ -1569,22 +1666,28 @@ async fn t_scan_telemetry_batch_tolerates_a_repeated_key() {
 async fn t15_snapshot_outbox_mark_methods_fail_closed_on_unknown_id() {
     let pg = start_pg().await;
     let outbox = PgSnapshotOutboxRepo::new(pg.dal.clone());
-    let unknown_id = Uuid::now_v7();
+    let unknown = dpp_types::SnapshotReconcileRow {
+        id: Uuid::now_v7(),
+        passport_id: PassportId::new(),
+        attempts: 0,
+        written_at: chrono::Utc::now(),
+        read_at: chrono::Utc::now(),
+    };
 
     let err = outbox
-        .mark_reconciled(unknown_id)
+        .mark_reconciled(&unknown)
         .await
         .expect_err("mark_reconciled on an unknown row must fail, not silently succeed");
     assert!(matches!(err, dpp_domain::DppError::NotFound(_)));
 
     let err = outbox
-        .mark_attempt_failed(unknown_id, "irrelevant".into())
+        .mark_attempt_failed(&unknown, "irrelevant".into())
         .await
         .expect_err("mark_attempt_failed on an unknown row must fail, not silently succeed");
     assert!(matches!(err, dpp_domain::DppError::NotFound(_)));
 
     let err = outbox
-        .mark_exhausted(unknown_id, "irrelevant".into())
+        .mark_exhausted(&unknown, "irrelevant".into())
         .await
         .expect_err("mark_exhausted on an unknown row must fail, not silently succeed");
     assert!(matches!(err, dpp_domain::DppError::NotFound(_)));

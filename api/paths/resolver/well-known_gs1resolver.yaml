@@ -21,3 +21,5 @@ get:
         application/json:
           schema:
             $ref: ../../components/schemas/resolver/ResolverDescription.yaml
+    '429':
+      $ref: ../../components/responses/RateLimited.yaml

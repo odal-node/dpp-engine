@@ -76,7 +76,9 @@ Use two hostnames on the operator's domain:
 `DID_WEB_BASE_URL` is the origin that serves `/.well-known/did.json`, and
 `RESOLVER_BASE_URL` is the QR code origin. Both are effectively permanent: the DID
 identifies the signer, and the resolver URL is signed into every passport. Decide them
-before the first publish.
+before the first publish. The DID is made of the host and the port alone, so
+`DID_WEB_BASE_URL` takes no path, and each node needs a host name of its own, or a public
+port of its own.
 
 ### 2. Harden the VM
 
@@ -284,7 +286,29 @@ leave them out.
 
 **Restore monthly** on a scratch VM: restore the dump, the key store and any
 plugins, start the node, and check that an old passport still resolves and verifies. Aim
-for under an hour. An untested backup is not a backup.
+for under an hour. An untested backup is not a backup. A real restore can bring erased
+evidence back: see [below](#erasing-evidence-past-its-retention).
+
+### Erasing evidence past its retention
+
+Evidence bytes are kept separately from their hashes, citations and delivery figures.
+The node does not erase them automatically. Review the admin-only
+`GET /vault/api/v1/evidence-files/erasable` response or run
+`odal unsold-goods erasable`; it reports the basis and every citation considered.
+To erase files on that list, name them: `odal unsold-goods erase <sha256>... --yes`. Only
+the files you name are erased. Each is checked again first, and the answer says which were
+kept. If the answer is lost, send the same command again: it also lists what the first one
+erased.
+
+The operation removes only eligible content bytes and appends an immutable erasure
+record. Hashes, record links and `missing-evidence` results remain; a later export
+keeps the citation in `manifest.json` with `erasedOn` and omits the corresponding
+`files/<sha256>` entry. Reattaching an erased hash is refused with `409`.
+
+A backup made before an erasure still holds the bytes, until its own retention ends.
+Restoring it brings them back, and the record of their erasure is gone. After such a
+restore, start the node and run `odal unsold-goods erasable` before anyone else uses it: the
+files are on the list once more, unless something new cites them, and can be erased again.
 
 ### Monitoring
 
@@ -605,30 +629,30 @@ pass `--algorithm`.
    active passport, a public read still returns its frozen signed view and old proof;
    it does not add a `revoked` marker, and the authenticated read still says `active`.
    A bare old JWS checked against the current DID cannot resolve its revoked `kid`,
-   so it fails. A pre-compromise evidence file can report `VERIFIED` both through the
-   node and offline because it carries the old DID snapshot. That means its signature
-   is consistent with that historical snapshot, not that the key is trusted now.
-   `odal verify <file>` sends the file to the node; `odal verify --offline <file>`
-   uses the same dossier verifier locally. Both check the embedded snapshot, not its
-   freshness or the current DID.
+   so it fails. A pre-compromise evidence file fails its `issuer_key` check: it
+   brings the old key along and every signature in it fits, and the current DID
+   document does not list that key any more. The node compares with its own document.
+   Offline, give the current document yourself. An offline check against a DID
+   document saved before the incident still says `VERIFIED`, so tell everyone who
+   keeps a copy to fetch it again.
 
    ```bash
+   curl -fsS https://<node-host>/.well-known/did.json -o did-current.json
    odal verify ./<passport-id>-before-compromise.json
-   odal verify --offline ./<passport-id>-before-compromise.json
+   odal verify --offline --did-file did-current.json ./<passport-id>-before-compromise.json
    ```
 
 6. For each affected active passport, generate a fresh dossier and verify it in the
    node. The fresh dossier includes the current DID document, which omits the old key,
-   so its old passport proofs must fail the `full_view_signature` and
-   `public_view_signature` checks. Run the same file through the offline dossier
-   verifier; those checks must fail there too because the fresh dossier's DID snapshot
-   is the current one. Keep both reports and the file. Do not interpret a passing
-   pre-compromise dossier as contradicting this result.
+   so its old passport proofs must fail the `full_view_signature`,
+   `public_view_signature` and `issuer_key` checks. Run the same file through the
+   offline dossier verifier; those checks must fail there too. Keep both reports and
+   the file.
 
    ```bash
    odal passport evidence <passport-id> --output ./<passport-id>-after-revocation.json
    odal verify ./<passport-id>-after-revocation.json
-   odal verify --offline ./<passport-id>-after-revocation.json
+   odal verify --offline --did-file did-current.json ./<passport-id>-after-revocation.json
    ```
 
 7. Publish a successor for every affected active passport. Before issuing them, use
@@ -669,7 +693,7 @@ pass `--algorithm`.
    ```bash
    odal passport evidence <successor-id> --output ./<successor-id>-evidence.json
    odal verify ./<successor-id>-evidence.json
-   odal verify --offline ./<successor-id>-evidence.json
+   odal verify --offline --did-file did-current.json ./<successor-id>-evidence.json
    ```
 
    The new proof must verify against the current DID document, both in the node and
