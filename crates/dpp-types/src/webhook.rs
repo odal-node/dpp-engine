@@ -120,6 +120,8 @@ pub struct WebhookDeliveryRow {
     pub event_type: String,
     /// The exact serialised body to POST and sign.
     pub body: String,
+    /// The id of the request that caused the event, if one did.
+    pub request_id: Option<String>,
     /// Attempts made so far (pre-increment).
     pub attempts: i32,
 }
@@ -137,6 +139,7 @@ impl std::fmt::Debug for WebhookDeliveryRow {
             .field("secret", &"[redacted]")
             .field("event_type", &self.event_type)
             .field("body", &self.body)
+            .field("request_id", &self.request_id)
             .field("attempts", &self.attempts)
             .finish()
     }
@@ -180,8 +183,14 @@ pub trait WebhookSubscriptionStore: Send + Sync {
 pub trait WebhookOutbox: Send + Sync {
     /// Fan-out enqueue: insert one `pending` delivery per **active** subscription
     /// whose filter matches `event_type` (or is `"*"`). `body` is stored verbatim
-    /// — the exact bytes to POST and sign. Returns the number of rows enqueued.
-    async fn enqueue(&self, event_type: &str, body: &str) -> Result<u64, DppError>;
+    /// — the exact bytes to POST and sign. `request_id` is that of the request
+    /// that caused the event, if one did. Returns the number of rows enqueued.
+    async fn enqueue(
+        &self,
+        event_type: &str,
+        body: &str,
+        request_id: Option<&str>,
+    ) -> Result<u64, DppError>;
 
     /// Enqueue a single delivery for one subscription regardless of its filter
     /// (the `test` endpoint). Returns the number of rows enqueued (0 if the
@@ -191,6 +200,7 @@ pub trait WebhookOutbox: Send + Sync {
         subscription_id: Uuid,
         event_type: &str,
         body: &str,
+        request_id: Option<&str>,
     ) -> Result<u64, DppError>;
 
     /// Rows due for a delivery attempt (`pending`, `next_attempt_at <= now`),
@@ -266,6 +276,7 @@ mod tests {
             secret: "hmac-secret-must-not-leak".into(),
             event_type: "dpp.passport.published".into(),
             body: r#"{"passportId":"x"}"#.into(),
+            request_id: None,
             attempts: 2,
         };
         let rendered = format!("{row:?}");

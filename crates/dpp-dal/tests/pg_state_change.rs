@@ -126,6 +126,7 @@ fn suspension(id: PassportId) -> StateChange {
     .with_webhook(WebhookEvent {
         event_type: SUSPENDED.into(),
         body: r#"{"eventType":"dpp.passport.suspended"}"#.into(),
+        request_id: None,
     })
 }
 
@@ -299,6 +300,7 @@ async fn concurrent_appends_to_one_passport_keep_one_chain() {
         let change = StateChange::new(entry()).with_webhook(WebhookEvent {
             event_type: SUSPENDED.into(),
             body: "{}".into(),
+            request_id: None,
         });
         async move { log.commit(change).await }
     });

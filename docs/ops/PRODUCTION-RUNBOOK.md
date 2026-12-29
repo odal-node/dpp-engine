@@ -397,6 +397,51 @@ settles with the registry. A notification the registry answers as already held (
 it, not that it has applied the handover, and the node has no way to ask, so confirm a
 handover that matters in the registry.
 
+### Logs
+
+Every request the node or the resolver serves has one id:
+
+- the trace id of the caller's `traceparent` header
+  ([W3C Trace Context](https://www.w3.org/TR/trace-context/)), when that header is
+  valid;
+- otherwise the caller's own `x-request-id`, when that is 1 to 128 ASCII characters
+  with no space or control character among them;
+- otherwise a new UUIDv7.
+
+It is answered in the `x-request-id` header. An error answered as JSON also has it in
+the body, as `requestId`, unless the body is over 64 KiB; the header has it either way.
+Every log line written while the request is served carries it as `request_id` on the
+`request` span, beside the method and the route as it is mounted, at every `LOG_LEVEL`.
+That includes the rows of an import, which finish after the upload has been answered.
+The same id is on the audit entries the request writes, and each webhook delivery it
+causes sends it as `X-Odal-Request-Id`.
+
+To follow a request, take the id from the response and search for it in place of
+`REQUEST_ID`:
+
+```bash
+docker compose logs node | grep -F -- 'REQUEST_ID'
+```
+
+The resolver's read of a passport from the node is a request of its own, with its own
+id. A request the resolver's rate limit refuses is answered before it gets one.
+
+#### What never goes into a span or a log field
+
+- A passport's content, or what an uploaded file holds.
+- A credential: an `Authorization` value, an `X-DPP-Credential`, an API key, the admin
+  password or the key store passphrase.
+- Personal data, including what a personal-data record holds.
+- A request's path or query as the caller wrote it.
+
+A line may say who acted and on what: the caller's `userId`, the first 12 characters of
+one of the node's own API keys (the prefix it is looked up by), and the identifiers of
+passports and jobs. This holds for a new log line too, at every level.
+`no_passport_body_token_or_credential_reaches_a_log_line` in
+`crates/dpp-node/tests/smoke.rs` publishes a passport, stores a personal-data record and
+presents API keys, Bearer and Basic credentials and access credentials, and fails if
+one of them is written at `LOG_LEVEL=trace`.
+
 ### Upgrades
 
 1. Back up. Migrations only go forward, so the backup is the rollback.

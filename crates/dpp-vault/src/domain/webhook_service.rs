@@ -124,8 +124,9 @@ impl WebhookService {
         );
         let body =
             serde_json::to_string(&event).map_err(|e| DppError::Serialisation(e.to_string()))?;
+        let request_id = dpp_common::request_id::current();
         self.outbox
-            .enqueue_for(sub.id, &event.event_type, &body)
+            .enqueue_for(sub.id, &event.event_type, &body, request_id.as_deref())
             .await?;
         Ok(())
     }
@@ -217,7 +218,7 @@ mod tests {
 
     #[async_trait]
     impl WebhookOutbox for MemoryOutbox {
-        async fn enqueue(&self, _: &str, _: &str) -> Result<u64, DppError> {
+        async fn enqueue(&self, _: &str, _: &str, _: Option<&str>) -> Result<u64, DppError> {
             Ok(0)
         }
 
@@ -226,6 +227,7 @@ mod tests {
             subscription_id: Uuid,
             event_type: &str,
             body: &str,
+            _: Option<&str>,
         ) -> Result<u64, DppError> {
             self.test_deliveries.lock().unwrap().push((
                 subscription_id,
