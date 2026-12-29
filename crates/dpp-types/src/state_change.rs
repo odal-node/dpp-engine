@@ -99,6 +99,9 @@ pub struct WebhookEvent {
     pub event_type: String,
     /// The exact bytes to POST and sign: the serialised event envelope.
     pub body: String,
+    /// The id of the request that caused the event, sent with each delivery.
+    /// `None` for an event no request caused.
+    pub request_id: Option<String>,
 }
 
 /// One state change: everything written for it commits together.

@@ -52,6 +52,7 @@ A `POST` with the event envelope as the body:
 | `X-Odal-Signature` | `t=<unix-seconds>,v1=<hex HMAC>` |
 | `X-Odal-Delivery` | Delivery id, stable across retries. De-duplicate on it |
 | `X-Odal-Event` | The subject, for example `dpp.passport.published` |
+| `X-Odal-Request-Id` | The id of the request that caused the event. Absent when no request did, as for a dated-obligation notice. Quote it to the node's operator to find the request in the logs. The signature does not cover it, so decide nothing by it |
 | `Content-Type` | `application/json` |
 
 ```json

@@ -43,6 +43,7 @@ struct Received {
     signature: String,
     delivery: String,
     event: String,
+    request_id: Option<String>,
     body: String,
 }
 
@@ -73,6 +74,10 @@ async fn receive_hook(
         signature: h("X-Odal-Signature"),
         delivery: h("X-Odal-Delivery"),
         event: h("X-Odal-Event"),
+        request_id: headers
+            .get("X-Odal-Request-Id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned),
         body,
     });
     if st.fail.load(Ordering::SeqCst) {
@@ -165,7 +170,7 @@ async fn delivers_signed_and_honours_subject_filter() {
     // Enqueue a `published` event — only the wildcard sub matches.
     let body = r#"{"eventType":"dpp.passport.published","data":{"passportId":"p-1"}}"#;
     let enqueued = outbox
-        .enqueue("dpp.passport.published", body)
+        .enqueue("dpp.passport.published", body, Some("request-1"))
         .await
         .expect("enqueue");
     assert_eq!(enqueued, 1, "only the wildcard subscription matches");
@@ -188,6 +193,11 @@ async fn delivers_signed_and_honours_subject_filter() {
     assert_eq!(d.event, "dpp.passport.published");
     assert_eq!(d.delivery, delivery_id, "X-Odal-Delivery is the row id");
     assert_eq!(d.body, body, "body delivered verbatim");
+    assert_eq!(
+        d.request_id.as_deref(),
+        Some("request-1"),
+        "X-Odal-Request-Id names the request the event came from"
+    );
 
     // …and a signature valid for the exact body it received…
     assert!(
@@ -221,7 +231,7 @@ async fn a_stop_during_a_delivery_records_it_and_starts_no_other() {
     for passport in ["p-1", "p-2"] {
         let body = format!(r#"{{"data":{{"passportId":"{passport}"}}}}"#);
         outbox
-            .enqueue("dpp.passport.published", &body)
+            .enqueue("dpp.passport.published", &body, None)
             .await
             .expect("enqueue");
     }
@@ -249,7 +259,7 @@ async fn retries_then_exhausts_then_reconstructed_outbox_redelivers() {
     receiver.fail.store(true, Ordering::SeqCst);
     let failing_id = subscribe(&store, &url, &["*"]).await;
     outbox
-        .enqueue("dpp.passport.published", r#"{"n":1}"#)
+        .enqueue("dpp.passport.published", r#"{"n":1}"#, None)
         .await
         .unwrap();
     let stats = drain_once(&outbox, &client, 50, true, &CancellationToken::new()).await;
@@ -288,7 +298,7 @@ async fn retries_then_exhausts_then_reconstructed_outbox_redelivers() {
     // DB is redelivered by the new outbox.
     receiver.fail.store(false, Ordering::SeqCst);
     let enq = outbox
-        .enqueue("dpp.passport.published", r#"{"n":2}"#)
+        .enqueue("dpp.passport.published", r#"{"n":2}"#, None)
         .await
         .unwrap();
     assert_eq!(enq, 1, "one active subscription → one fresh delivery");
@@ -299,5 +309,10 @@ async fn retries_then_exhausts_then_reconstructed_outbox_redelivers() {
     assert_eq!(
         stats.delivered, 1,
         "reconstructed outbox redelivers the pending row"
+    );
+    assert_eq!(
+        receiver.received.lock().unwrap().last().unwrap().request_id,
+        None,
+        "an event no request caused is sent without the header"
     );
 }
