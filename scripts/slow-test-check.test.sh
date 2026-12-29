@@ -122,7 +122,8 @@ expect both_over_the_budget_pass 0
 check each_over_the_budget_is_asked_for_and_nothing_else grep -qxF \
     '(binary_id(=node::flow) & test(=first)) | (binary_id(=dal::pg) & test(=inner::second))' \
     "$dir/asked"
-check they_run_one_at_a_time grep -qxF -- '--test-threads' "$dir/asked"
+check they_run_one_at_a_time \
+    test "$(grep -xF -A 1 -e '--test-threads' "$dir/asked" | tail -n 1)" = 1
 
 new_case within "node::flow quick 9.999"
 run_gate -- bash again.sh
@@ -135,19 +136,22 @@ new_case broken "node::flow first 11.000"
 second_run "node::flow first 1.000"
 echo 100 > "$dir/status"
 run_gate -- bash again.sh
-expect a_second_run_that_fails_clears_nothing 1 "node::flow::first"
+expect a_second_run_that_fails_clears_nothing 1 \
+    "node::flow::first  (no successful result when run again)"
 
 new_case absent "node::flow first 11.000"
 second_run "node::flow another 1.000"
 run_gate -- bash again.sh
-expect a_test_missing_from_the_second_run_fails 1 "node::flow::first  (not run again)"
+expect a_test_missing_from_the_second_run_fails 1 \
+    "node::flow::first  (no successful result when run again)"
 
 # The first run's own JUnit is where the second one is written, so a command that
 # wrote nothing must not be read as having answered.
 new_case stale "node::flow first 11.000"
 junit "$dir/target/nextest/default/junit.xml" "node::flow first 1.000"
 run_gate -- bash again.sh
-expect a_report_left_from_before_is_not_read 1 "node::flow::first  (not run again)"
+expect a_report_left_from_before_is_not_read 1 \
+    "node::flow::first  (no successful result when run again)"
 
 new_case no_command "node::flow first 11.000"
 run_gate

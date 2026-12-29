@@ -212,7 +212,7 @@ for entry in ${over[@]+"${over[@]}"}; do
     if [ -n "$secs_again" ]; then
         note="  (${secs_again}s when run again)"
     elif [ "${#again[@]}" -gt 0 ]; then
-        note="  (not run again)"
+        note="  (no successful result when run again)"
     fi
     violations="$violations
   ${secs}s  ${id}${note}"
