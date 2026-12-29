@@ -1,0 +1,43 @@
+get:
+  operationId: publicGetUnsoldGoodsDisclosure
+  summary: Fetch a published unsold-goods report
+  description: >-
+    Returns the exact JSON payload bytes signed at publication, base64url-decoded
+    from the stored JWS and never re-serialized. The payload is validated against
+    dpp-core 0.25.0's versioned unsold-goods report schema. Sustainability-report
+    publications have no JSON artifact and return 404.
+  tags:
+    - Public (Vault)
+  security: []
+  parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    '200':
+      description: Exact signed report payload.
+      headers:
+        Cache-Control:
+          description: Short-lived public cache, matching the public passport page.
+          schema:
+            type: string
+          example: public, max-age=30, stale-while-revalidate=15
+      content:
+        application/json:
+          schema:
+            $ref: ../../components/schemas/unsold-goods/UnsoldGoodsReport.yaml
+    '404':
+      description: Unknown publication id or a sustainability-report publication with no report payload.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml
+    '500':
+      description: Stored JWS or its JSON payload is malformed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml

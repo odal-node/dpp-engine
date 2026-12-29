@@ -1,0 +1,42 @@
+get:
+  operationId: publicGetUnsoldGoodsDisclosureTable
+  summary: Fetch an embeddable Annex I table
+  description: >-
+    Returns only the HTML table rendered from dpp-core's preformatted Annex I
+    column headings and row cells. Sustainability-report publications have no
+    table and return 404.
+  tags:
+    - Public (Vault)
+  security: []
+  parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    '200':
+      description: Embeddable Annex I table fragment.
+      headers:
+        Cache-Control:
+          description: Short-lived public cache, matching the public passport page.
+          schema:
+            type: string
+          example: public, max-age=30, stale-while-revalidate=15
+      content:
+        text/html:
+          schema:
+            type: string
+    '404':
+      description: Unknown publication id or a sustainability-report publication with no table.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml
+    '500':
+      description: Stored JWS or its JSON payload is malformed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml

@@ -12,10 +12,7 @@ required:
 additionalProperties: false
 properties:
   report:
-    type: object
-    description: >-
-      dpp-core's v2.1.0 versioned unsold-goods JSON Schema. The node validates
-      this report against that schema at runtime.
+    $ref: ./UnsoldGoodsReport.yaml
   excluded:
     type: array
     items:

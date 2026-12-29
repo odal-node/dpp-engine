@@ -55,6 +55,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   sustainability report can be published in its place. A published version never changes: a
   correction names the version it replaces. The list for the operator has every version, and
   marks a year's latest one when a discard record was added after it.
+- **Each published year is served publicly as a page, an embeddable table and signed JSON
+  (#646, #795).** The table has the cells of core's Annex I table. The JSON is the signed
+  payload byte for byte, and its signature is served detached beside it. A year published in
+  a sustainability report is a link to that report.
 
 ### Removed
 

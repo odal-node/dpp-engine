@@ -2613,6 +2613,7 @@ dependencies = [
  "dpp-digital-link",
  "dpp-domain",
  "dpp-registry",
+ "dpp-render",
  "dpp-rules",
  "dpp-types",
  "dpp-vc",
