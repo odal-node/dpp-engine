@@ -37,6 +37,7 @@
 //! rather than carrying an explicit put/remove action.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// The object key a passport's machine-readable snapshot is written at,
@@ -205,6 +206,13 @@ pub struct SnapshotReconcileRow {
     pub passport_id: PassportId,
     /// Attempts made so far (pre-increment).
     pub attempts: i32,
+    /// When the row was last written, by the store's clock. Queueing the passport
+    /// again writes it, so this is what the `mark_*` calls of [`SnapshotOutbox`]
+    /// know a newer change by.
+    pub written_at: DateTime<Utc>,
+    /// When the row was read, by the same clock. That is before the passport is
+    /// read, so a change the pass did not see is later than this.
+    pub read_at: DateTime<Utc>,
 }
 
 /// Aggregate counts for boot reconciliation and gauges.
@@ -243,6 +251,16 @@ pub struct SnapshotOutboxCounts {
 /// closed by a periodic reconciliation sweep, not by a transaction — a sweep
 /// also repairs the divergences a transaction cannot (an `exhausted` row, a
 /// bucket restored from backup, an object removed by hand).
+///
+/// # A change made during a reconcile
+///
+/// The status is read before the object is written, and writing it takes as long
+/// as the object store does. A passport suspended in between is queued again, on
+/// the one row it has. So the three `mark_*` calls take the row as [`Self::due`]
+/// gave it and write nothing when it has been queued since: they answer
+/// `Ok(false)` and the row stays pending. Written regardless, the outcome of the
+/// old state would settle the new one, and the snapshot of a suspended passport
+/// would stay public with nothing left to remove it.
 #[async_trait]
 pub trait SnapshotOutbox: Send + Sync {
     /// Record that `passport_id`'s public state changed and the static tier must
@@ -307,16 +325,34 @@ pub trait SnapshotOutbox: Send + Sync {
     /// oldest first, capped at `limit`.
     async fn due(&self, limit: i64) -> Result<Vec<SnapshotReconcileRow>, DppError>;
 
-    /// Terminal success: the static tier now matches the passport's state.
-    async fn mark_reconciled(&self, id: uuid::Uuid) -> Result<(), DppError>;
+    /// Terminal success: the static tier now matches the state the passport had
+    /// when `row` was read, and `reconciled_at` says so. A change after that moment
+    /// is one [`Self::enqueue_divergent`] finds, even if it was never queued.
+    ///
+    /// `Ok(false)` when the row was queued again since it was read.
+    async fn mark_reconciled(&self, row: &SnapshotReconcileRow) -> Result<bool, DppError>;
 
     /// Transient failure: increment `attempts`, push `next_attempt_at` out by an
     /// exponential backoff, keep the row `pending`.
-    async fn mark_attempt_failed(&self, id: uuid::Uuid, message: String) -> Result<(), DppError>;
+    ///
+    /// `Ok(false)` when the row was queued again since it was read, so that a new
+    /// change does not wait out the backoff of an old one.
+    async fn mark_attempt_failed(
+        &self,
+        row: &SnapshotReconcileRow,
+        message: String,
+    ) -> Result<bool, DppError>;
 
     /// Terminal failure: mark `exhausted` and store the reason. The row stays for
     /// audit and is re-armed by the next state change — it is never deleted.
-    async fn mark_exhausted(&self, id: uuid::Uuid, message: String) -> Result<(), DppError>;
+    ///
+    /// `Ok(false)` when the row was queued again since it was read: a new change
+    /// has its own attempts to spend.
+    async fn mark_exhausted(
+        &self,
+        row: &SnapshotReconcileRow,
+        message: String,
+    ) -> Result<bool, DppError>;
 
     /// Counts by status, for boot reconciliation logs and gauges.
     async fn status_counts(&self) -> Result<SnapshotOutboxCounts, DppError>;

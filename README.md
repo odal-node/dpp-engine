@@ -27,6 +27,9 @@ the Apache-2.0 Rust library that holds the data model, schemas and regulatory ru
 > yet. The HTTP API and the database schema still change between minor versions. The
 > [roadmap](https://odal-node.io/roadmap/) lists what is available today and what is
 > planned.
+>
+> It is developed with AI coding assistants under one maintainer, and is not
+> independently audited.
 
 ## Quick start
 
@@ -237,11 +240,13 @@ Design points an integrator will meet:
 - **Transactional outbox.** The EU registry submission is written in the same
   transaction as the publish, then drained with retry and backoff, so a crash
   between the two loses nothing.
-- **Fail-fast startup.** The node refuses to start on sample credentials in any
-  profile. Under `NODE_PROFILE=production` it also refuses while a required adapter
-  (compliance, seal, EU registry) is a stub. Each adapter's mode is reported on the
-  authenticated `GET /vault/api/v1/node/state` and as a `trust_mode` gauge on the
-  private metrics listener; the public `/health` reports liveness only.
+- **Fail-fast startup.** The node refuses to start on sample credentials.
+  `ALLOW_DEV_CREDENTIALS=true` lifts that under a development profile, and under any
+  other the node refuses the switch itself. Under `NODE_PROFILE=production` it also
+  refuses while a required adapter (compliance, seal, EU registry) is a stub. Each
+  adapter's mode is reported on the authenticated `GET /vault/api/v1/node/state` and as
+  a `trust_mode` gauge on the private metrics listener; the public `/health` reports
+  liveness only.
 - **Wasm plugin sandbox.** Product group plugins run under wasmtime with fuel
   metering, a memory cap and no WASI capabilities. Plugins must be signed unless
   `ALLOW_UNSIGNED_PLUGINS=true` under a development profile. A plugin that declares

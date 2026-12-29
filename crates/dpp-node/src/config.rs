@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use dpp_domain::ports::registry_sync::ServiceProviderRef;
+use dpp_types::trust::NodeProfile;
 
 /// Unified runtime config for the `dpp-node` single binary.
 ///
@@ -181,6 +182,10 @@ impl NodeConfig {
             .map(|v| v.trim().eq_ignore_ascii_case("true"))
             .unwrap_or(false);
         ensure_key_store_path(&key_store_path)?;
+        ensure_dev_credentials_profile(
+            allow_dev_credentials,
+            NodeProfile::from_env().context("Invalid NODE_PROFILE")?,
+        )?;
         ensure_bootstrap_credentials(
             admin_username.as_deref(),
             admin_password.as_deref(),
@@ -331,16 +336,16 @@ fn snapshot_provider(
     Ok(Some(provider))
 }
 
-/// Credential values that shipped as live assignments in `.env.example`, so a
-/// node bootstrapped with `cp .env.example .env` inherited them verbatim.
+/// Well-known sample credentials. A node that runs on them has an admin login and a key
+/// store passphrase anyone can look up, so [`ensure_bootstrap_credentials`] refuses them.
 ///
 /// Matched case-insensitively and after trimming, because the failure being
 /// prevented is "the operator never changed this", not "the operator chose a
-/// weak-but-deliberate value" — judging general password strength is not this
-/// function's job and would be the wrong control to put at boot.
-const SHIPPED_ADMIN_USERNAME: &str = "admin";
-const SHIPPED_ADMIN_PASSWORD: &str = "admin";
-const SHIPPED_KEY_STORE_PASSPHRASE: &str = "dev-passphrase-change-in-prod";
+/// weak-but-deliberate value": judging general password strength is not this
+/// check's job and would be the wrong control to put at boot.
+const SAMPLE_ADMIN_USERNAME: &str = "admin";
+const SAMPLE_ADMIN_PASSWORD: &str = "admin";
+const SAMPLE_KEY_STORE_PASSPHRASE: &str = "dev-passphrase-change-in-prod";
 
 /// Escape hatch for the one legitimate case: a throwaway local node where the
 /// placeholder values are exactly what you want.
@@ -388,27 +393,43 @@ fn ensure_key_store_path(key_store_path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Refuse to boot on the credential placeholders this repo used to ship.
+/// Refuse `ALLOW_DEV_CREDENTIALS=true` outside `NODE_PROFILE=development`.
+///
+/// The placeholders it lets through are public: with them, anyone who can reach the node
+/// is its admin, and anyone who reads the key store file can sign as the operator. The
+/// switch is for a throwaway local node, so a sandbox node refuses it too, as it does
+/// `ALLOW_UNSIGNED_PLUGINS`.
+///
+/// # Errors
+/// A message naming both variables, when the switch is on under another profile.
+fn ensure_dev_credentials_profile(allow_dev: bool, profile: NodeProfile) -> Result<()> {
+    let refusing = match profile {
+        NodeProfile::Development => return Ok(()),
+        NodeProfile::Sandbox => "sandbox",
+        NodeProfile::Production => "production",
+    };
+    anyhow::ensure!(
+        !allow_dev,
+        "NODE_PROFILE={refusing} refuses {ALLOW_DEV_CREDENTIALS}=true — the placeholder \
+         credentials are public, and are accepted only under NODE_PROFILE=development. \
+         Remove {ALLOW_DEV_CREDENTIALS} and set credentials you generate."
+    );
+    Ok(())
+}
+
+/// Refuse to boot on well-known sample credentials.
 ///
 /// `ADMIN_USERNAME`/`ADMIN_PASSWORD` back a `Basic`-scheme credential that
-/// authenticates as full admin with no API-key row behind it — so it also
-/// bypasses the self-revocation guard — and `KEY_STORE_PASSPHRASE` protects the
-/// Ed25519 key every passport is signed with. Both were live assignments in
-/// `.env.example`, whose own header says `cp .env.example .env`, so the default
-/// path produced a node whose most powerful credential was public knowledge.
+/// authenticates as full admin with no API-key row behind it, so it also bypasses the
+/// self-revocation guard, and `KEY_STORE_PASSPHRASE` protects the key every passport is
+/// signed with.
 ///
 /// This is a pure function so it is testable without mutating process-global
-/// environment state, matching `ensure_signing_policy` in `plugins.rs` — which
-/// is why `allow_dev` is a parameter rather than a `std::env::var` call in the
-/// body. It used to be the latter, and the difference was not academic: the
-/// `justfile` loads `.env`, a developer `.env` sets `ALLOW_DEV_CREDENTIALS=true`
-/// because that is what it is for, and so `just check` handed the escape hatch
-/// to the three tests whose whole purpose is to prove the placeholders are
-/// refused. They failed on every machine set up for development and passed in
-/// CI, where no `.env` exists — the gate was green exactly where nobody was
-/// running it.
+/// environment state, matching `ensure_signing_policy` in `plugins.rs`. That is why
+/// `allow_dev` is a parameter: a developer's `.env` sets `ALLOW_DEV_CREDENTIALS=true`,
+/// and a test that read the variable itself would depend on who ran it.
 ///
-/// It deliberately checks only for the *shipped literals*: a boot-time password
+/// It deliberately checks only for these sample values: a boot-time password
 /// strength policy is a different control with a different failure mode, and
 /// bundling the two would make this one arguable.
 ///
@@ -441,15 +462,14 @@ fn ensure_bootstrap_credentials(
         return Ok(());
     }
 
-    let matches_shipped = |value: &str, shipped: &str| value.trim().eq_ignore_ascii_case(shipped);
+    let is_sample = |value: &str, sample: &str| value.trim().eq_ignore_ascii_case(sample);
 
-    if matches_shipped(key_store_passphrase, SHIPPED_KEY_STORE_PASSPHRASE) {
+    if is_sample(key_store_passphrase, SAMPLE_KEY_STORE_PASSPHRASE) {
         anyhow::bail!(
-            "KEY_STORE_PASSPHRASE is still the placeholder this repo used to ship — refusing \
-             to boot. Anyone with the repository can decrypt this key store and forge \
-             passports that verify against your DID. Generate one with \
-             `openssl rand -base64 32`, or set {ALLOW_DEV_CREDENTIALS}=true for a throwaway \
-             local node."
+            "KEY_STORE_PASSPHRASE is a well-known sample value — refusing to boot. Anyone who \
+             gets the file can decrypt this key store and forge passports that verify \
+             against your DID. Generate one with `openssl rand -base64 32`, or set \
+             {ALLOW_DEV_CREDENTIALS}=true for a throwaway local node."
         );
     }
 
@@ -457,15 +477,15 @@ fn ensure_bootstrap_credentials(
     // reachable credential. A stray `ADMIN_USERNAME=admin` with no password
     // authenticates nothing and must not block a boot.
     if let (Some(user), Some(pass)) = (admin_username, admin_password)
-        && matches_shipped(user, SHIPPED_ADMIN_USERNAME)
-        && matches_shipped(pass, SHIPPED_ADMIN_PASSWORD)
+        && is_sample(user, SAMPLE_ADMIN_USERNAME)
+        && is_sample(pass, SAMPLE_ADMIN_PASSWORD)
     {
         anyhow::bail!(
-            "ADMIN_USERNAME/ADMIN_PASSWORD are still `admin`/`admin`, the placeholder this \
-             repo used to ship — refusing to boot. That credential authenticates as full \
-             admin over HTTP Basic and can revoke every API key. Set both to values you \
-             generate, unset them once the first API key is minted, or set \
-             {ALLOW_DEV_CREDENTIALS}=true for a throwaway local node."
+            "ADMIN_USERNAME/ADMIN_PASSWORD are `admin`/`admin`, a well-known sample — refusing \
+             to boot. That credential authenticates as full admin over HTTP Basic and can \
+             revoke every API key. Set both to values you generate, unset them once the \
+             first API key is minted, or set {ALLOW_DEV_CREDENTIALS}=true for a throwaway \
+             local node."
         );
     }
 
@@ -478,31 +498,18 @@ mod bootstrap_credentials {
     //! no `#[serial]` — the escape hatch included, now that it is a parameter
     //! rather than a `std::env::var` read inside the guard.
     //!
-    //! That exception was not free. `just check` loads `.env`, a developer
-    //! `.env` sets `ALLOW_DEV_CREDENTIALS=true` because that is what it is for,
-    //! and the three "the placeholders are refused" tests inherited it — so
-    //! they failed on every machine set up for development and passed in CI,
-    //! where there is no `.env`. A test whose subject is a process-global reads
-    //! that global from whoever ran it.
-    use super::ensure_bootstrap_credentials;
+    //! A developer's `.env` sets `ALLOW_DEV_CREDENTIALS=true`, and `just check` loads it. A
+    //! test that read the variable would answer differently on that machine and in CI.
+    use super::{NodeProfile, ensure_bootstrap_credentials, ensure_dev_credentials_profile};
 
     const GOOD_PASS: &str = "PmDq0aUu0kXwQ0nS+9kQ0Q==";
 
     mod key_store_path {
         use super::super::ensure_key_store_path;
 
-        /// A stand-in for the value found in a working `.env` on a developer
-        /// machine, which had written an Ed25519 key store to the repository
-        /// root.
-        ///
-        /// Deliberately all-zero rather than that value. What the guard reads is
-        /// the *shape* — 44 base64 characters decoding to 32 bytes — so a
-        /// synthetic value exercises it identically, and this repository is
-        /// public. The real one protected nothing (it sat in `KEY_STORE_PATH`
-        /// and so was never used to encrypt anything), but it is character for
-        /// character an `openssl rand -base64 32` output, which is
-        /// indistinguishable from a live key to every secret scanner that will
-        /// ever read this file.
+        /// The shape the guard looks for: 44 base64 characters that decode to 32 bytes,
+        /// as `openssl rand -base64 32` prints them. All zero, so no secret scanner takes
+        /// it for a live key.
         const GENERATED_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
         #[test]
@@ -555,7 +562,7 @@ mod bootstrap_credentials {
     }
 
     #[test]
-    fn the_shipped_admin_pair_is_refused() {
+    fn the_sample_admin_pair_is_refused() {
         let err = ensure_bootstrap_credentials(Some("admin"), Some("admin"), GOOD_PASS, false)
             .expect_err("`admin`/`admin` must not boot");
         assert!(err.to_string().contains("ADMIN_USERNAME/ADMIN_PASSWORD"));
@@ -564,16 +571,16 @@ mod bootstrap_credentials {
     /// Trimming and case-folding, because the failure being prevented is "never
     /// changed it", and `ADMIN_PASSWORD=Admin ` is the same non-change.
     #[test]
-    fn the_shipped_pair_is_matched_loosely() {
+    fn the_sample_pair_is_matched_loosely() {
         assert!(
             ensure_bootstrap_credentials(Some(" Admin"), Some("ADMIN "), GOOD_PASS, false).is_err()
         );
     }
 
     #[test]
-    fn the_shipped_key_store_passphrase_is_refused() {
+    fn the_sample_key_store_passphrase_is_refused() {
         let err = ensure_bootstrap_credentials(None, None, "dev-passphrase-change-in-prod", false)
-            .expect_err("the shipped passphrase must not boot");
+            .expect_err("the sample passphrase must not boot");
         assert!(err.to_string().contains("KEY_STORE_PASSPHRASE"));
     }
 
@@ -593,12 +600,12 @@ mod bootstrap_credentials {
     /// Only a *pair* constructs the local-admin provider, so a lone
     /// `ADMIN_USERNAME=admin` authenticates nothing and must not block a boot.
     #[test]
-    fn a_lone_shipped_username_is_not_a_credential() {
+    fn a_lone_sample_username_is_not_a_credential() {
         assert!(ensure_bootstrap_credentials(Some("admin"), None, GOOD_PASS, false).is_ok());
         assert!(ensure_bootstrap_credentials(None, Some("admin"), GOOD_PASS, false).is_ok());
     }
 
-    /// The guard checks for the shipped literals, not for password strength.
+    /// The guard checks for the sample values, not for password strength.
     /// A weak-but-deliberate choice is the operator's to make; conflating the
     /// two would make this guard arguable and therefore disabled.
     #[test]
@@ -622,6 +629,24 @@ mod bootstrap_credentials {
             true,
         );
         assert!(allowed.is_ok(), "the dev escape hatch must permit them");
+    }
+
+    /// A node that is not a development one refuses the switch itself, whatever the
+    /// credentials are: one that is set but not needed today is one edit away from it.
+    #[test]
+    fn the_escape_hatch_is_refused_outside_development() {
+        for (profile, name) in [
+            (NodeProfile::Sandbox, "sandbox"),
+            (NodeProfile::Production, "production"),
+        ] {
+            let msg = ensure_dev_credentials_profile(true, profile)
+                .expect_err(name)
+                .to_string();
+            assert!(msg.contains(&format!("NODE_PROFILE={name}")), "{msg}");
+            assert!(msg.contains("ALLOW_DEV_CREDENTIALS=true"), "{msg}");
+            assert!(ensure_dev_credentials_profile(false, profile).is_ok());
+        }
+        assert!(ensure_dev_credentials_profile(true, NodeProfile::Development).is_ok());
     }
 
     /// The escape hatch is for placeholders, not for an absent passphrase —
@@ -843,6 +868,8 @@ mod tests {
             "SNAPSHOT_PROVIDER_SCHEME",
             "SNAPSHOT_PROVIDER_VALUE",
             "SNAPSHOT_PROVIDER_COUNTRY",
+            "NODE_PROFILE",
+            "ALLOW_DEV_CREDENTIALS",
         ] {
             unsafe { std::env::remove_var(key) };
         }
@@ -931,6 +958,26 @@ mod tests {
         assert!(result.is_err());
         let msg = result.unwrap_err().to_string();
         assert!(msg.contains("DATABASE_URL"));
+    }
+
+    /// The switch and the profile as an operator sets them: production does not start.
+    #[test]
+    #[serial]
+    fn a_production_node_does_not_boot_with_the_sample_credentials_switch() {
+        set_required_env();
+        unsafe {
+            std::env::set_var("ALLOW_DEV_CREDENTIALS", "true");
+            std::env::set_var("NODE_PROFILE", "production");
+        }
+        let production = NodeConfig::from_env()
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        unsafe { std::env::remove_var("NODE_PROFILE") };
+        let development = NodeConfig::from_env().map(|_| ());
+        clear_env();
+        let msg = production.expect_err("production must refuse the switch");
+        assert!(msg.contains("ALLOW_DEV_CREDENTIALS=true"), "{msg}");
+        assert!(development.is_ok(), "{development:?}");
     }
 
     /// The value lands inside every signed carrier, so a node that would have
