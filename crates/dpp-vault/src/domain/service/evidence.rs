@@ -6,7 +6,12 @@
 
 use std::collections::BTreeMap;
 
-use dpp_domain::{error::DppError, passport::PassportId, status::PassportStatus};
+use dpp_domain::{
+    error::DppError,
+    graph::DEFAULT_DEPTH_CAP,
+    passport::{ComponentRef, PassportId},
+    status::PassportStatus,
+};
 use dpp_types::audit::PassportAuditEntry;
 use dpp_types::evidence::{
     DossierManifest, DossierV1, EvidenceDossierRecord, EvidenceDossierSummary, SignedLayer,
@@ -16,7 +21,10 @@ use dpp_types::transfer::{ChainError, RefusedChain};
 use uuid::Uuid;
 
 use super::PassportService;
-use crate::domain::verify::{DossierParseError, IssuerDocument, UploadedDossier};
+use crate::domain::verify::{
+    DEFAULT_NODE_CAP, DossierParseError, IssuerDocument, TreeReport, UploadedDossier,
+    fetch_public_json, verify_tree,
+};
 
 impl PassportService {
     /// Generate an evidence dossier for a passport and persist it. Returns
@@ -183,6 +191,31 @@ impl PassportService {
             .map_err(|_| ChainError::Refused(refused))
     }
 
+    /// Walk the component tree below `component_refs`: each node's pin, and the
+    /// signature of each node whose pin matched. Components are fetched over the
+    /// guarded outbound path, and issuer documents through the issuer directory.
+    pub(crate) async fn verify_component_tree(
+        &self,
+        component_refs: &[ComponentRef],
+    ) -> TreeReport {
+        let issuer_document = |did: String, now: bool| async move {
+            let directory = self.issuer_directory.as_ref()?;
+            if now {
+                directory.did_document_now(&did).await
+            } else {
+                directory.did_document(&did).await
+            }
+        };
+        verify_tree(
+            component_refs,
+            fetch_public_json,
+            issuer_document,
+            DEFAULT_DEPTH_CAP,
+            DEFAULT_NODE_CAP,
+        )
+        .await
+    }
+
     /// Assemble the evidence dossier for a passport. Requires the passport to
     /// have been published at least once (a `Draft` has no signature to
     /// export yet).
@@ -281,13 +314,7 @@ impl PassportService {
         let component_graph = if passport.component_refs.is_empty() {
             None
         } else {
-            let report = crate::domain::verify::verify_tree(
-                &passport.component_refs,
-                crate::domain::verify::fetch_public_json,
-                dpp_domain::graph::DEFAULT_DEPTH_CAP,
-                crate::domain::verify::DEFAULT_NODE_CAP,
-            )
-            .await;
+            let report = self.verify_component_tree(&passport.component_refs).await;
             Some(serde_json::to_value(report).map_err(|e| DppError::Serialisation(e.to_string()))?)
         };
 

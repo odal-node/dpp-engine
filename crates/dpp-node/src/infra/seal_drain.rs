@@ -242,25 +242,27 @@ pub struct SealAudit {
     /// Seals that cover their passport's current signature **and** whose
     /// certificate nothing has been shown to fail.
     ///
-    /// The second half is weaker than it looks, deliberately. A certificate that
-    /// is expired *now* with nothing attesting when the seal was made stays
-    /// here: EN 319 102-1 calls that indeterminate, not failed, and treating it
-    /// otherwise would eventually condemn every seal this node holds.
+    /// Indeterminate under EN 319 102-1, not passed: no chain was validated.
     pub sound: u64,
-    /// Seals whose signature is sound and whose **certificate** was not, at the
-    /// moment they were made.
-    ///
-    /// Revoked before sealing, or outside its validity window, with an attested
-    /// time to prove the order — `TOTAL-FAILED` under EN 319 102-1 with a
-    /// certificate sub-indication.
+    /// Seals whose signature is sound and whose **certificate** was not yet
+    /// valid at an attested time — `TOTAL-FAILED` / `NOT_YET_VALID` under
+    /// EN 319 102-1.
     ///
     /// Counted apart from [`Self::broken`] because the two need opposite
     /// actions. A broken seal is repairable: buy another one, and the
-    /// replacement is sound. A seal made under a revoked certificate is not —
+    /// replacement is sound. A seal older than its certificate is not —
     /// the same backend would produce another seal under the same certificate —
     /// so folding these into `broken` would put them in front of a repair route
     /// that cannot help them.
     pub certificate_failed: u64,
+    /// Seals that cover their passport's current signature and whose certificate
+    /// is revoked or outside its validity period, with nothing showing that the
+    /// seal was made while it was good.
+    ///
+    /// EN 319 102-1 calls that indeterminate, so it is counted apart from
+    /// [`Self::certificate_failed`]: certificates expire, and calling these
+    /// failed would eventually condemn every seal without a believed time stamp.
+    pub certificate_unconfirmed: u64,
     /// Seals over a **different** digest — ordinarily a passport re-published
     /// after sealing, which is not a defect.
     pub superseded: u64,
@@ -305,6 +307,7 @@ impl SealAudit {
             checked,
             sound,
             certificate_failed,
+            certificate_unconfirmed,
             superseded,
             broken,
             unreadable,
@@ -318,6 +321,7 @@ impl SealAudit {
         self.checked += checked;
         self.sound += sound;
         self.certificate_failed += certificate_failed;
+        self.certificate_unconfirmed += certificate_unconfirmed;
         self.superseded += superseded;
         self.broken += broken;
         self.unreadable += unreadable;
@@ -610,7 +614,17 @@ pub async fn audit_seals_once(
                         continue;
                     }
                     SealFinding::Sound { finding, expires } => {
-                        audit.sound += 1;
+                        if status.certificate_unconfirmed() {
+                            audit.certificate_unconfirmed += 1;
+                            tracing::debug!(
+                                passport_id = %row.passport_id,
+                                sub_indication = ?status.sub_indication,
+                                "a stored seal's certificate is revoked or outside its validity \
+                                 period, and nothing shows that the seal was made while it was good"
+                            );
+                        } else {
+                            audit.sound += 1;
+                        }
                         (finding, expires)
                     }
                 };
@@ -1560,7 +1574,7 @@ mod renewal_tests {
         let now = chrono::Utc::now();
         let failed = dpp_types::SealValidationStatus {
             indication: dpp_types::ValidationIndication::TotalFailed,
-            sub_indication: Some(dpp_types::ValidationSubIndication::Revoked),
+            sub_indication: Some(dpp_types::ValidationSubIndication::NotYetValid),
         };
 
         for freshness in [
@@ -1625,6 +1639,7 @@ mod renewal_tests {
             checked: 11,
             sound: 7,
             certificate_failed: 3,
+            certificate_unconfirmed: 23,
             superseded: 5,
             broken: 2,
             unreadable: 1,
@@ -1642,6 +1657,7 @@ mod renewal_tests {
         assert_eq!(walk.checked, 22);
         assert_eq!(walk.sound, 14);
         assert_eq!(walk.certificate_failed, 6);
+        assert_eq!(walk.certificate_unconfirmed, 46);
         assert_eq!(walk.superseded, 10);
         assert_eq!(walk.broken, 4);
         assert_eq!(walk.unreadable, 2);

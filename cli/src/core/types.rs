@@ -204,6 +204,19 @@ pub struct TreeReport {
     pub nodes_checked: Option<u64>,
     /// Root-to-node path naming where the walk broke, when it did.
     pub failures: Vec<String>,
+    /// The worst of the components' signature answers, as the node words it.
+    /// `None` when it states none.
+    pub signatures: Option<String>,
+    /// The signature answer of each component that has one.
+    pub components: Vec<ComponentSignature>,
+}
+
+/// What the node says about one component's signature.
+pub struct ComponentSignature {
+    pub path: String,
+    pub signature: String,
+    /// The `did:web` the component's proof names, where it names one.
+    pub signed_by: Option<String>,
 }
 
 // ── Regulatory catalog ───────────────────────────────────────────────────────

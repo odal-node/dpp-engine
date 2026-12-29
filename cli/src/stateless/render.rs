@@ -7,7 +7,7 @@ use std::io::Write as _;
 
 use anyhow::Result;
 use console::style;
-use dpp_types::evidence::{CheckStatus, VerificationReport};
+use dpp_types::evidence::{CheckStatus, ISSUER_KEY_CHECK, VerificationReport};
 use dpp_vc::SnapshotBound;
 
 use crate::config::{Config, EnvKind};
@@ -377,15 +377,27 @@ pub fn render_verification_report(report: &VerificationReport, target: &str) {
         }
     }
     println!();
+    println!("{}", verification_verdict(report));
+}
+
+/// The closing line of `odal verify`.
+fn verification_verdict(report: &VerificationReport) -> &'static str {
     if report.all_verified() {
-        println!("VERIFIED — every check passed.");
+        "VERIFIED — every check passed."
     } else if !report.any_failed() {
-        println!(
+        let signer_unconfirmed = report
+            .checks
+            .iter()
+            .any(|c| c.name == ISSUER_KEY_CHECK && c.status.is_unconfirmed());
+        if signer_unconfirmed {
             "INTACT, SIGNER NOT CONFIRMED — nothing changed since it was signed, and nobody \
-             confirms who signed it. See the ?? line above."
-        );
+             confirms who signed it. See the ?? lines above."
+        } else {
+            "INTACT, NOT FULLY VERIFIED — no check failed, and not every check could be \
+             settled. See the ?? lines above."
+        }
     } else {
-        println!("TAMPER DETECTED — one or more checks failed. See FAIL lines above.");
+        "TAMPER DETECTED — one or more checks failed. See FAIL lines above."
     }
 }
 
@@ -1003,7 +1015,7 @@ pub fn render_seal_status(seal: &serde_json::Value, id: &str) {
         // The qualifier is the whole point: the same observation is a finding
         // against a proven sealing time and an open question against a guess.
         let basis = if attested {
-            "at the attested sealing time"
+            "at the time the seal's time stamp states"
         } else {
             "as of now — nothing attests when this seal was made"
         };
@@ -1313,6 +1325,16 @@ pub fn render_seal_summary(summary: &serde_json::Value) {
                 );
                 println!("              would come from the same certificate");
             }
+            if a("certificateUnconfirmed") > 0 {
+                println!(
+                    "Stored seals: {}  {} have a certificate that is revoked or out of date,",
+                    style("UNCONFIRMED").yellow().bold(),
+                    a("certificateUnconfirmed")
+                );
+                println!(
+                    "              and nothing shows that the seal was made while it was good"
+                );
+            }
             if a("broken") == 0 {
                 // "all signatures verify", not "all verify": the certificate
                 // line above may have just reported that some of them were made
@@ -1567,5 +1589,32 @@ mod node_supplied_text {
     #[test]
     fn non_ascii_text_is_not_stripped() {
         assert_eq!(plain("2026-09-10 — flushed"), "2026-09-10 — flushed");
+    }
+}
+
+#[cfg(test)]
+mod verification_verdict_line {
+    use super::{CheckStatus, VerificationReport, verification_verdict};
+    use dpp_types::evidence::{CheckResult, ISSUER_KEY_CHECK};
+
+    fn unconfirmed(name: &str) -> VerificationReport {
+        VerificationReport {
+            trust_anchor_note: String::new(),
+            checks: vec![CheckResult {
+                name: name.into(),
+                status: CheckStatus::Unconfirmed("why".into()),
+            }],
+        }
+    }
+
+    #[test]
+    fn an_unsettled_check_is_not_reported_as_an_unconfirmed_signer() {
+        let seal = verification_verdict(&unconfirmed("qualified_seal"));
+        assert!(seal.starts_with("INTACT, NOT FULLY VERIFIED"), "{seal}");
+        let signer = verification_verdict(&unconfirmed(ISSUER_KEY_CHECK));
+        assert!(
+            signer.starts_with("INTACT, SIGNER NOT CONFIRMED"),
+            "{signer}"
+        );
     }
 }

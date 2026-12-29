@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use super::jws::{resolve_public_key, verify_jws_content};
 use super::transfer_chain::verify_transfer_chain;
+use super::tree::SignatureStatus;
 
 /// A dossier that could not even be parsed — distinct from a dossier that
 /// parsed fine but failed one or more checks (that's a [`VerificationReport`]
@@ -215,8 +216,8 @@ fn verify_members(
     // 9. Component graph (BOM) — the embedded recursive tree-verification report.
     //    Tamper-evidence for the report itself comes from `content_integrity`
     //    above; this check grades its verdict, distinguishing a real integrity
-    //    violation (Fail) from a node that merely couldn't be reached or fully
-    //    walked at snapshot time (Absent — incomplete, not tampered).
+    //    violation (Fail) from a walk that stopped at a limit (Unconfirmed) and
+    //    a node that couldn't be reached at snapshot time (Absent).
     checks.push(CheckResult {
         name: "component_graph".into(),
         status: match &dossier.component_graph {
@@ -298,18 +299,15 @@ fn issuer_key_status(dossier: &DossierV1, issuer: IssuerDocument<'_>) -> CheckSt
     CheckStatus::Pass
 }
 
-/// Grade an embedded component-tree report. A real integrity violation
-/// (tamper / cycle / malformed ref) **fails**, with the path to the break. A
-/// node that was only unreachable, not-yet-published, or beyond the walk's
-/// bounds at snapshot time is reported as **incomplete** (Absent), not failed —
-/// so a dossier is never invalidated merely because a component was offline when
-/// it was assembled.
 /// Whether the dossier's seal covers the signature the dossier serves with it.
 ///
 /// `Absent` rather than `Fail` wherever the question could not be put: a
 /// passport with no seal, a caller that supplied no inspector, or bytes this
 /// build cannot read. None of those is a finding about the seal, and a dossier
 /// marked failed because nobody looked would be worse than one marked unchecked.
+///
+/// `Unconfirmed` where the certificate is revoked or outside its window and
+/// nothing shows that the seal was made while it was good.
 fn qualified_seal_status(
     dossier: &DossierV1,
     seals: Option<&dyn dpp_types::SealInspector>,
@@ -363,15 +361,28 @@ fn qualified_seal_status(
                 &dpp_types::SealBinding::CoversThisSignature,
                 certificate.as_ref(),
             );
+            use dpp_types::ValidationSubIndication as Sub;
             match status.indication {
                 dpp_types::ValidationIndication::TotalFailed => CheckStatus::Fail(format!(
                     "the seal covers this signature, and its certificate was not valid when the                      seal was made ({:?}) — ETSI EN 319 102-1 reports this as TOTAL-FAILED, and                      re-sealing would not help: the replacement would come from the same                      certificate",
                     status.sub_indication
                 )),
-                // Everything this node checks, checked. Not a statement that the
-                // seal is qualified: no chain was validated to a trust anchor,
-                // which is what `TOTAL-PASSED` would need.
-                dpp_types::ValidationIndication::Indeterminate => CheckStatus::Pass,
+                dpp_types::ValidationIndication::Indeterminate => match status.sub_indication {
+                    Some(Sub::RevokedNoPoe) => CheckStatus::Unconfirmed(
+                        "the seal covers this signature, but its certificate has been revoked, \
+                         and nothing shows that the seal was made before that"
+                            .into(),
+                    ),
+                    Some(Sub::OutOfBoundsNoPoe) => CheckStatus::Unconfirmed(
+                        "the seal covers this signature, but its certificate is outside its \
+                         validity period, and nothing shows that the seal was made within it"
+                            .into(),
+                    ),
+                    // Nothing this node checks failed. Not a statement that the
+                    // seal is qualified: no chain was validated to a trust
+                    // anchor, which is what `TOTAL-PASSED` would need.
+                    _ => CheckStatus::Pass,
+                },
             }
         }
         dpp_types::SealBinding::CoversAnotherDigest { covered } => CheckStatus::Fail(format!(
@@ -390,34 +401,81 @@ fn qualified_seal_status(
     }
 }
 
+/// Grade an embedded component-tree report. A real integrity violation
+/// (tamper / cycle / malformed ref) **fails**, with the path to the break. A
+/// walk that stopped at its depth or size limit is **unconfirmed**: part of the
+/// tree was never looked at. A node that was only unreachable or not yet
+/// published at snapshot time is reported as **incomplete** (Absent), so a
+/// dossier is not invalidated merely because a component was offline when it
+/// was assembled.
 fn component_graph_status(report: &serde_json::Value) -> CheckStatus {
     const TAMPER: [&str; 3] = ["hashMismatch", "cycle", "malformedRef"];
+    const LIMIT: [&str; 2] = ["depthExceeded", "nodeCapExceeded"];
 
-    let unverified: Vec<&serde_json::Value> = report
+    let nodes = report
         .get("nodes")
         .and_then(serde_json::Value::as_array)
         .map(Vec::as_slice)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let unverified: Vec<&serde_json::Value> = nodes
         .iter()
         .filter(|n| n.get("verified").and_then(serde_json::Value::as_bool) == Some(false))
         .collect();
+    // A report written before signatures were checked states none.
+    let signed = |wanted: SignatureStatus| {
+        nodes.iter().find(|n| {
+            n.get("signature")
+                .and_then(|v| SignatureStatus::deserialize(v).ok())
+                == Some(wanted)
+        })
+    };
+    let path = |node: &serde_json::Value| {
+        node.get("path")
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "unknown".into())
+    };
 
-    if unverified.is_empty() {
-        return CheckStatus::Pass;
-    }
     if let Some(bad) = unverified.iter().find(|n| {
         n.get("reason")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|r| TAMPER.contains(&r))
     }) {
-        let path = bad
-            .get("path")
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "unknown".into());
-        return CheckStatus::Fail(format!("component tree integrity violation at {path}"));
+        return CheckStatus::Fail(format!(
+            "component tree integrity violation at {}",
+            path(bad)
+        ));
+    }
+    if let Some(bad) = signed(SignatureStatus::Invalid) {
+        return CheckStatus::Fail(format!(
+            "component signature does not verify at {}, although it names {}",
+            path(bad),
+            bad.get("signedBy")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown")
+        ));
+    }
+    if unverified.iter().any(|n| {
+        n.get("reason")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|r| LIMIT.contains(&r))
+    }) {
+        return CheckStatus::Unconfirmed(
+            "the component walk stopped at a limit, so there may be more components than the \
+             report lists"
+                .into(),
+        );
+    }
+    if let Some(open) = signed(SignatureStatus::Unconfirmed) {
+        return CheckStatus::Unconfirmed(format!(
+            "the signature of a component could not be confirmed, first at {}",
+            path(open)
+        ));
+    }
+    if unverified.is_empty() {
+        return CheckStatus::Pass;
     }
     CheckStatus::Absent(format!(
-        "{} component(s) could not be verified at snapshot time (unreachable or beyond walk bounds)",
+        "{} component(s) could not be verified at snapshot time (unreachable or not published)",
         unverified.len()
     ))
 }
@@ -1108,10 +1166,11 @@ mod tests {
         ));
     }
 
-    /// An inspector that would accept any seal it is shown. With it in place, the
-    /// only thing that can fail the seal check is the dossier's own claim about
-    /// which signature the seal covers.
-    struct AcceptingInspector;
+    /// An inspector that would accept any seal it is shown, and reports the
+    /// certificate standing it is given. With it in place, the only things that
+    /// can stop the seal check passing are that standing and the dossier's own
+    /// claim about which signature the seal covers.
+    struct AcceptingInspector(Option<dpp_types::CertificateStanding>);
 
     impl dpp_types::SealInspector for AcceptingInspector {
         fn origin(
@@ -1151,8 +1210,249 @@ mod tests {
             _envelope: &dpp_domain::seal::SealedEnvelope,
             _now: chrono::DateTime<Utc>,
         ) -> Option<dpp_types::CertificateStanding> {
-            None
+            self.0.clone()
         }
+    }
+
+    /// A dossier whose seal section names the full view it carries, bound and
+    /// signed like any other member.
+    fn sealed_dossier(signing_key: &SigningKey) -> DossierV1 {
+        let mut dossier = valid_dossier(signing_key);
+        dossier.qualified_seal = Some(serde_json::json!({
+            "seal": {
+                "format": "CADES",
+                "sealValue": "p7s",
+                "sealedAt": "2026-11-12T00:00:00Z",
+                "placeholder": false,
+            },
+            "signedOverJws": dossier.full_view.jws,
+        }));
+        dossier.manifest.content_hashes =
+            compute_content_hashes(&dossier).expect("test dossier canonicalises");
+        let manifest_value = serde_json::to_value(&dossier.manifest).unwrap();
+        dossier.manifest_jws = sign("did:web:node.example", signing_key, &manifest_value);
+        dossier
+    }
+
+    /// A certificate judged now against a window it is `window` of, revoked (if
+    /// at all) `revoked` days from now.
+    fn certificate(
+        window: dpp_types::WindowStanding,
+        revoked: Option<i64>,
+        attested: bool,
+    ) -> dpp_types::CertificateStanding {
+        let at = Utc::now();
+        let day = chrono::Duration::days(1);
+        dpp_types::CertificateStanding {
+            validity: dpp_types::ValidityWindow {
+                not_before: at - day * 400,
+                not_after: at + day * 400,
+                standing: window,
+            },
+            judged_at: dpp_types::JudgedTime { at, attested },
+            revocation: match revoked {
+                Some(days) => dpp_types::RevocationStanding::Revoked {
+                    at: at + day * days as i32,
+                },
+                None => dpp_types::RevocationStanding::NotAvailable,
+            },
+        }
+    }
+
+    fn seal_check_reading(certificate: dpp_types::CertificateStanding) -> VerificationReport {
+        let dossier = sealed_dossier(&SigningKey::from_bytes(&[9u8; 32]));
+        verify_dossier(
+            &dossier,
+            own_document(&dossier),
+            Some(&AcceptingInspector(Some(certificate))),
+        )
+    }
+
+    fn assert_seal_unconfirmed(certificate: dpp_types::CertificateStanding, says: &str) {
+        let report = seal_check_reading(certificate);
+        assert!(
+            matches!(
+                by_name(&report, "qualified_seal"),
+                CheckStatus::Unconfirmed(reason) if reason.contains(says)
+            ),
+            "{:?}",
+            by_name(&report, "qualified_seal")
+        );
+        assert!(!report.all_verified(), "{report:?}");
+        assert!(!report.any_failed(), "{report:?}");
+    }
+
+    #[test]
+    fn a_seal_under_an_expired_certificate_is_unconfirmed() {
+        for attested in [true, false] {
+            assert_seal_unconfirmed(
+                certificate(dpp_types::WindowStanding::Expired, None, attested),
+                "outside its validity period",
+            );
+        }
+    }
+
+    #[test]
+    fn a_seal_under_a_revoked_certificate_is_unconfirmed() {
+        for attested in [true, false] {
+            assert_seal_unconfirmed(
+                certificate(dpp_types::WindowStanding::Inside, Some(-1), attested),
+                "has been revoked",
+            );
+        }
+    }
+
+    /// The stamp shows that the seal existed before the revocation, so the
+    /// revocation does not count against it. Without a stamp it does.
+    #[test]
+    fn a_seal_stamped_before_its_certificate_was_revoked_passes() {
+        let later = |attested| certificate(dpp_types::WindowStanding::Inside, Some(1), attested);
+        let report = seal_check_reading(later(true));
+        assert_eq!(*by_name(&report, "qualified_seal"), CheckStatus::Pass);
+        assert_seal_unconfirmed(later(false), "has been revoked");
+    }
+
+    /// Missing revocation material stays what it was: a pass.
+    #[test]
+    fn a_seal_carrying_no_revocation_material_passes() {
+        let report = seal_check_reading(certificate(dpp_types::WindowStanding::Inside, None, true));
+        assert_eq!(*by_name(&report, "qualified_seal"), CheckStatus::Pass);
+    }
+
+    fn graph_check(reasons: &[&str]) -> VerificationReport {
+        let nodes: Vec<_> = reasons
+            .iter()
+            .map(|reason| serde_json::json!({ "path": ["u://c"], "verified": false, "reason": reason }))
+            .collect();
+        let dossier = with_graph(
+            &SigningKey::from_bytes(&[9u8; 32]),
+            serde_json::json!({ "verified": false, "nodes": nodes }),
+        );
+        verify_dossier(&dossier, own_document(&dossier), None)
+    }
+
+    #[test]
+    fn a_component_walk_cut_short_by_a_limit_is_unconfirmed() {
+        for limit in ["depthExceeded", "nodeCapExceeded"] {
+            let report = graph_check(&["unreachable", limit]);
+            assert!(
+                matches!(
+                    by_name(&report, "component_graph"),
+                    CheckStatus::Unconfirmed(reason) if reason.contains("stopped at a limit")
+                ),
+                "{:?}",
+                by_name(&report, "component_graph")
+            );
+            assert!(!report.all_verified());
+            assert!(!report.any_failed());
+        }
+    }
+
+    #[test]
+    fn a_tampered_component_fails_even_when_the_walk_hit_a_limit() {
+        for limit in ["depthExceeded", "nodeCapExceeded"] {
+            let report = graph_check(&[limit, "hashMismatch"]);
+            assert!(matches!(
+                by_name(&report, "component_graph"),
+                CheckStatus::Fail(_)
+            ));
+        }
+    }
+
+    fn graded(nodes: serde_json::Value) -> CheckStatus {
+        let dossier = with_graph(
+            &SigningKey::from_bytes(&[9u8; 32]),
+            serde_json::json!({ "verified": false, "nodes": nodes }),
+        );
+        by_name(
+            &verify_dossier(&dossier, own_document(&dossier), None),
+            "component_graph",
+        )
+        .clone()
+    }
+
+    fn signed(signature: &str) -> serde_json::Value {
+        serde_json::json!({
+            "path": ["u://pack", "u://cell"],
+            "verified": true,
+            "signature": signature,
+            "signedBy": "did:web:maker.example",
+        })
+    }
+
+    fn broken(reason: &str) -> serde_json::Value {
+        serde_json::json!({ "path": ["u://c"], "verified": false, "reason": reason })
+    }
+
+    #[test]
+    fn an_invalid_component_signature_fails_and_names_the_path_and_the_signer() {
+        for others in ["unreachable", "depthExceeded", "nodeCapExceeded"] {
+            let status = graded(serde_json::json!([broken(others), signed("invalid")]));
+            let CheckStatus::Fail(reason) = status else {
+                panic!("{others}: {status:?}");
+            };
+            assert!(reason.contains(r#"["u://pack","u://cell"]"#), "{reason}");
+            assert!(reason.contains("did:web:maker.example"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_tampered_component_is_reported_before_an_invalid_signature() {
+        let status = graded(serde_json::json!([
+            signed("invalid"),
+            broken("hashMismatch")
+        ]));
+        assert!(
+            matches!(&status, CheckStatus::Fail(r) if r.contains("integrity violation")),
+            "{status:?}"
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_component_signature_leaves_the_check_unconfirmed() {
+        for nodes in [
+            serde_json::json!([signed("unconfirmed")]),
+            serde_json::json!([broken("unreachable"), signed("unconfirmed")]),
+        ] {
+            let status = graded(nodes);
+            assert!(
+                matches!(&status, CheckStatus::Unconfirmed(r) if r.contains("signature")),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_walk_limit_is_reported_before_an_unconfirmed_signature() {
+        let status = graded(serde_json::json!([
+            signed("unconfirmed"),
+            broken("depthExceeded")
+        ]));
+        assert!(
+            matches!(&status, CheckStatus::Unconfirmed(r) if r.contains("stopped at a limit")),
+            "{status:?}"
+        );
+    }
+
+    #[test]
+    fn valid_signatures_change_nothing_in_the_grading() {
+        assert_eq!(
+            graded(serde_json::json!([signed("valid")])),
+            CheckStatus::Pass
+        );
+        let status = graded(serde_json::json!([signed("valid"), broken("unreachable")]));
+        assert!(matches!(status, CheckStatus::Absent(_)), "{status:?}");
+    }
+
+    /// A dossier stored before signatures were checked states none.
+    #[test]
+    fn a_report_without_signature_fields_is_graded_as_before() {
+        let ok = serde_json::json!({ "path": ["u://c"], "verified": true });
+        assert_eq!(graded(serde_json::json!([ok])), CheckStatus::Pass);
+        let status = graded(serde_json::json!([ok, broken("unreachable")]));
+        assert!(matches!(status, CheckStatus::Absent(_)), "{status:?}");
+        let status = graded(serde_json::json!([ok, broken("cycle")]));
+        assert!(matches!(status, CheckStatus::Fail(_)), "{status:?}");
     }
 
     /// A seal must cover the full view this dossier carries. The section names the
@@ -1173,7 +1473,11 @@ mod tests {
             "payloadHash": "ab".repeat(32),
         }));
         assert_ne!(dossier.full_view.jws, "another.signature.entirely");
-        let report = verify_dossier(&dossier, own_document(&dossier), Some(&AcceptingInspector));
+        let report = verify_dossier(
+            &dossier,
+            own_document(&dossier),
+            Some(&AcceptingInspector(None)),
+        );
         assert!(
             matches!(
                 by_name(&report, "qualified_seal"),

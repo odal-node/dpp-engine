@@ -41,6 +41,8 @@
 
 #![cfg(feature = "integration-tests")]
 
+#[path = "../../dpp-common/tests/log_process/mod.rs"]
+mod log_process;
 mod node_process;
 mod odal_cli;
 
@@ -107,6 +109,25 @@ async fn a_node_given_the_privileged_login_migrates_when_it_starts() {
 
     let after = printed(&migrate(&pg.admin_url));
     assert!(after.contains("the schema is current"), "{after}");
+}
+
+/// What a deployment collects from the two is one JSON object to a line.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_line_of_a_migration_and_of_a_node_start_is_json() {
+    let server = start_pg().await;
+    let pg = empty_database(&server).await;
+
+    log_process::json_lines(&printed(&migrate(&pg.admin_url)));
+    let mut node = Node::spawn(&pg.app_url, Settings::default());
+    node.wait_ready().await;
+    let lines = log_process::json_lines(&node.whole_log());
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["fields"]["message"] == "dpp-node listening"),
+        "{}",
+        node.log()
+    );
 }
 
 // ── An import a stop cut off ────────────────────────────────────────────────

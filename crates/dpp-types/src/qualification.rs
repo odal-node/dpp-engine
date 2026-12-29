@@ -180,7 +180,10 @@ pub enum IssuerStanding {
     /// under a key the trusted list publishes for it, so the name is not merely
     /// claimed. What is still **not** established here: the certificate's own
     /// validity window at sealing time, and whether it had been revoked — see
-    /// the module documentation.
+    /// the module documentation. Nor is it read whether the
+    /// certificate states that it is qualified for electronic seals, or what the
+    /// list says the service may issue certificates for, so a website or signature
+    /// certificate from a listed service gets this variant too.
     QualifiedAtSealing {
         /// The issuer name.
         issuer: String,

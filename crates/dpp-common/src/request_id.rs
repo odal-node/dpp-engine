@@ -176,7 +176,7 @@ async fn accept_caller_id(mut request: Request, next: Next) -> impl IntoResponse
 
 /// The span every log line of a request is written in, and so carries its id.
 ///
-/// At `ERROR`, under a target [`crate::telemetry::init`] always leaves on, so that
+/// At `ERROR`, under a target [`crate::telemetry::run`] always leaves on, so that
 /// no `LOG_LEVEL` drops it: a span the filter drops takes its fields off every
 /// line inside it. It names the route as it is mounted, never the path or query
 /// the caller wrote, which can hold anything.
@@ -474,7 +474,7 @@ mod tests {
             let lines = Self::default();
             let subscriber = tracing_subscriber::fmt()
                 .json()
-                .with_env_filter(crate::telemetry::filter(level))
+                .with_env_filter(crate::telemetry::filter(level).expect("a level"))
                 .with_writer(lines.clone())
                 .finish();
             (lines, tracing::subscriber::set_default(subscriber))

@@ -191,10 +191,9 @@ properties:
 
       **This decides whether the time is believed.** `certificate.judgedAt.attested`
       is `true` only when this is `qualifiedAtStamping`. Otherwise the time is
-      still shown and the certificate is judged against this node's own clock and
-      reported as unproven (`outOfBoundsNoPoe`, not `expired`) so a token minted
-      by an authority nobody lists cannot turn an out-of-window certificate into
-      anything but an open question.
+      still shown and the certificate is judged against this node's own clock, so
+      a token minted by an authority nobody lists cannot choose the moment the
+      certificate is judged at.
 
 
       **Read `consulted` and `unchecked` before acting on a `notListed`

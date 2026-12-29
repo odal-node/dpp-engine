@@ -46,7 +46,6 @@ anyhow        = { workspace = true }
 async-trait   = { workspace = true }
 dotenvy       = { workspace = true }
 tracing             = { workspace = true }
-tracing-subscriber  = { workspace = true }
 metrics             = { workspace = true }
 base64        = { workspace = true }
 reqwest       = { workspace = true }
@@ -59,6 +58,7 @@ subtle        = { workspace = true }
 integration-tests = []
 
 [dev-dependencies]
+tracing-subscriber = { workspace = true }
 # The shared in-memory PassportRepository double lives behind dpp-dal's
 # dev-only `test-harness` feature; the normal dependency above stays featureless.
 dpp-dal      = { path = "../dpp-dal", features = ["test-harness"] }

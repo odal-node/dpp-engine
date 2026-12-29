@@ -399,6 +399,12 @@ handover that matters in the registry.
 
 ### Logs
 
+The node, `dpp-node migrate` and each standalone service write JSON, one object to a
+line, or human-readable text with `LOG_FORMAT=pretty`. `LOG_LEVEL` filters what is
+written: unset or blank means `info`, and a value that cannot be read stops the start.
+A program that cannot start, or that ends on an error, writes the reason as an `ERROR`
+line on standard output, at every `LOG_LEVEL`, and exits with a failure code.
+
 Every request the node or the resolver serves has one id:
 
 - the trace id of the caller's `traceparent` header
