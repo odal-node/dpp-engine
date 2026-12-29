@@ -23,4 +23,5 @@ properties:
       when the issuer's published DID document could not be read; `qualified_seal`,
       when the seal's certificate is revoked or outside its validity period and
       nothing shows that the seal was made while it was good; `component_graph`,
-      when the component walk stopped at a limit.
+      when the component walk stopped at a limit, or when a component's
+      signature could not be confirmed.

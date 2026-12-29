@@ -6,7 +6,16 @@ description: Result of recursively verifying a passport's component tree.
 properties:
   verified:
     type: boolean
-    description: True iff every visited node verified.
+    description: True iff every visited node verified and no signature is invalid.
+  signatures:
+    type: string
+    enum:
+      - valid
+      - invalid
+      - unconfirmed
+    description: >-
+      The worst of the nodes' `signature` answers: `invalid`, then
+      `unconfirmed`, then `valid`. Absent when no node has one.
   nodes:
     type: array
     items:

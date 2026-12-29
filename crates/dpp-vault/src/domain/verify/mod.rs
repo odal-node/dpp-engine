@@ -19,4 +19,4 @@ pub use reference::{
 pub use transfer_chain::{
     TransferChainBreak, TransferSignatureIssue, acceptance_payload, verify_transfer_chain,
 };
-pub use tree::{DEFAULT_NODE_CAP, NodeReport, TreeReport, verify_tree};
+pub use tree::{DEFAULT_NODE_CAP, NodeReport, SignatureStatus, TreeReport, verify_tree};

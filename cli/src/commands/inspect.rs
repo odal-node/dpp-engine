@@ -171,6 +171,10 @@ pub async fn run_tree(id: &str, json: bool) -> Result<()> {
                 "verified": report.verified,
                 "nodesChecked": report.nodes_checked,
                 "failures": report.failures,
+                "signatures": report.signatures,
+                "components": report.components.iter().map(|c| serde_json::json!({
+                    "path": c.path, "signature": c.signature, "signedBy": c.signed_by,
+                })).collect::<Vec<_>>(),
             })
         );
     } else {
@@ -183,13 +187,18 @@ pub async fn run_tree(id: &str, json: bool) -> Result<()> {
         } else {
             println!("  Result:        BROKEN");
             for f in &report.failures {
-                println!("    {f}");
+                println!("    {}", plain(f));
             }
         }
-        // The route proves the pinned hash still matches. It does not check the
-        // signature, and a summary that said "verified" without saying which
-        // would be claiming the stronger of the two.
-        println!("\nIntegrity only — this checks the pinned hash, not the signature.");
+        // The addresses and the issuer's name are the supplier's text.
+        if let Some(worst) = &report.signatures {
+            println!("  Signatures:    {}", plain(worst));
+            for c in &report.components {
+                let signer = c.signed_by.as_deref().unwrap_or_default();
+                let line = format!("    {}  {}  {signer}", c.path, c.signature);
+                println!("{}", plain(line.trim_end()));
+            }
+        }
     }
 
     if report.verified {

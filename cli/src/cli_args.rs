@@ -490,7 +490,7 @@ pub enum PassportCommands {
         discard_record: Option<String>,
     },
     /// Walk and verify the component (BOM) tree — checks each node's signed
-    /// public view against the hash pinned by its parent
+    /// public view against the hash pinned by its parent, and its signature
     Tree {
         /// Passport ID of the tree root
         id: String,

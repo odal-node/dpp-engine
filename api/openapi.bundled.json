@@ -763,7 +763,7 @@
       "get": {
         "operationId": "verifyDppTree",
         "summary": "Recursively verify a passport's component tree (BOM)",
-        "description": "Walks the passport's `componentRefs` breadth-first, fetching each node\nand checking its public JWS against the pinned hash. Fails closed on\nevery ambiguity, bounded by a depth cap, a total-node cap and a cap on the\nsize of the report; the report names the path from the root to any broken\nnode.\n\nA supplier decides how long its components' addresses are, and each entry\nrepeats the ones above it. The walk therefore ends when the paths in the\nreport reach 4 MB as JSON, or when the references queued to be walked do.\nThe last entry then has the reason `nodeCapExceeded`, `verified` is false,\nand what was still to be walked has no entry. A tree within the other two\ncaps, with addresses of up to 2 KB and 1,900 references in all, never gets\nthere.\n\nIntegrity only: this proves each node's signed public view is unchanged\n(hash pin), not the cryptographic validity of the signature.\n",
+        "description": "Walks the passport's `componentRefs` breadth-first, fetching each node\nand checking its public JWS against the pinned hash, then the signature\nof each node whose pin matched. Fails closed on every ambiguity, bounded\nby a depth cap, a total-node cap and a cap on the size of the report; the\nreport names the path from the root to any broken node.\n\nA supplier decides how long its components' addresses are, and each entry\nrepeats the ones above it. The walk therefore ends when the paths and\nsigners in the report reach 4 MB as JSON, or when the references queued\nto be walked do.\nThe last entry then has the reason `nodeCapExceeded`, `verified` is false,\nand what was still to be walked has no entry. A tree within the other two\ncaps, with addresses of up to 2 KB and 1,900 references in all, never gets\nthere.\n\nA node's `verified` says that its signed public view is unchanged: it was\nfetched, it is published and it matches the pin. Its `signature` says in\naddition whether that view is validly signed: the `did:web` document of\nthe issuer the proof's `kid` names is read, and the pinned proof is\nchecked under the key it lists. A `valid` signature says who signed, not\nthat the signer is the maker of the component or is trusted. An `invalid`\none makes the report's `verified` false. An `unconfirmed` one does not,\nand is never to be read as verified: the issuer's document could not be\nread, the proof names no `did:web`, its algorithm is one this node does\nnot verify, or it is an issuer beyond the 32 one walk asks. A document\nread is kept for five minutes, and read again when a signature does not\nverify under it.\n",
         "tags": [
           "DPP Management"
         ],
@@ -9092,7 +9092,16 @@
         "properties": {
           "verified": {
             "type": "boolean",
-            "description": "True iff every visited node verified."
+            "description": "True iff every visited node verified and no signature is invalid."
+          },
+          "signatures": {
+            "type": "string",
+            "enum": [
+              "valid",
+              "invalid",
+              "unconfirmed"
+            ],
+            "description": "The worst of the nodes' `signature` answers: `invalid`, then `unconfirmed`, then `valid`. Absent when no node has one."
           },
           "nodes": {
             "type": "array",
@@ -9134,6 +9143,19 @@
               "malformedRef"
             ],
             "description": "The failure reason when `verified` is false. `nodeCapExceeded` stands for each limit of the walk: the nodes fetched, the components one node may list, the references queued, and the size of the report."
+          },
+          "signature": {
+            "type": "string",
+            "enum": [
+              "valid",
+              "invalid",
+              "unconfirmed"
+            ],
+            "description": "Present on a node whose pin matched. `valid`: the signature verifies under a key the issuer's DID document lists. `invalid`: the document was read, and the signature does not verify, or the document does not list the key the `kid` names. `unconfirmed`: the question could not be put, for instance because the document could not be read."
+          },
+          "signedBy": {
+            "type": "string",
+            "description": "The `did:web` the `kid` of the node's proof names. Absent when the proof names none. It is stated by the component's supplier, and only a `valid` signature shows that its holder signed."
           }
         }
       },
@@ -10112,7 +10134,7 @@
           },
           "detail": {
             "type": "string",
-            "description": "Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check\nthat does not apply to this dossier. `unconfirmed` is one that applies and\ncould not be made, and the dossier is not verified without it: `issuer_key`,\nwhen the issuer's published DID document could not be read; `qualified_seal`,\nwhen the seal's certificate is revoked or outside its validity period and\nnothing shows that the seal was made while it was good; `component_graph`,\nwhen the component walk stopped at a limit.\n"
+            "description": "Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check\nthat does not apply to this dossier. `unconfirmed` is one that applies and\ncould not be made, and the dossier is not verified without it: `issuer_key`,\nwhen the issuer's published DID document could not be read; `qualified_seal`,\nwhen the seal's certificate is revoked or outside its validity period and\nnothing shows that the seal was made while it was good; `component_graph`,\nwhen the component walk stopped at a limit, or when a component's\nsignature could not be confirmed.\n"
           }
         }
       },

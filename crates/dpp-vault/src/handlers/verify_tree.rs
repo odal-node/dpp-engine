@@ -1,5 +1,6 @@
 //! `GET /api/v1/dpp/{dppId}/verify-tree` — recursively verify a passport's
-//! component tree (its bill of materials) against each node's pinned public JWS.
+//! component tree (its bill of materials) against each node's pinned public JWS,
+//! and each pinned signature against its issuer's `did:web` document.
 
 use axum::{
     Json,
@@ -8,16 +9,14 @@ use axum::{
     response::IntoResponse,
 };
 
-use dpp_domain::graph::DEFAULT_DEPTH_CAP;
-
-use crate::domain::verify::{DEFAULT_NODE_CAP, fetch_public_json, verify_tree};
 use crate::{middleware::auth::AuthContext, state::AppState};
 
 use super::error::{internal_error, not_found_error, parse_passport_id};
 
 /// `GET /api/v1/dpp/{dppId}/verify-tree` — walk `component_refs` from this
-/// passport, fetching and pin-checking each node, and return a per-node report
-/// with the path to any broken node. Fails closed on every ambiguity.
+/// passport, fetching and pin-checking each node and checking its signature, and
+/// return a per-node report with the path to any broken node. Fails closed on
+/// every ambiguity: a signature that could not be checked is never `valid`.
 pub async fn verify_tree_handler(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthContext>,
@@ -36,12 +35,9 @@ pub async fn verify_tree_handler(
         Err(e) => return internal_error(e),
     };
 
-    let report = verify_tree(
-        &root.component_refs,
-        fetch_public_json,
-        DEFAULT_DEPTH_CAP,
-        DEFAULT_NODE_CAP,
-    )
-    .await;
+    let report = state
+        .service
+        .verify_component_tree(&root.component_refs)
+        .await;
     (StatusCode::OK, Json(report)).into_response()
 }
