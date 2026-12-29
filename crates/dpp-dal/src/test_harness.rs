@@ -262,13 +262,16 @@ pub fn sqlstate(error: &sqlx::Error) -> Option<String> {
 /// `ssl-root-cert` and `ssl-ca`). Naming the ones to keep missed some, and the derived
 /// connection was then made without them. Not written back by sqlx either: it turns the
 /// path of a certificate into `file: <path>`, which it does not read as a path again.
+///
+/// A key is compared as sqlx reads it: `db%6Eame` is `dbname`.
 fn split_query<'a>(url: &'a str, replaced: &[&str]) -> (&'a str, String) {
     let (base, query) = url.split_once('?').unwrap_or((url, ""));
     let kept: Vec<&str> = query
         .split('&')
         .filter(|pair| {
-            let key = pair.split('=').next().unwrap_or_default();
-            !key.is_empty() && !replaced.contains(&key)
+            url::form_urlencoded::parse(pair.as_bytes())
+                .next()
+                .is_some_and(|(key, _)| !key.is_empty() && !replaced.contains(&&*key))
         })
         .collect();
     if kept.is_empty() {
@@ -558,6 +561,9 @@ mod with_database_tests {
             "postgres://u:p@h:6543/admin?dbname=other&sslmode=require",
             // The query overrides the server and the role the URL begins with.
             "postgres://x:y@elsewhere:1/admin?host=h&port=6543&user=u&password=p",
+            // Those keys may be percent-encoded as well, and any of them twice.
+            "postgres://u:p@h:6543/admin?db%6Eame=other&sslmode=require&dbname=third",
+            "postgres://x:y@h:6543/admin?us%65r=u&pass%77ord=p&%70assword=q",
         ]
         .map(str::to_owned);
 
