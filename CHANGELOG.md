@@ -67,6 +67,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   first answer to a keyed request for 24 hours, and kept this one too: a caller who did
   what the refusal asked and sent the request again was refused again. After a `409`, as
   after a `429` or a `5xx`, the same key now runs the request again.
+- **A supplier cannot make the component report arbitrarily large (#911).** Every entry of
+  `GET /vault/api/v1/dpp/{dppId}/verify-tree`, and of the same report in an evidence
+  dossier, repeats the addresses above it, and a supplier decides how long those are: 310
+  KB from a supplier became a report of 98 MB. The walk now ends when the paths in the
+  report reach 4 MB as JSON, or when the references still to be walked do. Its last entry
+  then says `nodeCapExceeded` and the tree is not verified. A tree within the existing
+  limits (256 nodes, six levels) with addresses of up to 2 KB is walked as before, up to
+  1,900 references in all.
 - **Three refusals that were not problem documents are (#855).** A path the node does not
   serve answered `404` with an empty body, a method that `/health`,
   `/.well-known/did.json` or a public read does not serve answered `405` the same way, and
