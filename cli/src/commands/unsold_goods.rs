@@ -6,9 +6,10 @@ use anyhow::{Context as _, Result};
 use serde_json::Value;
 
 use crate::core::unsold_goods::{
-    action_discard_attach, action_discard_export, action_discard_list, action_discard_missing,
-    action_discard_record, action_disclosure_draft, action_disclosure_list,
-    action_disclosure_publish, attached_sha256, missing_requirements, stored_record_id,
+    action_discard_attach, action_discard_erasable, action_discard_erase, action_discard_export,
+    action_discard_list, action_discard_missing, action_discard_record, action_disclosure_draft,
+    action_disclosure_list, action_disclosure_publish, attached_sha256, missing_requirements,
+    stored_record_id,
 };
 
 /// `odal unsold-goods record` — record one discard from a file.
@@ -84,6 +85,46 @@ pub async fn run_discard_export(from: &str, to: &str, out: &Path) -> Result<()> 
         "Exported discard records between {from} and {to} to {}.",
         out.display()
     );
+    Ok(())
+}
+
+/// `odal unsold-goods erasable` — list evidence bytes past their retention date.
+pub async fn run_discard_erasable() -> Result<()> {
+    let (client, cfg) = crate::http::load_client()?;
+    let files = action_discard_erasable(&client, &cfg).await?;
+    if files.as_array().is_some_and(Vec::is_empty) {
+        println!("No evidence files are currently erasable.");
+        return Ok(());
+    }
+    println!("{}", serde_json::to_string_pretty(&files)?);
+    Ok(())
+}
+
+/// `odal unsold-goods erase` — explicitly confirm and erase eligible bytes.
+pub async fn run_discard_erase(sha256: &[String], yes: bool) -> Result<()> {
+    if !yes {
+        anyhow::bail!(
+            "Refusing to erase evidence bytes without --yes; inspect `odal unsold-goods erasable` first"
+        );
+    }
+    let (client, cfg) = crate::http::load_client()?;
+    let answer = action_discard_erase(sha256, &client, &cfg).await?;
+    let named = |member: &str| {
+        answer[member]
+            .as_array()
+            .with_context(|| format!("the node's answer has no list `{member}`"))
+    };
+    for file in named("erased")? {
+        println!(
+            "Erased {} ({}).",
+            plain(file, "sha256"),
+            plain(file, "erasedAt")
+        );
+    }
+    for file in named("kept")? {
+        let sha256 = file.as_str().unwrap_or("-");
+        println!("Kept {sha256}: it may not be erased, or the node does not know it.");
+    }
     Ok(())
 }
 

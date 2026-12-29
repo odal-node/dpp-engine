@@ -5,7 +5,7 @@
 //! first could take the memory the node serves passports with.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     io::{self, BufWriter, Write},
 };
 
@@ -20,6 +20,7 @@ use dpp_domain::{
     DppError,
     unsold_goods::{DeliveryFigure, DiscardRecord, EvidenceKind},
 };
+use dpp_types::EvidenceContent;
 use serde::{Deserialize, Serialize};
 use tokio::{runtime::Handle, sync::mpsc};
 use uuid::Uuid;
@@ -73,6 +74,8 @@ struct ExportEvidence {
     kind: EvidenceKind,
     attached_at: DateTime<Utc>,
     figure: Option<DeliveryFigure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    erased_on: Option<DateTime<Utc>>,
 }
 
 /// Export the inclusive discard-date range and its distinct evidence files.
@@ -99,7 +102,7 @@ pub async fn discard_record_export_handler(
     tokio::task::spawn_blocking(move || {
         let out = BufWriter::with_capacity(CHUNK_BYTES, ToReader(sender.clone()));
         let read = |sha256: &str| runtime.block_on(documents.get(sha256));
-        if let Err(error) = write_archive(out, &manifest, read) {
+        if let Err(error) = write_archive(out, manifest, read) {
             tracing::warn!(%error, "a discard-record export was broken off");
             // Without this the client would take a cut archive for a whole one.
             if sender.blocking_send(Err(error)).is_err() {
@@ -141,6 +144,7 @@ async fn read_manifest(state: &AppState, query: &ExportQuery) -> Result<ExportMa
                 sha256: citation.sha256,
                 kind: citation.kind,
                 attached_at: citation.attached_at,
+                erased_on: None,
             });
         }
         records.push(ExportRecord {
@@ -175,27 +179,46 @@ async fn read_once(
 }
 
 /// Write each distinct document under its SHA-256, and the manifest after them.
+///
+/// Each document is read once. Every citation of it says what that reading found, so the
+/// manifest names a day of erasure exactly where the archive has no document.
 fn write_archive(
     out: impl Write,
-    manifest: &ExportManifest,
-    read: impl Fn(&str) -> Result<Option<Vec<u8>>, DppError>,
+    mut manifest: ExportManifest,
+    read: impl Fn(&str) -> Result<Option<EvidenceContent>, DppError>,
 ) -> io::Result<()> {
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let mut archive = ZipWriter::new_stream(out);
-    let mut written = HashSet::new();
-    for evidence in manifest.records.iter().flat_map(|record| &record.evidence) {
+    let mut erased_on = HashMap::new();
+    for evidence in manifest
+        .records
+        .iter_mut()
+        .flat_map(|record| &mut record.evidence)
+    {
         let sha256 = evidence.sha256.as_str();
-        if !written.insert(sha256) {
-            continue;
-        }
-        let bytes = read(sha256)
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other(format!("evidence file {sha256} is missing")))?;
-        archive.start_file(format!("files/{sha256}"), options)?;
-        archive.write_all(&bytes)?;
+        evidence.erased_on = match erased_on.get(sha256) {
+            Some(known) => *known,
+            None => {
+                let content = read(sha256).map_err(io::Error::other)?;
+                let found = match content {
+                    Some(EvidenceContent::Held(bytes)) => {
+                        archive.start_file(format!("files/{sha256}"), options)?;
+                        archive.write_all(&bytes)?;
+                        None
+                    }
+                    Some(EvidenceContent::Erased(erasure)) => Some(erasure.erased_at),
+                    None => {
+                        let missing = format!("evidence file {sha256} is missing");
+                        return Err(io::Error::other(missing));
+                    }
+                };
+                erased_on.insert(sha256.to_owned(), found);
+                found
+            }
+        };
     }
     archive.start_file("manifest.json", options)?;
-    serde_json::to_writer(&mut archive, manifest)?;
+    serde_json::to_writer(&mut archive, &manifest)?;
     archive.finish()?.into_inner().flush()
 }
 
@@ -242,7 +265,7 @@ mod tests {
     #[test]
     fn a_missing_document_breaks_the_archive_off() {
         let sha256 = "a".repeat(64);
-        let manifest = ExportManifest {
+        let manifest = || ExportManifest {
             from: NaiveDate::MIN,
             to: NaiveDate::MAX,
             generated_at: Utc::now(),
@@ -267,16 +290,19 @@ mod tests {
                     kind: EvidenceKind::DeliveryDocumentation,
                     attached_at: Utc::now(),
                     figure: None,
+                    erased_on: None,
                 }],
             }],
         };
 
         let mut whole = Vec::new();
-        write_archive(&mut whole, &manifest, |_| Ok(Some(b"a note".to_vec())))
-            .expect("the document is there");
+        write_archive(&mut whole, manifest(), |_| {
+            Ok(Some(EvidenceContent::Held(b"a note".to_vec())))
+        })
+        .expect("the document is there");
         assert!(!whole.is_empty());
 
-        let refused = write_archive(io::sink(), &manifest, |_| Ok(None))
+        let refused = write_archive(io::sink(), manifest(), |_| Ok(None))
             .expect_err("the document is missing");
         assert!(refused.to_string().contains(&sha256), "{refused}");
     }

@@ -1057,6 +1057,17 @@ pub enum UnsoldGoodsCommands {
         #[arg(long)]
         out: std::path::PathBuf,
     },
+    /// List evidence files whose bytes have passed their retention period
+    Erasable,
+    /// Erase evidence files that `erasable` lists; requires --yes
+    Erase {
+        /// The files, by the hashes `erasable` prints
+        #[arg(required = true)]
+        sha256: Vec<String>,
+        /// Confirm that the bytes of these files are erased for good
+        #[arg(long)]
+        yes: bool,
+    },
     /// Attach a document to a discard record under an evidence kind
     Attach {
         /// The discard record's id

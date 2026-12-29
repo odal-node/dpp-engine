@@ -21,8 +21,9 @@ migration.
   provenance.
 - **Least-privilege application role.** The node connects as `odal_app`, which cannot
   run DDL and can `DELETE` only from the tables in
-  [the DELETE set](../../ops/pg/README.md#the-delete-set): counters and queues, never
-  passport, audit, evidence, seal or registry-identity data.
+  [the DELETE set](../../ops/pg/README.md#the-delete-set): counters and queues, and the
+  bytes of evidence documents behind a discard. Never passport, audit, evidence dossier,
+  seal or registry-identity data.
 
 ## Invariants enforced by the database
 
@@ -31,6 +32,7 @@ migration.
 | A published passport's content cannot change | Retention trigger on `passport`: once `retention_locked` is set, an update may only touch an allow-list of keys (status, signatures, carrier URLs, lint result, seal) | `0004`, extended by `0011`, `0018`, `0027`, `0028` |
 | Audit trails and version history are append-only | Triggers refusing `UPDATE` and `DELETE` on `passport_audit`, `registry_identity_audit` and `passport_version` | `0005`, `0013`, `0040` |
 | Published unsold-goods disclosure versions cannot change or be removed | Append-only trigger on `unsold_goods_disclosure` | `0056` |
+| The bytes of an evidence document never change, and leave only with a record of their erasure | Trigger on `evidence_file_content` | `0058` |
 | The audit trail is tamper-evident | Each entry stores a SHA-256 hash over its canonical (JCS) content and the previous entry's hash | `0015` |
 | Facilities and operator identifiers are retired, never deleted | `retired_at` column, partial unique index on live rows, `DELETE` revoked | `0013`, `0014` |
 | Every past version of a live passport is kept | `passport_version` rows written on every change, readable with `GET /dpp/{id}/versions?asOf=` | `0040` |
@@ -52,7 +54,9 @@ migration.
 | `personal_data_record` | Personal data a passport statement names, held outside the passport so it can be erased | `0043` |
 | `discard_record` | ESPR Art. 24 and Art. 25 discards: one record per discard, the record as dpp-core's discard-record schema checks it, under that schema version. Append-only, no `DELETE` | `0051` |
 | `discard_record_passport` | The passports of the units a discard discards. A join in this node's storage. Append-only | `0051` |
-| `evidence_file` | Documents behind a discard, stored once by the SHA-256 of their bytes. Append-only | `0052` |
+| `evidence_file` | The SHA-256 of each document behind a discard, and when it was first stored. Append-only | `0052`, `0058` |
+| `evidence_file_content` | The bytes of those documents. May be deleted once the law no longer requires them | `0058` |
+| `evidence_file_erasure` | When a document's bytes were erased, and why. Append-only | `0058` |
 | `evidence_file_figure` | The delivery figure a document states, once for the document. Append-only | `0055` |
 | `discard_record_evidence` | A document attached to a discard record under an evidence kind. Append-only | `0052` |
 | `unsold_goods_disclosure` | Immutable yearly disclosure versions: a signed report JWS or a sustainability-report URL, the version chain and the discard-record snapshot | `0056` |

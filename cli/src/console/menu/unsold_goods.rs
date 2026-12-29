@@ -15,11 +15,14 @@ use super::{
 };
 use crate::{
     commands::unsold_goods::{
-        run_discard_attach, run_discard_export, run_discard_list, run_discard_missing,
-        run_disclosure_draft, run_disclosure_list, run_disclosure_publish,
+        run_discard_attach, run_discard_erasable, run_discard_erase, run_discard_export,
+        run_discard_list, run_discard_missing, run_disclosure_draft, run_disclosure_list,
+        run_disclosure_publish,
     },
     console::{schema_form::fill, validators::valid_optional_amount},
-    core::unsold_goods::{action_discard_list, action_discard_record, stored_record_id},
+    core::unsold_goods::{
+        action_discard_erasable, action_discard_list, action_discard_record, stored_record_id,
+    },
     stateless::render::plain,
 };
 
@@ -30,6 +33,8 @@ const UNSOLD_GOODS: &[MenuItem] = &[
     MenuItem::new("Missing", "the evidence a record still lacks"),
     MenuItem::new("Disclosure", "a year's report of its discards"),
     MenuItem::new("Export", "a period's records and documents in one ZIP"),
+    MenuItem::new("Erasable", "documents that need not be kept any more"),
+    MenuItem::new("Erase", "remove those documents for good"),
     MenuItem::new("← Back", ""),
 ];
 
@@ -120,6 +125,10 @@ pub(super) async fn unsold_goods() -> Result<()> {
                 }
             }
             "Disclosure" => disclosure().await?,
+            "Erasable" => {
+                run("odal unsold-goods erasable", run_discard_erasable()).await;
+            }
+            "Erase" => erase().await?,
             "Export" => {
                 let Some((from, to)) = days("period")? else {
                     continue;
@@ -138,6 +147,39 @@ pub(super) async fn unsold_goods() -> Result<()> {
             }
             _ => break,
         }
+    }
+    Ok(())
+}
+
+/// Erase the documents that are on the screen when the person says yes, and no other.
+async fn erase() -> Result<()> {
+    const COMMAND: &str = "odal unsold-goods erase <sha256>... --yes";
+    let listed = match client() {
+        Ok((client, cfg)) => action_discard_erasable(&client, &cfg).await,
+        Err(e) => Err(e),
+    };
+    let listed = match listed {
+        Ok(listed) => listed,
+        Err(e) => {
+            print_err(format!("{e:#}"));
+            return Ok(());
+        }
+    };
+    let part = |file: &Value, key: &str| plain(file[key].as_str().unwrap_or("—"));
+    let mut files = Vec::new();
+    println!();
+    for file in listed.as_array().into_iter().flatten() {
+        println!("  {}  {}", part(file, "sha256"), part(file, "basis"));
+        files.push(part(file, "sha256"));
+    }
+    if files.is_empty() {
+        println!("  {} There is nothing to erase.", style("ℹ").cyan());
+        hint(COMMAND);
+        println!();
+        return Ok(());
+    }
+    if confirm(&format!("Erase these {} for good?", files.len()))? {
+        run(COMMAND, run_discard_erase(&files, true)).await;
     }
     Ok(())
 }

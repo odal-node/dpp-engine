@@ -3264,7 +3264,7 @@ paths:
       operationId: exportDiscardRecords
       summary: Export discard records and their evidence for a period
       description: |-
-        The period is inclusive and selected by each record's day of discard. Returns one ZIP containing `manifest.json` and one `files/<sha256>` entry per distinct cited evidence file. The manifest contains `from`, `to`, `generatedAt`, and records with `id`, `schemaVersion`, `record`, `passportIds`, and evidence citations (`sha256`, core `kind`, `attachedAt`, and the file's optional delivery `figure`).
+        The period is inclusive and selected by each record's day of discard. Returns one ZIP containing `manifest.json` and one `files/<sha256>` entry per distinct cited evidence file. The manifest contains `from`, `to`, `generatedAt`, and records with `id`, `schemaVersion`, `record`, `passportIds`, and evidence citations (`sha256`, core `kind`, `attachedAt`, the file's optional delivery `figure`, and `erasedOn` where its bytes were erased). An erased file has no `files/<sha256>` entry.
 
         The archive is written while it is sent, and the manifest is its last entry. If a document cannot be read, the download breaks off.
       tags:
@@ -3315,6 +3315,75 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '500':
           description: A stored record, evidence citation or delivery figure could not be read.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /vault/api/v1/evidence-files/erasable:
+    get:
+      operationId: listErasableEvidenceFiles
+      summary: List evidence files eligible for erasure
+      description: Returns files eligible under core's keep-until calculation, and files that nothing has cited for more than seven days since they were stored. Every citation source is considered; a source other than a discard record is not erasable.
+      tags:
+        - Unsold goods
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      responses:
+        '200':
+          description: Hash, erasure basis and citations for each currently eligible file.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ErasableEvidenceFileView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          description: Retention inputs or evidence citations could not be read.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /vault/api/v1/evidence-files/erasable/erase:
+    post:
+      operationId: eraseErasableEvidenceFiles
+      summary: Erase the evidence bytes of the named files
+      description: |-
+        Erases the files the request names, and no other. Each is checked again, and one that may not be erased is left as it is and listed in `kept`. For each of the others the bytes are deleted together with an immutable record of the erasure. The hash and all citations remain.
+
+        A request whose answer was lost can be sent again: `erased` also has the named files an earlier request erased.
+      tags:
+        - Unsold goods
+      security:
+        - BearerApiKey: []
+        - BasicAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EraseEvidenceFilesRequest'
+      responses:
+        '200':
+          description: What became of each named file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidenceErasureView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          description: Retention inputs, evidence bytes, or the erasure ledger could not be updated.
           content:
             application/problem+json:
               schema:
@@ -3400,7 +3469,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: The record already holds this document under this kind, or the file already has a different delivery figure.
+          description: The record already holds this document under this kind, the file already has a different delivery figure, or the document's bytes were erased.
           content:
             application/problem+json:
               schema:
@@ -8614,6 +8683,96 @@ components:
           format: date-time
         docHash:
           type: string
+    EvidenceFileCitationView:
+      type: object
+      description: One source and identifier that cites an evidence hash.
+      required:
+        - source
+        - citedBy
+      additionalProperties: false
+      properties:
+        source:
+          type: string
+        citedBy:
+          type: string
+          format: uuid
+    ErasableEvidenceFileView:
+      type: object
+      description: Evidence bytes eligible for explicit erasure.
+      required:
+        - sha256
+        - basis
+        - citedBy
+      additionalProperties: false
+      properties:
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        basis:
+          type: string
+          enum:
+            - keepUntilPassed
+            - uncited
+        citedBy:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceFileCitationView'
+    ErasedEvidenceFileView:
+      type: object
+      description: Evidence bytes erased by an explicit admin action; citations and the hash remain.
+      required:
+        - sha256
+        - basis
+        - citedBy
+        - erasedAt
+      additionalProperties: false
+      properties:
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        basis:
+          type: string
+          enum:
+            - keepUntilPassed
+            - uncited
+        citedBy:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceFileCitationView'
+        erasedAt:
+          type: string
+          format: date-time
+    EraseEvidenceFilesRequest:
+      type: object
+      description: The files to erase.
+      required:
+        - sha256
+      additionalProperties: false
+      properties:
+        sha256:
+          type: array
+          minItems: 1
+          description: Hashes out of the list of erasable files.
+          items:
+            type: string
+    EvidenceErasureView:
+      type: object
+      description: What became of the files a request named.
+      required:
+        - erased
+        - kept
+      additionalProperties: false
+      properties:
+        erased:
+          type: array
+          description: The files whose bytes are gone, by this request or an earlier one.
+          items:
+            $ref: '#/components/schemas/ErasedEvidenceFileView'
+        kept:
+          type: array
+          description: The files that may not be erased, or that the node does not know.
+          items:
+            type: string
     VerificationReport:
       type: object
       required:

@@ -8,6 +8,7 @@ pub mod credentials;
 pub mod eol;
 pub mod error;
 pub mod evidence;
+pub mod evidence_files;
 pub mod find_by_identity;
 pub mod health;
 pub mod history;

@@ -62,6 +62,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 - **The discard records of a period export as one archive with their documents (#597, #796).**
   `odal unsold-goods export` saves a ZIP with a manifest of the records, their passports,
   documents and figures, and one file for each document, under its SHA-256. Admin only.
+- **Evidence documents past their keep-until date, or cited by nothing for seven days, can be
+  erased (#597, #797).** An admin lists what may be erased and then names the documents to
+  erase. Only the bytes go: the hash, the citations, the figure and a record of the erasure stay, and the export
+  names the day a document was erased.
 
 ### Removed
 

@@ -694,6 +694,48 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("EvidenceDossier", fixtures::dossier());
     case!("EvidenceDossierRecord", fixtures::dossier_record());
     case!("EvidenceDossierSummary", fixtures::dossier_summary());
+    case!(
+        "EvidenceFileCitationView",
+        dpp_vault::handlers::evidence_files::EvidenceFileCitationView {
+            source: "discardRecord".to_owned(),
+            cited_by: uuid(),
+        }
+    );
+    case!(
+        "ErasableEvidenceFileView",
+        dpp_vault::handlers::evidence_files::ErasableEvidenceFileView {
+            sha256: "a".repeat(64),
+            basis: "keepUntilPassed".to_owned(),
+            cited_by: vec![
+                dpp_vault::handlers::evidence_files::EvidenceFileCitationView {
+                    source: "discardRecord".to_owned(),
+                    cited_by: uuid(),
+                }
+            ],
+        }
+    );
+    case!(
+        "ErasedEvidenceFileView",
+        dpp_vault::handlers::evidence_files::ErasedEvidenceFileView {
+            sha256: "b".repeat(64),
+            basis: "uncited".to_owned(),
+            cited_by: Vec::new(),
+            erased_at: chrono::Utc::now(),
+        }
+    );
+    case!(
+        "EraseEvidenceFilesRequest",
+        dpp_vault::handlers::evidence_files::EraseEvidenceFilesRequest {
+            sha256: vec!["b".repeat(64)],
+        }
+    );
+    case!(
+        "EvidenceErasureView",
+        dpp_vault::handlers::evidence_files::EvidenceErasureView {
+            erased: Vec::new(),
+            kept: vec!["b".repeat(64)],
+        }
+    );
     case!("CheckResult", fixtures::check_result());
     case!("VerificationReport", fixtures::verification_report());
 
@@ -2967,6 +3009,7 @@ mod handler_sources {
         include_str!("../../dpp-vault/src/handlers/create.rs"),
         include_str!("../../dpp-vault/src/handlers/credentials.rs"),
         include_str!("../../dpp-vault/src/handlers/eol.rs"),
+        include_str!("../../dpp-vault/src/handlers/evidence_files.rs"),
         include_str!("../../dpp-vault/src/handlers/evidence.rs"),
         include_str!("../../dpp-vault/src/handlers/find_by_identity.rs"),
         include_str!("../../dpp-vault/src/handlers/health.rs"),

@@ -78,7 +78,7 @@ post:
     '404':
       $ref: ../../components/responses/NotFound.yaml
     '409':
-      description: The record already holds this document under this kind, or the file already has a different delivery figure.
+      description: The record already holds this document under this kind, the file already has a different delivery figure, or the document's bytes were erased.
       content:
         application/problem+json:
           schema:

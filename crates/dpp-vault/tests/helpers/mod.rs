@@ -113,6 +113,13 @@ pub struct PgContainer {
     _pg: dpp_dal::test_harness::TestPg,
 }
 
+impl PgContainer {
+    /// The superuser's connection, for what the app role is not allowed to do.
+    pub fn admin_url(&self) -> &str {
+        &self._pg.admin_url
+    }
+}
+
 /// A migrated database with an app-role `PgDal` connected to it.
 ///
 /// Delegates to the shared harness. This used to start its own `postgres:17`

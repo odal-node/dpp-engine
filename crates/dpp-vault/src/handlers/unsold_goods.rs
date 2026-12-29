@@ -26,7 +26,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse as _, Response},
 };
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use dpp_domain::{
     DppError, LintFinding,
     schemas::VersionedSchemaRegistry,
@@ -314,7 +314,15 @@ pub async fn discard_record_attach_handler(
     }
 
     let sha256 = hex::encode(Sha256::digest(&bytes));
+    match state.evidence_store.erasure(&sha256).await {
+        Ok(Some(erasure)) => return erased_document_conflict(erasure.erased_at),
+        Ok(None) => {}
+        Err(error) => return internal_error(error),
+    }
     if let Err(e) = state.evidence_store.put(&sha256, &bytes).await {
+        if let Some(response) = erased_document_conflict_from_store(&state, &sha256).await {
+            return response;
+        }
         return internal_error(e);
     }
     match state
@@ -337,8 +345,24 @@ pub async fn discard_record_attach_handler(
             conflict_error("This record already holds this document under this kind.")
         }
         Ok(AttachOutcome::FigureDiffers(held)) => delivery_figure_conflict(&held),
-        Err(e) => internal_error(e),
+        Err(e) => match erased_document_conflict_from_store(&state, &sha256).await {
+            Some(response) => response,
+            None => internal_error(e),
+        },
     }
+}
+
+fn erased_document_conflict(erased_at: DateTime<Utc>) -> Response {
+    conflict_error(&format!("this document was erased on {erased_at}"))
+}
+
+async fn erased_document_conflict_from_store(state: &AppState, sha256: &str) -> Option<Response> {
+    state
+        .evidence_store
+        .erasure(sha256)
+        .await
+        .ok()?
+        .map(|erasure| erased_document_conflict(erasure.erased_at))
 }
 
 #[allow(clippy::result_large_err)]

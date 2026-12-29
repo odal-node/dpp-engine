@@ -755,6 +755,13 @@ async fn record_a_discard(walk: &Walk) {
     odal.ok(&[&export[..], &period].concat());
     let archive = std::fs::read(odal.home.path().join("discards.zip")).expect("the archive");
     assert!(archive.starts_with(b"PK"), "not a ZIP archive");
+
+    // The year was published just now, so its documents are kept for years.
+    let erasable = odal.ok(&["unsold-goods", "erasable"]);
+    assert!(erasable.contains("No evidence files are"), "{erasable}");
+    let note = "a".repeat(64);
+    let erased = odal.ok(&["unsold-goods", "erase", &note, "--yes"]);
+    assert!(erased.contains(&format!("Kept {note}")), "{erased}");
 }
 
 fn ask_what_the_node_knows(walk: &Walk) {

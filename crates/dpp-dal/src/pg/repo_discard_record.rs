@@ -282,6 +282,34 @@ impl DiscardRecordStore for PgDiscardRecordRepo {
         // Dropped without a commit, which every refusal below does, it leaves
         // nothing behind.
         let mut tx = self.dal.pool().begin().await.map_err(db_err)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(sha256)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let held: Option<String> =
+            sqlx::query_scalar("SELECT sha256 FROM odal.evidence_file WHERE sha256 = $1")
+                .bind(sha256)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        if held.is_none() {
+            return Err(DppError::Internal(
+                "evidence file metadata is missing during attach".into(),
+            ));
+        }
+        let erased_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT erased_at FROM odal.evidence_file_erasure WHERE sha256 = $1",
+        )
+        .bind(sha256)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if let Some(erased_at) = erased_at {
+            return Err(DppError::Internal(format!(
+                "evidence file was erased on {erased_at}"
+            )));
+        }
         let cited = sqlx::query(
             "INSERT INTO odal.discard_record_evidence (discard_record_id, evidence_sha256, kind)
              VALUES ($1, $2, $3)

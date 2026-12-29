@@ -1,0 +1,44 @@
+post:
+  operationId: eraseErasableEvidenceFiles
+  summary: Erase the evidence bytes of the named files
+  description: >-
+    Erases the files the request names, and no other. Each is checked again, and
+    one that may not be erased is left as it is and listed in `kept`. For each of
+    the others the bytes are deleted together with an immutable record of the
+    erasure. The hash and all citations remain.
+
+
+    A request whose answer was lost can be sent again: `erased` also has the named
+    files an earlier request erased.
+  tags:
+    - Unsold goods
+  security:
+    - BearerApiKey: []
+    - BasicAuth: []
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../../components/schemas/evidence/EraseEvidenceFilesRequest.yaml
+  responses:
+    '200':
+      description: What became of each named file.
+      content:
+        application/json:
+          schema:
+            $ref: ../../components/schemas/evidence/EvidenceErasureView.yaml
+    '400':
+      $ref: ../../components/responses/BadRequest.yaml
+    '401':
+      $ref: ../../components/responses/Unauthorized.yaml
+    '403':
+      $ref: ../../components/responses/Forbidden.yaml
+    '422':
+      $ref: ../../components/responses/ValidationError.yaml
+    '500':
+      description: Retention inputs, evidence bytes, or the erasure ledger could not be updated.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml
