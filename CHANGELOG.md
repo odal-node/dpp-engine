@@ -28,6 +28,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   behind a resolver of this release as not published until it is upgraded itself. Upgrade
   a resolver no later than its node, as the Compose file does: a node with newer schemas
   can publish a field that an older resolver does not know.
+- **`ALLOW_DEV_CREDENTIALS=true` is refused outside development (#914).** A node under
+  `NODE_PROFILE=production` or `sandbox` does not start with it set. It started before, on
+  well-known sample credentials.
+
+  **Migration:** remove the variable and set credentials you generate.
 
 ### Fixed
 
