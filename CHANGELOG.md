@@ -146,6 +146,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   finding for a missing responsible operator, the answers of `registry/abandon` and the
   `404` for an unknown product group had the same mistake, and so did descriptions
   throughout the API description. A test now fails for a route that nothing serves.
+- **The API description says what `qualifiedAtSealing` does not check (#881).** It called
+  the answer the whole of Art. 32(1)(a) and (b). The node establishes that a listed and
+  granted service issued the seal's certificate. It does not read the certificate's own
+  statement that it is a qualified certificate for electronic seals, nor what the list says
+  the service may issue certificates for, so a website or signature certificate from such a
+  service gets the same answer. The answer itself has not changed.
 
 ## [0.18.0] - 2026-12-27
 
