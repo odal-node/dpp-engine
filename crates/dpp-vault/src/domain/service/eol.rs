@@ -279,17 +279,18 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use chrono::Utc;
     use dpp_domain::{CommodityCode, DiscardReason};
     use dpp_domain::{
         eol::{DeactivationReason, Derogation, EolEvent},
         passport::LifeStatus,
         product_group::ProductGroup,
         status::PassportStatus,
-        transfer::{TransferChain, TransferReason, TransferRecord},
+        transfer::{TransferChain, TransferReason},
     };
     use dpp_types::transfer::{ChainError, TransferStore, VersionedChain};
     use serde_json::json;
+
+    use crate::domain::service::test_support::{FixedTransferStore, handover};
 
     use super::{
         declared_codes, legacy_derogation_problem, material_recovery_problem,
@@ -300,60 +301,8 @@ mod tests {
         DeactivationReason::Destroyed { derogation }
     }
 
-    struct FixedTransferStore(TransferChain);
-
-    #[async_trait]
-    impl TransferStore for FixedTransferStore {
-        async fn get_chain(
-            &self,
-            _: dpp_domain::passport::PassportId,
-        ) -> Result<Option<VersionedChain>, ChainError> {
-            Ok(Some(VersionedChain::unstored(self.0.clone())))
-        }
-
-        async fn save_chain(&self, _: &TransferChain) -> Result<(), dpp_domain::DppError> {
-            Ok(())
-        }
-    }
-
     fn waste_handover(id: dpp_domain::passport::PassportId, complete: bool) -> TransferChain {
-        let from: dpp_domain::ResponsibleOperator = serde_json::from_value(json!({
-            "did": "did:web:operator.example",
-            "name": "Test Operator",
-            "role": "distributor",
-            "country": "DE",
-        }))
-        .expect("valid outgoing operator");
-        let to: dpp_domain::ResponsibleOperator = serde_json::from_value(json!({
-            "did": "did:web:recycler.example",
-            "name": "Recycler",
-            "role": "recycler",
-            "country": "DE",
-        }))
-        .expect("valid incoming operator");
-        let mut chain = TransferChain::new(id, from.clone());
-        chain
-            .initiate_transfer(TransferRecord {
-                transfer_id: uuid::Uuid::now_v7(),
-                passport_id: id,
-                from_operator: from,
-                to_operator: to,
-                reason: TransferReason::WasteHandover,
-                from_signature: Some("test-signature".into()),
-                node_acceptance_attestation: None,
-                initiated_at: Utc::now(),
-                completed_at: None,
-                rejected_at: None,
-                cancelled_at: None,
-                notes: None,
-            })
-            .expect("append the pending waste handover");
-        if complete {
-            chain
-                .complete_pending("test-acceptance-attestation".into())
-                .expect("complete the waste handover");
-        }
-        chain
+        handover(id, TransferReason::WasteHandover, complete)
     }
 
     #[test]

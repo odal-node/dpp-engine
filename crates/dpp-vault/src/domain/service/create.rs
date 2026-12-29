@@ -243,14 +243,7 @@ impl PassportService {
                 event,
             )
             .await?;
-        // The edit is stored, so a lint that cannot be looked at again does not fail it.
-        match self.settle_lint(written.clone()).await {
-            Ok(settled) => Ok(settled),
-            Err(error) => {
-                tracing::warn!(%error, passport_id = %id, "the lint was not looked at again after an edit");
-                Ok(written)
-            }
-        }
+        Ok(self.settle_lint_of(written).await)
     }
 
     /// Gather the local component subgraph reachable from `seeds`, bounded to a

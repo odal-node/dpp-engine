@@ -30,8 +30,10 @@ post:
     Otherwise `lineage.derivation_unbacked` (`warning`) says what was found,
     `lineage.derivation_supplied_document_only` (`notice`) says the edge rests on
     a document the operator supplied and nobody else stands behind, and
-    `lineage.derivation_unverifiable` (`notice`) says this node does not hold the
-    predecessor as the edge pins it and no document is attached. Documents are attached with
+    `lineage.derivation_unverifiable` (`notice`) says the edge could not be checked:
+    this node does not hold the predecessor as the edge pins it and no document is
+    attached, or its identity service did not say which operator a recorded transfer
+    has to name. Documents are attached with
     `POST /vault/api/v1/dpp/{dppId}/derivation-evidence`.
 
     The status is stored and then checked rather than derived from the edges.

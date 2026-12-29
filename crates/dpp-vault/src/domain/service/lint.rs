@@ -228,6 +228,17 @@ impl PassportService {
         self.settle_lint(written).await
     }
 
+    /// [`Self::settle_lint`] after a write that stands whatever comes of the lint.
+    pub(super) async fn settle_lint_of(&self, written: Passport) -> Passport {
+        match self.settle_lint(written.clone()).await {
+            Ok(settled) => settled,
+            Err(error) => {
+                tracing::warn!(%error, passport_id = %written.id, "the lint was not looked at again after a write");
+                written
+            }
+        }
+    }
+
     async fn write_lint(&self, id: PassportId, lint: &LintResult) -> Result<Passport, DppError> {
         self.repo
             .patch_fields(id, serde_json::json!({ "lintResult": lint }))

@@ -40,9 +40,9 @@ pub(super) struct FoundForEdge {
 /// Empty for a passport with none.
 #[derive(Debug, Default)]
 pub(super) struct FoundEvidence {
-    /// This operator's DID, which a transfer has to name as the incoming one. Empty
-    /// where no handover was found.
-    pub(super) operator_did: String,
+    /// This operator's DID, which a transfer has to name as the incoming one. `None`
+    /// where no transfer was found, and where the identity service did not answer.
+    pub(super) operator_did: Option<String>,
     /// What was found, per edge.
     pub(super) edges: Vec<FoundForEdge>,
 }
@@ -55,6 +55,7 @@ pub(super) fn findings(passport: &Passport, found: &FoundEvidence) -> Vec<LintFi
         .map(|edge| {
             edge.handovers
                 .iter()
+                .filter(|record| found.operator_did.is_some() || !names_an_operator(record))
                 .map(handover_evidence)
                 .chain(edge.documents.iter().map(|document| {
                     Evidence::Document(DocumentEvidence {
@@ -75,7 +76,8 @@ pub(super) fn findings(passport: &Passport, found: &FoundEvidence) -> Vec<LintFi
         })
         .collect();
 
-    check_derivation_substantiation(&found.operator_did, &edges)
+    let operator_did = found.operator_did.as_deref().unwrap_or_default();
+    check_derivation_substantiation(operator_did, &edges)
         .into_iter()
         .filter_map(|outcome| {
             let index = outcome.edge_index;
@@ -83,11 +85,24 @@ pub(super) fn findings(passport: &Passport, found: &FoundEvidence) -> Vec<LintFi
             let operation = edge.operation.wire_str();
             let uri = &edge.reference.uri;
             let held = found.edges[index].predecessor_held;
+            // A transfer that was left out above, because there was nothing to compare it
+            // with.
+            let unread = found.operator_did.is_none()
+                && found.edges[index].handovers.iter().any(names_an_operator);
             let (code, severity, message) = match outcome.outcome {
                 Ok(
                     SubstantiationBasis::PredecessorTransfer
                     | SubstantiationBasis::PredecessorWasteHandover,
                 ) => return None,
+                _ if unread => (
+                    "lineage.derivation_unverifiable",
+                    LintSeverity::Notice,
+                    format!(
+                        "this node cannot check the '{operation}' edge to {uri} now: a transfer is \
+                         recorded on that passport, and the identity service did not say which \
+                         operator this node is"
+                    ),
+                ),
                 Ok(SubstantiationBasis::SuppliedDocument) => (
                     "lineage.derivation_supplied_document_only",
                     LintSeverity::Notice,
@@ -130,11 +145,17 @@ pub(super) fn findings(passport: &Passport, found: &FoundEvidence) -> Vec<LintFi
         .collect()
 }
 
+/// Whether the rule compares the incoming operator of `record` with this one. A waste
+/// handover may be to anyone.
+fn names_an_operator(record: &TransferRecord) -> bool {
+    record.reason != TransferReason::WasteHandover
+}
+
 /// A recorded handover in the terms the rule judges.
 fn handover_evidence(record: &TransferRecord) -> Evidence<'_> {
     let outgoing_authorised = record.from_signature.is_some();
     let accepted = record.is_complete();
-    if record.reason == TransferReason::WasteHandover {
+    if !names_an_operator(record) {
         Evidence::WasteHandover(WasteHandoverEvidence {
             outgoing_authorised,
             accepted,
@@ -224,12 +245,19 @@ impl PassportService {
             }
             edges.push(found);
         }
-        // Asked only where a handover has to be compared with it: an ordinary create
-        // does not depend on the identity service.
-        let operator_did = if edges.iter().any(|edge| !edge.handovers.is_empty()) {
-            self.own_did().await?
+        // Asked only where a transfer has to be compared with it. The lint is advice, so an
+        // identity service that does not answer fails no write: the edge is reported as
+        // not checked.
+        let mut handovers = edges.iter().flat_map(|edge| &edge.handovers);
+        let operator_did = if handovers.any(names_an_operator) {
+            self.own_did()
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(%error, passport_id = %passport.id, "a transfer was not compared with this operator");
+                })
+                .ok()
         } else {
-            String::new()
+            None
         };
         Ok(FoundEvidence {
             operator_did,
@@ -343,7 +371,11 @@ mod tests {
     use chrono::{DateTime, Utc};
     use dpp_domain::{
         DppError,
+        credential::SignedCredential,
         passport::{DerivationRef, Passport, PassportId, PassportRef, SecondLifeOperation},
+        ports::{identity::IdentityPort, passport_repo::PassportRepository as _},
+        product_group::ProductGroup,
+        transfer::TransferReason,
     };
     use dpp_types::{
         DerivationEvidenceStore,
@@ -351,13 +383,17 @@ mod tests {
         derivation_evidence::DerivationEvidence,
     };
 
-    use crate::domain::service::test_support::{ServiceHarness, auth, draft, published, service};
+    use crate::domain::service::test_support::{
+        FixedTransferStore, ServiceHarness, auth, draft, handover, published, service,
+    };
     use crate::domain::verify::public_jws_hash;
 
     const ELSEWHERE: &str = "https://id.other.example/dpp/opaque-slug";
 
     fn derived(uri: &str, public_jws_hash: String) -> Passport {
         let mut passport = draft();
+        // A group with no schema, so that the passport can be published.
+        passport.product_group = ProductGroup::Other("test-group".into());
         passport.derived_from = vec![DerivationRef {
             reference: PassportRef {
                 uri: uri.to_owned(),
@@ -478,5 +514,131 @@ mod tests {
             stored_codes(&harness, id).await,
             ["lineage.derivation_supplied_document_only"]
         );
+    }
+
+    /// A publish stores the lint it read before it signed, over one that an attachment
+    /// wrote meanwhile.
+    #[tokio::test]
+    async fn a_document_attached_while_the_passport_is_signed_is_counted() {
+        let (harness, id) = draft_with_a_document_about_to_be_attached().await;
+        let documents = harness
+            .service
+            .derivation_evidence
+            .clone()
+            .expect("a store");
+        let mut stale = harness.service.find_by_id(id).await.unwrap();
+        let read = harness.service.found_evidence(&stale, &[]).await.unwrap();
+        stale.lint_result = super::super::lint::compute_lint(&stale, &read);
+        harness
+            .repo
+            .update(stale)
+            .await
+            .expect("the lint without the document");
+        assert_eq!(
+            stored_codes(&harness, id).await,
+            ["lineage.derivation_unverifiable"]
+        );
+        assert_eq!(documents.list(&[id]).await.unwrap().len(), 1);
+
+        let published = harness.service.publish(id, &auth()).await.expect("publish");
+        assert!(published.public_jws_signature.is_some());
+        assert_eq!(
+            stored_codes(&harness, id).await,
+            ["lineage.derivation_supplied_document_only"]
+        );
+    }
+
+    /// What is attached to the passport a correction replaces counts for the correction,
+    /// also when it is attached while the correction is being made.
+    #[tokio::test]
+    async fn a_document_attached_while_the_passport_is_corrected_is_counted() {
+        let (harness, id) = draft_with_a_document_about_to_be_attached().await;
+        let documents = harness.service.derivation_evidence.clone();
+        let mut published = harness.service;
+        published.derivation_evidence = None;
+        published.publish(id, &auth()).await.expect("publish");
+        published.derivation_evidence = documents;
+        let harness = ServiceHarness {
+            service: published,
+            ..harness
+        };
+
+        let patch = serde_json::json!({"productName": "Corrected"});
+        let successor = harness.service.amend(id, patch, None, &auth()).await;
+        let successor = successor.expect("amend").id;
+        assert_eq!(
+            stored_codes(&harness, successor).await,
+            ["lineage.derivation_supplied_document_only"]
+        );
+    }
+
+    /// An identity service that does not answer.
+    struct NoAnswer;
+
+    #[async_trait]
+    impl IdentityPort for NoAnswer {
+        async fn sign_passport(
+            &self,
+            _: PassportId,
+            _: &serde_json::Value,
+        ) -> Result<SignedCredential, DppError> {
+            Err(DppError::Signing("no answer".into()))
+        }
+
+        async fn verify_signature(&self, _: &str, _: &serde_json::Value) -> Result<bool, DppError> {
+            Err(DppError::Signing("no answer".into()))
+        }
+
+        async fn own_did_document(&self) -> Result<serde_json::Value, DppError> {
+            Err(DppError::Signing("no answer".into()))
+        }
+    }
+
+    /// The lint is advice: a draft is edited while the identity service is down, and a
+    /// transfer that could not be compared is reported as not checked, never as another
+    /// operator's. A waste handover may be to anyone, so it needs no answer.
+    #[tokio::test]
+    async fn an_edit_does_not_wait_for_the_identity_service() {
+        for (reason, down, expected) in [
+            (
+                TransferReason::Remanufacturing,
+                false,
+                vec!["lineage.derivation_unbacked"],
+            ),
+            (
+                TransferReason::Remanufacturing,
+                true,
+                vec!["lineage.derivation_unverifiable"],
+            ),
+            (TransferReason::WasteHandover, false, vec![]),
+            (TransferReason::WasteHandover, true, vec![]),
+        ] {
+            let mut harness = service();
+            let mut predecessor = published();
+            predecessor.public_jws_signature = Some("its.public.signature".into());
+            let predecessor = harness.store(predecessor).await;
+            let uri = format!("https://id.example.test/dpp/{}", predecessor.id);
+            let id = harness
+                .store(derived(&uri, public_jws_hash("its.public.signature")))
+                .await
+                .id;
+            harness.service.transfer_store = Some(Arc::new(FixedTransferStore(handover(
+                predecessor.id,
+                reason.clone(),
+                true,
+            ))));
+            if down {
+                harness.service.identity = Arc::new(NoAnswer);
+            }
+
+            let patch = serde_json::json!({"productName": "Edited"});
+            let edited = harness.service.update(id, patch, &auth()).await;
+            assert_eq!(edited.expect("edit").product_name, "Edited");
+            assert_eq!(
+                stored_codes(&harness, id).await,
+                expected,
+                "{reason:?}, identity service down: {down}"
+            );
+        }
     }
 }

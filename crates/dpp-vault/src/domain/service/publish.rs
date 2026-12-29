@@ -211,11 +211,16 @@ impl PassportService {
     /// state or was changed by another request while this one was signing, or
     /// `DppError::Signing` if the identity service fails.
     pub async fn publish(&self, id: PassportId, auth: &AuthContext) -> Result<Passport, DppError> {
-        self.publish_with_response_limit(id, auth, None).await
+        let published = self.publish_with_response_limit(id, auth, None).await?;
+        // It stored the lint it had read before it signed.
+        Ok(self.settle_lint_of(published).await)
     }
 
     /// Publish an amend successor only if its final response can be recorded
     /// by the idempotency middleware.
+    ///
+    /// The lint is left to the caller: until the predecessor is superseded, what is
+    /// attached to it does not count for the successor.
     pub(super) async fn publish_for_amend(
         &self,
         id: PassportId,

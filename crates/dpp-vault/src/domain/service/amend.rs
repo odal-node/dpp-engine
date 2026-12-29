@@ -140,7 +140,7 @@ impl PassportService {
                 cause,
             })?;
 
-        Ok(published)
+        Ok(self.settle_lint_of(published).await)
     }
 
     /// Build the successor draft from `predecessor`, with `patch` applied.
