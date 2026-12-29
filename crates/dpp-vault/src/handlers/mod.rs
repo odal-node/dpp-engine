@@ -39,6 +39,7 @@ pub mod suspend;
 pub mod transfer;
 pub mod unsold_goods;
 pub mod unsold_goods_disclosure;
+pub mod unsold_goods_export;
 pub mod update;
 pub mod validate;
 pub mod verify_tree;

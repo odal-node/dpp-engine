@@ -749,6 +749,12 @@ async fn record_a_discard(walk: &Walk) {
     );
     let versions = odal.ok(&[&disclosure[..], &["list"]].concat());
     assert!(versions.contains("1 version(s)."), "{versions}");
+
+    let period = ["--from", "2026-01-01", "--to", "2026-12-31"];
+    let export = ["unsold-goods", "export", "--out", "discards.zip"];
+    odal.ok(&[&export[..], &period].concat());
+    let archive = std::fs::read(odal.home.path().join("discards.zip")).expect("the archive");
+    assert!(archive.starts_with(b"PK"), "not a ZIP archive");
 }
 
 fn ask_what_the_node_knows(walk: &Walk) {

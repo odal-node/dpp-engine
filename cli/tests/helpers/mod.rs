@@ -289,6 +289,26 @@ pub fn hang_up_server() -> (String, std::sync::mpsc::Receiver<Recorded>) {
 pub fn answering_server(
     mut answer: impl FnMut(&Recorded) -> Option<(&'static str, String)> + Send + 'static,
 ) -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    serve(move |request| {
+        let (status_line, body) = answer(request)?;
+        Some((status_line, "application/json", body.into_bytes()))
+    })
+}
+
+/// Start a server that answers every request with these bytes under this media type.
+pub fn recording_server_bytes(
+    status_line: &'static str,
+    content_type: &'static str,
+    body: Vec<u8>,
+) -> (String, std::sync::mpsc::Receiver<Recorded>) {
+    serve(move |_| Some((status_line, content_type, body.clone())))
+}
+
+/// The server behind the helpers above: a status line, a media type and a body for each
+/// request, or no answer at all.
+fn serve(
+    mut answer: impl FnMut(&Recorded) -> Option<(&'static str, &'static str, Vec<u8>)> + Send + 'static,
+) -> (String, std::sync::mpsc::Receiver<Recorded>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port");
     let port = listener.local_addr().expect("read the bound port").port();
     let (sent, received) = std::sync::mpsc::channel();
@@ -299,17 +319,18 @@ pub fn answering_server(
             let recorded = read_request(&mut stream);
             let answered = answer(&recorded);
             let _ = sent.send(recorded);
-            let Some((status_line, body)) = answered else {
+            let Some((status_line, content_type, body)) = answered else {
                 continue;
             };
-            let response = format!(
+            let head = format!(
                 "HTTP/1.1 {status_line}\r\n\
-                 Content-Type: application/json\r\n\
+                 Content-Type: {content_type}\r\n\
                  Content-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
+                 Connection: close\r\n\r\n",
                 body.len()
             );
-            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
             let _ = stream.flush();
         }
     });

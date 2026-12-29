@@ -10,6 +10,10 @@ use reqwest::{Client, StatusCode, header::AUTHORIZATION};
 /// 10-second limit.
 const EVIDENCE_UPLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// How long one archive may take to arrive. It holds every document of its period, each
+/// up to 25 MiB, so it can be gigabytes.
+const ARCHIVE_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// The `--idempotency-key` value for this invocation, set once from the parsed
 /// arguments in `main`.
 ///
@@ -263,6 +267,21 @@ impl OdalClient {
         let status = resp.status();
         let body = resp.text().await?;
         Ok((status, body))
+    }
+
+    /// GET an archive with the client's credential. Returns its bytes unchanged.
+    pub async fn get_archive(&self, url: &str) -> Result<(StatusCode, Vec<u8>)> {
+        let resp = self.archive_request(url).send_to_node().await?;
+        let status = resp.status();
+        let body = resp.bytes().await?.to_vec();
+        Ok((status, body))
+    }
+
+    fn archive_request(&self, url: &str) -> reqwest::RequestBuilder {
+        self.inner
+            .get(url)
+            .timeout(ARCHIVE_DOWNLOAD_TIMEOUT)
+            .header(AUTHORIZATION, &self.authorization)
     }
 
     /// POST JSON `payload` to `url` with the client's credential.
@@ -741,7 +760,7 @@ fn shared_trailing_clause(errors: &[ProblemFieldError]) -> Option<String> {
 
 #[cfg(test)]
 mod transport {
-    use super::{local_admin_client, require_secure_transport};
+    use super::{ARCHIVE_DOWNLOAD_TIMEOUT, local_admin_client, require_secure_transport};
 
     /// Bootstrap and guided setup send the node's admin password, and they build
     /// their client here rather than through `load_client`, so the same rule is
@@ -751,6 +770,19 @@ mod transport {
         assert!(local_admin_client("https://node.example/vault", "admin", "pw").is_ok());
         assert!(local_admin_client("http://localhost:8001/vault", "admin", "pw").is_ok());
         assert!(local_admin_client("http://node.example/vault", "admin", "pw").is_err());
+    }
+
+    /// The client gives every request 10 seconds, end to end. A year's documents take
+    /// longer to arrive.
+    #[test]
+    fn an_archive_has_longer_to_arrive_than_other_answers() {
+        let client = local_admin_client("http://localhost:8001/vault", "admin", "pw")
+            .expect("a client for localhost");
+        let request = client
+            .archive_request("http://localhost:8001/vault/export")
+            .build()
+            .expect("a request");
+        assert_eq!(request.timeout(), Some(&ARCHIVE_DOWNLOAD_TIMEOUT));
     }
 
     #[test]

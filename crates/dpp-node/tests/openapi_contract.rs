@@ -1125,6 +1125,14 @@ fn query_cases() -> Vec<QueryCase> {
     );
     case!(
         "get",
+        "/vault/api/v1/discard-records/export",
+        dpp_vault::handlers::unsold_goods_export::ExportQuery {
+            from: date(),
+            to: date(),
+        }
+    );
+    case!(
+        "get",
         "/vault/api/v1/obligations",
         fixtures::obligations_query()
     );
@@ -2991,6 +2999,7 @@ mod handler_sources {
         include_str!("../../dpp-vault/src/handlers/transfer.rs"),
         include_str!("../../dpp-vault/src/handlers/unsold_goods.rs"),
         include_str!("../../dpp-vault/src/handlers/unsold_goods_disclosure.rs"),
+        include_str!("../../dpp-vault/src/handlers/unsold_goods_export.rs"),
         include_str!("../../dpp-vault/src/handlers/update.rs"),
         include_str!("../../dpp-vault/src/handlers/validate.rs"),
         include_str!("../../dpp-vault/src/handlers/versions.rs"),

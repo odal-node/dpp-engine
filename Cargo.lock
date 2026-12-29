@@ -2619,6 +2619,7 @@ dependencies = [
  "dpp-vc",
  "ed25519-dalek",
  "flate2",
+ "futures",
  "hex",
  "jsonschema",
  "metrics",
@@ -2638,6 +2639,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zip",
 ]
 
 [[package]]

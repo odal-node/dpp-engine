@@ -10,13 +10,13 @@ use inquire::{Text, validator::Validation};
 use serde_json::{Map, Value};
 
 use super::{
-    Attempts, IdRow, MenuItem, ask, choose, client, confirm, file_path, hint, optional, print_err,
-    run, skip_msg, text, wire_names,
+    Attempts, IdRow, MenuItem, argument, ask, choose, client, confirm, file_path, hint, optional,
+    print_err, run, save_as, skip_msg, text, wire_names,
 };
 use crate::{
     commands::unsold_goods::{
-        run_discard_attach, run_discard_list, run_discard_missing, run_disclosure_draft,
-        run_disclosure_list, run_disclosure_publish,
+        run_discard_attach, run_discard_export, run_discard_list, run_discard_missing,
+        run_disclosure_draft, run_disclosure_list, run_disclosure_publish,
     },
     console::{schema_form::fill, validators::valid_optional_amount},
     core::unsold_goods::{action_discard_list, action_discard_record, stored_record_id},
@@ -29,6 +29,7 @@ const UNSOLD_GOODS: &[MenuItem] = &[
     MenuItem::new("Attach", "add a document to a record"),
     MenuItem::new("Missing", "the evidence a record still lacks"),
     MenuItem::new("Disclosure", "a year's report of its discards"),
+    MenuItem::new("Export", "a period's records and documents in one ZIP"),
     MenuItem::new("← Back", ""),
 ];
 
@@ -94,8 +95,9 @@ pub(super) async fn unsold_goods() -> Result<()> {
                     continue;
                 };
                 let mut command = format!(
-                    "odal unsold-goods attach {} --kind {kind} --file {file}",
-                    record.id
+                    "odal unsold-goods attach {} --kind {kind} --file {}",
+                    record.id,
+                    argument(&file)
                 );
                 for (flag, stated) in [("units", units), ("grams", grams)] {
                     if let Some(stated) = stated {
@@ -118,6 +120,22 @@ pub(super) async fn unsold_goods() -> Result<()> {
                 }
             }
             "Disclosure" => disclosure().await?,
+            "Export" => {
+                let Some((from, to)) = days("period")? else {
+                    continue;
+                };
+                let Some(out) = save_as("discard-records.zip")? else {
+                    continue;
+                };
+                run(
+                    &format!(
+                        "odal unsold-goods export --from {from} --to {to} --out {}",
+                        argument(&out)
+                    ),
+                    run_discard_export(&from, &to, Path::new(&out)),
+                )
+                .await;
+            }
             _ => break,
         }
     }
@@ -137,7 +155,8 @@ async fn disclosure() -> Result<()> {
                 run(
                     &format!(
                         "odal unsold-goods disclosure draft --financial-year-start {start} \
-                         --financial-year-end {end} --input {file}"
+                         --financial-year-end {end} --input {}",
+                        argument(&file)
                     ),
                     run_disclosure_draft(&start, &end, Path::new(&file), false),
                 )
@@ -203,7 +222,7 @@ async fn publish() -> Result<()> {
         ("supersedes", &supersedes),
     ] {
         if let Some(value) = value {
-            command.push_str(&format!(" --{flag} {value}"));
+            command.push_str(&format!(" --{flag} {}", argument(value)));
         }
     }
     let publication = run_disclosure_publish(
@@ -289,10 +308,14 @@ fn day(question: &str) -> Result<Option<String>> {
 
 /// The two days a financial year runs between.
 fn year() -> Result<Option<(String, String)>> {
-    let Some(start) = day("First day of the financial year:")? else {
+    days("financial year")
+}
+
+fn days(of: &str) -> Result<Option<(String, String)>> {
+    let Some(first) = day(&format!("First day of the {of}:"))? else {
         return Ok(None);
     };
-    Ok(day("Last day of the financial year:")?.map(|end| (start, end)))
+    Ok(day(&format!("Last day of the {of}:"))?.map(|last| (first, last)))
 }
 
 async fn pick() -> Result<Option<IdRow>> {

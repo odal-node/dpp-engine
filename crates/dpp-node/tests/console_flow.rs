@@ -903,6 +903,10 @@ async fn record_a_discard(person: &mut Person) {
     c.pick(DISCLOSURE, "List");
     c.said("1 version(s).");
     c.leave(DISCLOSURE);
+    c.pick(GOODS, "Export");
+    year(c);
+    c.enter("Save it as:");
+    c.said("Exported discard records");
     c.leave(GOODS);
 }
 

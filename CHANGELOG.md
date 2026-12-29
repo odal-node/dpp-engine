@@ -59,6 +59,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   (#646, #795).** The table has the cells of core's Annex I table. The JSON is the signed
   payload byte for byte, and its signature is served detached beside it. A year published in
   a sustainability report is a link to that report.
+- **The discard records of a period export as one archive with their documents (#597, #796).**
+  `odal unsold-goods export` saves a ZIP with a manifest of the records, their passports,
+  documents and figures, and one file for each document, under its SHA-256. Admin only.
 
 ### Removed
 

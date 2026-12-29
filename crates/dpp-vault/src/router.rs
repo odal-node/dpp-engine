@@ -80,6 +80,7 @@ use crate::{
             unsold_goods_disclosure_public_page_handler,
             unsold_goods_disclosure_public_table_handler, unsold_goods_disclosure_publish_handler,
         },
+        unsold_goods_export::discard_record_export_handler,
         update::update_handler,
         validate::validate_handler,
         verify_tree::verify_tree_handler,
@@ -214,6 +215,10 @@ pub fn build(state: AppState) -> Router {
         .route(
             "/discard-records",
             get(discard_record_list_handler).post(discard_record_create_handler),
+        )
+        .route(
+            "/discard-records/export",
+            get(discard_record_export_handler),
         )
         .route(
             "/discard-records/{id}/evidence",
