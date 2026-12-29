@@ -3,23 +3,26 @@
 //! The durable reconcile queue behind the static continuity tier. Structurally
 //! the same shape as `repo_webhook`/`repo_registry_sync` — enqueue, `due`, and
 //! the three terminal/transient `mark_*` transitions with identical backoff —
-//! with one deliberate difference: a row carries **no action and no body**, only
-//! a `passport_id`. The drain derives put-or-remove from the passport's current
-//! status, so replays and out-of-order retries converge instead of racing. See
-//! `dpp_types::SnapshotOutbox` for why.
+//! with two deliberate differences. A row carries **no action and no body**, only
+//! a `passport_id`: the drain derives put-or-remove from the passport's current
+//! status, so replays and out-of-order retries converge instead of racing. And a
+//! `mark_*` writes nothing to a row that was queued again since it was read, so
+//! the outcome of an old state cannot settle a new one. See
+//! `dpp_types::SnapshotOutbox` for both.
 //!
 //! Enqueue is an upsert on the unique `passport_id`: a second state change while
 //! a reconcile is still queued re-arms the existing row rather than stacking a
 //! new one, because one pending reconcile already subsumes any number of changes.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use sqlx::Row;
 use uuid::Uuid;
 
 use dpp_domain::{DppError, passport::PassportId};
 use dpp_types::{SnapshotOutbox, SnapshotOutboxCounts, SnapshotReconcileRow};
 
-use super::{PgDal, db_err, require_updated};
+use super::{PgDal, db_err};
 
 /// PostgreSQL implementation of [`SnapshotOutbox`].
 pub struct PgSnapshotOutboxRepo {
@@ -30,6 +33,34 @@ impl PgSnapshotOutboxRepo {
     /// Construct a repo sharing the given pool handle.
     pub fn new(dal: PgDal) -> Self {
         Self { dal }
+    }
+
+    /// What a conditional `mark_*` update came to: `true` when it wrote the row,
+    /// `false` when the row is there and was queued again since it was read.
+    ///
+    /// # Errors
+    ///
+    /// `DppError::NotFound` when there is no such row. Nothing deletes one, so that
+    /// is an id from somewhere else and not a race.
+    async fn settled(
+        &self,
+        res: &sqlx::postgres::PgQueryResult,
+        id: Uuid,
+    ) -> Result<bool, DppError> {
+        if res.rows_affected() > 0 {
+            return Ok(true);
+        }
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM odal.snapshot_outbox WHERE id = $1)")
+                .bind(id)
+                .fetch_one(self.dal.pool())
+                .await
+                .map_err(db_err)?;
+        if exists {
+            Ok(false)
+        } else {
+            Err(DppError::NotFound(format!("snapshot_outbox row {id}")))
+        }
     }
 }
 
@@ -147,7 +178,7 @@ impl SnapshotOutbox for PgSnapshotOutboxRepo {
 
     async fn due(&self, limit: i64) -> Result<Vec<SnapshotReconcileRow>, DppError> {
         let rows = sqlx::query(
-            r#"SELECT id, passport_id, attempts
+            r#"SELECT id, passport_id, attempts, updated_at, now() AS read_at
                FROM odal.snapshot_outbox
                WHERE status = 'pending' AND next_attempt_at <= now()
                ORDER BY next_attempt_at ASC
@@ -163,67 +194,84 @@ impl SnapshotOutbox for PgSnapshotOutboxRepo {
                 id: row.get::<Uuid, _>("id"),
                 passport_id: PassportId(row.get::<Uuid, _>("passport_id")),
                 attempts: row.get::<i32, _>("attempts"),
+                written_at: row.get::<DateTime<Utc>, _>("updated_at"),
+                read_at: row.get::<DateTime<Utc>, _>("read_at"),
             })
             .collect())
     }
 
-    async fn mark_reconciled(&self, id: Uuid) -> Result<(), DppError> {
+    async fn mark_reconciled(&self, row: &SnapshotReconcileRow) -> Result<bool, DppError> {
+        // `reconciled_at` is when the row was read, not when this is written. The
+        // sweep compares it with the passport's last change, and a change that came
+        // while the object was being written is not one this reconcile included.
         let res = sqlx::query(
             r#"UPDATE odal.snapshot_outbox SET
                  status = 'reconciled',
-                 reconciled_at = now(),
+                 reconciled_at = $3,
                  last_attempt_at = now(),
                  attempts = attempts + 1,
                  message = NULL,
                  updated_at = now()
-               WHERE id = $1"#,
+               WHERE id = $1 AND updated_at = $2"#,
         )
-        .bind(id)
+        .bind(row.id)
+        .bind(row.written_at)
+        .bind(row.read_at)
         .execute(self.dal.pool())
         .await
         .map_err(db_err)?;
-        require_updated(&res, "snapshot_outbox row", id)
+        self.settled(&res, row.id).await
     }
 
-    async fn mark_attempt_failed(&self, id: Uuid, message: String) -> Result<(), DppError> {
+    async fn mark_attempt_failed(
+        &self,
+        row: &SnapshotReconcileRow,
+        message: String,
+    ) -> Result<bool, DppError> {
         // Exponential backoff on the *new* attempt count, capped at 1h, with
         // 0.75–1.25× jitter — identical to the registry-sync and webhook
         // outboxes. `attempts` is the pre-increment value.
         let res = sqlx::query(
             r#"UPDATE odal.snapshot_outbox SET
                  attempts = attempts + 1,
-                 message = $2,
+                 message = $3,
                  last_attempt_at = now(),
                  next_attempt_at = now()
                    + (LEAST(power(2, attempts + 1), 3600) * (0.75 + random() * 0.5))
                      * interval '1 second',
                  updated_at = now()
-               WHERE id = $1"#,
+               WHERE id = $1 AND updated_at = $2"#,
         )
-        .bind(id)
+        .bind(row.id)
+        .bind(row.written_at)
         .bind(&message)
         .execute(self.dal.pool())
         .await
         .map_err(db_err)?;
-        require_updated(&res, "snapshot_outbox row", id)
+        self.settled(&res, row.id).await
     }
 
-    async fn mark_exhausted(&self, id: Uuid, message: String) -> Result<(), DppError> {
+    async fn mark_exhausted(
+        &self,
+        row: &SnapshotReconcileRow,
+        message: String,
+    ) -> Result<bool, DppError> {
         let res = sqlx::query(
             r#"UPDATE odal.snapshot_outbox SET
                  status = 'exhausted',
-                 message = $2,
+                 message = $3,
                  last_attempt_at = now(),
                  attempts = attempts + 1,
                  updated_at = now()
-               WHERE id = $1"#,
+               WHERE id = $1 AND updated_at = $2"#,
         )
-        .bind(id)
+        .bind(row.id)
+        .bind(row.written_at)
         .bind(&message)
         .execute(self.dal.pool())
         .await
         .map_err(db_err)?;
-        require_updated(&res, "snapshot_outbox row", id)
+        self.settled(&res, row.id).await
     }
 
     async fn status_counts(&self) -> Result<SnapshotOutboxCounts, DppError> {

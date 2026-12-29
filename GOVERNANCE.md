@@ -7,7 +7,7 @@ How decisions are made for `dpp-engine`, and how that is expected to change.
 The project is pre-1.0 and has one maintainer, who holds all design, release and merge
 authority:
 
-- **Maintainer:** Aleksandar Temelkov ([@LKSNDRTMLKV](https://github.com/LKSNDRTMLKV))
+- **Maintainer:** [@LKSNDRTMLKV](https://github.com/LKSNDRTMLKV)
 - **Organisation:** Odal Node
 
 One decision-maker keeps iteration fast while the regulation (ESPR delegated acts, the EU
@@ -51,6 +51,9 @@ A change to authentication, API key hashing, signing or identity needs:
 1. A review focused on its security implications.
 2. A statement in the pull request description of what changed and why.
 3. An update to [SECURITY.md](SECURITY.md) if it changes the threat model.
+
+The project has one maintainer, so this review is the maintainer's own, and no second
+person has checked it. The pull request says what was reviewed.
 
 ## Licensing
 

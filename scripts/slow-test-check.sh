@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Fail when a test exceeds the time budget.
 #
-# Reads the JUnit XML nextest already writes, so it measures what actually
-# happened rather than re-running anything, and cannot itself be flaky.
+# A test fails the budget when it is over it twice: in the run that was measured,
+# and again when it is run by itself. The first time is read from the JUnit XML
+# nextest already writes. Only a test that was over is run a second time.
 #
 # # Why this exists
 #
@@ -20,23 +21,47 @@
 # a VM. Enforcing that locally would fail honest work on the wrong machine;
 # locally `slow-timeout` warns and that is the right strength.
 #
-# # What it cannot see
+# # Why a test gets a second run
 #
-# The number in the XML is fixture setup *plus* the test body. For a test that
-# boots its own container, container startup is most of it, and that is not
-# something the test controls — it is scheduling on a shared runner. Such a test
-# does not fail this budget consistently; it fails it when the runner is busy,
-# with a different set of tests over the line each time. That is why the
-# allowlist below exists and why every entry has to say *why* the time is not
-# the test's own.
+# The number in the XML is fixture setup *plus* the test body, on a shared runner
+# that is running other tests beside it. A test that only took long because the
+# machine was busy fails a flat budget on one run and not the next, with a
+# different test over the line each time: on one commit, one of them took 11.6s
+# and then 5.6s. Scaling the budget by how slow the whole run was does not catch
+# this, because one test can be held up far more than the rest.
 #
-# Usage: bash scripts/slow-test-check.sh <budget-seconds> <junit.xml...>
+# Run again by itself, such a test comes in under the budget and passes, with a
+# warning that shows both times. A test that is slow on its own is over again and
+# fails. What this gives up: a test that is over only when other tests run beside
+# it now passes, with that warning.
+#
+# The allowlist below is for a test whose time is not its own on *any* run, and
+# every entry says why. A test that is over only now and then needs no entry.
+#
+# Usage: bash scripts/slow-test-check.sh <budget-seconds> <junit.xml...> [-- <command...>]
+#
+# The command is the `cargo nextest run …` that can run the measured tests. Which
+# tests to run, and that they run one at a time, is added here; the second run's
+# JUnit is read from target/nextest/default/junit.xml. Without a command there is
+# no second run, and a test over the budget fails.
 set -euo pipefail
 
-budget="${1:?usage: slow-test-check.sh <budget-seconds> <junit.xml...>}"
+usage="usage: slow-test-check.sh <budget-seconds> <junit.xml...> [-- <command...>]"
+budget="${1:?$usage}"
 shift
 
-if [ "$#" -eq 0 ]; then
+files=()
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--" ]; then
+        shift
+        break
+    fi
+    files+=("$1")
+    shift
+done
+again=("$@")
+
+if [ "${#files[@]}" -eq 0 ]; then
     echo "slow-test-check: no JUnit files given" >&2
     exit 1
 fi
@@ -69,18 +94,10 @@ allowlist=(
     "dpp-node::obligations_through_the_node::a_node_with_the_switch_off_announces_nothing|starts two real nodes and waits for the first notice pass, 5s after boot; that wait is the test, since it is how long a node that must stay silent is given"
 )
 
-violations=""
-exemptions=""
-# Newline-delimited, and starting with one, so a lookup can anchor both ends.
-seen_ids=$'\n'
-seen_crates=$'\n'
-checked=0
-
-for file in "$@"; do
-    [ -f "$file" ] || continue
-
-    # One testcase per line as "<seconds> <suite>::<name>", from the attributes
-    # nextest writes. `time` always follows `name` and `classname` in its output.
+# One line per testcase of a JUnit file, as "<seconds> <suite> <name>", from the
+# attributes nextest writes. `time` always follows `name` and `classname`.
+testcases() {
+    local line name class secs
     while IFS= read -r line; do
         # Anchored: a greedy `.*name="` matches inside `classname="` instead,
         # which reported every test as its own suite name.
@@ -88,6 +105,29 @@ for file in "$@"; do
         class=$(expr "$line" : '.*classname="\([^"]*\)"' || true)
         secs=$(expr "$line" : '.*time="\([0-9.]*\)"' || true)
         [ -z "$secs" ] && continue
+        echo "$secs $class $name"
+    done < <(grep -oE '<testcase [^>]*/?>' "$1")
+}
+
+# Integer compare on whole seconds: the budget is a round number and bash cannot
+# compare decimals without a subprocess per test.
+within_budget() {
+    local whole=${1%%.*}
+    [ "${whole:-0}" -lt "$budget" ]
+}
+
+# Tests over the budget and not exempt, each as `testcases` printed it.
+over=()
+exemptions=""
+# Newline-delimited, and starting with one, so a lookup can anchor both ends.
+seen_ids=$'\n'
+seen_crates=$'\n'
+checked=0
+
+for file in "${files[@]}"; do
+    [ -f "$file" ] || continue
+
+    while read -r secs class name; do
         checked=$((checked + 1))
 
         id="${class}::${name}"
@@ -101,11 +141,7 @@ for file in "$@"; do
         seen_crates="${seen_crates}${class%%::*}
 "
 
-        # Integer compare on whole seconds: the budget is a round number and
-        # bash cannot compare decimals without a subprocess per test.
-        whole=${secs%%.*}
-        [ -z "$whole" ] && whole=0
-        [ "$whole" -lt "$budget" ] && continue
+        within_budget "$secs" && continue
 
         skip=false
         for entry in ${allowlist[@]+"${allowlist[@]}"}; do
@@ -119,9 +155,8 @@ for file in "$@"; do
         done
         [ "$skip" = true ] && continue
 
-        violations="$violations
-  ${secs}s  ${id}"
-    done < <(grep -oE '<testcase [^>]*/?>' "$file")
+        over+=("$secs $class $name")
+    done < <(testcases "$file")
 done
 
 # An exemption is a hole in the budget, so it is printed rather than applied
@@ -130,6 +165,59 @@ if [ -n "$exemptions" ]; then
     echo "slow-test-check: allowed over the ${budget}s budget:"
     printf '%s\n\n' "$exemptions"
 fi
+
+# Run every test that was over once more, all in one command and one at a time.
+# What it reports stays empty unless the command succeeded, so a run that broke
+# clears nothing.
+second=""
+if [ "${#over[@]}" -gt 0 ] && [ "${#again[@]}" -gt 0 ]; then
+    filter=""
+    for entry in "${over[@]}"; do
+        read -r secs class name <<< "$entry"
+        filter="${filter:+$filter | }(binary_id(=$class) & test(=$name))"
+    done
+
+    # Removed first: the measured run wrote here too, and what it left must not
+    # be read as the answer.
+    report=target/nextest/default/junit.xml
+    rm -f "$report"
+    echo "slow-test-check: ${#over[@]} over the ${budget}s budget, running again one at a time."
+    if "${again[@]}" --no-tests=fail --test-threads 1 -E "$filter"; then
+        [ -f "$report" ] && second=$(testcases "$report")
+    else
+        echo "slow-test-check: the second run failed, so it clears nothing."
+    fi
+    echo
+fi
+
+violations=""
+cleared=0
+for entry in ${over[@]+"${over[@]}"}; do
+    read -r secs class name <<< "$entry"
+    id="${class}::${name}"
+
+    secs_again=""
+    while read -r s c n; do
+        if [ "$c" = "$class" ] && [ "$n" = "$name" ]; then
+            secs_again=$s
+        fi
+    done <<< "$second"
+
+    if [ -n "$secs_again" ] && within_budget "$secs_again"; then
+        cleared=$((cleared + 1))
+        echo "::warning::slow-test-check: ${id} took ${secs}s, and ${secs_again}s when run again"
+        continue
+    fi
+
+    note=""
+    if [ -n "$secs_again" ]; then
+        note="  (${secs_again}s when run again)"
+    elif [ "${#again[@]}" -gt 0 ]; then
+        note="  (no successful result when run again)"
+    fi
+    violations="$violations
+  ${secs}s  ${id}${note}"
+done
 
 if [ -n "$violations" ]; then
     echo "ERROR: tests over the ${budget}s budget:"
@@ -162,4 +250,8 @@ for entry in ${allowlist[@]+"${allowlist[@]}"}; do
     esac
 done
 
-echo "slow-test-check: $checked tests, none over ${budget}s."
+if [ "$cleared" -gt 0 ]; then
+    echo "slow-test-check: $checked tests, $cleared over ${budget}s once and none twice."
+else
+    echo "slow-test-check: $checked tests, none over ${budget}s."
+fi

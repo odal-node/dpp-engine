@@ -26,12 +26,18 @@ use dpp_domain::{DppError, passport::Passport, passport::PassportId};
 /// the current one as the passport is amended over the product's life.
 #[async_trait]
 pub trait SuccessorLookup: Send + Sync {
-    /// The published passport that declares `id` as the one it supersedes.
+    /// The passport that stands for `id` now: the first one along its chain of
+    /// successors that is not itself superseded.
     ///
     /// `None` when nothing supersedes it — the passport was retired without a
     /// replacement (end of life, retention elapsed), or the successor exists and
-    /// is not published yet. **Both are correctly `None`**: an unpublished
-    /// successor has no public view to send anybody to.
+    /// is still a draft. **Both are correctly `None`**: a draft has no public view
+    /// to send anybody to.
+    ///
+    /// 🚨 **It is returned whatever became of it, and the caller reads its status.**
+    /// A successor that was suspended is not the same answer as no successor: the
+    /// product carrying `id` is the one being withdrawn, and `None` would have the
+    /// caller serve the replaced passport as if nothing had happened.
     ///
     /// Only one can be returned, and only one should exist. `supersedesId` is
     /// declared by the successor and checked by the supersede route, so two

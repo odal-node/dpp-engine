@@ -21,7 +21,7 @@ This page summarises the terms. The [`LICENSE`](../../LICENSE) file is authorita
 
 | Term | Value |
 |---|---|
-| Licensor | Aleksandar Temelkov, trading as "Odal Node" |
+| Licensor | Named in the [`LICENSE`](../../LICENSE) file |
 | Licensed Work | Odal Node |
 | Change Date | Four years after each release |
 | Change Licence | Apache License, Version 2.0 |
