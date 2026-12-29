@@ -376,6 +376,7 @@ pub async fn import_file(
 
     let report = ImportReport {
         mode,
+        product_group: Some(product_group.clone()),
         total_rows,
         rows: build_report_rows(
             total_rows,
@@ -417,7 +418,7 @@ pub async fn import_file(
 
     let summary = JobSummary {
         job_id,
-        product_group: product_group.clone(),
+        product_group: Some(product_group.clone()),
         total_rows,
     };
     let rejected_before_the_batch: Vec<RowError> = row_errors
@@ -528,7 +529,9 @@ pub async fn import_file(
                 )
                 .await;
             }
-            Err(reason) => fail_job(&*job_store, &*events, &summary, reason).await,
+            Err(reason) => {
+                fail_job(&*job_store, &*events, &summary, reason).await;
+            }
         }
     }));
 
@@ -548,7 +551,9 @@ pub async fn import_file(
 /// What an import job's event names it by.
 struct JobSummary {
     job_id: Uuid,
-    product_group: String,
+    /// Unknown only for a job read back whose report is of an earlier release, or
+    /// could not be stored.
+    product_group: Option<String>,
     total_rows: usize,
 }
 
@@ -647,13 +652,14 @@ async fn complete_job(
     }
 }
 
-/// Mark the job failed with `reason` and send `dpp.import.failed`.
+/// Mark the job failed with `reason` and send `dpp.import.failed`. `false` if
+/// the failure could not be recorded.
 async fn fail_job(
     job_store: &dyn JobStore,
     events: &dyn EventBus,
     summary: &JobSummary,
     reason: String,
-) {
+) -> bool {
     let event = DppEvent::v1(
         event::subjects::IMPORT_FAILED,
         STANDALONE_OPERATOR_ID,
@@ -664,13 +670,64 @@ async fn fail_job(
             "reason": reason,
         }),
     );
-    if let Err(e) = job_store
+    let recorded = job_store
         .fail(summary.job_id, reason, webhook_of(&event))
         .await
-    {
-        tracing::error!(job_id = %summary.job_id, error = %e, "failed to record import job failure");
-    }
+        .inspect_err(|e| {
+            tracing::error!(job_id = %summary.job_id, error = %e, "failed to record import job failure");
+        })
+        .is_ok();
     publish(events, &event).await;
+    recorded
+}
+
+/// The reason on a job that was still running when the node stopped.
+const CUT_OFF: &str = "the node stopped before the import finished: some rows may have been \
+                       imported. Upload the file again with a new Idempotency-Key";
+
+/// End every job left `queued` or `processing`, and count the ones ended.
+///
+/// For the node's start, before it serves: jobs run only inside it, and a
+/// database has one node, so none of them is running. An apply job fails as any
+/// other does: its report says so, and so does `processing`, which a dry run never
+/// is. A dry run whose report was written has its whole result, and is completed.
+/// A `queued` job with no report was cut off before its upload was answered, so
+/// nobody holds its id, and it may have been a dry run: it is failed with no event.
+///
+/// The error is that the jobs could not be read. A job whose end cannot be
+/// written is logged and not counted.
+pub async fn end_unfinished_jobs(
+    job_store: &dyn JobStore,
+    events: &dyn EventBus,
+) -> anyhow::Result<usize> {
+    let mut ended = 0;
+    for job in job_store.unfinished().await? {
+        let applies = matches!(job.status, JobStatus::Processing)
+            || job
+                .report
+                .as_ref()
+                .is_some_and(|r| r.mode == ImportMode::Apply);
+        let recorded = if applies {
+            let summary = JobSummary {
+                job_id: job.id,
+                product_group: job.report.and_then(|r| r.product_group),
+                total_rows: job.total_rows,
+            };
+            fail_job(job_store, events, &summary, CUT_OFF.to_owned()).await
+        } else {
+            let written = match job.report {
+                Some(_) => job_store.set_status(job.id, JobStatus::Completed).await,
+                None => job_store.fail(job.id, CUT_OFF.to_owned(), None).await,
+            };
+            written
+                .inspect_err(|e| {
+                    tracing::error!(job_id = %job.id, error = %e, "failed to end an unfinished import job");
+                })
+                .is_ok()
+        };
+        ended += usize::from(recorded);
+    }
+    Ok(ended)
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -719,6 +776,11 @@ fn build_report_rows(
             let mut findings = findings_by_row.remove(&row).unwrap_or_default();
             if let Some(mut lint) = lint_findings.remove(&row) {
                 findings.append(&mut lint);
+            }
+            for finding in &mut findings {
+                // As in `complete_job`: a message can quote the cell, and one NUL would
+                // lose the whole report.
+                finding.message = finding.message.replace('\0', "\\0");
             }
             let classification = classifications.get(&row);
             ReportRow {
@@ -1775,6 +1837,7 @@ mod tests {
         assert!(matches!(job.status, JobStatus::Completed));
         let report = job.report.expect("report must be persisted");
         assert!(matches!(report.mode, ImportMode::Apply));
+        assert_eq!(report.product_group.as_deref(), Some("battery"));
         assert_eq!(report.rows.len(), 2, "one report row per input row");
         assert!(report.rows[0].valid);
         assert!(!report.rows[1].valid);
@@ -2820,6 +2883,9 @@ mod job_outcome_tests {
         async fn record_report(&self, id: Uuid, report: ImportReport) -> anyhow::Result<()> {
             self.0.record_report(id, report).await
         }
+        async fn unfinished(&self) -> anyhow::Result<Vec<ImportJob>> {
+            self.0.unfinished().await
+        }
         async fn cleanup(&self, max_age: chrono::Duration) {
             self.0.cleanup(max_age).await;
         }
@@ -2833,7 +2899,7 @@ mod job_outcome_tests {
             .expect("insert");
         JobSummary {
             job_id,
-            product_group: "battery".into(),
+            product_group: Some("battery".into()),
             total_rows: 3,
         }
     }
@@ -2924,6 +2990,149 @@ mod job_outcome_tests {
                 .as_str()
                 .unwrap()
                 .contains("could not be recorded")
+        );
+    }
+
+    /// A job as a stop leaves it, with the report a `mode` run writes before the
+    /// first row is sent.
+    async fn cut_off(store: &dyn JobStore, status: JobStatus, mode: Option<ImportMode>) -> Uuid {
+        let job_id = job(store).await.job_id;
+        if let Some(mode) = mode {
+            let report = ImportReport {
+                mode,
+                product_group: Some("battery".into()),
+                total_rows: 3,
+                rows: vec![],
+            };
+            store.record_report(job_id, report).await.expect("report");
+        }
+        store.set_status(job_id, status).await.expect("status");
+        job_id
+    }
+
+    #[tokio::test]
+    async fn an_apply_import_a_stop_cut_off_is_failed_and_subscribers_are_told() {
+        for status in [JobStatus::Queued, JobStatus::Processing] {
+            let store = InMemoryJobStore::new();
+            let bus = RecordingBus::default();
+            let job_id = cut_off(&store, status, Some(ImportMode::Apply)).await;
+
+            assert_eq!(end_unfinished_jobs(&store, &bus).await.unwrap(), 1);
+
+            let JobStatus::Failed(reason) = store.get(job_id).await.unwrap().status else {
+                panic!("the job is not failed");
+            };
+            assert!(reason.contains("the node stopped"), "{reason}");
+            assert!(reason.contains("new Idempotency-Key"), "{reason}");
+            let event = bus.only();
+            assert_eq!(event.event_type, subjects::IMPORT_FAILED);
+            assert_eq!(event.data["jobId"], job_id.to_string());
+            assert_eq!(event.data["productGroup"], "battery");
+            assert_eq!(event.data["totalRows"], 3);
+            assert_eq!(event.data["reason"], reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_a_stop_cut_off_after_its_report_is_completed() {
+        let store = InMemoryJobStore::new();
+        let bus = RecordingBus::default();
+        let job_id = cut_off(&store, JobStatus::Queued, Some(ImportMode::DryRun)).await;
+
+        assert_eq!(end_unfinished_jobs(&store, &bus).await.unwrap(), 1);
+
+        assert!(matches!(
+            store.get(job_id).await.unwrap().status,
+            JobStatus::Completed
+        ));
+        assert!(bus.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_job_a_stop_cut_off_before_its_report_is_failed_with_no_event() {
+        let store = InMemoryJobStore::new();
+        let bus = RecordingBus::default();
+        let job_id = cut_off(&store, JobStatus::Queued, None).await;
+
+        assert_eq!(end_unfinished_jobs(&store, &bus).await.unwrap(), 1);
+
+        assert!(matches!(
+            store.get(job_id).await.unwrap().status,
+            JobStatus::Failed(_)
+        ));
+        assert!(bus.0.lock().unwrap().is_empty());
+    }
+
+    /// An import goes on when its report cannot be stored, and its `202` named the
+    /// job. Only an apply job is ever `processing`.
+    #[tokio::test]
+    async fn a_running_import_whose_report_was_not_stored_still_tells_its_subscribers() {
+        let store = InMemoryJobStore::new();
+        let bus = RecordingBus::default();
+        let job_id = cut_off(&store, JobStatus::Processing, None).await;
+
+        assert_eq!(end_unfinished_jobs(&store, &bus).await.unwrap(), 1);
+
+        assert!(matches!(
+            store.get(job_id).await.unwrap().status,
+            JobStatus::Failed(_)
+        ));
+        let event = bus.only();
+        assert_eq!(event.data["jobId"], job_id.to_string());
+        assert_eq!(event.data["productGroup"], serde_json::Value::Null);
+    }
+
+    /// PostgreSQL refuses a NUL in JSON, and the whole report with it.
+    #[test]
+    fn a_report_holds_no_nul_out_of_a_cell() {
+        let error = ErrorEntry {
+            row: 1,
+            field: "gtin".into(),
+            message: "\"12\0\" is not a GTIN".into(),
+        };
+
+        let rows = build_report_rows(1, &[], &[error], HashMap::new(), &HashMap::new());
+
+        assert_eq!(rows[0].findings[0].message, "\"12\\0\" is not a GTIN");
+    }
+
+    #[tokio::test]
+    async fn a_finished_job_is_left_as_it_was_at_start() {
+        let store = InMemoryJobStore::new();
+        let bus = RecordingBus::default();
+        let completed = cut_off(&store, JobStatus::Completed, Some(ImportMode::Apply)).await;
+        let failed = cut_off(&store, JobStatus::Failed("its batch panicked".into()), None).await;
+
+        assert_eq!(end_unfinished_jobs(&store, &bus).await.unwrap(), 0);
+
+        assert!(matches!(
+            store.get(completed).await.unwrap().status,
+            JobStatus::Completed
+        ));
+        assert!(matches!(
+            store.get(failed).await.unwrap().status,
+            JobStatus::Failed(reason) if reason == "its batch panicked"
+        ));
+        assert!(bus.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_report_of_an_earlier_release_leaves_the_product_group_null() {
+        let store = InMemoryJobStore::new();
+        let bus = RecordingBus::default();
+        let job_id = job(&store).await.job_id;
+        let report: ImportReport = serde_json::from_value(
+            serde_json::json!({"mode": "apply", "totalRows": 3, "rows": []}),
+        )
+        .expect("a report without a product group is still read");
+        store.record_report(job_id, report).await.expect("report");
+
+        assert_eq!(end_unfinished_jobs(&store, &bus).await.unwrap(), 1);
+
+        let event = bus.only();
+        assert_eq!(
+            event.data.get("productGroup"),
+            Some(&serde_json::Value::Null)
         );
     }
 }

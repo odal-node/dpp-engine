@@ -11,10 +11,12 @@
 
 use uuid::Uuid;
 
+use dpp_common::event::NoOpEventBus;
 use dpp_dal::test_harness::start_pg;
 use dpp_integrator::{
     domain::batch_runner::{BatchResult, CreatedItem, RowError},
     domain::import_report::{FindingKind, ImportMode, ImportReport, ReportRow, RowFinding},
+    handlers::import::end_unfinished_jobs,
     infra::job_store::{ImportJob, JobStatus, JobStore},
 };
 use dpp_node::infra::pg_job_store::PgJobStore;
@@ -90,6 +92,7 @@ async fn record_report_persists_and_survives_sql_round_trip() {
 
     let report = ImportReport {
         mode: ImportMode::DryRun,
+        product_group: Some("battery".into()),
         total_rows: 2,
         rows: vec![
             ReportRow {
@@ -129,6 +132,7 @@ async fn record_report_persists_and_survives_sql_round_trip() {
     );
     let report = job.report.expect("report populated");
     assert!(matches!(report.mode, ImportMode::DryRun));
+    assert_eq!(report.product_group.as_deref(), Some("battery"));
     assert_eq!(report.rows.len(), 2);
     assert!(report.rows[0].valid);
     assert!(!report.rows[1].valid);
@@ -235,4 +239,108 @@ async fn failing_a_job_records_why_and_queues_its_webhook_deliveries() {
         pending_deliveries(&pg.dal).await,
         [delivery("dpp.import.failed")]
     );
+}
+
+/// What an apply import writes before its first row is sent.
+fn apply_report() -> ImportReport {
+    ImportReport {
+        mode: ImportMode::Apply,
+        product_group: Some("battery".into()),
+        total_rows: 1,
+        rows: vec![],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_unfinished_jobs_are_the_queued_and_the_processing_ones() {
+    let pg = start_pg().await;
+    let store = PgJobStore::new(pg.dal.clone());
+    let [queued, processing, completed, failed] = std::array::from_fn(|_| Uuid::now_v7());
+    for id in [queued, processing, completed, failed] {
+        store.insert(ImportJob::new(id, 1)).await.expect("insert");
+    }
+    store
+        .set_status(processing, JobStatus::Processing)
+        .await
+        .expect("processing");
+    store
+        .set_status(completed, JobStatus::Completed)
+        .await
+        .expect("completed");
+    store
+        .fail(failed, "its batch panicked".into(), None)
+        .await
+        .expect("fail");
+
+    let unfinished: Vec<Uuid> = store
+        .unfinished()
+        .await
+        .expect("list")
+        .into_iter()
+        .map(|job| job.id)
+        .collect();
+
+    assert_eq!(unfinished, [queued, processing]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ending_a_cut_off_import_queues_its_webhook_deliveries() {
+    let pg = start_pg().await;
+    subscribe_to_imports(&pg.dal).await;
+    let store = PgJobStore::new(pg.dal.clone());
+    let id = Uuid::now_v7();
+    store.insert(ImportJob::new(id, 1)).await.expect("insert");
+    store
+        .record_report(id, apply_report())
+        .await
+        .expect("report");
+    store
+        .set_status(id, JobStatus::Processing)
+        .await
+        .expect("processing");
+
+    let ended = end_unfinished_jobs(&store, &NoOpEventBus)
+        .await
+        .expect("end");
+
+    assert_eq!(ended, 1);
+    assert!(matches!(
+        store.get(id).await.unwrap().status,
+        JobStatus::Failed(_)
+    ));
+    assert_eq!(
+        pending_deliveries(&pg.dal).await,
+        [("dpp.import.failed".to_owned(), None)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_keeps_an_unfinished_job_however_old() {
+    let pg = start_pg().await;
+    let store = PgJobStore::new(pg.dal.clone());
+    let [queued, processing, completed, failed] = std::array::from_fn(|_| Uuid::now_v7());
+    for id in [queued, processing, completed, failed] {
+        let mut job = ImportJob::new(id, 1);
+        job.created_at -= chrono::Duration::days(40);
+        store.insert(job).await.expect("insert");
+    }
+    store
+        .set_status(processing, JobStatus::Processing)
+        .await
+        .expect("processing");
+    store
+        .set_status(completed, JobStatus::Completed)
+        .await
+        .expect("completed");
+    store
+        .fail(failed, "its batch panicked".into(), None)
+        .await
+        .expect("fail");
+
+    store.cleanup(chrono::Duration::days(30)).await;
+
+    assert!(store.get(queued).await.is_some(), "queued");
+    assert!(store.get(processing).await.is_some(), "processing");
+    assert!(store.get(completed).await.is_none(), "completed");
+    assert!(store.get(failed).await.is_none(), "failed");
 }

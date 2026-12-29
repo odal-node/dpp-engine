@@ -21,7 +21,10 @@ use dpp_domain::{
 };
 use dpp_identity_service::key_store as signing_keys;
 use dpp_identity_service::state::AppState as IdentityState;
-use dpp_integrator::{infra::vault_client::VaultHttpClient, state::AppState as IntegratorState};
+use dpp_integrator::{
+    handlers::import::end_unfinished_jobs, infra::vault_client::VaultHttpClient,
+    state::AppState as IntegratorState,
+};
 use dpp_types::trust::{NodeProfile, TrustMode};
 use dpp_vault::{
     domain::{
@@ -596,6 +599,14 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(&addr)
         .await
         .with_context(|| format!("Failed to bind to {addr}"))?;
+
+    // Import jobs run only inside the node, so none left unfinished is running. After
+    // the bind, so a second node started on this port by mistake has ended before this.
+    match end_unfinished_jobs(&*db.job_store, &*event_bus).await {
+        Ok(0) => {}
+        Ok(ended) => tracing::info!(ended, "ended the import jobs the last stop cut off"),
+        Err(e) => tracing::error!(error = %e, "could not end the unfinished import jobs"),
+    }
 
     tracing::info!(addr = %addr, "dpp-node listening");
     // Asked to stop, the node accepts no new connection, answers the requests it has,

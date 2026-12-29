@@ -5089,6 +5089,14 @@ paths:
       description: |
         Returns the status and progress of an async import job. Requires the
         same bearer auth as the import endpoint (validated against the vault).
+
+        An import does not survive the node stopping. When the node starts again,
+        every job still `queued` or `processing` is ended before it serves. An
+        apply job becomes `failed`, its reason says to upload the file again with
+        a new `Idempotency-Key`, and `dpp.import.failed` is sent. Some of its rows
+        may have been imported. A dry run whose report was written becomes
+        `completed`. A job cut off before its upload was validated, and so before it
+        was answered, becomes `failed` and no event is sent.
       tags:
         - Integrator
       security:
@@ -11024,7 +11032,7 @@ components:
           type:
             - object
             - 'null'
-          description: 'The row-addressed findings report: populated for every job, dry-run or apply, independent of `result`.'
+          description: 'The row-addressed findings report: populated for every job, dry-run or apply, independent of `result`. It holds `mode`, `productGroup`, `totalRows` and `rows`. A report written by an earlier release has no `productGroup`. `null` for a job the node stopped on before the upload was validated.'
     JobProgress:
       type: object
       description: How far through its rows an import job has got.

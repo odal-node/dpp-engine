@@ -5801,7 +5801,7 @@
       "get": {
         "operationId": "getImportJobStatus",
         "summary": "Poll an async import job",
-        "description": "Returns the status and progress of an async import job. Requires the\nsame bearer auth as the import endpoint (validated against the vault).\n",
+        "description": "Returns the status and progress of an async import job. Requires the\nsame bearer auth as the import endpoint (validated against the vault).\n\nAn import does not survive the node stopping. When the node starts again,\nevery job still `queued` or `processing` is ended before it serves. An\napply job becomes `failed`, its reason says to upload the file again with\na new `Idempotency-Key`, and `dpp.import.failed` is sent. Some of its rows\nmay have been imported. A dry run whose report was written becomes\n`completed`. A job cut off before its upload was validated, and so before it\nwas answered, becomes `failed` and no event is sent.\n",
         "tags": [
           "Integrator"
         ],
@@ -12809,7 +12809,7 @@
               "object",
               "null"
             ],
-            "description": "The row-addressed findings report: populated for every job, dry-run or apply, independent of `result`."
+            "description": "The row-addressed findings report: populated for every job, dry-run or apply, independent of `result`. It holds `mode`, `productGroup`, `totalRows` and `rows`. A report written by an earlier release has no `productGroup`. `null` for a job the node stopped on before the upload was validated."
           }
         }
       },

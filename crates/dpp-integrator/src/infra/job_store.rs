@@ -102,6 +102,8 @@ pub trait JobStore: Send + Sync {
     /// `complete`, since there is no `BatchResult` without a vault call) and
     /// apply jobs alike, as soon as validation finishes.
     async fn record_report(&self, id: Uuid, report: ImportReport) -> anyhow::Result<()>;
+    /// Every `queued` or `processing` job.
+    async fn unfinished(&self) -> anyhow::Result<Vec<ImportJob>>;
     /// Delete completed/failed jobs older than `max_age`.
     async fn cleanup(&self, max_age: chrono::Duration);
 }
@@ -209,6 +211,17 @@ impl JobStore for InMemoryJobStore {
             job.report = Some(report);
         }
         Ok(())
+    }
+
+    async fn unfinished(&self) -> anyhow::Result<Vec<ImportJob>> {
+        Ok(self
+            .jobs
+            .read()
+            .expect("job store read lock poisoned")
+            .values()
+            .filter(|job| matches!(job.status, JobStatus::Queued | JobStatus::Processing))
+            .cloned()
+            .collect())
     }
 
     async fn cleanup(&self, max_age: chrono::Duration) {
