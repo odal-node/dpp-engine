@@ -254,32 +254,43 @@ pub fn sqlstate(error: &sqlx::Error) -> Option<String> {
         .map(|c| c.into_owned())
 }
 
-/// Swap the database name in a Postgres URL, keeping its TLS settings. `sslmode`
-/// and the certificate settings must survive: dropping them would connect without
-/// the verification the caller asked for. Nothing else in the query does: a
-/// `dbname`, `user`, `host` or `port` there overrides the URL's own, so keeping it
-/// would point the derived connection back at the admin database.
-fn with_database(url: &str, database: &str) -> String {
-    const TLS_KEYS: [&str; 4] = ["sslmode", "sslrootcert", "sslcert", "sslkey"];
-    let (base, query) = match url.split_once('?') {
-        Some((base, query)) => {
-            let tls: Vec<&str> = query
-                .split('&')
-                .filter(|pair| TLS_KEYS.contains(&pair.split('=').next().unwrap_or("")))
-                .collect();
-            (base, (!tls.is_empty()).then(|| tls.join("&")))
-        }
-        None => (url, None),
-    };
-    let trimmed = base.trim_end_matches('/');
-    let swapped = match trimmed.rfind('/') {
-        Some(i) => format!("{}/{database}", &trimmed[..i]),
-        None => format!("{trimmed}/{database}"),
-    };
-    match query {
-        Some(query) => format!("{swapped}?{query}"),
-        None => swapped,
+/// `url` as what stands before its query, and the query without the settings in
+/// `replaced`, which would override what the caller puts in their place.
+///
+/// Everything else is kept as it is written: the certificate checks above all, which
+/// sqlx takes in several spellings (`sslmode` and `ssl-mode`, `sslrootcert`,
+/// `ssl-root-cert` and `ssl-ca`). Naming the ones to keep missed some, and the derived
+/// connection was then made without them. Not written back by sqlx either: it turns the
+/// path of a certificate into `file: <path>`, which it does not read as a path again.
+///
+/// A key is compared as sqlx reads it: `db%6Eame` is `dbname`.
+fn split_query<'a>(url: &'a str, replaced: &[&str]) -> (&'a str, String) {
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            url::form_urlencoded::parse(pair.as_bytes())
+                .next()
+                .is_some_and(|(key, _)| !key.is_empty() && !replaced.contains(&&*key))
+        })
+        .collect();
+    if kept.is_empty() {
+        (base, String::new())
+    } else {
+        (base, format!("?{}", kept.join("&")))
     }
+}
+
+/// The same connection as `url`, to another database.
+fn with_database(url: &str, database: &str) -> String {
+    let (base, query) = split_query(url, &["dbname"]);
+    let server = base.trim_end_matches('/');
+    // The path, when there is one: the slashes of `postgres://` are not it.
+    let server = match server.rfind('/') {
+        Some(i) if !server[..i].ends_with('/') => &server[..i],
+        _ => server,
+    };
+    format!("{server}/{database}{query}")
 }
 
 /// Give this test its own database, cloned from the migrated template.
@@ -325,11 +336,12 @@ async fn clone_from_template(admin_url: &str) -> TestPg {
 /// The role and password are the harness's own fixed pair, matching what
 /// [`start_pg_raw`] provisions — not anything read from the environment.
 fn app_url_for(admin_url: &str) -> String {
-    let after_scheme = admin_url.split("://").nth(1).unwrap_or(admin_url);
+    let (base, query) = split_query(admin_url, &["user", "password"]);
+    let after_scheme = base.split_once("://").map_or(base, |(_, rest)| rest);
     let host_and_db = after_scheme
-        .split_once('@')
+        .rsplit_once('@')
         .map_or(after_scheme, |(_, rest)| rest);
-    format!("postgres://odal_app:test@{host_and_db}")
+    format!("postgres://odal_app:test@{host_and_db}{query}")
 }
 
 /// Create the `odal_app` role and the migrated template, once per server.
@@ -509,37 +521,60 @@ pub async fn start_pg_before(stop_before: &str) -> RawPg {
 
 #[cfg(test)]
 mod with_database_tests {
-    use super::with_database;
+    use sqlx::postgres::{PgConnectOptions, PgSslMode};
 
-    #[test]
-    fn the_derived_url_keeps_the_tls_settings_of_the_admin_url() {
-        let admin = "postgres://u:p@db.internal:5432/admin?sslmode=verify-full&sslrootcert=/ca.pem";
-        assert_eq!(
-            with_database(admin, "odal_test_x"),
-            "postgres://u:p@db.internal:5432/odal_test_x?sslmode=verify-full&sslrootcert=/ca.pem"
-        );
+    use super::{app_url_for, with_database};
+
+    /// What sqlx connects with, given `url`.
+    fn read(url: &str) -> PgConnectOptions {
+        url.parse().expect("a URL sqlx connects with")
     }
 
-    /// A `dbname` (or `user`, `host`, `port`) in the query overrides the path, so
-    /// keeping it would connect the test to the admin database again.
-    #[test]
-    fn only_the_tls_settings_survive_from_the_query() {
-        let admin = "postgres://u:p@h:5432/admin?dbname=admin&sslmode=require&user=root&port=1";
-        assert_eq!(
-            with_database(admin, "odal_test_x"),
-            "postgres://u:p@h:5432/odal_test_x?sslmode=require"
-        );
-        assert_eq!(
-            with_database("postgres://u:p@h:5432/admin?dbname=admin", "x"),
-            "postgres://u:p@h:5432/x"
-        );
+    /// Everything sqlx read, the certificates and the server included.
+    fn all(options: &PgConnectOptions) -> String {
+        format!("{options:?}")
     }
 
+    /// 🚨 The database is the only thing that changes, and then the role, by what sqlx
+    /// reads from the URL and not by its text. A certificate check that is lost here
+    /// sends the password to a server nobody verified.
     #[test]
-    fn a_url_without_a_query_is_swapped_as_before() {
-        assert_eq!(
-            with_database("postgres://u:p@h:5432/admin/", "x"),
-            "postgres://u:p@h:5432/x"
-        );
+    fn only_the_database_and_then_the_role_change() {
+        let certificates = [
+            "sslmode=verify-full&sslrootcert=/ca.pem&sslcert=/c.pem&sslkey=/k.pem",
+            "ssl-mode=verify-full&ssl-root-cert=/ca.pem&ssl-cert=/c.pem&ssl-key=/k.pem",
+            "ssl-mode=verify-full&ssl-ca=/ca.pem&sslcert=/c.pem&sslkey=/k.pem",
+            // A key may itself be percent-encoded.
+            "ssl%6Dode=verify-full&sslroot%63ert=/ca.pem&sslcert=/c.pem&sslkey=/k.pem",
+        ]
+        .map(|query| format!("postgres://u:p@h:5432/admin?{query}"));
+        for url in &certificates {
+            assert_eq!(all(&read(url)), all(&read(&certificates[0])), "{url}");
+            assert!(matches!(read(url).get_ssl_mode(), PgSslMode::VerifyFull));
+        }
+
+        let elsewhere = [
+            "postgres://u:p%40ss@h:6543/admin",
+            "postgres://u:p%40ss@h:6543/admin/",
+            "postgres://u:p%40ss@h:6543",
+            "postgres://u:p%40ss@h:6543/?",
+            "postgres://u:p@h:6543/admin?dbname=other&sslmode=require",
+            // The query overrides the server and the role the URL begins with.
+            "postgres://x:y@elsewhere:1/admin?host=h&port=6543&user=u&password=p",
+            // Those keys may be percent-encoded as well, and any of them twice.
+            "postgres://u:p@h:6543/admin?db%6Eame=other&sslmode=require&dbname=third",
+            "postgres://x:y@h:6543/admin?us%65r=u&pass%77ord=p&%70assword=q",
+        ]
+        .map(str::to_owned);
+
+        for admin in certificates.iter().chain(&elsewhere) {
+            let derived = with_database(admin, "odal_test_x");
+            let expected = read(admin).database("odal_test_x");
+            assert_eq!(all(&read(&derived)), all(&expected), "{admin}");
+
+            let app = app_url_for(&derived);
+            let expected = expected.username("odal_app").password("test");
+            assert_eq!(all(&read(&app)), all(&expected), "{admin}");
+        }
     }
 }
