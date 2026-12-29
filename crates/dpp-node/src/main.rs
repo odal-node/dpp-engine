@@ -67,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
             .install_recorder()
             .context("Failed to install Prometheus metrics recorder")?,
     );
+    dpp_common::metrics::record_build_info();
 
     tracing::info!("booting dpp-node");
 

@@ -6,16 +6,11 @@ use axum::{
     middleware,
     routing::{delete, get, post},
 };
-use tower_http::{
-    cors::CorsLayer,
-    request_id::{PropagateRequestIdLayer, SetRequestIdLayer},
-    trace::TraceLayer,
-};
+use tower_http::cors::CorsLayer;
 
 use dpp_common::{
     idempotency::{idempotency_middleware, method_not_allowed},
-    metrics::http_metrics_middleware,
-    request_id::{UuidRequestId, inject_request_id},
+    request_id::RequestLayers as _,
 };
 
 use crate::{
@@ -378,11 +373,7 @@ pub fn build(state: AppState) -> Router {
         .nest("/api/v1", authenticated)
         .nest("/internal", internal)
         .layer(cors_layer)
-        .layer(TraceLayer::new_for_http())
-        .layer(middleware::from_fn(http_metrics_middleware))
-        .layer(middleware::from_fn(inject_request_id))
-        .layer(PropagateRequestIdLayer::x_request_id())
-        .layer(SetRequestIdLayer::x_request_id(UuidRequestId))
+        .with_request_layers()
         .with_state(state)
 }
 

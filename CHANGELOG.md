@@ -12,6 +12,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **The resolver logs as the node does: JSON, unless `LOG_FORMAT=pretty` (#666).** It
+  logged plain text whatever `LOG_FORMAT` said.
+
+  **Migration:** a log pipeline that parsed the resolver's text lines reads JSON
+  instead.
 - **The resolver's plain JSON answer is the signed payload itself, and the signature can
   be asked for (#853).** `GET /dpp/{dppId}` with `Accept: application/json`, `*/*` or no
   header answers `application/json`, with the bytes the operator signed. It answered
@@ -36,6 +41,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Added
 
+- **One request id on every log line (#666).** A caller's W3C `traceparent` is accepted:
+  when it is valid, its trace id is the request's id. Every log line of a request in the
+  node and the resolver carries the id, and so do the webhook deliveries the request
+  causes, in `X-Odal-Request-Id`. Migration `0059` adds the column. A caller's own
+  `x-request-id` is now kept only when it is 1 to 128 ASCII characters with no space or
+  control character, and a new one is minted otherwise. The route a log line names is the mounted one, without
+  the path and query the caller wrote, and a Bearer token that is not one of the node's
+  keys no longer has its first characters logged.
 - **A delivery document can state its figure (#646, #786).** `units` and `grams` can be
   stated when a document is attached. The first figure stays with the document, for every
   record that cites the same file, and a different one later is refused with `409`. A
@@ -66,6 +79,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   erased (#597, #797).** An admin lists what may be erased and then names the documents to
   erase. Only the bytes go: the hash, the citations, the figure and a record of the erasure stay, and the export
   names the day a document was erased.
+- **Both binaries say which build they are (#667).** Each metrics listener serves
+  `build_info{version,git_sha}`, always `1`, so the versions of a fleet can be read where
+  its other metrics are. The published images carry the commit. A build from source says
+  `unknown` unless `GIT_SHA` is set while it compiles, which `just up` and the image
+  recipes do. `docs/ops/METRICS-PLAN.md` now lists `registry_outbox_abandoned` and
+  `registry_outbox_recovered_total`, which were already served, and a test keeps its
+  names the same as the code's.
 
 ### Removed
 

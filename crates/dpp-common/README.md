@@ -19,7 +19,7 @@ mTLS checks and the guarded outbound HTTP client. Part of
 | `mtls` | Client-certificate checks for internal endpoints behind a TLS-terminating proxy |
 | `url_guard` | SSRF checks for outbound URLs: `https` only, and the host is re-resolved at request time so a name pointing at a loopback, private, link-local or cloud metadata address is refused. `validate_public_https_url` also refuses `localhost` and names such as `.local` and `.internal`. Webhooks use it with an `allow_private` opt-out for a self-hoster's own receivers |
 | `outbound` | The HTTP client for targets a third party named (such as a credential issuer's `did:web`): `url_guard` before every request, redirects not followed, a streamed body cap and a timeout |
-| `request_id` | Request id generation and propagation |
+| `request_id` | The one id of a request: from a valid `traceparent` or `x-request-id`, else minted. `RequestLayers` puts it, its span and the request metrics around a router; `carry` keeps it across tasks |
 | `plugin_admin`, `ruleset_admin`, `signing_key_admin` | Ports for plugin hot-install, ruleset reload and rotating the node's signing key, implemented by the plugin host and the node |
 | `shutdown` | Stopping on SIGTERM without cutting off what is being done, within `STOP_LIMIT` (8 seconds) |
 | `scan` | The scan-telemetry batch the resolver sends to the node |

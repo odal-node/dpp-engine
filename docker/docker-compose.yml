@@ -81,6 +81,10 @@ services:
     build: &node-build
       context: ../..
       dockerfile: dpp-engine/docker/node.Dockerfile
+      args:
+        # The commit `build_info` reports, `unknown` without it. From a checkout:
+        #   GIT_SHA=$(git rev-parse HEAD) docker compose up --build
+        GIT_SHA: ${GIT_SHA:-}
     command: ["migrate"]
     init: true
     environment:
@@ -146,6 +150,8 @@ services:
     build:
       context: ../..
       dockerfile: dpp-engine/docker/resolver.Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA:-}
     ports:
       - "${RESOLVER_PORT:-8003}:8003"
       # The metrics listener (see METRICS_ADDR below), on the host's loopback
