@@ -10,9 +10,11 @@ get:
 
     A supplier decides how long its components' addresses are, and each entry
     repeats the ones above it. The walk therefore ends when the paths in the
-    report reach 4 MB. The last entry then has the reason `nodeCapExceeded`,
-    `verified` is false, and what was still to be walked has no entry. A tree
-    within the other two caps, with addresses of up to 2 KB, never gets there.
+    report reach 4 MB as JSON, or when the references queued to be walked do.
+    The last entry then has the reason `nodeCapExceeded`, `verified` is false,
+    and what was still to be walked has no entry. A tree within the other two
+    caps, with addresses of up to 2 KB and 1,900 references in all, never gets
+    there.
 
     Integrity only: this proves each node's signed public view is unchanged
     (hash pin), not the cryptographic validity of the signature.

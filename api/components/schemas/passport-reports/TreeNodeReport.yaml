@@ -25,4 +25,4 @@ properties:
     description: >-
       The failure reason when `verified` is false. `nodeCapExceeded` stands for
       each limit of the walk: the nodes fetched, the components one node may
-      list, and the size of the report.
+      list, the references queued, and the size of the report.

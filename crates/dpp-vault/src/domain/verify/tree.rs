@@ -3,16 +3,18 @@
 //! Walks `component_refs` downward from a root, fetching each node and checking
 //! its pin exactly as the single-hop [`super::verify_ref`] does — but keeping the
 //! fetched body so it can recurse into that node's own components. Fails closed
-//! on every ambiguity and bounds itself three ways so a hostile or malformed graph
+//! on every ambiguity and bounds itself four ways so a hostile or malformed graph
 //! can't turn one request into an unbounded fetch storm, or a small answer into a
 //! huge report:
 //!
 //! - a **depth cap** on the path length from the root,
 //! - a **node cap** on the total nodes fetched per call — independent of depth,
-//!   so a shallow-but-very-wide graph is bounded too, and
+//!   so a shallow-but-very-wide graph is bounded too,
 //! - a **report cap** on the bytes the report takes. Every entry repeats the
 //!   addresses above it, and how long an address is, is up to the peer that
-//!   states it.
+//!   states it, and
+//! - a **queue cap** on the bytes of the references queued to be walked, which the
+//!   report does not hold.
 //!
 //! Per-node verification is the same hash-pin integrity check as `verify_ref`
 //! (see that module for why cryptographic signature-verify is deferred): a change
@@ -42,6 +44,11 @@ const MAX_CHILDREN_PER_NODE: usize = 256;
 /// A full walk of [`DEFAULT_NODE_CAP`] nodes, each at the deepest level and with
 /// addresses of 2 KB, stays under it.
 const MAX_REPORT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Most bytes of references, address and pin, that one walk may queue. Both are the
+/// supplier's to choose, and all of them can wait at once. The walk ends where the
+/// next one would pass it.
+const MAX_QUEUED_BYTES: usize = 4 * 1024 * 1024;
 
 /// What one address in a path takes beside its own bytes: its `String`, and the
 /// quotes, commas and entry around it.
@@ -101,6 +108,7 @@ where
         .collect();
     let mut fetched = 0usize;
     let mut room = MAX_REPORT_BYTES;
+    let mut queue_room = MAX_QUEUED_BYTES;
 
     'walk: while let Some((reference, parent)) = queue.pop_front() {
         let parent_path: &[String] = parent.map_or(&[], |i| nodes[i].path.as_slice());
@@ -162,7 +170,17 @@ where
                     }
                     nodes.push(fail(p, RefUnverifiable::MalformedRef));
                 }
-                queue.extend(children.into_iter().map(|child| (child, Some(this))));
+                for child in children {
+                    let cost = child.uri.len() + child.public_jws_hash.len();
+                    let Some(left) = queue_room.checked_sub(cost) else {
+                        let mut p = nodes[this].path.clone();
+                        p.push(child.uri);
+                        nodes.push(fail(p, RefUnverifiable::NodeCapExceeded));
+                        break 'walk;
+                    };
+                    queue_room = left;
+                    queue.push_back((child, Some(this)));
+                }
             }
             Err(reason) => nodes.push(fail(path, reason)),
         }
@@ -188,7 +206,21 @@ fn fits(path: &[String], room: &mut usize) -> bool {
 
 /// What an entry with `path` adds to a report, in bytes.
 fn path_cost(path: &[String]) -> usize {
-    path.iter().map(|uri| uri.len() + SEGMENT_OVERHEAD).sum()
+    path.iter()
+        .map(|uri| json_len(uri) + SEGMENT_OVERHEAD)
+        .sum()
+}
+
+/// The bytes of `text` as JSON writes it, without the quotes around it: one control
+/// character becomes six.
+fn json_len(text: &str) -> usize {
+    text.bytes()
+        .map(|byte| match byte {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0C => 2,
+            0x00..=0x1F => 6,
+            _ => 1,
+        })
+        .sum()
 }
 
 fn fail(path: Vec<String>, reason: RefUnverifiable) -> NodeReport {
@@ -628,15 +660,61 @@ mod tests {
     }
 
     /// Entries that are no reference carry the address of the node that listed them.
+    ///
+    /// The address counts as JSON writes it: a quote takes two bytes there, and a
+    /// control character six.
     #[tokio::test]
     async fn malformed_entries_below_a_long_address_are_limited_too() {
-        let long = format!("u://pack/{}", "a".repeat(60_000));
-        let pack = stating(&long, json!(vec![1; MAX_CHILDREN_PER_NODE]));
-        let after = node("u://after", &[]);
+        for filler in ["a", "\"", "\\", "\n", "\u{1}"] {
+            let long = format!("u://pack/{}", filler.repeat(60_000));
+            let pack = stating(&long, json!(vec![1; MAX_CHILDREN_PER_NODE]));
+            let after = node("u://after", &[]);
 
-        let report = walk(&[&pack, &after], &[&pack, &after], 6, DEFAULT_NODE_CAP).await;
+            let report = walk(&[&pack, &after], &[&pack, &after], 6, DEFAULT_NODE_CAP).await;
 
-        assert_ended_at_the_report_cap(&report, "malformed");
+            assert_ended_at_the_report_cap(&report, &format!("malformed, {filler:?}"));
+        }
+    }
+
+    #[test]
+    fn an_address_counts_as_the_serializer_writes_it() {
+        for text in (0..=0x7F_u8).map(char::from).chain(['é', '電', '🔋']) {
+            let text = text.to_string();
+            let written = serde_json::to_string(&text).expect("a string serializes");
+            assert_eq!(json_len(&text), written.len() - 2, "{text:?}");
+        }
+    }
+
+    /// What waits is limited before it is in the report. Here 20 components each list
+    /// 100 more, with 5 MB of addresses, or of pins, between them, and none of the
+    /// 2,000 is fetched.
+    #[tokio::test]
+    async fn the_references_waiting_to_be_walked_are_limited() {
+        let long = "a".repeat(2_500);
+        for (what, uri, pin) in [("addresses", long.as_str(), "00"), ("pins", "", &long)] {
+            let modules: Vec<Node> = (0..20)
+                .map(|m| {
+                    let listed = (0..100)
+                        .map(|i| json!({ "uri": format!("u://{m}/{i}/{uri}"), "publicJwsHash": pin }))
+                        .collect();
+                    stating(&format!("u://module{m}"), listed)
+                })
+                .collect();
+            let modules: Vec<&Node> = modules.iter().collect();
+
+            let report = walk(&modules, &modules, 6, DEFAULT_NODE_CAP).await;
+
+            let (last, walked) = report.nodes.split_last().expect("an entry");
+            assert!(!report.verified, "{what}");
+            assert_eq!(
+                last.reason,
+                Some(RefUnverifiable::NodeCapExceeded),
+                "{what}"
+            );
+            assert_eq!(last.path.len(), 2, "{what}: the reference that did not fit");
+            assert_eq!(walked.len(), 17, "{what}: the modules read until then");
+            assert!(walked.iter().all(|n| n.verified), "{what}");
+        }
     }
 
     /// Short addresses take room as well: an entry is more than the text of its path.
