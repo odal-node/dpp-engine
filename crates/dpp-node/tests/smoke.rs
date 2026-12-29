@@ -2189,6 +2189,51 @@ async fn a_battery_placed_from_the_due_diligence_date_without_its_declaration_is
     assert!(body.contains("dueDiligenceOperatorScope"), "{body}");
 }
 
+/// A second-life battery owes no placing date, so a row that states none goes
+/// through the importer and core's publish gate.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_life_battery_without_a_placing_date_imports_and_publishes() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000095");
+    let client = reqwest::Client::new();
+    seed_battery_registry_identity(&client, &base, &token).await;
+
+    let template = client
+        .get(format!("{base}/integrator/api/v1/templates/battery-ev"))
+        .send()
+        .await
+        .expect("template request failed")
+        .text()
+        .await
+        .expect("template is text");
+    let dateless = template_with_blank_cell(&template, "placedOnMarketDate");
+    assert!(dateless.contains(",original,"), "{dateless}");
+    let second_life = dateless.replacen(",original,", ",re-used,", 1);
+    let imported = import_battery_csv(&client, &base, &token, "battery-ev", second_life).await;
+    assert_eq!(imported["errorCount"], 0, "{imported}");
+    let id = imported["created"][0]["passportId"]
+        .as_str()
+        .expect("the row was created")
+        .to_owned();
+
+    let published = client
+        .post(format!("{base}/vault/api/v1/dpp/{id}/publish"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .expect("publish request failed");
+    let status = published.status();
+    let body: serde_json::Value = published.json().await.expect("publish response is JSON");
+    assert_eq!(status, 200, "publish refused the imported battery: {body}");
+    assert_eq!(body["status"], "active");
+    assert!(body["placedOnMarketDate"].is_null(), "{body}");
+    assert_eq!(
+        body["productGroupData"]["batteryStatus"], "re-used",
+        "{body}"
+    );
+}
+
 // End-of-life deactivates the passport (retained, not deleted) and records
 // the typed EOL reason in the hash-chained audit trail.
 #[tokio::test(flavor = "multi_thread")]

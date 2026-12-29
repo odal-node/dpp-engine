@@ -233,7 +233,7 @@ const ENVELOPE_COLUMNS: &[Column] = &[
     // LMT battery, or an industrial battery over 2 kWh or of unstated capacity, owes
     // its due diligence report turns on this date, so the importer refuses a row
     // without it, as publish would, even from an operator declaring the Art. 47
-    // exemption.
+    // exemption. A second-life battery is the exception: publish asks it for no date.
     req(ENVELOPE, "placedOnMarketDate", "2027-09-01"),
     opt(ENVELOPE, "commodityCode", "85076000"),
     opt(ENVELOPE, "carrierSerial", "SN-2026-0001"),
