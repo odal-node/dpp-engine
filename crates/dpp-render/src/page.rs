@@ -149,15 +149,13 @@ pub fn render_page(
 
     {product_group_html}
 
-    <div class="qr-wrap" aria-label="QR code linking to this passport">
+    <div class="qr-wrap" role="group" aria-label="QR code linking to this passport">
       {qr_svg}
       <p style="font-size:.7rem;color:#9ca3af;margin-top:.3rem">Scan to verify</p>
     </div>
 
     <footer>
       Powered by <a href="https://odal-node.io" rel="noopener">Odal Node</a>
-      &nbsp;·&nbsp;
-      <a href="/dpp/{dpp_id}">JSON-LD</a>
       &nbsp;·&nbsp;
       <a href="/dpp/{dpp_id}/qr">QR PNG</a>
     </footer>
@@ -188,10 +186,11 @@ pub fn build_qr_svg(carrier_uri: &str) -> String {
         if *color == qrcode::Color::Dark {
             let x = (i as u32 % width as u32 + quiet) * module_size;
             let y = (i as u32 / width as u32 + quiet) * module_size;
-            let _ = write!(
+            write!(
                 rects,
                 r#"<rect x="{x}" y="{y}" width="{module_size}" height="{module_size}"/>"#
-            );
+            )
+            .expect("a String takes every write");
         }
     }
 
@@ -251,6 +250,65 @@ mod tests {
             "live render must not show a snapshot banner"
         );
         assert!(html.starts_with("<!DOCTYPE html>"));
+    }
+
+    /// A browser asks for HTML, so a link to the passport's own address opens this
+    /// page again, whatever the link says it leads to.
+    #[test]
+    fn no_link_on_the_page_leads_back_to_it() {
+        let html = render_page(
+            DPP_ID,
+            &unredacted_passport(),
+            "https://id.odal-node.io",
+            SnapshotNotice::Live,
+        );
+        let links: Vec<&str> = html
+            .split("<a ")
+            .skip(1)
+            .filter_map(|rest| rest.split('>').next())
+            .collect();
+        assert!(!links.is_empty(), "the page links nowhere: {html}");
+        for link in links {
+            assert!(
+                !link.contains(&format!("/dpp/{DPP_ID}\"")),
+                "a link back to this page: <a {link}>"
+            );
+        }
+    }
+
+    /// `aria-label` names an element only where it has a role that can be named. On a
+    /// bare `div` or `span` the HTML standard's checker refuses it, and a screen
+    /// reader may pass over it.
+    #[test]
+    fn a_label_sits_only_on_an_element_whose_role_can_be_named() {
+        let textile = serde_json::json!({
+            "productGroup": "textile",
+            "productGroupData": {
+                "productGroup": "textile",
+                "fibreComposition": [
+                    { "fibre": "Organic Cotton", "pct": 80.0 },
+                    { "fibre": "Elastane", "pct": 20.0 },
+                ],
+            }
+        });
+        for passport in [unredacted_passport(), textile] {
+            let html = render_page(
+                DPP_ID,
+                &passport,
+                "https://id.odal-node.io",
+                SnapshotNotice::Live,
+            );
+            let labelled: Vec<&str> = html
+                .split('<')
+                .filter(|tag| tag.starts_with("div") || tag.starts_with("span"))
+                .filter_map(|tag| tag.split('>').next())
+                .filter(|tag| tag.contains("aria-label="))
+                .collect();
+            assert!(!labelled.is_empty(), "the page labels nothing: {html}");
+            for tag in labelled {
+                assert!(tag.contains(" role="), "a label without a role: <{tag}>");
+            }
+        }
     }
 
     /// `batchId` is Professional-tier (see the README), so a genuine Public-tier
@@ -385,17 +443,43 @@ mod tests {
         assert!(html.contains("&quot;&gt;&lt;script&gt;"));
     }
 
-    /// Renamed from `build_qr_svg_encodes_the_carrier_uri`, which claimed more
-    /// than it checked: the URI it found was the one in the `<title>`, not
-    /// anything about the modules. What the symbol encodes is covered by the
-    /// resolver's PNG round-trip; both renderings come from the same
-    /// `QrCode::with_error_correction_level` call, so the encoding is exercised
-    /// once rather than twice.
+    /// Only the `<title>`. What the squares say is the next test's.
     #[test]
     fn build_qr_svg_names_the_carrier_uri_in_its_title() {
         let svg = build_qr_svg("https://id.odal-node.io/01/09506000134352/21/abc");
         assert!(svg.starts_with("<svg"));
         assert!(svg.contains("id.odal-node.io"));
+    }
+
+    /// The drawing is the symbol: every dark module is drawn at its own place, and
+    /// nothing else is. The squares are placed by hand here, so the resolver's PNG
+    /// round-trip, which goes through `qrcode`'s renderer, does not cover it.
+    #[test]
+    fn build_qr_svg_draws_every_dark_module_in_its_place() {
+        let uri = "https://id.odal-node.io/01/09506000134352/21/abc";
+        let code = QrCode::with_error_correction_level(
+            uri.as_bytes(),
+            crate::carrier::QR_ERROR_CORRECTION,
+        )
+        .unwrap();
+        let at = |module: usize| (module as u32 + crate::carrier::QR_QUIET_ZONE_MODULES) * 4;
+        let mut expected = Vec::new();
+        for y in 0..code.width() {
+            for x in 0..code.width() {
+                if code[(x, y)] == qrcode::Color::Dark {
+                    expected.push(format!(
+                        r#"<rect x="{}" y="{}" width="4" height="4"/>"#,
+                        at(x),
+                        at(y)
+                    ));
+                }
+            }
+        }
+
+        let svg = build_qr_svg(uri);
+        let (_, modules) = svg.split_once(r#"<g fill="black">"#).unwrap();
+        let (modules, _) = modules.split_once("</g>").unwrap();
+        assert_eq!(modules, expected.concat());
     }
 
     /// The SVG reserves the four-module quiet zone on all sides.

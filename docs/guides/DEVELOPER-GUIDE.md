@@ -88,9 +88,9 @@ binary, with its default and its reasoning. The ones you need to run the node:
 |---|---|---|
 | `DATABASE_URL` | `postgres://odal_app:…@localhost:5432/odal` | Application role: no DDL, no row-level security |
 | `DATABASE_MIGRATE_URL` | `postgres://postgres:…@localhost:5432/odal` | Optional. When set, migrations run at start-up; `just migrate` applies them without starting a node |
-| `KEY_STORE_PATH` | `./dev-keystore.enc` | Encrypted Ed25519 key store |
+| `KEY_STORE_PATH` | `./dev-keystore.enc` | Encrypted store of the node's signing keys |
 | `KEY_STORE_PASSPHRASE` | output of `openssl rand -base64 32` | Never reuse a template value |
-| `DID_WEB_BASE_URL` | `http://localhost:8001` | Origin of the `did:web` identifier |
+| `DID_WEB_BASE_URL` | `http://localhost:8001` | Origin of the `did:web` identifier, without a path |
 | `RESOLVER_BASE_URL` | `http://localhost:8003` | Origin printed into QR codes. Required; no default |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | | Local admin credential for `odal bootstrap`. Leave unset once a key exists if you do not want the path |
 | `NODE_PROFILE` | `development` (default) | Exactly `development`, `sandbox` or `production`; any other value refuses to start. `sandbox` refuses to start while a required trust adapter is a stub; `production` also refuses sandbox adapters |

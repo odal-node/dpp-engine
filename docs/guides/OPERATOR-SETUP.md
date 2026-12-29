@@ -36,7 +36,7 @@ Set at least these in `.env` (never commit it; `odal` never writes it):
 ```bash
 DATABASE_POSTGRES_PASS=<random>          # PostgreSQL superuser, used for migrations
 DATABASE_APP_PASS=<different random>     # odal_app, the role the node connects as
-KEY_STORE_PASSPHRASE=<random>            # protects the Ed25519 signing key
+KEY_STORE_PASSPHRASE=<random>            # protects the signing key
 DID_WEB_BASE_URL=https://node.example.com
 RESOLVER_BASE_URL=https://dpp.example.com
 ADMIN_USERNAME=<not "admin">
@@ -196,7 +196,7 @@ ruleset             <version>
 ```
 
 `ghost` means the port runs on a stub. A stock node runs every trust port that way:
-its passports are well-formed, signed with your Ed25519 key and independently
+its passports are well-formed, signed with your node's key and independently
 verifiable, but there is no compliance plugin, no qualified seal, no registry
 submission and no third-party back-up. Treat the output as test data until each port
 is configured. With `NODE_PROFILE=production`, the node refuses to start while a
@@ -240,9 +240,12 @@ shows the active profile on every screen. See the [CLI reference](../../cli/READ
 
 ## Day-to-day operation
 
-`odal` with no arguments opens the console: infrastructure, passports, operator,
-registry identity, dossiers, API keys, environments and schema. Every console action
-prints the equivalent command, and every command works non-interactively for CI.
+`odal` with no arguments opens the console, where a passport can be taken from a new
+draft to its end of life and the node looked after without typing a command. Before the
+first publish, state who is responsible for your products under Operator › Who is
+responsible, and add a facility and an operator identifier under Registry identity: some
+product groups cannot be published without them. Every console action prints the
+equivalent command, and every command works non-interactively for CI.
 
 ```bash
 odal passport export --format json --status active -o export.json
@@ -291,8 +294,9 @@ docker compose --env-file .env -f docker/docker-compose.yml cp node:/plugins ./p
 ## Network and domain
 
 `DID_WEB_BASE_URL` must be reachable over HTTPS, because verifiers fetch the signing
-key from its `/.well-known/did.json`. The node serves the DID document at that path
-itself, so the proxy forwards everything to it:
+key from its `/.well-known/did.json`. Give the node a host name or a public port of its
+own, without a path: it refuses to start with one. The node serves the DID document itself, so the proxy
+forwards everything to it:
 
 ```nginx
 location / {

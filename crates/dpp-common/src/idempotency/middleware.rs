@@ -4,7 +4,7 @@ use std::{future::Future, sync::Arc, time::Duration};
 
 use axum::{
     body::{Body, to_bytes},
-    extract::{Request, State},
+    extract::{OriginalUri, Request, State},
     http::{HeaderValue, StatusCode, header::CONTENT_TYPE},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -193,6 +193,16 @@ pub async fn idempotency_middleware(
         key: key_str,
     };
 
+    // Inside a nested router the request's own URI has lost the prefix, so this
+    // reads the one that arrived.
+    let target = request
+        .extensions()
+        .get::<OriginalUri>()
+        .map_or_else(|| request.uri(), |original| &original.0)
+        .path_and_query()
+        .map(|t| t.as_str().to_owned())
+        .unwrap_or_default();
+
     // The body has to be buffered to be digested, and buffering consumes it, so
     // the request is rebuilt around the bytes before the handler ever sees it.
     let (parts, body) = request.into_parts();
@@ -207,7 +217,7 @@ pub async fn idempotency_middleware(
             );
         }
     };
-    let fp = fingerprint(&bytes);
+    let fp = fingerprint(&target, &bytes);
 
     let claim = match bounded(
         state
@@ -233,9 +243,13 @@ pub async fn idempotency_middleware(
             return problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Idempotency Key Reuse",
-                "This `Idempotency-Key` was already used for a request with a different body. \
-                 A retry must resend byte-identical bytes — member order and whitespace count, \
-                 because the fingerprint is over the raw body. Use a new key for a new request.",
+                "This `Idempotency-Key` was already used for a different request: another path, \
+                 another query or another body. A retry must resend byte-identical bytes — \
+                 member order and whitespace count, because the fingerprint is over the raw \
+                 body. Use a new key for a new request. This refusal does not mean that the \
+                 first request failed. A key first used before this node was upgraded can be \
+                 refused as well, so if this is a retry, look at what the first request did \
+                 before sending it with a new key.",
             );
         }
         Ok(Claim::Claimed(token)) => token,
@@ -270,16 +284,19 @@ async fn record_outcome(
 ) -> Response {
     let status = response.status();
 
-    // A `5xx` or a `429` releases the claim rather than recording it: the request
-    // failed, or was turned away for lack of capacity, in a way the client should
-    // be able to retry, and a recorded one would replay the refusal for a day to a
-    // caller that waited as `Retry-After` told it to. Any other `4xx` is a
-    // deterministic rejection of this exact body — replaying it is correct and
-    // costs nothing.
-    if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+    // A `5xx`, a `429` or a `409` releases the claim rather than recording it: the
+    // request failed, was turned away for lack of capacity, or met a state it
+    // cannot run in, and did nothing. Sent again unchanged it can succeed, and a
+    // recorded one would replay the refusal for a day to a caller that waited as
+    // `Retry-After` told it to, or took the step the refusal named. Any other
+    // `4xx` is a deterministic rejection of this exact body — replaying it is
+    // correct and costs nothing.
+    if status.is_server_error()
+        || matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::CONFLICT)
+    {
         log_settlement(
             bounded(state.store.release(key, claim)).await,
-            "could not release an idempotency claim after a 5xx or 429",
+            "could not release an idempotency claim after a 5xx, 429 or 409",
             RELEASE_SUPERSEDED,
         );
         return response;
@@ -309,7 +326,13 @@ async fn record_outcome(
 
     let stored = StoredResponse {
         status: status.as_u16(),
-        body: redact(&bytes, policy),
+        // Only a success delivered a secret. A refusal created nothing, and marking it
+        // would send the caller looking for a credential that does not exist.
+        body: if status.is_success() {
+            redact(&bytes, policy)
+        } else {
+            bytes.to_vec()
+        },
         content_type,
     };
 
@@ -866,7 +889,7 @@ mod tests {
         assert_eq!(ran.load(Ordering::SeqCst), 1);
     }
 
-    /// The same for the release a `5xx` or a `429` makes.
+    /// The same for the release a `5xx`, a `429` or a `409` makes.
     #[tokio::test]
     async fn a_release_the_store_never_answers_does_not_hold_the_response() {
         for status in [

@@ -89,7 +89,7 @@ post:
       $ref: ../../components/responses/NotFound.yaml
     '409':
       description: |
-        One of two conflicts, told apart by the problem document.
+        One of three conflicts, told apart by the problem document.
 
         **An earlier attempt carrying this `Idempotency-Key` is still running.**
         Returned instead of letting a duplicate execute alongside it. Retry
@@ -104,6 +104,13 @@ post:
         A committed amend whose outcome was not recorded can also leave the
         predecessor superseded; read its history and follow `successorId` to
         recover the committed successor.
+
+        **The successor is published and the predecessor was not superseded.**
+        Another request suspended or ended the predecessor while the successor was
+        being published. The detail names the successor, which is live. Do not
+        amend again, which would publish another one: finish with
+        `POST /vault/api/v1/dpp/{dppId}/supersede` once the predecessor is
+        `active`, or suspend the successor.
       headers:
         Retry-After:
           description: |

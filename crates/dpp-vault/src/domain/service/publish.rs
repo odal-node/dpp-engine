@@ -208,7 +208,8 @@ impl PassportService {
     /// # Errors
     ///
     /// Returns `DppError::InvalidTransition` if the passport is not in a publishable
-    /// state, or `DppError::Signing` if the identity service fails.
+    /// state or was changed by another request while this one was signing, or
+    /// `DppError::Signing` if the identity service fails.
     pub async fn publish(&self, id: PassportId, auth: &AuthContext) -> Result<Passport, DppError> {
         self.publish_with_response_limit(id, auth, None).await
     }
@@ -236,6 +237,9 @@ impl PassportService {
         response_limit: Option<usize>,
     ) -> Result<Passport, DppError> {
         let mut passport = self.find_by_id(id).await?;
+        // What the write below must still find: signing takes time, and another
+        // request may retire or edit the passport meanwhile.
+        let read = Box::new(passport.clone());
 
         if !passport
             .status
@@ -590,9 +594,8 @@ impl PassportService {
         // Every publish-time field is set before the single serialize below,
         // so it captures everything both signatures need — avoiding the
         // second full struct→JSON walk this used to require just to pick up
-        // 4-6 fields that changed after an earlier serialize. `jws_signature`
-        // is set only after signing (a payload can't sign over its own
-        // signature); `public_jws_signature` stays `None` throughout.
+        // 4-6 fields that changed after an earlier serialize. The signatures
+        // are set only after signing: a payload can't sign over its own.
         // The transition is core's to perform, not ours to imitate.
         //
         // `transition_to` sets `status`, `published_at` (first publish only) and
@@ -609,11 +612,23 @@ impl PassportService {
         stamp_publish_obligations(&mut passport, first_publish, &self.resolver_base_url)
             .map_err(|e| reject(REASON_CARRIER_INVALID, e))?;
 
+        // 🚨 A re-publish still carries the proofs of the publish before it, and
+        // they are not part of what is signed. A compact JWS holds a copy of its
+        // payload, so signing over the last one nests it and makes each publish a
+        // third larger than the one before. The seal is over the signature being
+        // replaced, so it is left out as well, and stays on the passport until the
+        // new one is sealed.
+        passport.jws_signature = None;
+        passport.public_jws_signature = None;
+        passport.disclosure_signatures.clear();
+        let seal = passport.seal.take();
+
         // `status` serialises to the API wire string ("active") via
         // `PassportStatus`'s own `Serialize` impl — already reflects the
         // mutation above, no manual patch needed.
         let payload =
             serde_json::to_value(&passport).map_err(|e| DppError::Serialisation(e.to_string()))?;
+        passport.seal = seal;
 
         let jws = match self.identity.sign_passport(passport.id, &payload).await {
             Ok(c) => c.jws,
@@ -824,7 +839,8 @@ impl PassportService {
         // commits with it (ESPR Art. 13), and the node's drain task performs
         // the registration with backoff. Without one — no outbox (in-memory
         // test doubles), or nothing registrable — the passport alone.
-        let mut change = StateChange::new(entry).with_passport(PassportWrite::Replace(passport));
+        let mut change =
+            StateChange::new(entry).with_passport(PassportWrite::Replace { passport, read });
         if let Some(payload) = registration {
             change = change.with_registration(payload);
         }
@@ -1129,7 +1145,9 @@ mod tests {
         OperatorRole, ResponsibilityBasis,
         error::DppError,
         passport::{ManufacturerInfo, Passport, PassportId},
+        ports::passport_repo::PassportRepository as _,
         product_group::{ProductGroup, ProductGroupData},
+        seal::{SealFormat, SealedEnvelope},
         status::PassportStatus,
     };
     use dpp_types::STANDALONE_OPERATOR_ID;
@@ -1312,6 +1330,91 @@ mod tests {
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].action, "published");
         assert!(history[0].metadata.is_some());
+    }
+
+    /// What a compact JWS was signed over.
+    fn signed_payload(jws: &str) -> serde_json::Value {
+        use base64::Engine as _;
+        let payload = jws.split('.').nth(1).expect("a compact JWS");
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(payload)
+            .expect("base64url");
+        serde_json::from_slice(&bytes).expect("JSON")
+    }
+
+    /// 🚨 Publishing again signs the passport, not the signatures it carried before.
+    ///
+    /// A compact JWS holds a base64 copy of what it signs. With the last full-view
+    /// signature inside the next one, each suspend and publish made it a third
+    /// larger: 17 of them turned 900 bytes into 1.3 MB, on the passport, in its
+    /// archive and in the audit entry, from requests that carry no body.
+    #[tokio::test]
+    async fn publishing_again_does_not_sign_the_signatures_it_replaces() {
+        let harness = service();
+        let mut passport = draft();
+        passport.product_group = ProductGroup::Other("test-group".into());
+        let id = harness.store(passport).await.id;
+        let first = harness.service.publish(id, &auth()).await.expect("publish");
+        let shape = |p: &Passport| {
+            let payload = signed_payload(p.jws_signature.as_deref().expect("signed"));
+            let members = payload.as_object().expect("an object");
+            members.keys().cloned().collect::<Vec<_>>()
+        };
+
+        for round in 1..=3 {
+            harness
+                .service
+                .suspend(id, &auth(), None)
+                .await
+                .expect("suspend");
+            // Sealed since the last publish, as it is wherever a provider is set up.
+            let mut sealed = harness.service.find_by_id(id).await.expect("stored");
+            let seal = SealedEnvelope {
+                format: SealFormat::Cades,
+                seal_value: format!("seal {round}"),
+                signing_cert_ref: None,
+                conformance_level: None,
+                sealed_at: chrono::Utc::now(),
+                placeholder: false,
+            };
+            sealed.seal = Some(seal);
+            harness.repo.update(sealed).await.expect("sealed");
+
+            let again = harness.service.publish(id, &auth()).await.expect("publish");
+
+            let kept = again.seal.as_ref().map(|s| s.seal_value.clone());
+            assert_eq!(
+                kept,
+                Some(format!("seal {round}")),
+                "the passport keeps its seal"
+            );
+            let payload = signed_payload(again.jws_signature.as_deref().expect("signed"));
+            for proof in ["jwsSignature", "publicJwsSignature", "seal"] {
+                assert!(payload[proof].is_null(), "round {round}: {proof} is signed");
+            }
+            assert!(
+                payload
+                    .get("disclosureSignatures")
+                    .is_none_or(|s| s.as_object().is_some_and(serde_json::Map::is_empty)),
+                "round {round}: the disclosure signatures are signed"
+            );
+            assert_eq!(shape(&again), shape(&first), "round {round}");
+
+            // The dossier hands this snapshot out as what the signature covers.
+            let history = harness.service.history(id).await.expect("history");
+            let entry = history
+                .iter()
+                .rfind(|e| e.action == "published")
+                .expect("a published entry");
+            assert_eq!(
+                entry.metadata.as_ref().expect("a snapshot")["fullViewPayload"],
+                payload,
+                "round {round}"
+            );
+            assert!(
+                again.public_jws_signature.is_some() && !again.disclosure_signatures.is_empty()
+            );
+        }
     }
 
     #[tokio::test]

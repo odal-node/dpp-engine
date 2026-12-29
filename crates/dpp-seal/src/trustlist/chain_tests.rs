@@ -323,3 +323,73 @@ fn xml_sec_is_a_release_with_the_raised_node_set_ceiling() {
          verifying at the 65 536 node-set ceiling (structured-world/xml-sec#158)"
     );
 }
+
+/// What an operator is told about a national list that cannot be read is what is wrong with
+/// it, as for the list of lists: not XML, unsigned, or with two certificates to choose from.
+#[test]
+fn an_unreadable_national_list_is_refused_for_what_is_wrong_with_it() {
+    let pointer = finnish_pointer();
+    let refusal = |xml: &str| verify_trusted_list(xml, &pointer).expect_err("not a signed list");
+
+    assert!(matches!(
+        refusal("not xml at all"),
+        TrustedListRejected::Malformed(_)
+    ));
+    assert_eq!(
+        refusal("<TrustServiceStatusList/>"),
+        TrustedListRejected::NotSigned
+    );
+
+    let start = FI_LIST.find("<ds:X509Certificate>").expect("a certificate");
+    let end = "</ds:X509Certificate>";
+    let end = start + FI_LIST[start..].find(end).expect("its end") + end.len();
+    let doubled = format!(
+        "{}{}{}",
+        &FI_LIST[..end],
+        &FI_LIST[start..end],
+        &FI_LIST[end..]
+    );
+    assert_eq!(
+        refusal(&doubled),
+        TrustedListRejected::AmbiguousSigningCertificate { found: 2 }
+    );
+}
+
+/// Who signed is one of the certificates the list of lists names for that country, and what
+/// it names is certificates and nothing else.
+#[test]
+fn a_national_list_says_which_of_the_named_certificates_signed_it() {
+    use base64::Engine as _;
+    use der::Decode as _;
+    use sha2::Digest as _;
+
+    let lotl = verify_lotl(EU_LOTL).expect("the LOTL verifies");
+    for pointer in lotl.pointers() {
+        for certificate in &pointer.certificates {
+            let der = base64::engine::general_purpose::STANDARD
+                .decode(certificate)
+                .expect("base64");
+            x509_cert::Certificate::from_der(&der).expect("a certificate");
+        }
+    }
+
+    let pointer = finnish_pointer();
+    let verified = verify_trusted_list(FI_LIST, &pointer).expect("Finland's list verifies");
+    let named = pointer.certificates.iter().any(|certificate| {
+        let engine = &base64::engine::general_purpose::STANDARD;
+        let der = engine.decode(certificate).expect("base64");
+        engine.encode(sha2::Sha256::digest(der)) == verified.signed_by()
+    });
+    assert!(named, "{}", verified.signed_by());
+    assert_eq!(
+        verified.providers()[0].name.as_deref(),
+        Some("Digital and Population Data Services Agency")
+    );
+}
+
+/// An address inside this machine is never asked, and that is an error and not an empty list.
+#[tokio::test]
+async fn a_list_at_an_address_of_this_machine_is_not_fetched() {
+    let fetched = super::fetch_trusted_list_xml("https://127.0.0.1/list.xml").await;
+    assert!(fetched.is_err(), "{fetched:?}");
+}

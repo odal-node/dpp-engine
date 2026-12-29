@@ -47,7 +47,6 @@ updates:
         patterns:
           - "axum*"
           - "tower*"
-          - "hyper*"
           - "reqwest"
       db-stack:
         patterns:

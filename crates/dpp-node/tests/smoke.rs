@@ -736,6 +736,60 @@ async fn a_baseline_node_reports_no_channel_rather_than_a_failed_reload() {
     assert_eq!(resp.status(), 501);
 }
 
+/// A path nothing serves, and a method a path does not serve, are refused with a
+/// problem document whichever mount they fall under.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unserved_path_or_method_is_a_problem_document_under_every_mount() {
+    let (base, _container) = start_db_and_node().await;
+    let client = reqwest::Client::new();
+
+    let refusals = [
+        "",
+        "/vault",
+        "/vault/api/v1",
+        "/vault/public",
+        "/vault/internal",
+        "/identity",
+        "/integrator",
+        "/integrator/api/v1",
+    ]
+    .map(|mount| (reqwest::Method::GET, format!("{mount}/no-such-path"), 404))
+    .into_iter()
+    .chain(
+        [
+            "/health",
+            "/.well-known/did.json",
+            "/vault/health",
+            "/vault/public/dpp/00000000-0000-4000-8000-000000000001",
+            "/identity/health",
+            "/integrator/health",
+        ]
+        .map(|path| (reqwest::Method::DELETE, path.to_owned(), 405)),
+    );
+    for (method, path, status) in refusals {
+        let resp = client
+            .request(method.clone(), format!("{base}{path}"))
+            .send()
+            .await
+            .expect("request failed");
+        assert_eq!(resp.status(), status, "{method} {path}");
+        assert_eq!(
+            resp.headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/problem+json"),
+            "{method} {path}"
+        );
+        assert_eq!(
+            resp.headers().contains_key(reqwest::header::ALLOW),
+            status == 405,
+            "{method} {path}"
+        );
+        let problem: serde_json::Value = resp.json().await.expect("a problem document");
+        assert_eq!(problem["status"], status, "{method} {path}: {problem}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn public_health_reports_liveness_without_trust_detail() {
     let (base, _c) = start_db_and_node().await;
@@ -4106,6 +4160,81 @@ async fn an_amended_passports_printed_carrier_lands_on_the_successor() {
     );
 }
 
+/// 🚨 A recall reaches the label that was printed before the amendment.
+///
+/// The passport on the product was amended, and the record that replaced it is
+/// suspended. The scan used to answer `200` with the replaced passport, whose
+/// signed `status` still reads `active`: the one person holding the withdrawn
+/// product was told nothing was wrong. Lifting the suspension brings the
+/// successor back, so the answer follows the record and is not a one-way door.
+#[tokio::test]
+async fn a_suspended_successor_answers_the_carrier_of_the_passport_it_replaced() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000082");
+    let client = reqwest::Client::new();
+    let post = |path: String, body: serde_json::Value| {
+        let request = client
+            .post(format!("{base}/vault/api/v1/dpp{path}"))
+            .bearer_auth(&token)
+            .json(&body);
+        async move {
+            let resp = request.send().await.expect("request failed");
+            let status = resp.status();
+            let body: serde_json::Value = resp.json().await.expect("json");
+            assert!(status.is_success(), "{path}: {status} {body}");
+            body
+        }
+    };
+
+    // No GTIN, so the printed carrier is the by-id one.
+    let created = post(
+        String::new(),
+        serde_json::json!({
+            "productName": "Recalled Carrier Battery",
+            "manufacturer": {"name": "SmokeTestCorp", "address": "Berlin, DE"},
+            "materials": [],
+        }),
+    )
+    .await;
+    let original = created["id"].as_str().expect("id").to_owned();
+    post(format!("/{original}/publish"), serde_json::json!({})).await;
+    let amended = post(
+        format!("/{original}/amend"),
+        serde_json::json!({
+            "patch": { "productName": "Corrected Carrier Battery" },
+            "reason": "Product name restated after supplier re-declaration"
+        }),
+    )
+    .await;
+    let successor = amended["id"].as_str().expect("successor id").to_owned();
+    post(
+        format!("/{successor}/suspend"),
+        serde_json::json!({ "reason": "safety recall" }),
+    )
+    .await;
+
+    let scan = |id: &str| client.get(format!("{base}/vault/public/dpp/{id}")).send();
+    let resp = scan(&original).await.expect("public read failed");
+    let status = resp.status();
+    let body: serde_json::Value = resp.json().await.expect("json");
+    assert_eq!(
+        status, 410,
+        "the product carrying this label was withdrawn: {body}"
+    );
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("suspended")),
+        "and the answer says so: {body}"
+    );
+
+    post(format!("/{successor}/publish"), serde_json::json!({})).await;
+    let resp = scan(&original).await.expect("public read failed");
+    assert_eq!(resp.status(), 200, "the suspension was lifted");
+    let served: serde_json::Value = resp.json().await.expect("json");
+    assert_eq!(served["id"].as_str(), Some(successor.as_str()));
+}
+
 /// A life status declared at create survives to the record.
 ///
 /// ✅ COMPLIANCE-PIN: Annex XIII point 4(c) of Reg. (EU) 2023/1542, and
@@ -4747,8 +4876,16 @@ async fn verify_evidence_file_in_node(
     report
 }
 
-fn verify_evidence_file_offline(file: &[u8]) -> dpp_types::evidence::VerificationReport {
-    dpp_vault::domain::verify::verify_dossier_json(file, None)
+/// Checked without the node, against a copy of its DID document.
+fn verify_evidence_file_offline(
+    file: &[u8],
+    did_document: &serde_json::Value,
+) -> dpp_types::evidence::VerificationReport {
+    let issuer = dpp_vault::domain::verify::IssuerDocument::Known {
+        document: did_document,
+        source: "the node's DID document",
+    };
+    dpp_vault::domain::verify::verify_dossier_json(file, issuer, None)
         .expect("the evidence file is a dossier")
 }
 
@@ -4832,7 +4969,7 @@ async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_publis
     let old_node_report =
         verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
     assert!(node_report_all_verified(&old_node_report));
-    assert!(verify_evidence_file_offline(&old_evidence_file).all_verified());
+    assert!(verify_evidence_file_offline(&old_evidence_file, &old_document).all_verified());
 
     // This is the operator's compromise rotation action. It is intentionally a
     // distinct mode from routine rotation, which keeps the replaced key valid.
@@ -4932,15 +5069,15 @@ async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_publis
     assert_eq!(authenticated_read["status"], "active");
     assert_eq!(authenticated_read["publicJwsSignature"], old_proof);
 
-    // An old dossier is self-contained and still passes against its old DID
-    // snapshot. That result says nothing about the issuer's current DID document.
+    // An old dossier still brings the revoked key along, and every signature in
+    // it fits that key. The issuer does not publish the key any more.
     let stale_node_report =
         verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
     assert!(
-        node_report_all_verified(&stale_node_report),
-        "the old dossier verifies only against its embedded snapshot: {stale_node_report}"
+        node_report_has_failed_check(&stale_node_report, "issuer_key"),
+        "a dossier signed with the revoked key: {stale_node_report}"
     );
-    assert!(verify_evidence_file_offline(&old_evidence_file).all_verified());
+    assert!(verify_evidence_file_offline(&old_evidence_file, &current_document).any_failed());
 
     // A dossier generated now carries the current DID document, which no longer
     // names the key that signed this passport.
@@ -4951,9 +5088,10 @@ async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_publis
         !node_report_all_verified(&fresh_node_report),
         "the current DID makes the old passport proof unverifiable: {fresh_node_report}"
     );
-    let fresh_offline_report = verify_evidence_file_offline(&fresh_evidence_file);
+    let fresh_offline_report =
+        verify_evidence_file_offline(&fresh_evidence_file, &current_document);
     assert!(
-        !fresh_offline_report.all_verified(),
+        fresh_offline_report.any_failed(),
         "offline verification of the fresh dossier must fail too"
     );
     for name in ["full_view_signature", "public_view_signature"] {
@@ -5030,9 +5168,9 @@ async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_publis
     let successor_node_report =
         verify_evidence_file_in_node(&client, &base, &token, &successor_evidence_file).await;
     assert!(node_report_all_verified(&successor_node_report));
-    assert!(verify_evidence_file_offline(&successor_evidence_file).all_verified());
 
     let final_document = node_did_document(&client, &base).await;
+    assert!(verify_evidence_file_offline(&successor_evidence_file, &final_document).all_verified());
     assert!(
         final_document["verificationMethod"]
             .as_array()
@@ -5042,17 +5180,19 @@ async fn a_compromise_rotation_revokes_the_old_proof_until_a_successor_is_publis
         "publishing a successor does not restore the revoked key"
     );
 
-    // Both old files retain their snapshot verdict after the successor exists:
-    // the stale file passes its embedded old document, the fresh old-passport
-    // dossier fails against the current document.
+    // The successor changes nothing for the two old files: the revoked key signed
+    // the old passport, whichever document the file brings along.
     let stale_after_successor =
         verify_evidence_file_in_node(&client, &base, &token, &old_evidence_file).await;
-    assert!(node_report_all_verified(&stale_after_successor));
-    assert!(verify_evidence_file_offline(&old_evidence_file).all_verified());
+    assert!(node_report_has_failed_check(
+        &stale_after_successor,
+        "issuer_key"
+    ));
+    assert!(verify_evidence_file_offline(&old_evidence_file, &final_document).any_failed());
     let fresh_after_successor =
         verify_evidence_file_in_node(&client, &base, &token, &fresh_evidence_file).await;
     assert!(!node_report_all_verified(&fresh_after_successor));
-    assert!(!verify_evidence_file_offline(&fresh_evidence_file).all_verified());
+    assert!(verify_evidence_file_offline(&fresh_evidence_file, &final_document).any_failed());
 }
 
 /// A node that published one passport under its Ed25519 key and was then rotated

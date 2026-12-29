@@ -25,14 +25,23 @@
 //! suspend and resurrect a suspended passport in the public tier. The cost is
 //! one extra read per row; the benefit is that duplicates, replays after a
 //! crash, and reordering are all no-ops.
+//!
+//! # A passport that changes while its object is being written
+//!
+//! The status is read first and the object is written after it, so a suspension
+//! can come between the two. Its row is then queued again, and the outbox refuses
+//! the outcome of this pass (see [`settled`]): the row stays pending, and the next
+//! pass removes what this one stored.
 
 use std::sync::Arc;
 
 use chrono::SubsecRound as _;
 use dpp_domain::{ports::identity::IdentityPort, ports::passport_repo::PassportRepository};
 use dpp_types::SnapshotOutbox;
-use dpp_types::snapshot::{SnapshotMeta, SnapshotStore};
+use dpp_types::snapshot::{SnapshotMeta, SnapshotReconcileRow, SnapshotStore};
 use tokio_util::sync::CancellationToken;
+
+use super::drain::recorded;
 
 use super::drain::{SNAPSHOT_REFRESH_INTERVAL, SNAPSHOT_VALIDITY};
 
@@ -52,23 +61,54 @@ pub struct DrainStats {
     pub exhausted: u32,
 }
 
+/// Whether `outcome` still says something about `row`: `false` when the passport
+/// was queued again while the pass worked on it, so that the row is pending for a
+/// newer state and the outcome was not written.
+///
+/// A write that failed is logged by [`recorded`] and counts as before.
+fn settled(
+    row: &SnapshotReconcileRow,
+    outcome: &str,
+    write: Result<bool, dpp_domain::DppError>,
+) -> bool {
+    let overtaken = matches!(write, Ok(false));
+    if overtaken {
+        tracing::info!(
+            row = %row.id,
+            passport_id = %row.passport_id,
+            outcome,
+            "the passport changed while its snapshot was reconciled; it stays queued"
+        );
+    }
+    recorded(row.id, outcome, write.map(|_| ()));
+    !overtaken
+}
+
 /// Record a transient failure: back off and retry, unless the attempt cap is
 /// reached in which case the row is terminally `exhausted`.
+///
+/// Neither when the row was queued again meanwhile: the new change starts with
+/// attempts of its own, and is due now.
 async fn back_off_or_exhaust(
     outbox: &Arc<dyn SnapshotOutbox>,
-    id: uuid::Uuid,
-    attempts: i32,
+    row: &SnapshotReconcileRow,
     reason: String,
     stats: &mut DrainStats,
 ) {
-    if attempts + 1 >= MAX_ATTEMPTS {
-        let _ = outbox
-            .mark_exhausted(id, format!("max attempts reached: {reason}"))
+    if row.attempts + 1 >= MAX_ATTEMPTS {
+        let write = outbox
+            .mark_exhausted(row, format!("max attempts reached: {reason}"))
             .await;
+        if !settled(row, "exhausted", write) {
+            return;
+        }
         metrics::counter!("snapshot_reconcile_total", "outcome" => "exhausted").increment(1);
         stats.exhausted += 1;
     } else {
-        let _ = outbox.mark_attempt_failed(id, reason).await;
+        let write = outbox.mark_attempt_failed(row, reason).await;
+        if !settled(row, "failed attempt", write) {
+            return;
+        }
         metrics::counter!("snapshot_reconcile_total", "outcome" => "retried").increment(1);
         stats.retried += 1;
     }
@@ -107,8 +147,7 @@ pub async fn drain_once(
             Err(e) => {
                 back_off_or_exhaust(
                     outbox,
-                    row.id,
-                    row.attempts,
+                    &row,
                     format!("passport lookup failed: {e}"),
                     &mut stats,
                 )
@@ -143,7 +182,9 @@ pub async fn drain_once(
 
         match outcome {
             Ok(action) => {
-                let _ = outbox.mark_reconciled(row.id).await;
+                // Counted either way: the object was written or removed. When the
+                // row was overtaken, the next pass does it again for the new state.
+                settled(&row, "reconciled", outbox.mark_reconciled(&row).await);
                 match action {
                     Action::Stored => {
                         metrics::counter!("snapshot_reconcile_total", "outcome" => "stored")
@@ -158,7 +199,7 @@ pub async fn drain_once(
                 }
             }
             Err(e) => {
-                back_off_or_exhaust(outbox, row.id, row.attempts, e.to_string(), &mut stats).await;
+                back_off_or_exhaust(outbox, &row, e.to_string(), &mut stats).await;
             }
         }
     }

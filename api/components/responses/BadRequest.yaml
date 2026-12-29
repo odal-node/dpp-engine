@@ -2,7 +2,8 @@ description: |
   The request is malformed, and never reaches the resource. The most common case
   is a path parameter that is not a UUID (a `{dppId}` or `{id}`); the others are
   a query value the node cannot read or refuses (text with a NUL byte), a body
-  that is not valid JSON, and an `Idempotency-Key` header that is empty, too
+  that is not valid JSON, holds a NUL in a string or is nested deeper than 64
+  levels, and an `Idempotency-Key` header that is empty, too
   long, or not accepted on the route. This is distinct from `404`, which means
   the request was well-formed and nothing matched it, and from `422`, which means
   it was well-formed and broke a rule.
