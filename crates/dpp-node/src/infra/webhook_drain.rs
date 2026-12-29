@@ -188,15 +188,17 @@ pub async fn drain_once(
         let signature = signature_header(&row.secret, ts, &row.body);
 
         let started = std::time::Instant::now();
-        let resp = delivery_client
+        let mut delivery = delivery_client
             .post(&row.url)
             .header("Content-Type", "application/json")
             .header("X-Odal-Signature", signature)
             .header("X-Odal-Delivery", id.to_string())
-            .header("X-Odal-Event", &row.event_type)
-            .body(row.body.clone())
-            .send()
-            .await;
+            .header("X-Odal-Event", &row.event_type);
+        // Outside the signature: a handle for support, nothing to act on.
+        if let Some(request_id) = &row.request_id {
+            delivery = delivery.header("X-Odal-Request-Id", request_id);
+        }
+        let resp = delivery.body(row.body.clone()).send().await;
         metrics::histogram!("webhook_delivery_seconds").record(started.elapsed().as_secs_f64());
 
         match resp {

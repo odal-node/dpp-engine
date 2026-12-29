@@ -128,7 +128,13 @@ impl JobStore for PgJobStore {
         .execute(&mut *tx)
         .await?;
         if let Some(event) = &notify {
-            fan_out(&mut *tx, &event.event_type, &event.body).await?;
+            fan_out(
+                &mut *tx,
+                &event.event_type,
+                &event.body,
+                event.request_id.as_deref(),
+            )
+            .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -151,7 +157,13 @@ impl JobStore for PgJobStore {
         .execute(&mut *tx)
         .await?;
         if let Some(event) = &notify {
-            fan_out(&mut *tx, &event.event_type, &event.body).await?;
+            fan_out(
+                &mut *tx,
+                &event.event_type,
+                &event.body,
+                event.request_id.as_deref(),
+            )
+            .await?;
         }
         tx.commit().await?;
         Ok(())

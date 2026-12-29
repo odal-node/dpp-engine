@@ -9,6 +9,7 @@ use axum::{
 use dpp_common::{
     event::{self, DppEvent, EventBus},
     http_problem::{self, Problem},
+    request_id::{self, carry},
 };
 use dpp_types::{STANDALONE_OPERATOR_ID, state_change::WebhookEvent};
 use serde::Serialize;
@@ -500,7 +501,7 @@ pub async fn import_file(
     let events = state.events.clone();
     let concurrency = state.batch_concurrency;
 
-    tokio::spawn(async move {
+    tokio::spawn(carry(async move {
         let _admitted = admitted;
         if let Err(e) = job_store.set_status(job_id, JobStatus::Processing).await {
             tracing::error!(%job_id, error = %e, "failed to mark import job processing");
@@ -529,7 +530,7 @@ pub async fn import_file(
             }
             Err(reason) => fail_job(&*job_store, &*events, &summary, reason).await,
         }
-    });
+    }));
 
     (
         StatusCode::ACCEPTED,
@@ -560,7 +561,7 @@ async fn run_to_outcome<F>(batch: F) -> Result<BatchResult, String>
 where
     F: Future<Output = BatchResult> + Send + 'static,
 {
-    match tokio::spawn(batch).await {
+    match tokio::spawn(carry(batch)).await {
         Ok(result) => Ok(result),
         Err(e) if e.is_panic() => {
             Err("the import stopped before it finished: its batch panicked".to_owned())
@@ -576,6 +577,7 @@ fn webhook_of(event: &DppEvent) -> Option<WebhookEvent> {
         Ok(body) => Some(WebhookEvent {
             event_type: event.event_type.clone(),
             body,
+            request_id: request_id::current(),
         }),
         Err(e) => {
             tracing::warn!(event_type = %event.event_type, error = %e, "cannot serialise an import event");
@@ -980,6 +982,8 @@ mod tests {
             /// The scope `whoami` reports for an accepted token. `admin` by
             /// default.
             pub(super) scope: Mutex<&'static str>,
+            /// The `x-request-id` of every call, in order.
+            pub(super) request_ids: Mutex<Vec<Option<String>>>,
             pub(super) create_hits: AtomicUsize,
             pub(super) update_hits: AtomicUsize,
             /// `pub(super)` so tests can flip a created passport to `active`
@@ -995,6 +999,7 @@ mod tests {
                 Self {
                     accepts_tokens: AtomicBool::new(true),
                     scope: Mutex::new("admin"),
+                    request_ids: Mutex::default(),
                     create_hits: AtomicUsize::default(),
                     update_hits: AtomicUsize::default(),
                     passports: Mutex::default(),
@@ -1109,6 +1114,20 @@ mod tests {
             }
         }
 
+        async fn note_id(
+            State(state): State<Arc<State_>>,
+            request: axum::extract::Request,
+            next: axum::middleware::Next,
+        ) -> Response {
+            let id = request
+                .headers()
+                .get("x-request-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            state.request_ids.lock().unwrap().push(id);
+            next.run(request).await
+        }
+
         pub(super) async fn spawn() -> (String, Arc<State_>) {
             let state = Arc::new(State_::default());
             let app = Router::new()
@@ -1117,6 +1136,7 @@ mod tests {
                 .route("/api/v1/dpp", post(create_handler))
                 .route("/api/v1/dpp/by-identity", get(find_by_identity_handler))
                 .route("/api/v1/dpp/{id}", put(update_handler))
+                .layer(axum::middleware::from_fn_with_state(state.clone(), note_id))
                 .with_state(state.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -1142,6 +1162,39 @@ mod tests {
 
     fn build_router(state: AppState) -> Router {
         crate::router::build(state)
+    }
+
+    /// Every call an import makes to the vault carries the import's id, whether the
+    /// batch runs while the upload waits or after it is answered, so that what
+    /// the vault logs, audits and sends for the rows is found under it.
+    #[tokio::test]
+    async fn an_imports_calls_to_the_vault_carry_its_request_id() {
+        // 101 rows is past the point where the batch runs as a job.
+        for rows in [1, 101] {
+            let (state, mock) = live_vault_state().await;
+            let app = build_router(state);
+            let body = multipart_body("X", "battery.csv", &battery_csv(rows), None);
+            let mut request = import_request("battery", body);
+            request
+                .headers_mut()
+                .insert("x-request-id", "import-1".parse().unwrap());
+            app.oneshot(request).await.unwrap();
+
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while mock.create_hits.load(Ordering::SeqCst) < rows {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("every row reaches the vault");
+
+            let ids = mock.request_ids.lock().unwrap();
+            assert!(ids.len() > rows, "{rows} rows made {} calls", ids.len());
+            assert!(
+                ids.iter().all(|id| id.as_deref() == Some("import-1")),
+                "{rows} rows: {ids:?}"
+            );
+        }
     }
 
     #[tokio::test]

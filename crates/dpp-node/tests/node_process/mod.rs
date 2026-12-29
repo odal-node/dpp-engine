@@ -28,7 +28,7 @@ pub const ADMIN_USER: &str = "node-process-admin";
 /// search at a place of its own, and tries a number once. Two processes can still come
 /// to the same number, so it is given out with a claim on it, held for as long as the
 /// node may listen there.
-fn free_port() -> (u16, UdpSocket) {
+pub fn free_port() -> (u16, UdpSocket) {
     const PORTS: std::ops::Range<u32> = 10_000..20_000;
     static TRIED: AtomicU32 = AtomicU32::new(0);
     let from = std::process::id().wrapping_mul(16);

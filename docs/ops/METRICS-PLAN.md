@@ -44,7 +44,14 @@ process with no recorder installed. Both binaries install one at start-up.
 ## Catalog
 
 All series below are emitted by the current code. HTTP route labels use the matched
-path template (for example `/vault/api/v1/dpp/{dppId}`), never the requested URL.
+path template (for example `/vault/api/v1/dpp/{dppId}`), never the requested URL. A test
+fails when a name is in the code and not in these tables, or the other way round.
+
+### Build (both binaries)
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `build_info` | gauge | `version`, `git_sha` | Always `1`. The labels name the release that is running and the commit it was built from. The published images carry the commit; a build not given `GIT_SHA` says `unknown` |
 
 ### HTTP (every service, `dpp_common::metrics`)
 
@@ -96,8 +103,10 @@ path template (for example `/vault/api/v1/dpp/{dppId}`), never the requested URL
 | `registry_outbox_submitted` | gauge | | Submitted, awaiting the registry's asynchronous validation |
 | `registry_outbox_stalled` | gauge | | Rows that keep failing |
 | `registry_outbox_rejected` | gauge | | Rows the registry rejected |
+| `registry_outbox_abandoned` | gauge | | Registrations a person gave up on, after the registry was shown to hold nothing for them |
 | `registry_outbox_deactivated` | gauge | | |
 | `registry_outbox_rejected_total` | counter | | |
+| `registry_outbox_recovered_total` | counter | | Submissions the registry held whose correlation identifier the node had lost and found again |
 | `registry_outbox_held_unverified_total` | counter | | Rows held because the operator is not verified for the registry |
 | `registry_payload_rejected_total` | counter | | Payloads that failed local validation before submission |
 | `registry_outbox_drain_seconds` | histogram | | Duration of a drain pass |
@@ -282,9 +291,11 @@ same port, so do not assume they differ.
 | `import_rejections_total` | `unknown_product_group_import_increments_import_rejections_total` | same |
 | `jws_verify_total` | `resolve_records_jws_verify_total` | `crates/dpp-resolver/tests/resolver_e2e.rs` |
 | `label_inherited_total` | `an_inherited_answer_is_counted_and_an_exact_one_is_not` | `crates/dpp-vault/src/domain/service/query.rs` |
+| `build_info` | `a_node_serves_build_info_on_its_metrics_listener` | `crates/dpp-node/tests/operator_paths.rs` (integration, Docker) |
+| `build_info` | `the_resolver_serves_build_info_on_its_metrics_listener` | `crates/dpp-resolver/tests/build_info.rs` |
 
-These prove the counter fires on the handler path. They do not prove a binary's `main`
-installs a recorder; check that in a deployment smoke test.
+Except for `build_info`, which is read from the started binaries, these prove the counter
+fires on the handler path. They do not prove a binary's `main` installs a recorder.
 
 ## Not yet measured
 
@@ -292,5 +303,4 @@ installs a recorder; check that in a deployment smoke test.
 |---|---|
 | `did_fetch_total{outcome}` (resolver) | Tell "could not fetch the DID document" (`503`) apart from "tampered" |
 | `event_publish_failures_total{subject}` (node) | Make dropped event-bus publishes visible |
-| `build_info{version,git_sha}` (both) | Version on dashboards |
 | Explicit histogram buckets | `http_request_duration_seconds` and `db_ping_duration_seconds` use library defaults |
