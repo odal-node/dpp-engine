@@ -19,6 +19,23 @@ post:
     For battery data, `battery.status_mismatch` reports when `lifeStatus` and
     `productGroupData.batteryStatus` differ or only one is stated.
 
+    Each `derivedFrom` edge that no handover on its predecessor backs gets one
+    finding. A handover counts when it is recorded on the predecessor on this
+    node, the outgoing operator authorised it and it was completed. A transfer of
+    responsibility must also be to this operator and for the edge's operation; a
+    waste handover may be to anyone, and does not back `repurposing`. The
+    predecessor is on this node when a passport here has, or had in an earlier
+    version, the signature the edge pins in `publicJwsHash`.
+
+    Otherwise `lineage.derivation_unbacked` (`warning`) says what was found,
+    `lineage.derivation_supplied_document_only` (`notice`) says the edge rests on
+    a document the operator supplied and nobody else stands behind, and
+    `lineage.derivation_unverifiable` (`notice`) says the edge could not be checked:
+    this node does not hold the predecessor as the edge pins it and no document is
+    attached, or its identity service did not say which operator a recorded transfer
+    has to name. Documents are attached with
+    `POST /vault/api/v1/dpp/{dppId}/derivation-evidence`.
+
     The status is stored and then checked rather than derived from the edges.
     Regulation (EU) 2023/1542 Art. 77(7) permits several predecessors with
     nothing forcing them to share an operation, so a unit built from one

@@ -36,6 +36,7 @@ use dpp_domain::{
 };
 
 use crate::audit::PassportAuditEntry;
+use crate::derivation_evidence::DerivationEvidence;
 use crate::registry_sync::RegistryStatusIntent;
 use crate::transfer::VersionedChain;
 
@@ -126,6 +127,9 @@ pub struct StateChange {
     /// Joined in the same transaction as the status it records, so the join
     /// exists exactly when the destruction does.
     pub discard_record_link: Option<(Uuid, PassportId)>,
+    /// A document attached to one of a passport's `derivedFrom` edges, written
+    /// with the audit entry that records it.
+    pub derivation_evidence: Option<DerivationEvidence>,
     /// The audit entry recording the change, chained onto the passport's trail.
     pub audit: PassportAuditEntry,
     /// The event webhook subscribers are sent.
@@ -144,6 +148,7 @@ impl StateChange {
             transfer_notice: None,
             registry_intent: None,
             discard_record_link: None,
+            derivation_evidence: None,
             audit,
             webhook: None,
         }
@@ -154,6 +159,13 @@ impl StateChange {
     #[must_use]
     pub fn with_discard_record_link(mut self, record_id: Uuid, passport: PassportId) -> Self {
         self.discard_record_link = Some((record_id, passport));
+        self
+    }
+
+    /// Attach `evidence` to its edge in this change's transaction.
+    #[must_use]
+    pub fn with_derivation_evidence(mut self, evidence: DerivationEvidence) -> Self {
+        self.derivation_evidence = Some(evidence);
         self
     }
 

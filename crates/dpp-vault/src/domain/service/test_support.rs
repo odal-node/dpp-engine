@@ -14,12 +14,14 @@ use dpp_domain::{
     ports::identity::IdentityPort,
     product_group::{BatteryData, ProductGroup, ProductGroupData},
     status::PassportStatus,
+    transfer::{TransferChain, TransferReason, TransferRecord},
 };
 use dpp_types::{
     api_key::ApiKeyScope,
     audit::{AuditRepository, PassportAuditEntry},
     auth::AuthContext,
     operator::{OperatorConfig, OperatorConfigRepository, UpdateOperatorConfig},
+    transfer::{ChainError, TransferStore, VersionedChain},
 };
 
 use super::{OperatorIdentity, PassportService};
@@ -183,6 +185,61 @@ impl AuditRepository for MemoryAudit {
             .cloned()
             .collect())
     }
+}
+
+/// One transfer chain, of whichever passport is asked for.
+pub(crate) struct FixedTransferStore(pub(crate) TransferChain);
+
+#[async_trait]
+impl TransferStore for FixedTransferStore {
+    async fn get_chain(&self, _: PassportId) -> Result<Option<VersionedChain>, ChainError> {
+        Ok(Some(VersionedChain::unstored(self.0.clone())))
+    }
+
+    async fn save_chain(&self, _: &TransferChain) -> Result<(), DppError> {
+        Ok(())
+    }
+}
+
+/// A chain with one handover of `id` to `did:web:recycler.example`, pending or completed.
+pub(crate) fn handover(id: PassportId, reason: TransferReason, complete: bool) -> TransferChain {
+    let from: dpp_domain::ResponsibleOperator = serde_json::from_value(serde_json::json!({
+        "did": "did:web:operator.example",
+        "name": "Test Operator",
+        "role": "distributor",
+        "country": "DE",
+    }))
+    .expect("valid outgoing operator");
+    let to: dpp_domain::ResponsibleOperator = serde_json::from_value(serde_json::json!({
+        "did": "did:web:recycler.example",
+        "name": "Recycler",
+        "role": "recycler",
+        "country": "DE",
+    }))
+    .expect("valid incoming operator");
+    let mut chain = TransferChain::new(id, from.clone());
+    chain
+        .initiate_transfer(TransferRecord {
+            transfer_id: uuid::Uuid::now_v7(),
+            passport_id: id,
+            from_operator: from,
+            to_operator: to,
+            reason,
+            from_signature: Some("test-signature".into()),
+            node_acceptance_attestation: None,
+            initiated_at: chrono::Utc::now(),
+            completed_at: None,
+            rejected_at: None,
+            cancelled_at: None,
+            notes: None,
+        })
+        .expect("append the pending handover");
+    if complete {
+        chain
+            .complete_pending("test-acceptance-attestation".into())
+            .expect("complete the handover");
+    }
+    chain
 }
 
 struct TestIdentity;

@@ -144,6 +144,9 @@ async fn serve() -> anyhow::Result<()> {
         .with_issuer_directory(Arc::new(
             dpp_vault::infra::credential_directory::HttpCredentialDirectory::new(),
         ))
+        .with_derivation_evidence(Arc::new(dpp_dal::pg::PgDerivationEvidenceRepo::new(
+            dal.clone(),
+        )))
         .with_webhooks(webhook_repo.clone())
         .with_state_changes(Arc::new(dpp_dal::pg::PgStateChangeLog::new(dal.clone()))),
     );

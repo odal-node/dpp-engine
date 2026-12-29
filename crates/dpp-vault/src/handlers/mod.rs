@@ -5,6 +5,7 @@ pub mod api_keys;
 pub mod audience_read;
 pub mod create;
 pub mod credentials;
+pub mod derivation_evidence;
 pub mod eol;
 pub mod error;
 pub mod evidence;

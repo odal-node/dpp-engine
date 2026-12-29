@@ -11,24 +11,41 @@ use dpp_domain::{
 use dpp_rules::lineage::StatusDefect;
 
 use super::PassportService;
+use super::derivation::{self, FoundEvidence};
 
 /// Every lint finding for `passport`: the product-group plausibility pack, plus
-/// the envelope-level checks the pack cannot see.
+/// the envelope-level checks the pack cannot see. `found` is what the node holds
+/// for its `derivedFrom` edges
+/// ([`found_evidence`](PassportService::found_evidence)).
 ///
 /// `None` when there is nothing to say — no product group data to run the pack
-/// against *and* no envelope finding — which leaves any existing `lintResult`
-/// alone rather than replacing it with an empty one.
+/// against, no envelope finding *and* no `derivedFrom` edge — which leaves any
+/// existing `lintResult` alone rather than replacing it with an empty one. A
+/// passport with edges always has a result, so that an answered finding leaves.
 ///
 /// **One function, two callers**, deliberately. `apply_lint` runs on create and
 /// update, `relint` on `POST /dpp/{dppId}/lint`, and the two used to compute the
 /// result separately. A check added to one and not the other would make the
 /// route disagree with the record it re-checks, which is the kind of drift
 /// nothing would have reported.
-pub(super) fn compute_lint(passport: &Passport) -> Option<LintResult> {
+pub(super) fn compute_lint(passport: &Passport, found: &FoundEvidence) -> Option<LintResult> {
     let mut result = passport
         .product_group_data
         .as_ref()
         .map(LintResult::compute);
+
+    // Names the product-group pack, which is the only versioned rule set here —
+    // the envelope checks below are plain functions with no version of their
+    // own. Stamped even on a result the pack did not contribute to, so the field
+    // never reads as absent.
+    let unpacked = || LintResult {
+        pack_version: dpp_rules::lint::LINT_PACK_VERSION.to_owned(),
+        findings: Vec::new(),
+        assessed_at: Utc::now(),
+    };
+    if !passport.derived_from.is_empty() {
+        result.get_or_insert_with(unpacked);
+    }
 
     for finding in [
         life_status_finding(passport),
@@ -37,19 +54,9 @@ pub(super) fn compute_lint(passport: &Passport) -> Option<LintResult> {
     ]
     .into_iter()
     .flatten()
+    .chain(derivation::findings(passport, found))
     {
-        result
-            .get_or_insert_with(|| LintResult {
-                // Names the product-group pack, which is the only versioned
-                // rule set here — the envelope checks below are plain functions
-                // with no version of their own. Stamped even on a result the
-                // pack did not contribute to, so the field never reads as absent.
-                pack_version: dpp_rules::lint::LINT_PACK_VERSION.to_owned(),
-                findings: Vec::new(),
-                assessed_at: Utc::now(),
-            })
-            .findings
-            .push(finding);
+        result.get_or_insert_with(unpacked).findings.push(finding);
     }
 
     result
@@ -212,13 +219,61 @@ impl PassportService {
     pub async fn relint(&self, id: PassportId) -> Result<Passport, DppError> {
         let passport = self.find_by_id(id).await?;
 
-        let Some(lint_result) = compute_lint(&passport) else {
+        let replaced = self.replaced_passports(&passport).await?;
+        let found = self.found_evidence(&passport, &replaced).await?;
+        let Some(lint_result) = compute_lint(&passport, &found) else {
             return Ok(passport);
         };
+        let written = self.write_lint(id, &lint_result).await?;
+        self.settle_lint(written).await
+    }
 
+    /// [`Self::settle_lint`] after a write that stands whatever comes of the lint.
+    pub(super) async fn settle_lint_of(&self, written: Passport) -> Passport {
+        match self.settle_lint(written.clone()).await {
+            Ok(settled) => settled,
+            Err(error) => {
+                tracing::warn!(%error, passport_id = %written.id, "the lint was not looked at again after a write");
+                written
+            }
+        }
+    }
+
+    async fn write_lint(&self, id: PassportId, lint: &LintResult) -> Result<Passport, DppError> {
         self.repo
-            .patch_fields(id, serde_json::json!({ "lintResult": lint_result }))
+            .patch_fields(id, serde_json::json!({ "lintResult": lint }))
             .await
+    }
+
+    /// Look at `passport`, as just written, once more, and write its lint again if its
+    /// findings are no longer what the passport and its evidence give.
+    ///
+    /// The evidence is read before the lint is written, and nothing holds it still in
+    /// between. A document attached then is missing from this lint, and the lint that
+    /// counted it may already be overwritten. When every writer looks again after its
+    /// write, the last one to write has seen every document.
+    pub(super) async fn settle_lint(&self, mut passport: Passport) -> Result<Passport, DppError> {
+        // Each round needs another attachment or edit in the same moment.
+        const ROUNDS: usize = 5;
+        if passport.derived_from.is_empty() {
+            return Ok(passport);
+        }
+        for _ in 0..ROUNDS {
+            let replaced = self.replaced_passports(&passport).await?;
+            let found = self.found_evidence(&passport, &replaced).await?;
+            let Some(now) = compute_lint(&passport, &found) else {
+                break;
+            };
+            if passport
+                .lint_result
+                .as_ref()
+                .is_some_and(|stored| stored.findings == now.findings)
+            {
+                break;
+            }
+            passport = self.write_lint(passport.id, &now).await?;
+        }
+        Ok(passport)
     }
 }
 
@@ -246,7 +301,7 @@ mod tests {
     }
 
     fn codes(passport: &dpp_domain::Passport) -> Vec<String> {
-        compute_lint(passport)
+        compute_lint(passport, &Default::default())
             .map(|r| r.findings.into_iter().map(|f| f.code).collect())
             .unwrap_or_default()
     }
@@ -279,7 +334,7 @@ mod tests {
         p.life_status = Some(LifeStatus::Remanufactured);
         p.product_group_data = Some(battery_data("original"));
 
-        let finding = compute_lint(&p)
+        let finding = compute_lint(&p, &Default::default())
             .expect("a mismatch produces a lint result")
             .findings
             .into_iter()
@@ -296,7 +351,7 @@ mod tests {
         let mut p = crate::public_view::tests::stub_passport();
         p.product_group_data = Some(battery_data("waste"));
 
-        let finding = compute_lint(&p)
+        let finding = compute_lint(&p, &Default::default())
             .expect("an unstated envelope status produces a lint result")
             .findings
             .into_iter()
@@ -311,7 +366,7 @@ mod tests {
         p.life_status = Some(LifeStatus::Original);
         p.product_group_data = Some(battery_data_without_status());
 
-        let finding = compute_lint(&p)
+        let finding = compute_lint(&p, &Default::default())
             .expect("an unstated battery status produces a lint result")
             .findings
             .into_iter()
@@ -416,7 +471,21 @@ mod tests {
         p.derived_from = Vec::new();
         p.responsible_operator = Some(stating());
 
-        assert!(compute_lint(&p).is_none());
+        assert!(compute_lint(&p, &Default::default()).is_none());
+    }
+
+    /// A passport with edges gets a result even with nothing to report, so that a
+    /// finding an attachment or a handover has answered does not stay.
+    #[test]
+    fn a_passport_whose_edges_leave_nothing_to_report_still_gets_a_result() {
+        let mut p = crate::public_view::tests::stub_passport();
+        p.product_group_data = None;
+        p.life_status = None;
+        p.derived_from = vec![edge(SecondLifeOperation::Repurposing)];
+        p.responsible_operator = Some(stating());
+
+        let result = compute_lint(&p, &Default::default()).expect("a result, to replace the last");
+        assert!(result.findings.is_empty());
     }
 
     /// A notice and never more: publish is where a missing statement is refused,
@@ -428,7 +497,8 @@ mod tests {
         p.product_group_data = None;
         p.responsible_operator = None;
 
-        let result = compute_lint(&p).expect("the notice is a result of its own");
+        let result =
+            compute_lint(&p, &Default::default()).expect("the notice is a result of its own");
         let finding = result
             .findings
             .iter()
@@ -456,7 +526,7 @@ mod tests {
         p.life_status = Some(LifeStatus::Remanufactured);
         p.derived_from = vec![edge(SecondLifeOperation::Repurposing)];
         p.responsible_operator = None;
-        p.lint_result = compute_lint(&p);
+        p.lint_result = compute_lint(&p, &Default::default());
         let before = codes(&p);
         assert!(before.contains(&super::RESPONSIBLE_OPERATOR_UNSTATED.to_owned()));
         assert!(before.contains(&"lineage.life_status_unsupported".to_owned()));
@@ -517,7 +587,7 @@ mod svhc_reaches_the_lint_result {
     }
 
     fn codes(p: &dpp_domain::Passport) -> Vec<String> {
-        compute_lint(p)
+        compute_lint(p, &Default::default())
             .map(|r| r.findings.into_iter().map(|f| f.code).collect())
             .unwrap_or_default()
     }

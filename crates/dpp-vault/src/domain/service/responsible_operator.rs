@@ -170,7 +170,7 @@ impl PassportService {
     /// service fails to answer: it is the signer being unable to say who the node
     /// is, a step before it is unable to sign, and publish records both as a
     /// signing failure so an outage reads the same however far the publish got.
-    async fn own_did(&self) -> Result<String, DppError> {
+    pub(super) async fn own_did(&self) -> Result<String, DppError> {
         let document = self
             .identity
             .own_did_document()

@@ -1,0 +1,127 @@
+post:
+  operationId: attachDerivationEvidence
+  summary: Attach a document to a derivedFrom edge
+  description: |
+    Attaches a document to one `derivedFrom` edge of a passport, named by its
+    predecessor (the reference's `uri`) and its operation. The request is
+    `multipart/form-data` with `predecessor`, `operation`, `documentType`, the
+    caller's own name for what the document is, and `file`.
+
+    **What it proves.** That this operator supplied the document. Nobody else
+    stands behind it, and the lint says so: an edge backed only by a document
+    gets a `notice`, `lineage.derivation_supplied_document_only`. An edge gets no
+    finding when a completed handover recorded on the predecessor backs it;
+    `POST /vault/api/v1/dpp/{dppId}/lint` says which handovers do.
+
+    **Every lifecycle state.** A document can be attached after publish. It is
+    no part of the passport and no view of it carries it, so neither signature
+    changes. The lint is run again after the attachment.
+
+    **Stored once.** The node computes the SHA-256 and stores the file once. The
+    attachment is recorded in the passport's audit trail. The same document
+    under the same type for the same edge a second time is refused with `409`,
+    as is a document whose bytes were erased.
+
+    **Size.** A file may be at most 25 MiB. A larger one is refused with `413`.
+
+    Requires a write-scoped key.
+  tags:
+    - DPP Management
+  security:
+    - BearerApiKey: []
+    - BasicAuth: []
+  parameters:
+    - name: dppId
+      in: path
+      required: true
+      schema:
+        $ref: ../../components/schemas/passport/DppId.yaml
+  requestBody:
+    required: true
+    content:
+      multipart/form-data:
+        schema:
+          type: object
+          required:
+            - predecessor
+            - operation
+            - documentType
+            - file
+          properties:
+            predecessor:
+              type: string
+              description: The `uri` of the edge's reference, exactly as the passport states it.
+            operation:
+              $ref: ../../components/schemas/passport/SecondLifeOperation.yaml
+            documentType:
+              type: string
+              minLength: 1
+              maxLength: 128
+              description: What the document is. Trimmed, with no control characters.
+            file:
+              type: string
+              format: binary
+              description: The document, at most 25 MiB.
+  responses:
+    '201':
+      description: The attachment.
+      content:
+        application/json:
+          schema:
+            $ref: ../../components/schemas/evidence/DerivationEvidence.yaml
+    '400':
+      $ref: ../../components/responses/BadRequest.yaml
+    '401':
+      $ref: ../../components/responses/Unauthorized.yaml
+    '403':
+      $ref: ../../components/responses/Forbidden.yaml
+    '404':
+      $ref: ../../components/responses/NotFound.yaml
+    '409':
+      description: The passport already holds this document under this type for this edge, or the document's bytes were erased.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml
+    '413':
+      description: The file is larger than 25 MiB.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml
+    '422':
+      $ref: ../../components/responses/ValidationError.yaml
+get:
+  operationId: listDerivationEvidence
+  summary: List the documents attached to a passport's edges
+  description: |
+    Every document attached to the passport's `derivedFrom` edges, oldest first,
+    without the bytes. A correction's list includes what was attached to the
+    passports it replaced, which still counts for it; `passportId` says which
+    one each was attached to.
+  tags:
+    - DPP Management
+  security:
+    - BearerApiKey: []
+    - BasicAuth: []
+  parameters:
+    - name: dppId
+      in: path
+      required: true
+      schema:
+        $ref: ../../components/schemas/passport/DppId.yaml
+  responses:
+    '200':
+      description: What is attached.
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: ../../components/schemas/evidence/DerivationEvidence.yaml
+    '400':
+      $ref: ../../components/responses/BadRequest.yaml
+    '401':
+      $ref: ../../components/responses/Unauthorized.yaml
+    '404':
+      $ref: ../../components/responses/NotFound.yaml

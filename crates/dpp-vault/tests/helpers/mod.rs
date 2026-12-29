@@ -692,6 +692,9 @@ async fn start_vault_wired(
     // because nothing was.
     .with_transfer_store(Arc::new(PgTransferRepo::new(dal.clone())))
     .with_evidence_store(Arc::new(PgEvidenceDossierRepo::new(dal.clone())))
+    .with_derivation_evidence(Arc::new(dpp_dal::pg::PgDerivationEvidenceRepo::new(
+        dal.clone(),
+    )))
     .with_signals(Arc::new(PgNodeSignalRepo::new(dal.clone())))
     // The node commits every state change through the state-change log, so a
     // harness without it would write the parts one after another, a path no

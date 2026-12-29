@@ -352,11 +352,14 @@ pub async fn discard_record_attach_handler(
     }
 }
 
-fn erased_document_conflict(erased_at: DateTime<Utc>) -> Response {
+pub(crate) fn erased_document_conflict(erased_at: DateTime<Utc>) -> Response {
     conflict_error(&format!("this document was erased on {erased_at}"))
 }
 
-async fn erased_document_conflict_from_store(state: &AppState, sha256: &str) -> Option<Response> {
+pub(crate) async fn erased_document_conflict_from_store(
+    state: &AppState,
+    sha256: &str,
+) -> Option<Response> {
     state
         .evidence_store
         .erasure(sha256)

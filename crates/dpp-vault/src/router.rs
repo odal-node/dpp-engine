@@ -19,6 +19,9 @@ use crate::{
         api_keys::{api_keys_create_handler, api_keys_delete_handler, api_keys_list_handler},
         create::create_handler,
         credentials::issue_credential_handler,
+        derivation_evidence::{
+            derivation_evidence_attach_handler, derivation_evidence_list_handler,
+        },
         eol::eol_handler,
         evidence::{
             generate_evidence_handler, get_evidence_handler, list_evidence_handler,
@@ -115,6 +118,12 @@ pub fn build(state: AppState) -> Router {
         .route("/dpp/{dppId}/amend", post(amend_handler))
         .route("/dpp/{dppId}/supersede", post(supersede_handler))
         .route("/dpp/{dppId}/lint", post(lint_handler))
+        .route(
+            "/dpp/{dppId}/derivation-evidence",
+            get(derivation_evidence_list_handler)
+                .post(derivation_evidence_attach_handler)
+                .layer(evidence_body_limit()),
+        )
         .route("/dpp/{dppId}/suspend", post(suspend_handler))
         .route("/dpp/{dppId}/retire", post(retire_handler))
         .route("/dpp/{dppId}/eol", post(eol_handler))

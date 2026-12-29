@@ -28,6 +28,7 @@
 pub mod api_key;
 pub mod audit;
 pub mod auth;
+pub mod derivation_evidence;
 pub mod evidence;
 pub mod node_signal;
 pub mod obligation_notice;
@@ -56,6 +57,7 @@ pub use audit::{
     AuditChainBreak, AuditRepository, GENESIS_PREV_HASH, PassportAuditEntry, verify_audit_chain,
 };
 pub use auth::{AuthContext, AuthError, AuthProvider};
+pub use derivation_evidence::{DerivationEvidence, DerivationEvidenceStore};
 pub use evidence::{
     CheckResult, CheckStatus, DossierManifest, DossierV1, EvidenceDossierRecord,
     EvidenceDossierRepository, EvidenceDossierSummary, SignedLayer, VerificationReport,

@@ -311,6 +311,7 @@ async fn command() -> anyhow::Result<()> {
     .with_transfer_outbox(db.transfer_outbox.clone())
     .with_evidence_store(db.evidence_store.clone())
     .with_issuer_directory(issuer_directory.clone())
+    .with_derivation_evidence(db.derivation_evidence.clone())
     .with_webhooks(db.webhook_outbox.clone())
     .with_state_changes(db.state_changes.clone());
     if let Some(base) = cfg.snapshot_public_base_url.clone() {

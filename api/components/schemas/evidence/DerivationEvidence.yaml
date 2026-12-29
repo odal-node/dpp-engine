@@ -1,0 +1,34 @@
+type: object
+description: >-
+  A document attached to one `derivedFrom` edge of a passport. An edge is named by
+  its predecessor and its operation, so two edges with the same two share what is
+  attached to them.
+required:
+  - passportId
+  - predecessor
+  - operation
+  - documentType
+  - sha256
+  - attachedAt
+additionalProperties: false
+properties:
+  passportId:
+    type: string
+    format: uuid
+    description: The passport the document was attached to.
+  predecessor:
+    type: string
+    description: The edge's predecessor, its reference URI.
+  operation:
+    $ref: ../passport/SecondLifeOperation.yaml
+  documentType:
+    type: string
+    maxLength: 128
+    description: What the document is, as the caller named it.
+  sha256:
+    type: string
+    pattern: '^[0-9a-f]{64}$'
+    description: Lower-case hex SHA-256 of the stored bytes. The file's identity.
+  attachedAt:
+    type: string
+    format: date-time
