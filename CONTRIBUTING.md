@@ -172,7 +172,9 @@ asserts the status.
 - **Subject:** imperative mood, under 50 characters.
 - **Breaking change:** `!` after the scope, for example
   `feat(types)!: rename TenantConfig to OperatorConfig`.
-- **No AI attribution:** no `Co-Authored-By`, `Generated-By` or similar trailers.
+- **No tool trailers:** leave out `Co-Authored-By` and `Generated-By` lines that name a
+  tool. AI use is normal here and [stated once](https://github.com/odal-node/.github/blob/main/HOW-ITS-MADE.md),
+  which keeps the history readable.
 
 ```text
 feat(vault): add operator config PATCH endpoint

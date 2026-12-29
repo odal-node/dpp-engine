@@ -21,6 +21,8 @@
 #   # release-on: <the condition that would let this entry be deleted>
 #
 # Checks (any failure is fatal):
+#   0. apart from comments the file holds `[advisories]` and its `ignore` list,
+#      one advisory per line, and nothing else
 #   1. every ID in [advisories].ignore has a block, every block has all nine
 #      fields, and every block's ID is itself in the ignore list
 #   2. no block's `expires` date has passed
@@ -61,23 +63,23 @@ PARSED="$(awk '
     print "FIELD\t" id "\t" key "\t" val
     next
   }
-  # The array may be written on one line or many. Every quoted entry on it is
-  # read, so an ID cannot hide in a layout this parser skips. An entry that is not
-  # a RUSTSEC ID is reported rather than dropped. TOML allows both basic ("...")
-  # and literal (\047...\047) strings, so both are read; \047 is a single quote.
-  /^[ \t]*ignore[ \t]*=[ \t]*\[/ { inlist = 1 }
-  inlist {
-    rest = $0
-    sub(/#.*/, "", rest)
-    while (match(rest, /"[^"]*"|\047[^\047]*\047/)) {
-      entry = substr(rest, RSTART + 1, RLENGTH - 2)
-      if (entry ~ /^RUSTSEC-[0-9]{4}-[0-9]{4}$/) print "IGNORED\t" entry
-      else print "MALFORMED\t" entry
-      rest = substr(rest, RSTART + RLENGTH)
-    }
-    if ($0 ~ /\]/) inlist = 0
+  /^[ \t]*(#.*)?$/ { next }
+  # What is not a comment has to be one of these lines. cargo-audit reads TOML,
+  # which can write the same list in many ways, and other settings hide an advisory
+  # as well: `severity_threshold`, `informational_warnings`, `[yanked]`. A line this
+  # does not know is refused, so none of them can be missed.
+  {
+    line = $0
+    sub(/#.*/, "", line)
+    gsub(/^[ \t]+|[ \t]+$/, "", line)
+  }
+  line == "[advisories]" || line == "ignore = [" || line == "]" || line == "ignore = []" { next }
+  line ~ /^"RUSTSEC-[0-9]{4}-[0-9]{4}",?$/ {
+    match(line, /RUSTSEC-[0-9]{4}-[0-9]{4}/)
+    print "IGNORED\t" substr(line, RSTART, RLENGTH)
     next
   }
+  { print "REFUSED\t" NR "\t" $0 }
 ' "$AUDIT_TOML")"
 
 declare -A FIELD
@@ -89,7 +91,7 @@ while IFS=$'\t' read -r kind a b c; do
     BLOCK) BLOCK_IDS+=("$a") ;;
     FIELD) FIELD["$a|$b"]="$c" ;;
     IGNORED) IGNORED_IDS+=("$a") ;;
-    MALFORMED) fail "[advisories].ignore entry '$a' is not a RUSTSEC advisory ID" ;;
+    REFUSED) fail "$AUDIT_TOML line $a is not part of an ignore list with one RUSTSEC ID per line: $b" ;;
   esac
 done <<< "$PARSED"
 

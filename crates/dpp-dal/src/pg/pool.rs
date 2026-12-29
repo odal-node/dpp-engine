@@ -210,6 +210,21 @@ mod tests {
             .collect()
     }
 
+    /// Fails on a build that is older than the newest file; `build.rs` prevents that.
+    #[test]
+    fn every_migration_file_is_compiled_in() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/pg");
+        let mut files: Vec<i64> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".sql"))
+            .map(|name| name.split('_').next().unwrap().parse().unwrap())
+            .collect();
+        files.sort_unstable();
+        let compiled: Vec<i64> = MIGRATIONS.iter().map(|m| m.version).collect();
+        assert_eq!(compiled, files);
+    }
+
     #[test]
     fn a_database_with_exactly_this_builds_migrations_is_accepted() {
         let built = recorded(&[1, 2]);
