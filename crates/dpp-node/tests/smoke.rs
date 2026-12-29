@@ -4160,6 +4160,81 @@ async fn an_amended_passports_printed_carrier_lands_on_the_successor() {
     );
 }
 
+/// 🚨 A recall reaches the label that was printed before the amendment.
+///
+/// The passport on the product was amended, and the record that replaced it is
+/// suspended. The scan used to answer `200` with the replaced passport, whose
+/// signed `status` still reads `active`: the one person holding the withdrawn
+/// product was told nothing was wrong. Lifting the suspension brings the
+/// successor back, so the answer follows the record and is not a one-way door.
+#[tokio::test]
+async fn a_suspended_successor_answers_the_carrier_of_the_passport_it_replaced() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000082");
+    let client = reqwest::Client::new();
+    let post = |path: String, body: serde_json::Value| {
+        let request = client
+            .post(format!("{base}/vault/api/v1/dpp{path}"))
+            .bearer_auth(&token)
+            .json(&body);
+        async move {
+            let resp = request.send().await.expect("request failed");
+            let status = resp.status();
+            let body: serde_json::Value = resp.json().await.expect("json");
+            assert!(status.is_success(), "{path}: {status} {body}");
+            body
+        }
+    };
+
+    // No GTIN, so the printed carrier is the by-id one.
+    let created = post(
+        String::new(),
+        serde_json::json!({
+            "productName": "Recalled Carrier Battery",
+            "manufacturer": {"name": "SmokeTestCorp", "address": "Berlin, DE"},
+            "materials": [],
+        }),
+    )
+    .await;
+    let original = created["id"].as_str().expect("id").to_owned();
+    post(format!("/{original}/publish"), serde_json::json!({})).await;
+    let amended = post(
+        format!("/{original}/amend"),
+        serde_json::json!({
+            "patch": { "productName": "Corrected Carrier Battery" },
+            "reason": "Product name restated after supplier re-declaration"
+        }),
+    )
+    .await;
+    let successor = amended["id"].as_str().expect("successor id").to_owned();
+    post(
+        format!("/{successor}/suspend"),
+        serde_json::json!({ "reason": "safety recall" }),
+    )
+    .await;
+
+    let scan = |id: &str| client.get(format!("{base}/vault/public/dpp/{id}")).send();
+    let resp = scan(&original).await.expect("public read failed");
+    let status = resp.status();
+    let body: serde_json::Value = resp.json().await.expect("json");
+    assert_eq!(
+        status, 410,
+        "the product carrying this label was withdrawn: {body}"
+    );
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("suspended")),
+        "and the answer says so: {body}"
+    );
+
+    post(format!("/{successor}/publish"), serde_json::json!({})).await;
+    let resp = scan(&original).await.expect("public read failed");
+    assert_eq!(resp.status(), 200, "the suspension was lifted");
+    let served: serde_json::Value = resp.json().await.expect("json");
+    assert_eq!(served["id"].as_str(), Some(successor.as_str()));
+}
+
 /// A life status declared at create survives to the record.
 ///
 /// ✅ COMPLIANCE-PIN: Annex XIII point 4(c) of Reg. (EU) 2023/1542, and

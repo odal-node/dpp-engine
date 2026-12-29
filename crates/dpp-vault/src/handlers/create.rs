@@ -8,7 +8,6 @@ use dpp_domain::{
     ProductGroupCatalog,
     passport::{LifeStatus, Passport, PassportId, PassportRef},
     product_group::{CarbonFootprint, ProductGroup, ProductGroupData, RepairabilityScore},
-    schemas::VersionedSchemaRegistry,
     status::PassportStatus,
     validation::validate_product_group_data,
 };
@@ -118,10 +117,9 @@ pub fn assemble_passport(
     // (battery v1.0.0 annotates 11 against v2.6.0's 68). Refusing a mismatch
     // here means two independent things must go wrong, not one.
     //
-    // The body is validated against the *current* schema regardless — see
-    // `validate_against_schema` — so a differing declaration is not a variant the
-    // server could honour anyway; it is a claim about the body that is already
-    // false.
+    // `validate_product_group_data` validates the body against the *current* schema
+    // regardless, so a differing declaration is not a variant the server could
+    // honour anyway; it is a claim about the body that is already false.
     let schema_version = catalog()
         .resolve_schema_version(product_group.catalog_key(), None)
         .unwrap_or_else(|| "1.0.0".into());
@@ -304,37 +302,10 @@ pub async fn carrier_serial_conflict(
     }
 }
 
-/// Versioned JSON-Schema registry (embedded schemas), built once.
-fn schema_registry() -> &'static VersionedSchemaRegistry {
-    static REGISTRY: OnceLock<VersionedSchemaRegistry> = OnceLock::new();
-    REGISTRY.get_or_init(VersionedSchemaRegistry::new)
-}
-
 /// ProductGroup catalog — single source of truth for the current schema version, built once.
 fn catalog() -> &'static ProductGroupCatalog {
     static CATALOG: OnceLock<ProductGroupCatalog> = OnceLock::new();
     CATALOG.get_or_init(ProductGroupCatalog::new)
-}
-
-/// Validate typed product group data against its versioned JSON schema. New passports
-/// validate against the product group's current schema version (matching what the
-/// service persists); product groups with no embedded schema are skipped. Returns the
-/// human-readable error string on failure.
-fn validate_against_schema(sd: &ProductGroupData) -> Result<(), String> {
-    let product_group = sd.product_group();
-    let key = product_group.catalog_key();
-    let Some(version) = catalog().resolve_schema_version(key, None) else {
-        return Ok(());
-    };
-    let mut json = serde_json::to_value(sd).map_err(|e| e.to_string())?;
-    // `ProductGroupData` is internally tagged (`#[serde(tag = "product group")]`); the schemas
-    // validate the inner object with `additionalProperties: false`, so strip the tag.
-    if let Some(obj) = json.as_object_mut() {
-        obj.remove("productGroup");
-    }
-    schema_registry()
-        .validate_strict(key, &version, &json)
-        .map_err(|errs| errs.to_display())
 }
 
 /// A `parentPassportRef.publicJwsHash` must be a lowercase hex SHA-256 digest —
@@ -462,44 +433,31 @@ mod schema_validation {
         }))
     }
 
+    /// `validate_product_group_data` is the only call here that reads the JSON
+    /// schema. A nominal voltage of zero is a number the Rust type accepts and only
+    /// the schema refuses, so this fails if that call stops applying the schema.
     #[test]
-    fn product_group_data_carries_internal_tag() {
-        // Documents the assumption that `validate_against_schema` strips: the
-        // internally-tagged enum emits a `product_group` field the schema forbids.
-        let json = serde_json::to_value(valid_battery()).unwrap();
-        assert_eq!(json["productGroup"], "battery");
-    }
-
-    #[test]
-    fn valid_battery_passes_versioned_schema() {
-        // Resolves to battery v2.0.0; passes only because the `product_group` tag is
-        // stripped (the schema uses additionalProperties: false).
-        assert!(validate_against_schema(&valid_battery()).is_ok());
-    }
-
-    #[test]
-    fn schema_rejects_pattern_violation_the_types_allow() {
-        // A GTIN of the wrong length is rejected by the schema's `^[0-9]{14}$`
-        // pattern — a constraint the Rust types don't carry on the wire shape.
-        let version = catalog()
-            .resolve_schema_version("battery", None)
-            .expect("battery has a current schema");
-        let mut json = serde_json::to_value(valid_battery()).unwrap();
-        json.as_object_mut().unwrap().remove("productGroup");
-        // The unmodified body passes, so the refusal below is the pattern's.
+    fn create_refuses_what_only_the_schema_refuses() {
+        let body = |battery: ProductGroupData| -> CreatePassportRequest {
+            serde_json::from_value(serde_json::json!({
+                "productName": "Widget",
+                "manufacturer": {"name": "M", "address": "A"},
+                "productGroupData": battery,
+            }))
+            .expect("the body fits the Rust types")
+        };
         assert!(
-            schema_registry()
-                .validate_if_present("battery", &version, &json)
-                .is_ok(),
+            validate_create_request(&body(valid_battery())).is_none(),
             "the valid battery must pass before one field is broken"
         );
-        json["productIdentifier"]["gtin"] = serde_json::json!("123"); // too short for ^[0-9]{14}$
-        assert!(
-            schema_registry()
-                .validate_if_present("battery", &version, &json)
-                .is_err(),
-            "schema must reject a GTIN that violates its pattern"
-        );
+
+        let mut broken = valid_battery();
+        let ProductGroupData::Battery(battery) = &mut broken else {
+            unreachable!("valid_battery is a battery");
+        };
+        battery.nominal_voltage_v = 0.0;
+        let refusal = validate_create_request(&body(broken)).expect("a refusal");
+        assert_eq!(refusal.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 }
 
@@ -846,6 +804,8 @@ pub fn validate_create_request(body: &CreatePassportRequest) -> Option<axum::res
     }
 
     if let Some(ref sd) = body.product_group_data {
+        // The current JSON schema (string patterns, enum sets, numeric ranges the Rust
+        // types do not express) and the rules between fields, in one call.
         if let Err(errs) = validate_product_group_data(sd) {
             return api_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -876,13 +836,6 @@ pub fn validate_create_request(body: &CreatePassportRequest) -> Option<axum::res
         // GTIN and could not fail. It read as the thing enforcing GTIN validity
         // for battery and no other product group, which is the opposite of what
         // was true. See the `gtin_boundary` tests.
-
-        // JSON-Schema validation against the product group's current versioned schema —
-        // catches schema-only constraints (string patterns, enum sets, numeric
-        // ranges) that the Rust types don't express.
-        if let Err(msg) = validate_against_schema(sd) {
-            return api_error(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR", &msg);
-        }
     }
 
     // Lineage/BOM refs are fetched cross-operator at verify time, so hold each
