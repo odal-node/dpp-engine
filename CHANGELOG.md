@@ -145,6 +145,21 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **A retention lock can no longer be lifted in the database (#670).** The database refuses a
+  change to the content of a locked passport, except to a few members, and `retentionLocked`
+  was one of them: an update that set it to `false` was accepted, and the next one could change
+  every other field. Migration `0060` takes it off the list.
+- **A public view no longer lets a reader test a guess about a hidden field (#670).** The
+  `inputHash` of a determination covers all the product data and was public, and a note in a
+  finding could name a hidden field. dpp-core 0.26.0 leaves the hash out, and shows a note only
+  to who may see that field. A passport published before keeps what its signature covers until
+  a new version replaces it.
+- **A passport from before an upgrade can be corrected and completed (#865).** dpp-core 0.26.0
+  refuses data that does not fit the schema version a passport declares. A draft, or the
+  successor of a published passport, kept the version it was created with, so a battery of an
+  earlier version could not be amended with the fields the law asks for now. An unsigned
+  passport whose data no longer fits its declared version declares the current one. One that
+  still fits keeps its own, and nothing that was signed is changed.
 - **The label of an amended product reports a recall of its replacement (#909).** When a passport
   was amended and the record that replaced it was then suspended, `GET /dpp/{dppId}` for
   the first passport answered `200` with that first passport, whose signed status still
@@ -216,21 +231,6 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   finding for a missing responsible operator, the answers of `registry/abandon` and the
   `404` for an unknown product group had the same mistake, and so did descriptions
   throughout the API description. A test now fails for a route that nothing serves.
-- **A retention lock can no longer be lifted in the database (#670).** The database refuses a
-  change to the content of a locked passport, except to a few members, and `retentionLocked`
-  was one of them: an update that set it to `false` was accepted, and the next one could change
-  every other field. Migration `0060` takes it off the list.
-- **A public view no longer lets a reader test a guess about a hidden field (#670).** The
-  `inputHash` of a determination covers all the product data and was public, and a note in a
-  finding could name a hidden field. dpp-core 0.26.0 leaves the hash out, and shows a note only
-  to who may see that field. A passport published before keeps what its signature covers until
-  a new version replaces it.
-- **A passport from before an upgrade can be corrected and completed (#865).** dpp-core 0.26.0
-  refuses data that does not fit the schema version a passport declares. A draft, or the
-  successor of a published passport, kept the version it was created with, so a battery of an
-  earlier version could not be amended with the fields the law asks for now. An unsigned
-  passport whose data no longer fits its declared version declares the current one. One that
-  still fits keeps its own, and nothing that was signed is changed.
 
 ## [0.18.0] - 2026-12-27
 
