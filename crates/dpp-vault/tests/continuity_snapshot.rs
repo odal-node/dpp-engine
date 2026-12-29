@@ -106,6 +106,8 @@ impl SnapshotOutbox for InMemorySnapshotOutbox {
                 id: uuid::Uuid::now_v7(),
                 passport_id,
                 attempts: 0,
+                written_at: chrono::Utc::now(),
+                read_at: chrono::Utc::now(),
             })
             .collect())
     }
@@ -124,14 +126,22 @@ impl SnapshotOutbox for InMemorySnapshotOutbox {
         // real Postgres rather than modelled here.
         Ok(0)
     }
-    async fn mark_reconciled(&self, _id: uuid::Uuid) -> Result<(), DppError> {
-        Ok(())
+    async fn mark_reconciled(&self, _row: &SnapshotReconcileRow) -> Result<bool, DppError> {
+        Ok(true)
     }
-    async fn mark_attempt_failed(&self, _id: uuid::Uuid, _m: String) -> Result<(), DppError> {
-        Ok(())
+    async fn mark_attempt_failed(
+        &self,
+        _row: &SnapshotReconcileRow,
+        _m: String,
+    ) -> Result<bool, DppError> {
+        Ok(true)
     }
-    async fn mark_exhausted(&self, _id: uuid::Uuid, _m: String) -> Result<(), DppError> {
-        Ok(())
+    async fn mark_exhausted(
+        &self,
+        _row: &SnapshotReconcileRow,
+        _m: String,
+    ) -> Result<bool, DppError> {
+        Ok(true)
     }
     async fn status_counts(&self) -> Result<SnapshotOutboxCounts, DppError> {
         Ok(SnapshotOutboxCounts::default())

@@ -43,7 +43,9 @@ pub enum RefUnverifiable {
     Cycle,
     /// The walk went deeper than the allowed BOM depth.
     DepthExceeded,
-    /// The walk reached the cap on total nodes fetched for one request.
+    /// The walk reached one of its limits here: the nodes fetched for one request,
+    /// the components one node may list, or the size of the report. After the last
+    /// of these the walk ends, and what was still to come has no entry.
     NodeCapExceeded,
     /// A node's `componentRefs` held an entry that is not a well-formed
     /// reference — surfaced rather than silently skipped.
