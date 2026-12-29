@@ -29,7 +29,7 @@ the Apache-2.0 Rust library that holds the data model, schemas and regulatory ru
 > planned.
 >
 > It is developed with AI coding assistants under one maintainer, and is not
-> independently audited: see [How this software is made](https://github.com/odal-node/.github/blob/main/HOW-ITS-MADE.md).
+> independently audited.
 
 ## Quick start
 
