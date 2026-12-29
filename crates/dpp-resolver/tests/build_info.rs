@@ -18,16 +18,19 @@ impl Drop for Resolver {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("a free port")
-        .port()
+/// Two ports that were free at the same moment. Both are held until both are chosen,
+/// so that one is not handed out twice.
+fn free_ports() -> (u16, u16) {
+    let bind = || TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = |held: &TcpListener| held.local_addr().expect("its address").port();
+    let (one, other) = (bind(), bind());
+    (port(&one), port(&other))
 }
 
 #[tokio::test]
 async fn the_resolver_serves_build_info_on_its_metrics_listener() {
-    let metrics = format!("127.0.0.1:{}", free_port());
+    let (metrics_port, api_port) = free_ports();
+    let metrics = format!("127.0.0.1:{metrics_port}");
 
     // Empty, so that no `.env` above it is read.
     let dir = tempfile::tempdir().expect("an empty directory");
@@ -35,7 +38,7 @@ async fn the_resolver_serves_build_info_on_its_metrics_listener() {
         Command::new(env!("CARGO_BIN_EXE_dpp-resolver"))
             .current_dir(dir.path())
             .env_clear()
-            .env("PORT", free_port().to_string())
+            .env("PORT", api_port.to_string())
             .env("REDIS_URL", "redis://127.0.0.1:1")
             .env("RESOLVER_BASE_URL", "http://127.0.0.1:1")
             .env("VAULT_BASE_URL", "http://127.0.0.1:1")

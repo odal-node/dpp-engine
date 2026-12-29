@@ -198,6 +198,10 @@ proptest              = "1"
 # The same version and features `dpp-domain` links, so it adds no crate to the build.
 jsonschema            = { version = "0.63", features = ["idna"], default-features = false }
 
+# The sources read as Rust tokens (dev-only): the metrics catalogue test. Already in the
+# graph through every derive macro.
+proc-macro2           = { version = "1", features = ["span-locations"] }
+
 # Wasm plugin runtime
 wasmtime       = { version = "51.0.1", default-features = false, features = ["cranelift", "async", "component-model"] }
 wasmtime-wasi  = "51.0.1"
