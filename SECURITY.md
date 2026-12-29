@@ -95,7 +95,9 @@ characters are kept as a prefix for an indexed lookup.
   `ADMIN_USERNAME` and `ADMIN_PASSWORD` environment variables, never from the database or a
   configuration file, and is matched only for the `Basic` scheme, so a Bearer token can
   never authenticate as local admin. With either variable unset, no Basic credential is
-  accepted. The node refuses to start on known placeholder values.
+  accepted. The node refuses to start on known placeholder values;
+  `ALLOW_DEV_CREDENTIALS=true` lifts that only under `NODE_PROFILE=development`, and a
+  production or sandbox node refuses to start with it set.
 
 ### PostgreSQL access
 
@@ -132,6 +134,10 @@ Plugins communicate only through JSON in Wasm linear memory. A plugin must carry
 Ed25519 signature from `PLUGIN_SIGNING_KEY` to load; `ALLOW_UNSIGNED_PLUGINS=true` lifts
 that only under `NODE_PROFILE=development`, and a production or sandbox node refuses to
 start with it set.
+
+## Independent audit
+
+Nobody outside the project has audited this software or tested it for intrusion.
 
 ## Security checks
 

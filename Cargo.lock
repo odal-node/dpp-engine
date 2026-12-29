@@ -2264,6 +2264,7 @@ dependencies = [
  "testcontainers-modules",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 
