@@ -60,6 +60,8 @@ mod transfer;
 
 use std::sync::Arc;
 
+use crate::middleware::credential::CredentialDirectory;
+
 use dpp_common::event::{DppEvent, EventBus};
 use dpp_domain::passport::{Passport, PassportId};
 use dpp_domain::{
@@ -163,6 +165,9 @@ pub struct PassportService {
     /// Persistence for generated evidence dossiers. `None` disables the
     /// evidence-generation endpoint (test doubles without an evidence store).
     pub evidence_store: Option<Arc<dyn EvidenceDossierRepository>>,
+    /// Where the component-tree walk reads the DID documents of the issuers its
+    /// components name. `None` (test doubles) asks nobody.
+    pub issuer_directory: Option<Arc<dyn CredentialDirectory>>,
     /// The documents attached to passports' `derivedFrom` edges, read by the
     /// lineage lint. `None` (test doubles) means no document is found. Written
     /// through [`Self::changes`].
@@ -267,6 +272,7 @@ impl PassportService {
             transfer_store: None,
             transfer_outbox: None,
             evidence_store: None,
+            issuer_directory: None,
             derivation_evidence: None,
             operator,
             registry_reader: None,
@@ -308,6 +314,14 @@ impl PassportService {
     #[must_use]
     pub fn with_transfer_store(mut self, store: Arc<dyn TransferStore>) -> Self {
         self.transfer_store = Some(store);
+        self
+    }
+
+    /// Provide the lookup of issuer DID documents that the component-tree walk
+    /// checks signatures against. Without it they are reported `unconfirmed`.
+    #[must_use]
+    pub fn with_issuer_directory(mut self, directory: Arc<dyn CredentialDirectory>) -> Self {
+        self.issuer_directory = Some(directory);
         self
     }
 
@@ -503,6 +517,17 @@ impl PassportService {
 
     /// The parts of `change` written one after another through the separate
     /// ports, for a service with no state-change log.
+    ///
+    /// **It can leave part of a change written.** Each write commits by itself, in
+    /// this order: the passport, with its registration where the registry outbox
+    /// takes both; the status the registry is owed; the transfer chain; the audit
+    /// entry. The first failure is returned and ends it, and what was written before
+    /// it stays. A suspension whose registry status cannot be queued is a suspended
+    /// passport with no audit entry, answered as an error.
+    ///
+    /// No shipped program takes this path: `dpp-node` and `dpp-vault` both wire the
+    /// log, which writes a change whole or not at all. It is for a service built on
+    /// in-memory ports.
     async fn commit_separately(&self, change: StateChange) -> Result<Option<Passport>, DppError> {
         let StateChange {
             passport,

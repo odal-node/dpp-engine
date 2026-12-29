@@ -151,26 +151,32 @@ impl PassportService {
     }
 
     /// The handovers recorded on `passport`, and on the passports it replaced: a
-    /// correction after a handover does not undo it. A chain dpp-core refuses to
-    /// read gives none.
+    /// correction after a handover does not undo it.
     pub(super) async fn handover_records(
         &self,
         passport: &Passport,
     ) -> Result<Vec<TransferRecord>, DppError> {
+        let mut records = self.own_handover_records(passport.id).await?;
+        for id in self.replaced_passports(passport).await? {
+            records.extend(self.own_handover_records(id).await?);
+        }
+        Ok(records)
+    }
+
+    /// The handovers in the chain of passport `id` alone. A chain dpp-core refuses to
+    /// read gives none.
+    pub(super) async fn own_handover_records(
+        &self,
+        id: PassportId,
+    ) -> Result<Vec<TransferRecord>, DppError> {
         let Some(store) = &self.transfer_store else {
             return Ok(Vec::new());
         };
-        let mut passports = vec![passport.id];
-        passports.extend(self.replaced_passports(passport).await?);
-        let mut records = Vec::new();
-        for id in passports {
-            match store.get_chain(id).await {
-                Ok(Some(stored)) => records.extend_from_slice(stored.chain.records()),
-                Ok(None) | Err(ChainError::Refused(_)) => {}
-                Err(ChainError::Other(error)) => return Err(error),
-            }
+        match store.get_chain(id).await {
+            Ok(Some(stored)) => Ok(stored.chain.records().to_vec()),
+            Ok(None) | Err(ChainError::Refused(_)) => Ok(Vec::new()),
+            Err(ChainError::Other(error)) => Err(error),
         }
-        Ok(records)
     }
 
     /// The passport that superseded `id`, as its audit trail records it.

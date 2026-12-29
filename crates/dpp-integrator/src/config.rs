@@ -7,8 +7,6 @@ use anyhow::{Context, Result};
 pub struct Config {
     /// Port the integrator HTTP server listens on (default: 8004).
     pub port: u16,
-    /// Tracing/logging level, e.g. `"info"` or `"debug,odal=trace"`.
-    pub log_level: String,
     /// Base URL of `dpp-vault`, e.g. `http://vault:8001`.
     pub vault_service_url: String,
     /// Maximum number of concurrent vault requests during batch import.
@@ -20,7 +18,7 @@ pub struct Config {
 impl Config {
     /// Load configuration from environment variables.
     ///
-    /// **Optional**: `PORT` (default 8004), `LOG_LEVEL` (default "info"),
+    /// **Optional**: `PORT` (default 8004),
     /// `VAULT_SERVICE_URL` (default "http://localhost:8001"),
     /// `BATCH_CONCURRENCY` (default 20), `IMPORT_MAX_CONCURRENT` (default 2).
     ///
@@ -35,7 +33,6 @@ impl Config {
                 .unwrap_or_else(|_| "8004".into())
                 .parse()
                 .context("PORT must be a valid u16")?,
-            log_level: std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into()),
             vault_service_url: std::env::var("VAULT_SERVICE_URL")
                 .unwrap_or_else(|_| "http://localhost:8001".into()),
             batch_concurrency: std::env::var("BATCH_CONCURRENCY")

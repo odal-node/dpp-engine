@@ -77,7 +77,10 @@ container; give a service manager with a shorter timeout at least as long.
 
 A signal that arrives while the node is still starting ends it at once.
 
-A running import job is not waited for.
+A running import job is not waited for. The next start ends it: an apply job is
+marked `failed` and `dpp.import.failed` is sent, a dry run whose report was
+written is marked `completed`, and a job cut off before its upload was validated is
+marked `failed` with no event.
 
 ## Modules
 

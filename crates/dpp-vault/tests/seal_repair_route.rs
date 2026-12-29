@@ -367,6 +367,59 @@ async fn a_sound_seal_is_refused() {
     );
 }
 
+/// **A seal whose certificate was revoked by the judged time is refused, and not
+/// called sound.**
+///
+/// Whether the seal was made before the revocation is not known, stamped or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seal_under_a_revoked_certificate_is_refused_and_not_called_sound() {
+    let pg = start_postgres().await;
+    let at = Utc::now();
+    let id = seed(&pg.dal).await;
+    seal_it(&pg.dal, id, &dpp_types::digest_for_jws(JWS)).await;
+
+    for attested in [true, false] {
+        let revoked = dpp_types::CertificateStanding {
+            validity: dpp_types::ValidityWindow {
+                not_before: at - chrono::Duration::days(400),
+                not_after: at + chrono::Duration::days(400),
+                standing: dpp_types::WindowStanding::Inside,
+            },
+            judged_at: dpp_types::JudgedTime { at, attested },
+            revocation: dpp_types::RevocationStanding::Revoked {
+                at: at - chrono::Duration::days(1),
+            },
+        };
+        let base = start_vault_with_seal(
+            pg.dal.clone(),
+            SealWiring {
+                inspector: Some(Arc::new(ScriptedInspector(
+                    SealBinding::CoversThisSignature,
+                    Some(revoked),
+                ))),
+                outbox: true,
+            },
+        )
+        .await;
+
+        let client = TestClient::new(&base, make_jwt(&op()));
+        let resp = client
+            .post_json(
+                &format!("/api/v1/dpp/{id}/seal/repair"),
+                serde_json::json!({}),
+            )
+            .await;
+        assert_eq!(resp.status(), 422);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert!(
+            detail(&body).contains("revoked or outside its validity window"),
+            "the refusal must name the certificate: {body}"
+        );
+        assert!(!detail(&body).contains("sound"), "{body}");
+    }
+    assert_eq!(counts(&pg.dal).await.pending, 0);
+}
+
 /// **A seal whose certificate was not valid when it was made is refused, and
 /// told why.**
 ///
@@ -378,25 +431,23 @@ async fn a_sound_seal_is_refused() {
 async fn a_seal_made_under_an_invalid_certificate_is_refused_with_its_own_reason() {
     let pg = start_postgres().await;
     let at = Utc::now();
-    let revoked = dpp_types::CertificateStanding {
+    let not_yet_valid = dpp_types::CertificateStanding {
         validity: dpp_types::ValidityWindow {
-            not_before: at - chrono::Duration::days(400),
+            not_before: at + chrono::Duration::days(1),
             not_after: at + chrono::Duration::days(400),
-            standing: dpp_types::WindowStanding::Inside,
+            standing: dpp_types::WindowStanding::NotYetValid,
         },
         // Attested, because that is what makes this a finding rather than an
-        // open question — the unproven case is deliberately left alone.
+        // open question.
         judged_at: dpp_types::JudgedTime { at, attested: true },
-        revocation: dpp_types::RevocationStanding::Revoked {
-            at: at - chrono::Duration::days(1),
-        },
+        revocation: dpp_types::RevocationStanding::NotAvailable,
     };
     let base = start_vault_with_seal(
         pg.dal.clone(),
         SealWiring {
             inspector: Some(Arc::new(ScriptedInspector(
                 SealBinding::CoversThisSignature,
-                Some(revoked),
+                Some(not_yet_valid),
             ))),
             outbox: true,
         },

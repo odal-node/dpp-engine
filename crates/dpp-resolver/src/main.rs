@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -174,12 +175,14 @@ async fn rate_limit_mw(
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ExitCode {
+    // First: `.env` may hold `LOG_LEVEL` and `LOG_FORMAT`.
     dotenvy::dotenv().ok();
+    dpp_common::telemetry::run(serve()).await
+}
 
+async fn serve() -> anyhow::Result<()> {
     let cfg = Config::from_env().context("Failed to load configuration")?;
-
-    dpp_common::telemetry::init(&cfg.log_level);
 
     // Install the Prometheus recorder so the resolver's own counters
     // (`jws_verify_total`, `cache_requests_total`, …) are actually collected.
@@ -190,6 +193,7 @@ async fn main() -> anyhow::Result<()> {
             .install_recorder()
             .context("Failed to install Prometheus metrics recorder")?,
     );
+    dpp_common::metrics::record_build_info();
     spawn_metrics_server(cfg.metrics_addr.clone(), prometheus_handle);
 
     tracing::info!(

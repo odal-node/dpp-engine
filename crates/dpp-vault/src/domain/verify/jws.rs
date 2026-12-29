@@ -31,6 +31,15 @@ pub(crate) fn decode_payload_bytes(jws: &str) -> anyhow::Result<Vec<u8>> {
         .map_err(|e| anyhow!("payload base64: {e}"))
 }
 
+/// The `alg` the protected header of a compact JWS states.
+pub(crate) fn decode_header_alg(jws: &str) -> Option<String> {
+    let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(jws.split('.').next()?)
+        .ok()?;
+    let header: serde_json::Value = serde_json::from_slice(&header).ok()?;
+    header.get("alg")?.as_str().map(str::to_owned)
+}
+
 /// Verify both that `jws` is validly signed under `key` **and**
 /// that its embedded payload is exactly the JCS-canonical bytes of
 /// `expected`.

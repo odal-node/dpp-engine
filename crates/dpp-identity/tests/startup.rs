@@ -1,44 +1,54 @@
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+//! What the identity service logs as it starts, and as it refuses to.
+
+#[path = "../../dpp-common/tests/log_process/mod.rs"]
+mod log_process;
+
+use log_process::{Program, assert_refused};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_dpp-identity");
 
 #[test]
-fn missing_required_configuration_fails_service_startup() {
-    let working_directory = tempfile::tempdir().expect("temporary working directory");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dpp-identity"))
-        .current_dir(working_directory.path())
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start identity service binary");
-    let deadline = Instant::now() + Duration::from_secs(5);
+fn a_start_refused_for_a_missing_setting_is_one_json_error_line() {
+    assert_refused(
+        Program::start(BINARY, &[], &[]).ended(),
+        "missing required env var: KEY_STORE_PATH",
+    );
+}
 
-    loop {
-        match child.try_wait().expect("check identity service process") {
-            Some(status) => {
-                let output = child.wait_with_output().expect("collect startup error");
-                assert!(!status.success(), "missing configuration must fail startup");
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                assert!(
-                    stderr.contains("missing required env var: KEY_STORE_PATH"),
-                    "startup should identify the missing required variable: {stderr}"
-                );
-                break;
-            }
-            None if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            None => {
-                child
-                    .kill()
-                    .expect("stop identity service after startup timeout");
-                let output = child.wait_with_output().expect("collect startup output");
-                panic!(
-                    "missing configuration should fail promptly, not start serving: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-        }
-    }
+/// `LOG_LEVEL` is read before any other setting, so it is what is reported.
+#[test]
+fn a_misspelt_log_level_is_refused_and_named() {
+    let program = Program::start(BINARY, &[], &[("LOG_LEVEL", "inof")]);
+    assert_refused(program.ended(), "\"inof\"");
+}
+
+#[test]
+fn the_reason_is_written_also_where_the_log_is_off() {
+    let program = Program::start(BINARY, &[], &[("LOG_LEVEL", "off")]);
+    assert_refused(program.ended(), "KEY_STORE_PATH");
+}
+
+/// Every line of a start that works is JSON, and a blank `LOG_LEVEL` is `info`.
+#[test]
+fn a_blank_log_level_is_info_and_every_line_of_a_start_is_json() {
+    let keys = tempfile::tempdir().expect("a directory for the key store");
+    let store = keys.path().join("keystore.enc");
+    // The directory's own random name, not a literal in the source.
+    let passphrase = keys.path().display().to_string();
+    let lines = Program::start(
+        BINARY,
+        &[],
+        &[
+            ("LOG_LEVEL", " "),
+            ("KEY_STORE_PATH", store.to_str().expect("a UTF-8 path")),
+            ("KEY_STORE_PASSPHRASE", &passphrase),
+            ("DID_WEB_BASE_URL", "http://127.0.0.1:1"),
+            ("PORT", "0"),
+        ],
+    )
+    .stopped_after("dpp-identity listening");
+    assert!(
+        lines.iter().any(|line| line["level"] == "INFO"),
+        "{lines:?}"
+    );
 }

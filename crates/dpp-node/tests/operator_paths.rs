@@ -1,6 +1,6 @@
 //! The paths an operator takes that no other suite walks: installing a fresh node
 //! and onboarding it with `odal`, upgrading a node that already holds passports to
-//! this build, and stopping a node.
+//! this build, watching it, and stopping it.
 //!
 //! # Why the real binaries
 //!
@@ -41,6 +41,8 @@
 
 #![cfg(feature = "integration-tests")]
 
+#[path = "../../dpp-common/tests/log_process/mod.rs"]
+mod log_process;
 mod node_process;
 mod odal_cli;
 
@@ -51,6 +53,12 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use dpp_dal::test_harness::{empty_database, start_pg, start_pg_raw};
+use dpp_integrator::{
+    domain::import_report::{ImportMode, ImportReport},
+    infra::job_store::{ImportJob, JobStatus, JobStore},
+};
+use dpp_node::infra::pg_job_store::PgJobStore;
+use dpp_types::webhook::{CreateWebhookRequest, WebhookSubscriptionStore};
 use node_process::{ADMIN_USER, FixtureIdentity, Node, Settings, migrate, printed};
 use odal_cli::{Odal, bootstrap_args};
 use reqwest::{Method, StatusCode};
@@ -101,6 +109,137 @@ async fn a_node_given_the_privileged_login_migrates_when_it_starts() {
 
     let after = printed(&migrate(&pg.admin_url));
     assert!(after.contains("the schema is current"), "{after}");
+}
+
+/// What a deployment collects from the two is one JSON object to a line.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_line_of_a_migration_and_of_a_node_start_is_json() {
+    let server = start_pg().await;
+    let pg = empty_database(&server).await;
+
+    log_process::json_lines(&printed(&migrate(&pg.admin_url)));
+    let mut node = Node::spawn(&pg.app_url, Settings::default());
+    node.wait_ready().await;
+    let lines = log_process::json_lines(&node.whole_log());
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["fields"]["message"] == "dpp-node listening"),
+        "{}",
+        node.log()
+    );
+}
+
+// ── An import a stop cut off ────────────────────────────────────────────────
+
+/// The job is put in the database as a node killed in the middle of an import
+/// leaves it, rather than by killing one there: how far a real import has come
+/// when the signal arrives cannot be chosen.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_starting_fails_the_import_a_stop_cut_off() {
+    let pg = start_pg().await;
+    dpp_dal::pg::PgWebhookRepo::new(pg.dal.clone())
+        .create(
+            &CreateWebhookRequest {
+                url: "https://receiver.example/hook".into(),
+                events: vec!["dpp.import.failed".into()],
+                description: None,
+            },
+            "a-signing-secret",
+        )
+        .await
+        .expect("create subscription");
+    let store = PgJobStore::new(pg.dal.clone());
+    let job_id = uuid::Uuid::now_v7();
+    store
+        .insert(ImportJob::new(job_id, 150))
+        .await
+        .expect("insert");
+    let report = ImportReport {
+        mode: ImportMode::Apply,
+        product_group: Some("battery".into()),
+        total_rows: 150,
+        rows: vec![],
+    };
+    store.record_report(job_id, report).await.expect("report");
+    store
+        .set_status(job_id, JobStatus::Processing)
+        .await
+        .expect("processing");
+
+    let mut node = Node::spawn(&pg.app_url, Settings::default());
+    node.wait_ready().await;
+
+    let (_, key) = node
+        .admin(
+            Method::POST,
+            "/vault/api/v1/api-keys",
+            Some(json!({"name": "poller", "scope": "read"})),
+        )
+        .await;
+    let key = key["secret"].as_str().expect("the secret, shown once");
+    let (status, job) = node
+        .with_key(
+            key,
+            Method::GET,
+            &format!("/integrator/api/v1/imports/{job_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    assert_eq!(job["status"], "failed", "{job}");
+    let reason = job["result"]["reason"].as_str().expect("a reason");
+    assert!(reason.contains("new Idempotency-Key"), "{reason}");
+
+    // Counted in the table: the node's drainer may already have tried the delivery.
+    let admin = sqlx::PgPool::connect(&pg.admin_url)
+        .await
+        .expect("admin connect");
+    let queued: Vec<String> = sqlx::query_scalar("SELECT event_type FROM odal.webhook_delivery")
+        .fetch_all(&admin)
+        .await
+        .expect("read the deliveries");
+    assert_eq!(queued, ["dpp.import.failed"]);
+}
+
+// ── Watching a node ─────────────────────────────────────────────────────────
+
+/// `main` installs the recorder, records the build on it and serves it, which
+/// only the started binary shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_serves_build_info_on_its_metrics_listener() {
+    let server = start_pg().await;
+    let pg = empty_database(&server).await;
+    let (port, _claim) = node_process::free_port();
+    let metrics = format!("127.0.0.1:{port}");
+    let settings = Settings {
+        env: vec![("METRICS_ADDR", metrics.clone())],
+        ..Settings::default()
+    };
+    let _node = Node::start_with(&pg.app_url, &pg.admin_url, settings).await;
+
+    // The listener is started beside the API, so it may answer a moment later.
+    let url = format!("http://{metrics}/metrics");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let served = loop {
+        match reqwest::get(&url).await {
+            Ok(answer) => break answer.text().await.expect("the metrics"),
+            Err(e) => assert!(Instant::now() < deadline, "no metrics listener: {e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let git_sha = option_env!("GIT_SHA")
+        .filter(|sha| !sha.is_empty())
+        .unwrap_or("unknown");
+    let line = format!(
+        r#"build_info{{version="{}",git_sha="{git_sha}"}} 1"#,
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(
+        served.lines().any(|found| found == line),
+        "no line `{line}` in:\n{served}"
+    );
 }
 
 // ── Stopping a node ─────────────────────────────────────────────────────────

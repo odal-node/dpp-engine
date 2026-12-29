@@ -30,4 +30,7 @@ properties:
       - 'null'
     description: >-
       The row-addressed findings report: populated for every job, dry-run or
-      apply, independent of `result`.
+      apply, independent of `result`. It holds `mode`, `productGroup`,
+      `totalRows` and `rows`. A report written by an earlier release has no
+      `productGroup`. `null` for a job the node stopped on before the upload
+      was validated.

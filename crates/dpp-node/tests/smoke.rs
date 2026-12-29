@@ -2,8 +2,12 @@
 //!
 //! Run with:
 //! ```sh
-//! cargo test -p dpp-node --features integration-tests -- --nocapture
+//! cargo nextest run -p dpp-node --features integration-tests --test smoke
 //! ```
+//!
+//! With nextest, as `just test-integration` and CI do, because it gives each test
+//! a process of its own. The metrics recorder belongs to the process, so under
+//! `cargo test` a test that counts requests counts those of the others too.
 //!
 //! Tier 1 — No DB required: health endpoints + auth middleware (no DB access).
 //! Tier 2 — Full DPP lifecycle through the assembled node (requires Docker).
@@ -886,6 +890,44 @@ async fn the_nodes_own_did_resolves_by_the_did_web_method() {
     );
     let document: serde_json::Value = resp.json().await.expect("the DID document must be JSON");
     assert_eq!(document, served, "both paths must serve the one document");
+}
+
+/// A web page on another origin may read the node's DID document on both of its
+/// paths, while the vault API still answers no origin: this harness configures
+/// no `CORS_ALLOWED_ORIGINS`, so the API sends no `Access-Control-Allow-Origin`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_did_document_answers_any_origin_and_the_vault_api_none() {
+    let (base, _c) = start_db_and_node().await;
+    let client = reqwest::Client::new();
+    const ORIGIN: &str = "https://verify.example";
+
+    for path in ["/identity/.well-known/did.json", "/.well-known/did.json"] {
+        let resp = client
+            .get(format!("{base}{path}"))
+            .header("origin", ORIGIN)
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("GET {path} failed: {e}"));
+        assert_eq!(resp.status(), 200, "{path} must serve the document");
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .map(|v| v.to_str().unwrap()),
+            Some("*"),
+            "{path} must answer any origin"
+        );
+    }
+
+    let resp = client
+        .get(format!("{base}/vault/api/v1/info"))
+        .header("origin", ORIGIN)
+        .send()
+        .await
+        .expect("GET /vault/api/v1/info failed");
+    assert!(
+        resp.headers().get("access-control-allow-origin").is_none(),
+        "the vault API must not answer any origin when none is configured"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2199,6 +2241,51 @@ async fn a_battery_placed_from_the_due_diligence_date_without_its_declaration_is
     assert!(body.contains("dueDiligenceOperatorScope"), "{body}");
 }
 
+/// A second-life battery owes no placing date, so a row that states none goes
+/// through the importer and core's publish gate.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_life_battery_without_a_placing_date_imports_and_publishes() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000095");
+    let client = reqwest::Client::new();
+    seed_battery_registry_identity(&client, &base, &token).await;
+
+    let template = client
+        .get(format!("{base}/integrator/api/v1/templates/battery-ev"))
+        .send()
+        .await
+        .expect("template request failed")
+        .text()
+        .await
+        .expect("template is text");
+    let dateless = template_with_blank_cell(&template, "placedOnMarketDate");
+    assert!(dateless.contains(",original,"), "{dateless}");
+    let second_life = dateless.replacen(",original,", ",re-used,", 1);
+    let imported = import_battery_csv(&client, &base, &token, "battery-ev", second_life).await;
+    assert_eq!(imported["errorCount"], 0, "{imported}");
+    let id = imported["created"][0]["passportId"]
+        .as_str()
+        .expect("the row was created")
+        .to_owned();
+
+    let published = client
+        .post(format!("{base}/vault/api/v1/dpp/{id}/publish"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .expect("publish request failed");
+    let status = published.status();
+    let body: serde_json::Value = published.json().await.expect("publish response is JSON");
+    assert_eq!(status, 200, "publish refused the imported battery: {body}");
+    assert_eq!(body["status"], "active");
+    assert!(body["placedOnMarketDate"].is_null(), "{body}");
+    assert_eq!(
+        body["productGroupData"]["batteryStatus"], "re-used",
+        "{body}"
+    );
+}
+
 // End-of-life deactivates the passport (retained, not deleted) and records
 // the typed EOL reason in the hash-chained audit trail.
 #[tokio::test(flavor = "multi_thread")]
@@ -3032,6 +3119,52 @@ async fn unknown_product_group_import_increments_import_rejections_total() {
     );
 }
 
+/// Each mounted router carries the metrics layer, under the node's own. A
+/// request is still counted once and timed once, whichever of them serves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_node_counts_and_times_each_request_once() {
+    let handle = prometheus_handle();
+    let (base, _container) = start_db_and_node().await;
+
+    let served = [
+        "/health",
+        "/vault/health",
+        "/identity/health",
+        "/integrator/health",
+    ];
+    for route in served {
+        let resp = reqwest::get(format!("{base}{route}"))
+            .await
+            .expect("GET request failed");
+        assert_eq!(resp.status(), 200, "{route}");
+    }
+    let resp = reqwest::get(format!("{base}/vault/nothing-here"))
+        .await
+        .expect("GET request failed");
+    assert_eq!(resp.status(), 404);
+
+    let output = handle.render();
+    for route in served {
+        for line in [
+            format!(r#"http_requests_total{{route="{route}",method="GET",status="200"}} 1"#),
+            format!(r#"http_request_duration_seconds_count{{route="{route}",method="GET"}} 1"#),
+        ] {
+            assert!(
+                output.lines().any(|found| found == line),
+                "no line `{line}` in:\n{output}"
+            );
+        }
+    }
+    let unserved: Vec<&str> = output
+        .lines()
+        .filter(|line| line.starts_with("http_requests_total{") && line.contains(r#"status="404""#))
+        .collect();
+    assert!(
+        matches!(unserved.as_slice(), [line] if line.ends_with(" 1")),
+        "an unserved path under a mount is counted once: {unserved:?}"
+    );
+}
+
 /// Resolves the node's own issuer DID by fetching the document the node
 /// actually publishes.
 ///
@@ -3405,11 +3538,10 @@ async fn node_signing_under_ec_key(
     let key = dpp_crypto::jws::PublicKey::from_jwk(jwk).expect("the published JWK is a key");
     dpp_crypto::jws::verify_jws(&proof, &key).expect("the proof verifies under the published key");
 
-    // Cited as a component of another passport, it verifies. The tree walk checks a
-    // component against its pin, the SHA-256 of the public proof the citing passport
-    // recorded, and never the signature, so what the curve can change here is the
-    // proof the public view serves. The route fetches only public HTTPS addresses, so
-    // the walk the route runs is given this node's public view under the address a
+    // Cited as a component of another passport, it verifies: its pin, the SHA-256 of
+    // the public proof the citing passport recorded, and its signature, under the DID
+    // document the node serves. The route fetches only public HTTPS addresses, so the
+    // walk the route runs is given this node's public view under the address a
     // supplier's citation would name.
     let cited = format!("https://supplier.example/dpp/{id}");
     let refs = [dpp_domain::passport::ComponentRef {
@@ -3421,6 +3553,12 @@ async fn node_signing_under_ec_key(
         role: None,
     }];
     let public_view = format!("{base}/vault/public/dpp/{id}");
+    use dpp_vault::middleware::credential::CredentialDirectory as _;
+    let node_did = did_document["id"].as_str().expect("a DID").to_owned();
+    let issuers = ServedDidDirectory {
+        node_did: node_did.clone(),
+        did_json_url: format!("{base}/identity/.well-known/did.json"),
+    };
     let tree = dpp_vault::domain::verify::verify_tree(
         &refs,
         |uri| {
@@ -3432,6 +3570,10 @@ async fn node_signing_under_ec_key(
                 let view = client.get(public_view).send().await.map_err(|_| ())?;
                 view.json().await.map_err(|_| ())
             }
+        },
+        |did: String, _now: bool| {
+            let issuers = &issuers;
+            async move { issuers.did_document(&did).await }
         },
         dpp_domain::graph::DEFAULT_DEPTH_CAP,
         dpp_vault::domain::verify::DEFAULT_NODE_CAP,
@@ -3445,6 +3587,10 @@ async fn node_signing_under_ec_key(
     );
     assert_eq!(tree.nodes[0].path, [cited], "{tree:?}");
     assert!(tree.nodes[0].verified, "{tree:?}");
+    let valid = Some(dpp_vault::domain::verify::SignatureStatus::Valid);
+    assert_eq!(tree.nodes[0].signature, valid, "{tree:?}");
+    assert_eq!(tree.nodes[0].signed_by, Some(node_did), "{tree:?}");
+    assert_eq!(tree.signatures, valid, "{tree:?}");
 
     // A stored evidence dossier verifies under the DID document the node serves.
     let evidence = client

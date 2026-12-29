@@ -95,6 +95,9 @@ COPY --from=planner-published /build/dpp-engine/recipe.json recipe.json
 RUN cargo chef cook --release --locked -p dpp-node --features s3 --recipe-path recipe.json
 
 FROM cacher-published AS builder-published
+# The commit `build_info` reports on `/metrics`. `.git` is not in the build context,
+# so whoever builds passes it, and without it the binary says `unknown`.
+ARG GIT_SHA
 # An absolute destination, here and in builder-local. This stage inherits the
 # cacher's WORKDIR, /build/dpp-engine, so `COPY dpp-engine/ dpp-engine/` would
 # land the source in /build/dpp-engine/dpp-engine, where cargo never looks. The
@@ -155,6 +158,9 @@ COPY --from=planner-local /build/dpp-engine/recipe.json recipe.json
 RUN cargo chef cook --release -p dpp-node --features s3 --recipe-path recipe.json
 
 FROM cacher-local AS builder-local
+# The commit `build_info` reports on `/metrics`. `.git` is not in the build context,
+# so whoever builds passes it, and without it the binary says `unknown`.
+ARG GIT_SHA
 COPY dpp-core/   /build/dpp-core/
 COPY dpp-engine/ /build/dpp-engine/
 COPY dpp-engine/.cargo/config.toml.example /build/dpp-engine/.cargo/config.toml

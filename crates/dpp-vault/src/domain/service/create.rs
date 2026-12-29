@@ -233,15 +233,24 @@ impl PassportService {
                 "status": passport.status.to_string(),
             }),
         );
-        self.commit_passport_change(
-            StateChange::new(entry).with_passport(PassportWrite::Patch {
-                id,
-                delta: serde_json::Value::Object(delta),
-                determination: passport.compliance_result,
-            }),
-            event,
-        )
-        .await
+        let written = self
+            .commit_passport_change(
+                StateChange::new(entry).with_passport(PassportWrite::Patch {
+                    id,
+                    delta: serde_json::Value::Object(delta),
+                    determination: passport.compliance_result,
+                }),
+                event,
+            )
+            .await?;
+        // The edit is stored, so a lint that cannot be looked at again does not fail it.
+        match self.settle_lint(written.clone()).await {
+            Ok(settled) => Ok(settled),
+            Err(error) => {
+                tracing::warn!(%error, passport_id = %id, "the lint was not looked at again after an edit");
+                Ok(written)
+            }
+        }
     }
 
     /// Gather the local component subgraph reachable from `seeds`, bounded to a

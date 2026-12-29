@@ -5,7 +5,7 @@ mod plugins;
 
 use dpp_node::{config::NodeConfig, infra::nats_event_bus::NatsEventBus, router};
 
-use std::sync::Arc;
+use std::{process::ExitCode, sync::Arc};
 
 use anyhow::Context;
 use axum::{Router, routing::get};
@@ -21,7 +21,10 @@ use dpp_domain::{
 };
 use dpp_identity_service::key_store as signing_keys;
 use dpp_identity_service::state::AppState as IdentityState;
-use dpp_integrator::{infra::vault_client::VaultHttpClient, state::AppState as IntegratorState};
+use dpp_integrator::{
+    handlers::import::end_unfinished_jobs, infra::vault_client::VaultHttpClient,
+    state::AppState as IntegratorState,
+};
 use dpp_types::trust::{NodeProfile, TrustMode};
 use dpp_vault::{
     domain::{
@@ -43,9 +46,14 @@ use dpp_vc::LocalIdentityService;
 const ISSUER_KEY_ID: &str = "root";
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ExitCode {
+    // First: `.env` may hold `LOG_LEVEL` and `LOG_FORMAT`.
     dotenvy::dotenv().ok();
+    dpp_common::telemetry::run(command()).await
+}
 
+/// Start the node, or with the argument `migrate`, apply the schema migrations.
+async fn command() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match arguments.first().map(String::as_str) {
         None => {}
@@ -60,13 +68,12 @@ async fn main() -> anyhow::Result<()> {
 
     let cfg = NodeConfig::from_env().context("Failed to load node configuration")?;
 
-    dpp_common::telemetry::init(&cfg.log_level);
-
     let prometheus_handle = Arc::new(
         PrometheusBuilder::new()
             .install_recorder()
             .context("Failed to install Prometheus metrics recorder")?,
     );
+    dpp_common::metrics::record_build_info();
 
     tracing::info!("booting dpp-node");
 
@@ -184,6 +191,18 @@ async fn main() -> anyhow::Result<()> {
         dpp_node::infra::credential_issuers::from_env(operator_did.as_deref());
     let credentials_live = credential_trust != TrustMode::Ghost;
 
+    // Where issuer DID documents are read, with one cache: by the component-tree
+    // walk always, and by credential reads where issuers are configured.
+    let issuer_directory: Arc<dyn dpp_vault::middleware::credential::CredentialDirectory> = {
+        let mut directory = dpp_vault::infra::credential_directory::HttpCredentialDirectory::new();
+        // This node's own DID resolves against the in-process identity rather
+        // than the node's own public hostname.
+        if let Some(did) = operator_did {
+            directory = directory.with_local_issuer(did, identity.clone());
+        }
+        Arc::new(directory)
+    };
+
     // ── eIDAS qualified seal ─────────────────────────────────────────────────
     // Shared between the audit task that fills it and the route that reports it.
     let seal_audit = Arc::new(dpp_types::SealAuditLog::default());
@@ -291,6 +310,7 @@ async fn main() -> anyhow::Result<()> {
     .with_transfer_store(db.transfer_store.clone())
     .with_transfer_outbox(db.transfer_outbox.clone())
     .with_evidence_store(db.evidence_store.clone())
+    .with_issuer_directory(issuer_directory.clone())
     .with_derivation_evidence(db.derivation_evidence.clone())
     .with_webhooks(db.webhook_outbox.clone())
     .with_state_changes(db.state_changes.clone());
@@ -393,16 +413,7 @@ async fn main() -> anyhow::Result<()> {
         // Only wired when issuers are configured: with none, the audience-scoped
         // route serves the public view and the trust report says the capability
         // is absent.
-        credential_directory: credentials_live.then(|| {
-            let mut directory =
-                dpp_vault::infra::credential_directory::HttpCredentialDirectory::new();
-            // Operator-issued credentials resolve against the in-process
-            // identity rather than the node's own public hostname.
-            if let Some(did) = operator_did.clone() {
-                directory = directory.with_local_issuer(did, identity.clone());
-            }
-            Arc::new(directory) as Arc<dyn dpp_vault::middleware::credential::CredentialDirectory>
-        }),
+        credential_directory: credentials_live.then_some(issuer_directory),
         trusted_issuers: credentials_live
             .then(|| Arc::new(trusted_issuers) as Arc<dyn dpp_vc::TrustedIssuerRegistry>),
         // Unconditional, and deliberately not gated on `credentials_live`:
@@ -597,6 +608,14 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("Failed to bind to {addr}"))?;
 
+    // Import jobs run only inside the node, so none left unfinished is running. After
+    // the bind, so a second node started on this port by mistake has ended before this.
+    match end_unfinished_jobs(&*db.job_store, &*event_bus).await {
+        Ok(0) => {}
+        Ok(ended) => tracing::info!(ended, "ended the import jobs the last stop cut off"),
+        Err(e) => tracing::error!(error = %e, "could not end the unfinished import jobs"),
+    }
+
     tracing::info!(addr = %addr, "dpp-node listening");
     // Asked to stop, the node accepts no new connection, answers the requests it has,
     // and lets each worker finish the row it is on.
@@ -623,9 +642,6 @@ async fn main() -> anyhow::Result<()> {
 /// Reads `DATABASE_MIGRATE_URL` and nothing else a node needs: no key store, no
 /// event bus, no application login.
 async fn migrate() -> anyhow::Result<()> {
-    let log_level = std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into());
-    dpp_common::telemetry::init(&log_level);
-
     let url = std::env::var("DATABASE_MIGRATE_URL")
         .ok()
         .filter(|url| !url.is_empty())

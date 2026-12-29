@@ -5,13 +5,12 @@
 
 use dpp_resolver::config::Config;
 
-const READ: [&str; 8] = [
+const READ: [&str; 7] = [
     "REDIS_URL",
     "RESOLVER_BASE_URL",
     "CACHE_TTL_SECS",
     "RESOLVER_PORT",
     "PORT",
-    "LOG_LEVEL",
     "METRICS_ADDR",
     "RATE_LIMIT_RPM",
 ];

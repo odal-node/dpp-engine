@@ -224,10 +224,45 @@ impl PassportService {
         let Some(lint_result) = compute_lint(&passport, &found) else {
             return Ok(passport);
         };
+        let written = self.write_lint(id, &lint_result).await?;
+        self.settle_lint(written).await
+    }
 
+    async fn write_lint(&self, id: PassportId, lint: &LintResult) -> Result<Passport, DppError> {
         self.repo
-            .patch_fields(id, serde_json::json!({ "lintResult": lint_result }))
+            .patch_fields(id, serde_json::json!({ "lintResult": lint }))
             .await
+    }
+
+    /// Look at `passport`, as just written, once more, and write its lint again if its
+    /// findings are no longer what the passport and its evidence give.
+    ///
+    /// The evidence is read before the lint is written, and nothing holds it still in
+    /// between. A document attached then is missing from this lint, and the lint that
+    /// counted it may already be overwritten. When every writer looks again after its
+    /// write, the last one to write has seen every document.
+    pub(super) async fn settle_lint(&self, mut passport: Passport) -> Result<Passport, DppError> {
+        // Each round needs another attachment or edit in the same moment.
+        const ROUNDS: usize = 5;
+        if passport.derived_from.is_empty() {
+            return Ok(passport);
+        }
+        for _ in 0..ROUNDS {
+            let replaced = self.replaced_passports(&passport).await?;
+            let found = self.found_evidence(&passport, &replaced).await?;
+            let Some(now) = compute_lint(&passport, &found) else {
+                break;
+            };
+            if passport
+                .lint_result
+                .as_ref()
+                .is_some_and(|stored| stored.findings == now.findings)
+            {
+                break;
+            }
+            passport = self.write_lint(passport.id, &now).await?;
+        }
+        Ok(passport)
     }
 }
 

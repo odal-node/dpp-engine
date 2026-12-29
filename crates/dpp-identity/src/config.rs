@@ -21,7 +21,6 @@ pub struct Config {
 
     /// Port to listen on (default: 8002)
     pub port: u16,
-    pub log_level: String,
 }
 
 impl std::fmt::Debug for Config {
@@ -31,7 +30,6 @@ impl std::fmt::Debug for Config {
             .field("key_store_passphrase", &dpp_common::config::REDACTED)
             .field("did_web_base_url", &self.did_web_base_url)
             .field("port", &self.port)
-            .field("log_level", &self.log_level)
             .finish()
     }
 }
@@ -40,7 +38,7 @@ impl Config {
     /// Load configuration from environment variables.
     ///
     /// **Required**: `KEY_STORE_PATH`, `KEY_STORE_PASSPHRASE`, `DID_WEB_BASE_URL`.
-    /// **Optional**: `PORT` (default 8002), `LOG_LEVEL` (default `"info"`).
+    /// **Optional**: `PORT` (default 8002).
     ///
     /// # Errors
     ///
@@ -55,7 +53,6 @@ impl Config {
                 .unwrap_or_else(|_| "8002".into())
                 .parse()
                 .context("PORT must be a valid u16")?,
-            log_level: std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into()),
         })
     }
 }
@@ -75,7 +72,6 @@ mod tests {
             key_store_passphrase: "passphrase-must-not-leak".into(),
             did_web_base_url: "https://identity.example.com".into(),
             port: 8002,
-            log_level: "info".into(),
         };
         let rendered = format!("{cfg:?}");
         assert!(

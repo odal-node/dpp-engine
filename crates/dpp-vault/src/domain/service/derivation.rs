@@ -20,6 +20,7 @@ use dpp_types::{
 
 use super::PassportService;
 use super::create::local_component_id;
+use crate::domain::verify::public_jws_hash;
 
 /// The audit action recording an attachment (migration 0060).
 const DERIVATION_EVIDENCE_ATTACHED: &str = "derivation_evidence_attached";
@@ -27,7 +28,7 @@ const DERIVATION_EVIDENCE_ATTACHED: &str = "derivation_evidence_attached";
 /// What the node found for one edge.
 #[derive(Debug, Default)]
 pub(super) struct FoundForEdge {
-    /// Whether this node holds the passport the edge names.
+    /// Whether this node holds the passport the edge pins.
     pub(super) predecessor_held: bool,
     /// The handovers recorded on it, and on the passports it replaced.
     pub(super) handovers: Vec<TransferRecord>,
@@ -100,7 +101,8 @@ pub(super) fn findings(passport: &Passport, found: &FoundEvidence) -> Vec<LintFi
                     LintSeverity::Notice,
                     format!(
                         "this node cannot check the '{operation}' edge to {uri}: it does not \
-                         hold that passport, and no document is attached"
+                         hold that passport with the signature the edge pins, and no document \
+                         is attached"
                     ),
                 ),
                 // A basis or a defect a later core adds is reported, not dropped.
@@ -213,6 +215,9 @@ impl PassportService {
             };
             if let Some(id) = local_component_id(&edge.reference.uri)
                 && let Some(predecessor) = self.repo.find_by_id_any_status(id).await?
+                && self
+                    .has_signature(&predecessor, &edge.reference.public_jws_hash)
+                    .await?
             {
                 found.predecessor_held = true;
                 found.handovers = self.handover_records(&predecessor).await?;
@@ -230,6 +235,26 @@ impl PassportService {
             operator_did,
             edges,
         })
+    }
+
+    /// Whether `pin` is the hash of the public signature `passport` has, or had
+    /// before it was published again.
+    ///
+    /// The id in a URI does not say whose passport it is: another operator's address
+    /// can end in the id of one held here.
+    async fn has_signature(&self, passport: &Passport, pin: &str) -> Result<bool, DppError> {
+        let pinned = |jws: &str| public_jws_hash(jws) == pin;
+        if passport.public_jws_signature.as_deref().is_some_and(pinned) {
+            return Ok(true);
+        }
+        let Some(archive) = &self.versions else {
+            return Ok(false);
+        };
+        let earlier = archive.versions(&passport.id.to_string()).await?;
+        Ok(earlier
+            .iter()
+            .filter_map(|version| version.doc.get("publicJwsSignature")?.as_str())
+            .any(pinned))
     }
 
     /// What is attached to `passport` and to the passports it replaced, oldest
@@ -304,5 +329,154 @@ impl PassportService {
             tracing::warn!(%error, passport_id = %id, "the lint was not re-run after an attachment");
         }
         Ok(attached)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Which passport an edge pins, and that the last lint written counts every
+    //! document.
+
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use chrono::{DateTime, Utc};
+    use dpp_domain::{
+        DppError,
+        passport::{DerivationRef, Passport, PassportId, PassportRef, SecondLifeOperation},
+    };
+    use dpp_types::{
+        DerivationEvidenceStore,
+        audit::{PassportVersion, PassportVersionStore, StoredAt},
+        derivation_evidence::DerivationEvidence,
+    };
+
+    use crate::domain::service::test_support::{ServiceHarness, auth, draft, published, service};
+    use crate::domain::verify::public_jws_hash;
+
+    const ELSEWHERE: &str = "https://id.other.example/dpp/opaque-slug";
+
+    fn derived(uri: &str, public_jws_hash: String) -> Passport {
+        let mut passport = draft();
+        passport.derived_from = vec![DerivationRef {
+            reference: PassportRef {
+                uri: uri.to_owned(),
+                public_jws_hash,
+            },
+            operation: SecondLifeOperation::Remanufacturing,
+        }];
+        passport
+    }
+
+    /// One archived version, of whichever passport is asked for.
+    struct OneVersion(PassportVersion);
+
+    #[async_trait]
+    impl PassportVersionStore for OneVersion {
+        async fn versions(&self, _: &str) -> Result<Vec<PassportVersion>, DppError> {
+            Ok(vec![self.0.clone()])
+        }
+
+        async fn state_at(&self, _: &str, _: DateTime<Utc>) -> Result<StoredAt, DppError> {
+            unreachable!("no edge is checked at a moment")
+        }
+    }
+
+    async fn held(harness: &ServiceHarness, uri: &str, jws: &str) -> bool {
+        let passport = derived(uri, public_jws_hash(jws));
+        let found = harness.service.found_evidence(&passport, &[]).await;
+        found.expect("read").edges[0].predecessor_held
+    }
+
+    /// The id at the end of an address is not enough: the edge has to pin a signature
+    /// the passport held here has, or had before it was published again.
+    #[tokio::test]
+    async fn an_edge_names_a_local_passport_only_by_a_signature_it_has_or_had() {
+        let mut harness = service();
+        let mut predecessor = published();
+        predecessor.public_jws_signature = Some("the.current.signature".into());
+        let predecessor = harness.store(predecessor).await;
+        let here = format!("https://id.example.test/dpp/{}", predecessor.id);
+        let elsewhere = format!("https://id.other.example/dpp/{}", predecessor.id);
+
+        assert!(held(&harness, &here, "the.current.signature").await);
+        assert!(!held(&harness, &elsewhere, "their.own.signature").await);
+        assert!(!held(&harness, &here, "the.earlier.signature").await);
+
+        harness.service.versions = Some(Arc::new(OneVersion(PassportVersion {
+            id: uuid::Uuid::now_v7(),
+            passport_id: predecessor.id.to_string(),
+            doc: serde_json::json!({"publicJwsSignature": "the.earlier.signature"}),
+            superseded_at: Utc::now(),
+        })));
+        assert!(held(&harness, &here, "the.earlier.signature").await);
+        assert!(!held(&harness, &elsewhere, "their.own.signature").await);
+    }
+
+    /// Answers what is attached, and only then has the next document attached: what
+    /// another request does between this one's read and its write.
+    #[derive(Default)]
+    struct AttachedAfterTheRead {
+        attached: Mutex<Vec<DerivationEvidence>>,
+        next: Mutex<Option<DerivationEvidence>>,
+    }
+
+    #[async_trait]
+    impl DerivationEvidenceStore for AttachedAfterTheRead {
+        async fn list(&self, _: &[PassportId]) -> Result<Vec<DerivationEvidence>, DppError> {
+            let mut attached = self.attached.lock().unwrap();
+            let read = attached.clone();
+            attached.extend(self.next.lock().unwrap().take());
+            Ok(read)
+        }
+    }
+
+    async fn draft_with_a_document_about_to_be_attached() -> (ServiceHarness, PassportId) {
+        let mut harness = service();
+        let passport = harness.store(derived(ELSEWHERE, "a".repeat(64))).await;
+        harness.service.derivation_evidence = Some(Arc::new(AttachedAfterTheRead {
+            next: Mutex::new(Some(DerivationEvidence {
+                passport_id: passport.id,
+                predecessor: ELSEWHERE.into(),
+                operation: SecondLifeOperation::Remanufacturing,
+                document_type: "deliveryNote".into(),
+                sha256: "b".repeat(64),
+                attached_at: Utc::now(),
+            })),
+            ..AttachedAfterTheRead::default()
+        }));
+        (harness, passport.id)
+    }
+
+    async fn stored_codes(harness: &ServiceHarness, id: PassportId) -> Vec<String> {
+        let stored = harness.service.find_by_id(id).await.expect("stored");
+        let findings = stored.lint_result.expect("a lint").findings;
+        findings
+            .into_iter()
+            .map(|finding| finding.code)
+            .filter(|code| code.starts_with("lineage.derivation_"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_document_attached_while_the_lint_runs_is_counted() {
+        let (harness, id) = draft_with_a_document_about_to_be_attached().await;
+        harness.service.relint(id).await.expect("relint");
+        assert_eq!(
+            stored_codes(&harness, id).await,
+            ["lineage.derivation_supplied_document_only"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_document_attached_while_the_draft_is_edited_is_counted() {
+        let (harness, id) = draft_with_a_document_about_to_be_attached().await;
+        let patch = serde_json::json!({"productName": "Edited"});
+        let edited = harness.service.update(id, patch, &auth()).await;
+        assert_eq!(edited.expect("edit").product_name, "Edited");
+        assert_eq!(
+            stored_codes(&harness, id).await,
+            ["lineage.derivation_supplied_document_only"]
+        );
     }
 }

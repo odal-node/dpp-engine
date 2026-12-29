@@ -1,7 +1,9 @@
 type: object
 description: >-
   What the EU Trusted Lists say about the certificate's issuer: Regulation (EU)
-  No 910/2014 Art. 32(1)(a)–(b), reached for seals by Art. 40.
+  No 910/2014 Art. 32(1)(a)–(b), reached for seals by Art. 40. It is not a
+  finding that the certificate is itself a qualified certificate for seals:
+  see `qualifiedAtSealing` for what is not read.
 
 
   **"At sealing" throughout, never "now."** A provider granted qualified status
@@ -61,7 +63,10 @@ properties:
 
       `qualifiedAtSealing`: a granted qualified CA issued this certificate and
       was granted when the seal was made, and its signature over the certificate
-      verifies under a key the list publishes.
+      verifies under a key the list publishes. **Not read:** whether the certificate states that
+      it is qualified for electronic seals, and what the list says the service
+      may issue certificates for (seals, signatures or websites). A website or
+      signature certificate from a listed service gets this answer too.
   issuer:
     type: string
     description: The issuer distinguished name the certificate carries.

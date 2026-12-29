@@ -48,7 +48,6 @@ axum         = { workspace = true }
 tower-http   = { workspace = true }
 anyhow       = { workspace = true }
 tracing                     = { workspace = true }
-tracing-subscriber          = { workspace = true }
 dotenvy                     = { workspace = true }
 metrics                     = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
@@ -79,6 +78,7 @@ s3 = ["dep:aws-sdk-s3"]
 integration-tests = ["s3"]
 
 [dev-dependencies]
+tracing-subscriber = { workspace = true }
 # The shared Postgres harness the integration suites use. `test-harness` is a
 # dev-only feature of dpp-dal; the normal dependency above stays featureless.
 dpp-dal        = { path = "../dpp-dal", features = ["test-harness"] }
@@ -109,6 +109,8 @@ x509-cert      = "0.2"
 # timestamp is genuinely near its end. Already in the graph via `dpp-seal`.
 rcgen          = "0.14"
 time           = { version = "0.3", default-features = false }
+# Reads the crates' sources in the metrics catalogue test.
+proc-macro2    = { workspace = true }
 criterion      = { workspace = true }
 uuid           = { workspace = true }
 testcontainers = { workspace = true }

@@ -179,12 +179,24 @@ impl JobStore for PgJobStore {
         Ok(())
     }
 
+    async fn unfinished(&self) -> anyhow::Result<Vec<ImportJob>> {
+        let rows = sqlx::query(
+            "SELECT * FROM odal.import_job WHERE status IN ('queued','processing') ORDER BY id",
+        )
+        .fetch_all(self.dal.pool())
+        .await?;
+        Ok(rows.iter().filter_map(Self::row_to_job).collect())
+    }
+
     async fn cleanup(&self, max_age: chrono::Duration) {
         let cutoff = Utc::now() - max_age;
-        match sqlx::query("DELETE FROM odal.import_job WHERE created_at < $1")
-            .bind(cutoff)
-            .execute(self.dal.pool())
-            .await
+        match sqlx::query(
+            "DELETE FROM odal.import_job \
+             WHERE created_at < $1 AND status IN ('completed','failed')",
+        )
+        .bind(cutoff)
+        .execute(self.dal.pool())
+        .await
         {
             Ok(res) => {
                 if res.rows_affected() > 0 {

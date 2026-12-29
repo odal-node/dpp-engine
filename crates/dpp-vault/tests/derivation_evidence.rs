@@ -54,12 +54,24 @@ async fn setup() -> Setup {
     }
 }
 
-fn body(edges: &[(&str, &str)]) -> Value {
+/// What a citation of `uri` pins: the public signature of a passport this node
+/// published, and a made-up hash for anything else.
+async fn pin(s: &Setup, uri: &str) -> String {
+    let id = uri.rsplit('/').next().expect("a last segment");
+    if Uuid::parse_str(id).is_err() {
+        return "a".repeat(64);
+    }
+    let cited = get(s, id).await;
+    let jws = cited["publicJwsSignature"].as_str().expect("published");
+    hex::encode(Sha256::digest(jws.as_bytes()))
+}
+
+fn body(edges: &[(&str, &str, String)]) -> Value {
     let edges: Vec<Value> = edges
         .iter()
-        .map(|(uri, operation)| {
+        .map(|(uri, operation, pin)| {
             json!({
-                "reference": {"uri": uri, "publicJwsHash": "a".repeat(64)},
+                "reference": {"uri": uri, "publicJwsHash": pin},
                 "operation": operation,
             })
         })
@@ -93,7 +105,11 @@ async fn json_of(response: reqwest::Response, status: u16) -> Value {
 }
 
 async fn create(s: &Setup, edges: &[(&str, &str)]) -> Value {
-    json_of(s.client.post_json("/api/v1/dpp", body(edges)).await, 201).await
+    let mut pinned = Vec::new();
+    for (uri, operation) in edges {
+        pinned.push((*uri, *operation, pin(s, uri).await));
+    }
+    json_of(s.client.post_json("/api/v1/dpp", body(&pinned)).await, 201).await
 }
 
 fn id_of(passport: &Value) -> String {
@@ -428,6 +444,25 @@ async fn a_handover_recorded_on_the_predecessor_leaves_no_finding() {
     }
 }
 
+/// Another operator's address that ends in the id of a passport held here is not
+/// that passport, so the handover recorded here says nothing about the edge.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handover_here_does_not_back_an_edge_to_another_operators_passport() {
+    let s = setup().await;
+    let (source, uri) = predecessor(&s).await;
+    hand_over(&s, &source, TransferReason::Remanufacturing, OWN_DID, true).await;
+    assert_eq!(
+        findings(&create(&s, &[(&uri, "remanufacturing")]).await),
+        Vec::new()
+    );
+
+    let theirs = format!("https://id.other.example/dpp/{source}");
+    let edge = [(theirs.as_str(), "remanufacturing", "b".repeat(64))];
+    let response = s.client.post_json("/api/v1/dpp", body(&edge)).await;
+    let created = json_of(response, 201).await;
+    assert_eq!(findings(&created), one(UNVERIFIABLE, "NOTICE"));
+}
+
 /// A correction of the predecessor does not lose the handover recorded on it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_handover_counts_after_the_predecessor_was_corrected() {
@@ -679,7 +714,11 @@ async fn each_documented_error_is_produced() {
 async fn a_passport_with_an_edge_is_created_while_the_identity_service_is_down() {
     let pg = start_postgres().await;
     let base = start_vault_failing_signer(pg.dal.clone()).await;
-    let edge = ("https://supplier.example/dpp/1", "remanufacturing");
+    let edge = (
+        "https://supplier.example/dpp/1",
+        "remanufacturing",
+        "a".repeat(64),
+    );
 
     let created = TestClient::new(&base, make_jwt(OPERATOR))
         .post_json("/api/v1/dpp", body(&[edge]))

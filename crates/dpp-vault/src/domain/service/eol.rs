@@ -26,11 +26,20 @@ use super::PassportService;
 
 impl PassportService {
     /// Whether a transfer chain records that the battery was handed over for waste:
-    /// the passport's own, or that of a passport it replaced.
+    /// the passport's own, or that of a passport it replaced. The first one found
+    /// settles it, so a chain further back that cannot be read refuses nothing.
     async fn handed_over_for_waste(&self, passport: &Passport) -> Result<bool, DppError> {
-        Ok(self.handover_records(passport).await?.iter().any(|record| {
-            record.is_complete() && matches!(&record.reason, TransferReason::WasteHandover)
-        }))
+        let mut passports = vec![passport.id];
+        passports.extend(self.replaced_passports(passport).await?);
+        for id in passports {
+            let records = self.own_handover_records(id).await?;
+            if records.iter().any(|record| {
+                record.is_complete() && matches!(&record.reason, TransferReason::WasteHandover)
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Declare a passport end-of-life: recycled, destroyed (with a
@@ -512,6 +521,79 @@ mod tests {
                 .status,
             PassportStatus::Deactivated
         );
+    }
+
+    /// The chain of one passport, and a store that cannot read any other.
+    struct OneReadableChain(TransferChain);
+
+    #[async_trait]
+    impl TransferStore for OneReadableChain {
+        async fn get_chain(
+            &self,
+            id: dpp_domain::passport::PassportId,
+        ) -> Result<Option<VersionedChain>, ChainError> {
+            if id == self.0.passport_id() {
+                Ok(Some(VersionedChain::unstored(self.0.clone())))
+            } else {
+                Err(dpp_domain::DppError::Internal("the store does not answer".into()).into())
+            }
+        }
+
+        async fn save_chain(&self, _: &TransferChain) -> Result<(), dpp_domain::DppError> {
+            Ok(())
+        }
+    }
+
+    /// The handover on the passport itself settles it, so the chain of the one it
+    /// replaced is not read.
+    #[tokio::test]
+    async fn a_waste_handover_settles_it_before_an_older_chain_is_read() {
+        use crate::domain::service::test_support::{auth, published, service};
+
+        let mut harness = service();
+        let mut replaced = published();
+        replaced.status = PassportStatus::Superseded;
+        let replaced = harness.store(replaced).await;
+        let mut battery = published();
+        battery.product_group = ProductGroup::Battery;
+        battery.life_status = None;
+        battery.supersedes_id = Some(replaced.id);
+        let battery = harness.store(battery).await;
+        let superseded = dpp_types::audit::PassportAuditEntry::new(
+            &replaced.id.to_string(),
+            "superseded",
+            "test",
+            None,
+            None,
+        )
+        .with_metadata(json!({"successorId": battery.id.to_string()}));
+        harness.audit.entries.lock().unwrap().push(superseded);
+        assert_eq!(
+            harness.service.replaced_passports(&battery).await.unwrap(),
+            [replaced.id]
+        );
+
+        let recycled =
+            |id| EolEvent::new(id, DeactivationReason::Recycled, "did:web:operator.example");
+        harness.service.transfer_store = Some(Arc::new(OneReadableChain(waste_handover(
+            battery.id, false,
+        ))));
+        assert!(matches!(
+            harness
+                .service
+                .declare_eol(battery.id, recycled(battery.id), false, None, &auth())
+                .await,
+            Err(dpp_domain::DppError::Internal(_))
+        ));
+
+        harness.service.transfer_store =
+            Some(Arc::new(OneReadableChain(waste_handover(battery.id, true))));
+        let ended = harness
+            .service
+            .declare_eol(battery.id, recycled(battery.id), false, None, &auth())
+            .await
+            .expect("the first chain is enough");
+        assert_eq!(ended.status, PassportStatus::Deactivated);
     }
 
     /// A request cites a point by its name alone, and every point of the

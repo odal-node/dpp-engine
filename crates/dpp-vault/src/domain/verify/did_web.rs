@@ -1,18 +1,15 @@
-//! `did:web` DID-to-URL resolution (W3C did:web method spec), used by the
-//! evidence exporter's transfer-chain counterparty lookup. Pure string
-//! transform — no I/O here, callers do their own HTTP fetch.
+//! The address of a `did:web` DID document: dpp-core's rule, behind a length
+//! limit. No I/O here, callers do their own HTTP fetch.
 
 /// Maximum accepted `did:web` identifier size, in bytes.
 pub const MAX_DID_WEB_IDENTIFIER_LENGTH: usize = 2048;
 
-/// Resolve a `did:web` DID to the URL its document is published at.
-///
-/// `did:web:example.com` -> `https://example.com/.well-known/did.json`.
-/// `did:web:example.com:path:to:id` -> `https://example.com/path/to/id/did.json`.
-/// A `:port` encoded as `%3A` in the host segment is decoded back to `:`.
+/// Resolve a `did:web` DID to the URL its document is published at, as
+/// [`dpp_vc::did_web_document_url`] does.
 ///
 /// # Errors
-/// A plain string reason if `did` is not a `did:web` DID at all.
+/// A plain string reason if `did` is longer than
+/// [`MAX_DID_WEB_IDENTIFIER_LENGTH`] or is no `did:web` DID.
 pub fn did_web_url(did: &str) -> Result<String, String> {
     if did.len() > MAX_DID_WEB_IDENTIFIER_LENGTH {
         return Err(format!(
@@ -20,23 +17,7 @@ pub fn did_web_url(did: &str) -> Result<String, String> {
             MAX_DID_WEB_IDENTIFIER_LENGTH
         ));
     }
-    let rest = did
-        .strip_prefix("did:web:")
-        .ok_or_else(|| "not a did:web DID".to_owned())?;
-    let mut segments = rest.split(':');
-    let host = segments
-        .next()
-        .ok_or_else(|| format!("empty did:web host in {did}"))?;
-    let host = host.replace("%3A", ":");
-    let path_segments: Vec<&str> = segments.collect();
-    if path_segments.is_empty() {
-        Ok(format!("https://{host}/.well-known/did.json"))
-    } else {
-        Ok(format!(
-            "https://{host}/{}/did.json",
-            path_segments.join("/")
-        ))
-    }
+    dpp_vc::did_web_document_url(did).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -75,7 +56,10 @@ mod tests {
 
     #[test]
     fn an_overlong_did_is_refused_without_echoing_the_input() {
-        let did = format!("did:web:{}", "a".repeat(MAX_DID_WEB_IDENTIFIER_LENGTH));
+        let did = format!(
+            "did:web:example.com:{}",
+            "a".repeat(MAX_DID_WEB_IDENTIFIER_LENGTH)
+        );
         let error = did_web_url(&did).unwrap_err();
 
         assert!(error.contains("DID exceeds the"), "{error}");
@@ -85,11 +69,39 @@ mod tests {
 
     #[test]
     fn a_did_at_the_byte_limit_is_accepted() {
-        let prefix = "did:web:";
-        let host_len = MAX_DID_WEB_IDENTIFIER_LENGTH - prefix.len();
-        let did = format!("{prefix}{}", "a".repeat(host_len));
+        // Long in its path: a host name has a shorter limit of its own.
+        let prefix = "did:web:example.com:";
+        let path_len = MAX_DID_WEB_IDENTIFIER_LENGTH - prefix.len();
+        let did = format!("{prefix}{}", "a".repeat(path_len));
 
         assert_eq!(did.len(), MAX_DID_WEB_IDENTIFIER_LENGTH);
         assert!(did_web_url(&did).is_ok());
+    }
+
+    /// The address is dpp-core's, so what the did:web method does not allow has none.
+    #[test]
+    fn what_the_method_does_not_allow_has_no_address() {
+        for did in [
+            "did:web:",
+            "did:web::user",
+            "did:web:127.0.0.1",
+            "did:web:2130706433",
+            "did:web:example.com.",
+            "did:web:ex_ample.com",
+            "did:web:example.com/path",
+            "did:web:user@example.com",
+            "did:web:example.com%40evil.example",
+            "did:web:example.com%3A0",
+            "did:web:example.com%3A65536",
+            "did:web:example.com:",
+            "did:web:example.com:..",
+            "did:web:example.com:a%2Fb",
+        ] {
+            assert!(did_web_url(did).is_err(), "{did}: {:?}", did_web_url(did));
+        }
+        assert_eq!(
+            did_web_url("did:web:example.com%3a8443").unwrap(),
+            "https://example.com:8443/.well-known/did.json"
+        );
     }
 }

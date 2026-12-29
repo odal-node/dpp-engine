@@ -5,11 +5,9 @@
 //!
 //! This establishes **integrity** via the hash pin: any change to the
 //! referenced passport's signed public view (or to the signature itself)
-//! changes the hash and is caught here. Proving that the pinned signature is
-//! cryptographically valid *under the issuer's DID* is a separate check — it
-//! needs cross-operator issuer-DID discovery and DID-document resolution, which
-//! belongs with the recursive verify-tree that builds on this primitive, not in
-//! this single-hop check.
+//! changes the hash and is caught here. Whether the pinned signature is
+//! cryptographically valid *under the issuer's DID* is a separate check, which
+//! the recursive [`super::verify_tree`] walk makes and this single hop does not.
 
 use dpp_domain::passport::PassportRef;
 use serde::Serialize;

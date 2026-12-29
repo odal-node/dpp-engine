@@ -9,9 +9,9 @@ post:
 
     **What it proves.** That this operator supplied the document. Nobody else
     stands behind it, and the lint says so: an edge backed only by a document
-    gets a `notice`, `lineage.derivation_supplied_document_only`. An edge backed
-    by a transfer of responsibility or a waste handover recorded on the
-    predecessor gets no finding.
+    gets a `notice`, `lineage.derivation_supplied_document_only`. An edge gets no
+    finding when a completed handover recorded on the predecessor backs it;
+    `POST /vault/api/v1/dpp/{dppId}/lint` says which handovers do.
 
     **Every lifecycle state.** A document can be attached after publish. It is
     no part of the passport and no view of it carries it, so neither signature

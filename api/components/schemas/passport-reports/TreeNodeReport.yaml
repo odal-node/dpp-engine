@@ -26,3 +26,21 @@ properties:
       The failure reason when `verified` is false. `nodeCapExceeded` stands for
       each limit of the walk: the nodes fetched, the components one node may
       list, the references queued, and the size of the report.
+  signature:
+    type: string
+    enum:
+      - valid
+      - invalid
+      - unconfirmed
+    description: >-
+      Present on a node whose pin matched. `valid`: the signature verifies under
+      a key the issuer's DID document lists. `invalid`: the document was read,
+      and the signature does not verify, or the document does not list the key
+      the `kid` names. `unconfirmed`: the question could not be put, for instance
+      because the document could not be read.
+  signedBy:
+    type: string
+    description: >-
+      The `did:web` the `kid` of the node's proof names. Absent when the proof
+      names none. It is stated by the component's supplier, and only a `valid`
+      signature shows that its holder signed.

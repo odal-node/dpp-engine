@@ -150,6 +150,44 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
+    /// A web page on another origin may read the public DID document: a plain
+    /// GET with an `Origin` gets `*`, and no credentials are allowed.
+    #[tokio::test]
+    async fn the_did_document_is_readable_from_any_origin() {
+        let (store, _dir) = temp_store();
+        store.generate_key("root").expect("provision root key");
+        let state = crate::state::AppState {
+            store: Arc::new(store),
+            did_web_base_url: "http://localhost".into(),
+        };
+        let app = super::build_public(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/.well-known/did.json")
+                    .header("origin", "https://verify.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .map(|v| v.to_str().unwrap()),
+            Some("*"),
+            "the DID document must answer any origin"
+        );
+        assert!(
+            resp.headers()
+                .get("access-control-allow-credentials")
+                .is_none(),
+            "the DID document must not allow credentials"
+        );
+    }
+
     /// Wrong CN in client certificate → 403 Forbidden (enforcement on by default).
     /// Sets the proxy-binding secret and its header first — without it the
     /// request is rejected at the (now fail-closed) proxy-binding gate before

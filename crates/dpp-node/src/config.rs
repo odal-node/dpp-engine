@@ -64,9 +64,6 @@ pub struct NodeConfig {
     /// Port the node HTTP server listens on (default 8001). Read from `NODE_PORT`,
     /// falling back to `PORT` for compatibility.
     pub port: u16,
-    /// Tracing/logging level, e.g. `"info"` or `"debug,odal=trace"`.
-    pub log_level: String,
-
     /// Path to the directory containing `*.wasm` product group plugin files.
     pub plugins_dir: String,
 
@@ -132,7 +129,6 @@ impl std::fmt::Debug for NodeConfig {
                 &self.nats_url.as_deref().map(redact_url_credentials),
             )
             .field("port", &self.port)
-            .field("log_level", &self.log_level)
             .field("plugins_dir", &self.plugins_dir)
             .field("metrics_addr", &self.metrics_addr)
             .field(
@@ -151,7 +147,7 @@ impl NodeConfig {
     /// `DID_WEB_BASE_URL`, `RESOLVER_BASE_URL`.
     ///
     /// **Optional**: `DATABASE_MIGRATE_URL`, `NODE_PORT` / `PORT` (default 8001),
-    /// `LOG_LEVEL` (default "info"), `CORS_ALLOWED_ORIGINS`, `ADMIN_USERNAME`,
+    /// `CORS_ALLOWED_ORIGINS`, `ADMIN_USERNAME`,
     /// `ADMIN_PASSWORD`, `BATCH_CONCURRENCY` (default 20), `NATS_URL`,
     /// `PLUGINS_DIR` (default "./plugins"), `METRICS_ADDR` (default "127.0.0.1:9100").
     ///
@@ -222,7 +218,6 @@ impl NodeConfig {
                 .unwrap_or_else(|_| "8001".into())
                 .parse()
                 .context("NODE_PORT must be a valid u16")?,
-            log_level: std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into()),
             plugins_dir: std::env::var("PLUGINS_DIR").unwrap_or_else(|_| "./plugins".into()),
             metrics_addr: match std::env::var("METRICS_ADDR") {
                 Ok(s) if s.trim().is_empty() => None, // explicitly disabled
@@ -858,7 +853,6 @@ mod tests {
             "NATS_URL",
             "NODE_PORT",
             "PORT",
-            "LOG_LEVEL",
             "PLUGINS_DIR",
             "METRICS_ADDR",
             "WEBHOOK_ALLOW_PRIVATE_TARGETS",
@@ -904,7 +898,6 @@ mod tests {
         set_required_env();
         let cfg = NodeConfig::from_env().unwrap();
         assert_eq!(cfg.port, 8001);
-        assert_eq!(cfg.log_level, "info");
         assert_eq!(cfg.batch_concurrency, 20);
         assert_eq!(cfg.import_max_concurrent, 2);
         assert_eq!(cfg.plugins_dir, "./plugins");
