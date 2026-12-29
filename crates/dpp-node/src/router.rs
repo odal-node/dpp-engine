@@ -1,11 +1,7 @@
 //! Top-level Axum router for the `dpp-node` single binary.
 
-use axum::{Router, extract::DefaultBodyLimit, middleware, response::Json, routing::get};
-use tower_http::{
-    catch_panic::CatchPanicLayer,
-    request_id::{PropagateRequestIdLayer, SetRequestIdLayer},
-    trace::TraceLayer,
-};
+use axum::{Router, extract::DefaultBodyLimit, response::Json, routing::get};
+use tower_http::catch_panic::CatchPanicLayer;
 
 /// Node-global request body cap (8 MiB). Generous enough for the largest
 /// legitimate body (the integrator's 5 MiB bulk import, which keeps its own
@@ -15,8 +11,7 @@ const NODE_BODY_LIMIT: usize = 8 * 1024 * 1024;
 use dpp_common::{
     http_problem::{self, Problem},
     idempotency::method_not_allowed,
-    metrics::http_metrics_middleware,
-    request_id::{UuidRequestId, inject_request_id},
+    request_id::RequestLayers as _,
 };
 use dpp_identity_service::handlers::did_document::did_document_handler;
 use dpp_identity_service::state::AppState as IdentityState;
@@ -64,15 +59,12 @@ pub fn build(
         .fallback(unserved_path)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(NODE_BODY_LIMIT))
-        .layer(TraceLayer::new_for_http())
-        .layer(middleware::from_fn(http_metrics_middleware))
-        .layer(middleware::from_fn(inject_request_id))
-        .layer(PropagateRequestIdLayer::x_request_id())
-        .layer(SetRequestIdLayer::x_request_id(UuidRequestId))
         // Turn any handler panic into a clean 500 instead of a dropped
-        // connection. The node fuses vault + identity + integrator in one
-        // process, so a panic-to-500 net is worth the outermost layer.
+        // connection: the node fuses vault + identity + integrator in one
+        // process. Inside the request's layers, so that the line it logs carries
+        // the request's id and the 500 is answered with it.
         .layer(CatchPanicLayer::new())
+        .with_request_layers()
 }
 
 /// What the node answers for a path it does not serve, under any mount.

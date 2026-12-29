@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use dpp_common::request_id::forward;
 use dpp_domain::product::ProductIdentity;
 use dpp_types::api_key::ApiKeyScope;
 
@@ -40,7 +41,11 @@ impl VaultHttpClient {
             return false;
         }
         let url = format!("{}/api/v1/dpps?limit=1", self.base_url);
-        match self.client.get(&url).bearer_auth(token).send().await {
+        match forward(self.client.get(&url))
+            .bearer_auth(token)
+            .send()
+            .await
+        {
             Ok(resp) => resp.status().is_success(),
             Err(_) => false,
         }
@@ -54,7 +59,11 @@ impl VaultHttpClient {
             return None;
         }
         let url = format!("{}/api/v1/whoami", self.base_url);
-        let resp = self.client.get(&url).bearer_auth(token).send().await.ok()?;
+        let resp = forward(self.client.get(&url))
+            .bearer_auth(token)
+            .send()
+            .await
+            .ok()?;
         if !resp.status().is_success() {
             return None;
         }
@@ -72,9 +81,7 @@ impl VaultHttpClient {
     ) -> Result<serde_json::Value, VaultClientError> {
         let url = format!("{}/api/v1/dpp", self.base_url);
 
-        let resp = self
-            .client
-            .post(&url)
+        let resp = forward(self.client.post(&url))
             .header("Authorization", format!("Bearer {auth_token}"))
             .json(req)
             .send()
@@ -146,9 +153,7 @@ impl VaultHttpClient {
     ) -> Result<serde_json::Value, VaultClientError> {
         let url = format!("{}/api/v1/dpp/{id}", self.base_url);
 
-        let resp = self
-            .client
-            .put(&url)
+        let resp = forward(self.client.put(&url))
             .header("Authorization", format!("Bearer {auth_token}"))
             .json(req)
             .send()
@@ -206,9 +211,7 @@ impl VaultHttpClient {
         }
 
         let url = format!("{}/api/v1/dpp/by-identity", self.base_url);
-        let resp = self
-            .client
-            .get(&url)
+        let resp = forward(self.client.get(&url))
             .query(&params)
             .bearer_auth(auth_token)
             .send()

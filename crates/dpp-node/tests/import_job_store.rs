@@ -154,21 +154,28 @@ async fn subscribe_to_imports(dal: &dpp_dal::pg::PgDal) {
         .expect("create subscription");
 }
 
-async fn pending_deliveries(dal: &dpp_dal::pg::PgDal) -> Vec<String> {
+/// The event and the request id of each delivery that is due.
+async fn pending_deliveries(dal: &dpp_dal::pg::PgDal) -> Vec<(String, Option<String>)> {
     use dpp_types::webhook::WebhookOutbox;
     dpp_dal::pg::PgWebhookRepo::new(dal.clone())
         .due(100)
         .await
         .expect("read due deliveries")
         .into_iter()
-        .map(|d| d.event_type)
+        .map(|d| (d.event_type, d.request_id))
         .collect()
+}
+
+/// The delivery a [`notice`] of this event owes.
+fn delivery(event_type: &str) -> (String, Option<String>) {
+    (event_type.into(), Some("import-1".into()))
 }
 
 fn notice(event_type: &str) -> dpp_types::state_change::WebhookEvent {
     dpp_types::state_change::WebhookEvent {
         event_type: event_type.into(),
         body: "{}".into(),
+        request_id: Some("import-1".into()),
     }
 }
 
@@ -195,7 +202,10 @@ async fn completing_a_job_queues_its_webhook_deliveries() {
         store.get(id).await.unwrap().status,
         JobStatus::Completed
     ));
-    assert_eq!(pending_deliveries(&pg.dal).await, ["dpp.import.completed"]);
+    assert_eq!(
+        pending_deliveries(&pg.dal).await,
+        [delivery("dpp.import.completed")]
+    );
 }
 
 /// A job that could not finish is marked failed with its reason, and queues
@@ -221,5 +231,8 @@ async fn failing_a_job_records_why_and_queues_its_webhook_deliveries() {
         JobStatus::Failed(reason) => assert_eq!(reason, "the import stopped before it finished"),
         other => panic!("expected a failed job, got {other:?}"),
     }
-    assert_eq!(pending_deliveries(&pg.dal).await, ["dpp.import.failed"]);
+    assert_eq!(
+        pending_deliveries(&pg.dal).await,
+        [delivery("dpp.import.failed")]
+    );
 }
