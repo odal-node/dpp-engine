@@ -892,6 +892,44 @@ async fn the_nodes_own_did_resolves_by_the_did_web_method() {
     assert_eq!(document, served, "both paths must serve the one document");
 }
 
+/// A web page on another origin may read the node's DID document on both of its
+/// paths, while the vault API still answers no origin: this harness configures
+/// no `CORS_ALLOWED_ORIGINS`, so the API sends no `Access-Control-Allow-Origin`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_did_document_answers_any_origin_and_the_vault_api_none() {
+    let (base, _c) = start_db_and_node().await;
+    let client = reqwest::Client::new();
+    const ORIGIN: &str = "https://verify.example";
+
+    for path in ["/identity/.well-known/did.json", "/.well-known/did.json"] {
+        let resp = client
+            .get(format!("{base}{path}"))
+            .header("origin", ORIGIN)
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("GET {path} failed: {e}"));
+        assert_eq!(resp.status(), 200, "{path} must serve the document");
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .map(|v| v.to_str().unwrap()),
+            Some("*"),
+            "{path} must answer any origin"
+        );
+    }
+
+    let resp = client
+        .get(format!("{base}/vault/api/v1/info"))
+        .header("origin", ORIGIN)
+        .send()
+        .await
+        .expect("GET /vault/api/v1/info failed");
+    assert!(
+        resp.headers().get("access-control-allow-origin").is_none(),
+        "the vault API must not answer any origin when none is configured"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn integrator_health_is_mounted_at_integrator_prefix() {
     let (base, _c) = start_db_and_node().await;

@@ -87,6 +87,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   `registry_outbox_recovered_total`, which were already served, and a test keeps its
   names the same as the code's.
 
+- **A web page on any domain can read the node's DID document (#908).** The DID document
+  answered without `Access-Control-Allow-Origin`, so a browser did not let a page on another
+  domain read it, and a page could not check that a file was signed by the key the issuer
+  publishes. It now answers `*` at `/.well-known/did.json`, at `/identity/.well-known/did.json`
+  and from the standalone identity service. The document is public and holds public keys only.
+  `CORS_ALLOWED_ORIGINS` still governs every other route.
+
 ### Removed
 
 - **`odal.unsold_goods_report` is dropped where it is empty (#646, #788).** No release from
