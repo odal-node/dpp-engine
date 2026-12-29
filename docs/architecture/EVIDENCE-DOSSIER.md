@@ -80,13 +80,14 @@ signed payload means the verifier only checks that the signature covers this pay
 | `transfer_chain` | Both signatures of every transfer record verify, in the passport's own chain and in those of the passports it replaced. Both are the issuer's: a node holds no other party's key, so the chain shows what the operator recorded, not that the other party agreed. Not applicable without a chain |
 | `checkpoint` | Not applicable in v1 |
 | `calc_receipts` | Not applicable in v1 |
-| `component_graph` | The embedded tree report shows no integrity violation. A component that was unreachable when the dossier was built is reported as incomplete, not failed |
-| `qualified_seal` | The seal covers the JWS it is served with, recomputed from `signedOverJws` rather than read from the dossier's own `payloadHash`. Not applicable without a seal |
+| `component_graph` | The embedded tree report shows no integrity violation. A component that was unreachable or not published when the dossier was built is reported as incomplete, not failed. `unconfirmed` when the walk stopped at its depth or size limit: there may be more components than the report lists |
+| `qualified_seal` | The seal covers the JWS it is served with, recomputed from `signedOverJws` rather than read from the dossier's own `payloadHash`. Not applicable without a seal. `unconfirmed` when the seal's certificate is revoked or outside its validity period and nothing shows that the seal was made while it was good |
 | `issuer_key` | The keys that signed the manifest and both views are keys the issuer publishes, by a DID document that does not come from the dossier. `unconfirmed` when there is no such document, and when a node cannot read its own: it then asks nobody else, because a copy of the published one may be older than a revocation |
 | `input_fidelity` | The canonical bytes of the input equal the canonical bytes of the parsed dossier (below) |
 
 Exit codes: `0` every check passed or was not applicable, `1` a check failed, `2` the
-input could not be read or parsed, `3` no check failed and `issuer_key` is unconfirmed.
+input could not be read or parsed, `3` no check failed and at least one is unconfirmed:
+`issuer_key`, `qualified_seal` or `component_graph`.
 An issuer that does not answer is `3` or `1`, never `2`: every other check still runs. A
 report from a node of an earlier release has no `issuer_key`, and `odal` counts that as
 unconfirmed.

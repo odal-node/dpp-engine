@@ -1371,10 +1371,11 @@ async fn an_audit_walk_and_its_last_report_outlive_the_process() {
             started_at: started,
             cursor: Some(id),
             checked: 600,
-            sound: 598,
+            sound: 595,
             superseded: 1,
             broken: 1,
             certificate_failed: 0,
+            certificate_unconfirmed: 3,
             unreadable: 0,
             archival_lapsed: 2,
             archival_due: 4,
@@ -1389,6 +1390,7 @@ async fn an_audit_walk_and_its_last_report_outlive_the_process() {
     let progress = progress.expect("the walk is still in flight");
     assert_eq!(progress.cursor, Some(id), "a restart resumes, not restarts");
     assert_eq!(progress.checked, 600, "and keeps the totals it had counted");
+    assert_eq!(progress.certificate_unconfirmed, 3);
     assert_eq!(
         progress.started_at.timestamp(),
         started.timestamp(),
@@ -1404,10 +1406,11 @@ async fn an_audit_walk_and_its_last_report_outlive_the_process() {
     let completed = dpp_types::SealAuditReport {
         completed_at: Utc::now(),
         checked: 1200,
-        sound: 1198,
+        sound: 1195,
         superseded: 1,
         broken: 1,
         certificate_failed: 0,
+        certificate_unconfirmed: 3,
         unreadable: 0,
         archival_lapsed: 2,
         archival_due: 4,
@@ -1434,6 +1437,42 @@ async fn an_audit_walk_and_its_last_report_outlive_the_process() {
          capped list can be cut short while the other is complete, and a reader \
          acting on the renewal list needs to know which"
     );
+}
+
+/// A walk begun by a release that did not count unconfirmed certificates put
+/// those seals under other counts, so it starts over. The finished report beside
+/// it is still read.
+#[tokio::test]
+async fn a_walk_begun_without_the_unconfirmed_count_starts_over() {
+    use dpp_types::SealAuditStore as _;
+
+    let _pg = start_pg().await;
+    let store = dpp_dal::pg::PgSealAuditRepo::new(_pg.dal.clone());
+    let progress: dpp_types::SealAuditProgress = serde_json::from_value(serde_json::json!({
+        "startedAt": "2026-12-29T00:00:00Z", "cursor": PassportId::new(), "checked": 600,
+        "sound": 600, "superseded": 0, "broken": 0, "certificateFailed": 0,
+        "certificateUnconfirmed": 0, "unreadable": 0, "brokenPassports": [],
+    }))
+    .expect("a walk in flight");
+    let report: dpp_types::SealAuditReport = serde_json::from_value(serde_json::json!({
+        "completedAt": "2026-12-28T00:00:00Z", "checked": 1200, "sound": 1200,
+        "superseded": 0, "broken": 0, "certificateFailed": 0, "unreadable": 0,
+        "brokenPassports": [], "truncated": false,
+    }))
+    .expect("a report of an earlier release");
+    store.complete(&report).await.expect("complete");
+    store.save_progress(&progress).await.expect("save progress");
+    let (walk, _) = store.load().await.expect("load");
+    assert!(walk.is_some(), "a walk of this release resumes");
+
+    sqlx::query("UPDATE odal.seal_audit_state SET progress = progress - 'certificateUnconfirmed'")
+        .execute(_pg.dal.pool())
+        .await
+        .expect("as the earlier release wrote it");
+
+    let (walk, kept) = store.load().await.expect("load");
+    assert!(walk.is_none(), "{walk:?}");
+    assert_eq!(kept.expect("the report stays").checked, 1200);
 }
 
 /// **A pass describes the seals that existed when it started.**
@@ -1530,24 +1569,18 @@ async fn a_walk_skips_seals_written_after_it_began() {
     assert_eq!(orphaned[0].passport_id, ids[0]);
 }
 
-/// **A seal whose certificate was not valid when it was made is found by the
-/// audit, and is not called broken.**
+/// **A certificate expired by a believed time is not a failed seal.**
 ///
-/// The condition #329 was filed for. The signature holds and the seal covers its
-/// passport perfectly — every count the node reports says healthy — while the
-/// certificate that made it had expired before the attested moment, which
-/// ETSI EN 319 102-1 reports as `TOTAL-FAILED`.
+/// The time stamp shows the seal existed before it, not that it was made after
+/// the certificate expired, so ETSI EN 319 102-1 leaves it `INDETERMINATE`.
 ///
 /// The tamper is the cheapest one that produces the state: the seal
 /// certificate's validity window is moved into the past. **The CMS signature
 /// does not break**, because it covers the signed attributes and not the
 /// certificate travelling beside them — the same asymmetry that lets a
 /// relabelled issuer through, one field along.
-///
-/// Counted apart from `broken` on purpose: a broken seal is worth replacing, and
-/// this one is not, since the replacement would come from the same certificate.
 #[tokio::test]
-async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken() {
+async fn a_certificate_expired_by_a_believed_time_is_neither_failed_nor_broken() {
     use der::{Decode as _, Encode as _};
     use dpp_types::SealInspector as _;
 
@@ -1693,10 +1726,8 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
             audit.certificate_failed, 0,
             "a time from an authority nobody lists settles nothing"
         );
-        assert_eq!(
-            audit.sound, 1,
-            "so the seal is still sound — unproven is not failed"
-        );
+        assert_eq!(audit.certificate_unconfirmed, 1, "unproven is not failed");
+        assert_eq!(audit.sound, 0, "nor sound: the certificate has expired");
     }
 
     // And an inspector whose lists *do* name that authority as qualified, which
@@ -1759,7 +1790,7 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
         dpp_types::UnsealedCounts::default()
     );
 
-    // ── The audit sees it, and files it apart from broken ───────────────────
+    // ── The audit reads it: the time proves no order, so nothing failed ─────
     let (audit, _) = dpp_node::infra::seal_drain::audit_seals_once(
         &outbox_dyn,
         &inspector,
@@ -1772,14 +1803,12 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
     .await
     .expect("the batch is readable");
     assert_eq!(
-        audit.certificate_failed, 1,
-        "the certificate was not valid at the attested moment"
+        audit.certificate_failed, 0,
+        "the seal may have been made while the certificate was good, and stamped later"
     );
-    assert_eq!(
-        audit.broken, 0,
-        "and this is not a broken seal: replacing it would buy another from the same certificate"
-    );
-    assert_eq!(audit.sound, 0, "nor is it sound");
+    assert_eq!(audit.broken, 0);
+    assert_eq!(audit.certificate_unconfirmed, 1);
+    assert_eq!(audit.sound, 0);
 
     // ── And the verdict says which, in the standard's words ─────────────────
     let standing = inspector
@@ -1789,14 +1818,14 @@ async fn a_seal_made_under_an_invalid_certificate_is_found_and_not_called_broken
         &inspector.binding(&stored, &expected_digest),
         Some(&standing),
     );
+    assert!(standing.judged_at.attested);
     assert_eq!(
         status.indication,
-        dpp_types::ValidationIndication::TotalFailed
+        dpp_types::ValidationIndication::Indeterminate
     );
     assert_eq!(
         status.sub_indication,
-        Some(dpp_types::ValidationSubIndication::Expired),
-        "an attested time proves the seal was made after the window closed"
+        Some(dpp_types::ValidationSubIndication::OutOfBoundsNoPoe)
     );
 }
 

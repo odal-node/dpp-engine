@@ -8302,7 +8302,7 @@ components:
           description: |-
             Who stamped `attestedSealedAt`, and what the EU Trusted Lists say of them: Regulation (EU) No 910/2014 Art. 42 and Art. 41(2), via the `TSA/QTST` service type.
 
-            **This decides whether the time is believed.** `certificate.judgedAt.attested` is `true` only when this is `qualifiedAtStamping`. Otherwise the time is still shown and the certificate is judged against this node's own clock and reported as unproven (`outOfBoundsNoPoe`, not `expired`) so a token minted by an authority nobody lists cannot turn an out-of-window certificate into anything but an open question.
+            **This decides whether the time is believed.** `certificate.judgedAt.attested` is `true` only when this is `qualifiedAtStamping`. Otherwise the time is still shown and the certificate is judged against this node's own clock, so a token minted by an authority nobody lists cannot choose the moment the certificate is judged at.
 
             **Read `consulted` and `unchecked` before acting on a `notListed` standing**, for the reason given on `qualification`.
 
@@ -8822,7 +8822,10 @@ components:
             Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check
             that does not apply to this dossier. `unconfirmed` is one that applies and
             could not be made, and the dossier is not verified without it: `issuer_key`,
-            when the issuer's published DID document could not be read.
+            when the issuer's published DID document could not be read; `qualified_seal`,
+            when the seal's certificate is revoked or outside its validity period and
+            nothing shows that the seal was made while it was good; `component_graph`,
+            when the component walk stopped at a limit.
     PassportRegistryView:
       type: object
       description: 'EU-registry state for one passport. `configured: false` means this deployment has no registry queues at all: reported instead of a row of zeros, which would read as "everything is registered".'
@@ -11785,11 +11788,13 @@ components:
 
             `hashFailure`: a hash of signed data does not match. Reported for a seal that is intact over a *different* digest, because validating **this passport's current signature** against it fails on the hash. The seal remains a sound attestation of the signature it does cover, which is why the node counts it apart and refuses to repair it.
 
-            `revoked`, `expired`, `notYetValid`: with `totalFailed`. At the time a time stamp in the seal states, the signing certificate was already revoked, had expired, or was not valid yet.
+            `notYetValid`: with `totalFailed`. A time stamp in the seal shows that it existed before the signing certificate was valid.
 
-            `revokedNoPoe`: with `indeterminate`. The certificate is revoked, and nothing in the seal proves on which side of the revocation it was made.
+            `revoked`, `expired`: not answered by this node. Both need proof that the seal was made after the certificate was revoked or had expired, which takes a time stamp over the content, applied before signing. The node reads none. A signature time stamp only shows that the seal existed before the time it states.
 
-            `outOfBoundsNoPoe`: with `indeterminate`. The certificate is outside its validity window, and nothing in the seal proves that it was made inside it. The ordinary state of an old seal without a time stamp this node believes.
+            `revokedNoPoe`: with `indeterminate`. The certificate is revoked, and nothing shows that the seal was made before that. A revocation later than a time stamp this node believes does not count, because the seal existed before it; `certificate.revocation` still shows it.
+
+            `outOfBoundsNoPoe`: with `indeterminate`. The certificate is outside its validity window at the judged time (see `certificate.judgedAt`), and nothing shows that the seal was made inside it. The ordinary state of an old seal without a time stamp this node believes.
 
             `tryLater`: with `indeterminate`. The seal carries no usable revocation information, so the question could not be asked. **The ordinary answer for a sound seal** below `B-LT`, and not a defect.
 
@@ -11839,7 +11844,7 @@ components:
           description: |-
             True when the moment came from a timestamp token inside the seal, whose signature and imprint were both checked. False means it is the node's own clock: the validation time, not the signing time.
 
-            This separates a failure from an open question. ETSI EN 319 102-1 treats a time nothing proves as no time at all, which is why a verdict resting on an unattested moment is reported with a `NO_POE` sub-indication rather than as `totalFailed`. Without it, every seal whose certificate has since expired (eventually all of them) would read as invalid.
+            An attested time shows that the seal existed before it, not that it was made then. A certificate not yet valid at that time is therefore a failure. One already expired or revoked at that time is not: the seal may have been made while it was good and stamped later. ETSI EN 319 102-1 reports that as `indeterminate` with a `NO_POE` sub-indication, attested or not.
     RevocationStanding:
       type: object
       description: |-
@@ -12237,6 +12242,7 @@ components:
         - superseded
         - broken
         - certificateFailed
+        - certificateUnconfirmed
         - unreadable
         - archivalLapsed
         - archivalDue
@@ -12256,7 +12262,7 @@ components:
         sound:
           type: integer
           description: |-
-            Seals covering their passport's current signature.
+            Seals covering their passport's current signature, with nothing against their certificate. One that is revoked or outside its validity period is counted in `certificateUnconfirmed` instead, unless a time stamp shows that the seal existed while the certificate was good.
 
             In EN 319 102-1's terms this is `indeterminate`, **not** `totalPassed`: nothing about these seals has failed, and their certificates have not been validated by this node. See `validation` on `GET /vault/api/v1/dpp/{dppId}/seal`.
         superseded:
@@ -12274,11 +12280,19 @@ components:
         certificateFailed:
           type: integer
           description: |-
-            Seals whose signature is sound and whose **certificate** was not, at the moment they were made: revoked before sealing, or outside its validity window, with an attested time to prove the order. `totalFailed` with a certificate sub-indication.
+            Seals whose signature is sound and whose **certificate** was not yet valid at an attested time, which shows the seal existed before the certificate did. `totalFailed` / `notYetValid`.
 
-            Counted apart from `broken` because the two need opposite responses. A broken seal is worth replacing; a seal made under a revoked certificate would only be replaced by another from the same certificate, so `POST /vault/api/v1/dpp/{dppId}/seal/repair` refuses it and says why.
+            Counted apart from `broken` because the two need opposite responses. A broken seal is worth replacing; this one would only be replaced by another from the same certificate, so `POST /vault/api/v1/dpp/{dppId}/seal/repair` refuses it and says why.
 
-            Where nothing attests when the seal was made, the same observation is *indeterminate* rather than a failure and the seal stays in `sound`: a certificate that has expired since is the ordinary state of an old seal.
+            A certificate revoked or expired by the judged time is *indeterminate*, not a failure: see `certificateUnconfirmed`.
+        certificateUnconfirmed:
+          type: integer
+          description: |-
+            Seals covering their passport's current signature whose certificate is revoked or outside its validity period, with nothing showing that the seal was made while it was good. `indeterminate` with `revokedNoPoe` or `outOfBoundsNoPoe`: neither sound nor failed.
+
+            The number grows with time on a node whose seals carry no time stamp this node believes, because every certificate expires. The evidence dossier of such a passport answers `unconfirmed` for its seal.
+
+            `0` in a report stored by a release that did not count these, where they are in `sound`. The next completed pass corrects it.
         unreadable:
           type: integer
           description: |-

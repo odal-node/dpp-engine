@@ -445,13 +445,14 @@ fn verdict_of(
     (standing, status)
 }
 
-/// **A qualified authority's time proves the certificate had expired.**
+/// **A qualified authority's time does not make an expired certificate a failure.**
 ///
-/// The settled case: the window is outside and the time that says so is believed,
-/// so this is `TOTAL-FAILED` / `EXPIRED`. The control for the test below, and what
-/// shows the gate lets a believed time through rather than blocking every one.
+/// The time is believed, and it shows the seal existed before it, not that the
+/// seal was made after the certificate expired. The control for the test below,
+/// and what shows the gate lets a believed time through rather than blocking
+/// every one.
 #[test]
-fn a_qualified_authoritys_time_makes_an_expired_certificate_a_failure() {
+fn a_certificate_expired_by_a_qualified_authoritys_time_is_indeterminate() {
     let ca = timestamp_ca("Test Timestamp CA");
     let authority = authority_issued_by(&ca);
     let (seal, _dir) = expired_seal_stamped_by(&authority);
@@ -464,10 +465,10 @@ fn a_qualified_authoritys_time_makes_an_expired_certificate_a_failure() {
     let (standing, status) = verdict_of(&inspector, &stored(&seal));
 
     assert!(standing.judged_at.attested, "{standing:?}");
-    assert_eq!(status.indication, ValidationIndication::TotalFailed);
+    assert_eq!(status.indication, ValidationIndication::Indeterminate);
     assert_eq!(
         status.sub_indication,
-        Some(ValidationSubIndication::Expired)
+        Some(ValidationSubIndication::OutOfBoundsNoPoe)
     );
 }
 

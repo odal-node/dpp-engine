@@ -102,6 +102,30 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **A seal that was time-stamped late is no longer reported as failed (#882).** When a
+  seal's signature time stamp showed its certificate already expired or revoked, the
+  node answered `totalFailed`. A time stamp only shows that the seal existed before that
+  time, so a seal made while the certificate was good got the same answer. It now answers
+  `indeterminate` with `outOfBoundsNoPoe` or `revokedNoPoe`; `revoked` and `expired` are
+  no longer answered, and `notYetValid` still fails. A certificate revoked after a
+  believed time stamp is no longer answered `revokedNoPoe`, because the stamp is the proof.
+- **The seal audit counts seals with a revoked or expired certificate on their own (#882).**
+  `audit` on `GET /vault/api/v1/seal` has a new count, `certificateUnconfirmed`, for seals
+  whose certificate is revoked or outside its validity period with nothing showing that the
+  seal was made while it was good. They were counted as `sound`, or as `certificateFailed`
+  when a time stamp was dated after that. The gauge is `seal_certificate_unconfirmed`, and
+  `odal seal status` shows the number.
+- **A dossier no longer passes a seal whose certificate is revoked or has expired (#882).**
+  Without a believed time stamp inside the certificate's life, nothing shows that such a
+  seal was made while the certificate was good, and the dossier read as verified all the
+  same. `qualified_seal` is now `unconfirmed`, and `odal verify` exits `3`. A seal stamped
+  while its certificate was good passes as before, also after the certificate has expired.
+- **A dossier whose component walk stopped at a limit no longer reads as verified.**
+  `component_graph` was "not applicable" when the walk reached its depth or size limit,
+  although part of the tree was never looked at. It is now `unconfirmed`, saying there may
+  be more components than the report lists, and `odal verify` exits `3`. A tampered
+  component still fails, and one that was unreachable or not published is still reported
+  as incomplete.
 - **A second-life battery imports from CSV without a placing date (#633).** A row whose
   `batteryStatus` is `re-used`, `repurposed` or `remanufactured` was refused without
   `placedOnMarketDate`, although publish accepts such a battery. The importer now reads the
