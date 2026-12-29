@@ -41,6 +41,7 @@ async fn walk(body: Value, proof: &str, pages: HashMap<String, Value>) -> (bool,
     let report = verify_tree(
         &[root],
         |url: String| ready(pages.get(&url).cloned().ok_or(())),
+        |_, _| ready(None),
         6,
         DEFAULT_NODE_CAP,
     )

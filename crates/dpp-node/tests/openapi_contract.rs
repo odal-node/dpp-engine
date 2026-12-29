@@ -3539,7 +3539,7 @@ mod fixtures {
         job_status::{JobProgress, JobStatusResponse},
     };
     use dpp_vault::{
-        domain::verify::{NodeReport, RefUnverifiable, TreeReport},
+        domain::verify::{NodeReport, RefUnverifiable, SignatureStatus, TreeReport},
         handlers::{
             amend::AmendRequest,
             create::CreatePassportRequest,
@@ -4594,12 +4594,15 @@ mod fixtures {
             path: vec!["root".into(), "cell".into()],
             verified: false,
             reason: Some(RefUnverifiable::HashMismatch),
+            signature: Some(SignatureStatus::Invalid),
+            signed_by: Some("did:web:maker.example".into()),
         }
     }
 
     pub fn tree_report() -> TreeReport {
         TreeReport {
             verified: false,
+            signatures: Some(SignatureStatus::Invalid),
             nodes: vec![tree_node_report()],
         }
     }

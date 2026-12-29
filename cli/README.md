@@ -203,7 +203,7 @@ keeps an append-only history.
 | `odal passport lint <id>` | Re-run the advisory plausibility checks and store the findings. Also reports publish readiness | write |
 | `odal passport history <id>` | Show the hash-chained audit trail | read |
 | `odal passport stats <id> [--days 30]` | Scan and QR-render counts for one passport | read |
-| `odal passport tree <id>` | Walk the component (BOM) tree and check each node against the hash its parent pinned. An integrity check, not a signature check | read |
+| `odal passport tree <id>` | Walk the component (BOM) tree and check each node against the hash its parent pinned, and its signature against the issuer's `did:web` document. A broken node or an invalid signature fails the command; an `unconfirmed` signature is shown and does not | read |
 | `odal passport find --product-group --identifier [--batch]` | Look a passport up by product identifier (GTIN-14, identification link or DID) and batch | read |
 | `odal passport export [--format json\|csv] [--status] [-o]` | Export every matching passport. `--status` takes `draft`, `active`, `suspended`, `superseded`, `retired` or `deactivated` | read |
 | `odal passport evidence <id> [-o]` | Generate and store a signed evidence dossier. The output is the stored record: the dossier, with the id and hash the node stored it under. `odal verify` takes it as it is | write |

@@ -687,21 +687,32 @@ paths:
       summary: Recursively verify a passport's component tree (BOM)
       description: |
         Walks the passport's `componentRefs` breadth-first, fetching each node
-        and checking its public JWS against the pinned hash. Fails closed on
-        every ambiguity, bounded by a depth cap, a total-node cap and a cap on the
-        size of the report; the report names the path from the root to any broken
-        node.
+        and checking its public JWS against the pinned hash, then the signature
+        of each node whose pin matched. Fails closed on every ambiguity, bounded
+        by a depth cap, a total-node cap and a cap on the size of the report; the
+        report names the path from the root to any broken node.
 
         A supplier decides how long its components' addresses are, and each entry
-        repeats the ones above it. The walk therefore ends when the paths in the
-        report reach 4 MB as JSON, or when the references queued to be walked do.
+        repeats the ones above it. The walk therefore ends when the paths and
+        signers in the report reach 4 MB as JSON, or when the references queued
+        to be walked do.
         The last entry then has the reason `nodeCapExceeded`, `verified` is false,
         and what was still to be walked has no entry. A tree within the other two
         caps, with addresses of up to 2 KB and 1,900 references in all, never gets
         there.
 
-        Integrity only: this proves each node's signed public view is unchanged
-        (hash pin), not the cryptographic validity of the signature.
+        A node's `verified` says that its signed public view is unchanged: it was
+        fetched, it is published and it matches the pin. Its `signature` says in
+        addition whether that view is validly signed: the `did:web` document of
+        the issuer the proof's `kid` names is read, and the pinned proof is
+        checked under the key it lists. A `valid` signature says who signed, not
+        that the signer is the maker of the component or is trusted. An `invalid`
+        one makes the report's `verified` false. An `unconfirmed` one does not,
+        and is never to be read as verified: the issuer's document could not be
+        read, the proof names no `did:web`, its algorithm is one this node does
+        not verify, or it is an issuer beyond the 32 one walk asks. A document
+        read is kept for five minutes, and read again when it does not list the
+        key a proof names.
       tags:
         - DPP Management
       security:
@@ -7962,7 +7973,14 @@ components:
       properties:
         verified:
           type: boolean
-          description: True iff every visited node verified.
+          description: True iff every visited node verified and no signature is invalid.
+        signatures:
+          type: string
+          enum:
+            - valid
+            - invalid
+            - unconfirmed
+          description: 'The worst of the nodes'' `signature` answers: `invalid`, then `unconfirmed`, then `valid`. Absent when no node has one.'
         nodes:
           type: array
           items:
@@ -7993,6 +8011,16 @@ components:
             - nodeCapExceeded
             - malformedRef
           description: 'The failure reason when `verified` is false. `nodeCapExceeded` stands for each limit of the walk: the nodes fetched, the components one node may list, the references queued, and the size of the report.'
+        signature:
+          type: string
+          enum:
+            - valid
+            - invalid
+            - unconfirmed
+          description: 'Present on a node whose pin matched. `valid`: the signature verifies under a key the issuer''s DID document lists. `invalid`: the document was read, and the signature does not verify, or the document does not list the key the `kid` names. `unconfirmed`: the question could not be put, for instance because the document could not be read.'
+        signedBy:
+          type: string
+          description: The `did:web` the `kid` of the node's proof names. Absent when the proof names none. It is stated by the component's supplier, and only a `valid` signature shows that its holder signed.
     TransferRecord:
       type: object
       required:
@@ -8812,7 +8840,8 @@ components:
             when the issuer's published DID document could not be read; `qualified_seal`,
             when the seal's certificate is revoked or outside its validity period and
             nothing shows that the seal was made while it was good; `component_graph`,
-            when the component walk stopped at a limit.
+            when the component walk stopped at a limit, or when a component's
+            signature could not be confirmed.
     PassportRegistryView:
       type: object
       description: 'EU-registry state for one passport. `configured: false` means this deployment has no registry queues at all: reported instead of a row of zeros, which would read as "everything is registered".'

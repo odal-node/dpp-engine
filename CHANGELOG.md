@@ -67,6 +67,17 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   erase. Only the bytes go: the hash, the citations, the figure and a record of the erasure stay, and the export
   names the day a document was erased.
 
+- **The component tree check verifies each component's signature (#680).**
+  `GET /vault/api/v1/dpp/{dppId}/verify-tree`, and the same report in an evidence dossier,
+  compared each component with the hash its parent pinned and never checked who signed it.
+  Each component whose pin matches now has a `signature`, `valid`, `invalid` or
+  `unconfirmed`, and `signedBy`, the `did:web` its proof names, whose DID document is read
+  to check it. The report has the worst answer as `signatures`. An invalid signature makes
+  `verified` false and fails `component_graph`; one that could not be confirmed leaves
+  `verified` as it was and makes `component_graph` `unconfirmed`. A `valid` signature says
+  who signed, not that the signer is the maker or is trusted. `odal passport tree` prints
+  the answers.
+
 ### Removed
 
 - **`odal.unsold_goods_report` is dropped where it is empty (#646, #788).** No release from
@@ -170,6 +181,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   finding for a missing responsible operator, the answers of `registry/abandon` and the
   `404` for an unknown product group had the same mistake, and so did descriptions
   throughout the API description. A test now fails for a route that nothing serves.
+- **A `did:web` is turned into an address as dpp-core does it (#680).** The node had two
+  copies of that rule, and both accepted identifiers that the did:web method does not
+  allow: an IP address, a host with an underscore or a trailing dot, a port of `0`, an
+  escape other than the port's `%3A`. Such a DID has no address now, so its document is not
+  read. That applies to the issuers of credentials, dossiers and components and to the
+  other party of a transfer.
+- **`odal passport tree` names a broken component by its path (#680).** It showed every one
+  as `(root)`, because it read the path as text and the node sends a list.
 
 ## [0.18.0] - 2026-12-27
 

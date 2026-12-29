@@ -58,6 +58,8 @@ mod transfer;
 
 use std::sync::Arc;
 
+use crate::middleware::credential::CredentialDirectory;
+
 use dpp_common::event::{DppEvent, EventBus};
 use dpp_domain::passport::{Passport, PassportId};
 use dpp_domain::{
@@ -161,6 +163,9 @@ pub struct PassportService {
     /// Persistence for generated evidence dossiers. `None` disables the
     /// evidence-generation endpoint (test doubles without an evidence store).
     pub evidence_store: Option<Arc<dyn EvidenceDossierRepository>>,
+    /// Where the component-tree walk reads the DID documents of the issuers its
+    /// components name. `None` (test doubles) asks nobody.
+    pub issuer_directory: Option<Arc<dyn CredentialDirectory>>,
     /// This operator's own legal identity, sourced from `OperatorConfig` at
     /// startup and stamped onto every EU registry registration payload.
     pub operator: OperatorIdentity,
@@ -261,6 +266,7 @@ impl PassportService {
             transfer_store: None,
             transfer_outbox: None,
             evidence_store: None,
+            issuer_directory: None,
             operator,
             registry_reader: None,
             webhooks: None,
@@ -301,6 +307,14 @@ impl PassportService {
     #[must_use]
     pub fn with_transfer_store(mut self, store: Arc<dyn TransferStore>) -> Self {
         self.transfer_store = Some(store);
+        self
+    }
+
+    /// Provide the lookup of issuer DID documents that the component-tree walk
+    /// checks signatures against. Without it they are reported `unconfirmed`.
+    #[must_use]
+    pub fn with_issuer_directory(mut self, directory: Arc<dyn CredentialDirectory>) -> Self {
+        self.issuer_directory = Some(directory);
         self
     }
 

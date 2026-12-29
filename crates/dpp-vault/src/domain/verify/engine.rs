@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use super::jws::{resolve_public_key, verify_jws_content};
 use super::transfer_chain::verify_transfer_chain;
+use super::tree::SignatureStatus;
 
 /// A dossier that could not even be parsed — distinct from a dossier that
 /// parsed fine but failed one or more checks (that's a [`VerificationReport`]
@@ -411,28 +412,47 @@ fn component_graph_status(report: &serde_json::Value) -> CheckStatus {
     const TAMPER: [&str; 3] = ["hashMismatch", "cycle", "malformedRef"];
     const LIMIT: [&str; 2] = ["depthExceeded", "nodeCapExceeded"];
 
-    let unverified: Vec<&serde_json::Value> = report
+    let nodes = report
         .get("nodes")
         .and_then(serde_json::Value::as_array)
         .map(Vec::as_slice)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let unverified: Vec<&serde_json::Value> = nodes
         .iter()
         .filter(|n| n.get("verified").and_then(serde_json::Value::as_bool) == Some(false))
         .collect();
+    // A report written before signatures were checked states none.
+    let signed = |wanted: SignatureStatus| {
+        nodes.iter().find(|n| {
+            n.get("signature")
+                .and_then(|v| SignatureStatus::deserialize(v).ok())
+                == Some(wanted)
+        })
+    };
+    let path = |node: &serde_json::Value| {
+        node.get("path")
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "unknown".into())
+    };
 
-    if unverified.is_empty() {
-        return CheckStatus::Pass;
-    }
     if let Some(bad) = unverified.iter().find(|n| {
         n.get("reason")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|r| TAMPER.contains(&r))
     }) {
-        let path = bad
-            .get("path")
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "unknown".into());
-        return CheckStatus::Fail(format!("component tree integrity violation at {path}"));
+        return CheckStatus::Fail(format!(
+            "component tree integrity violation at {}",
+            path(bad)
+        ));
+    }
+    if let Some(bad) = signed(SignatureStatus::Invalid) {
+        return CheckStatus::Fail(format!(
+            "component signature does not verify at {}, although it names {}",
+            path(bad),
+            bad.get("signedBy")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown")
+        ));
     }
     if unverified.iter().any(|n| {
         n.get("reason")
@@ -444,6 +464,15 @@ fn component_graph_status(report: &serde_json::Value) -> CheckStatus {
              report lists"
                 .into(),
         );
+    }
+    if let Some(open) = signed(SignatureStatus::Unconfirmed) {
+        return CheckStatus::Unconfirmed(format!(
+            "the signature of a component could not be confirmed, first at {}",
+            path(open)
+        ));
+    }
+    if unverified.is_empty() {
+        return CheckStatus::Pass;
     }
     CheckStatus::Absent(format!(
         "{} component(s) could not be verified at snapshot time (unreachable or not published)",
@@ -1328,6 +1357,102 @@ mod tests {
                 CheckStatus::Fail(_)
             ));
         }
+    }
+
+    fn graded(nodes: serde_json::Value) -> CheckStatus {
+        let dossier = with_graph(
+            &SigningKey::from_bytes(&[9u8; 32]),
+            serde_json::json!({ "verified": false, "nodes": nodes }),
+        );
+        by_name(
+            &verify_dossier(&dossier, own_document(&dossier), None),
+            "component_graph",
+        )
+        .clone()
+    }
+
+    fn signed(signature: &str) -> serde_json::Value {
+        serde_json::json!({
+            "path": ["u://pack", "u://cell"],
+            "verified": true,
+            "signature": signature,
+            "signedBy": "did:web:maker.example",
+        })
+    }
+
+    fn broken(reason: &str) -> serde_json::Value {
+        serde_json::json!({ "path": ["u://c"], "verified": false, "reason": reason })
+    }
+
+    #[test]
+    fn an_invalid_component_signature_fails_and_names_the_path_and_the_signer() {
+        for others in ["unreachable", "depthExceeded", "nodeCapExceeded"] {
+            let status = graded(serde_json::json!([broken(others), signed("invalid")]));
+            let CheckStatus::Fail(reason) = status else {
+                panic!("{others}: {status:?}");
+            };
+            assert!(reason.contains(r#"["u://pack","u://cell"]"#), "{reason}");
+            assert!(reason.contains("did:web:maker.example"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_tampered_component_is_reported_before_an_invalid_signature() {
+        let status = graded(serde_json::json!([
+            signed("invalid"),
+            broken("hashMismatch")
+        ]));
+        assert!(
+            matches!(&status, CheckStatus::Fail(r) if r.contains("integrity violation")),
+            "{status:?}"
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_component_signature_leaves_the_check_unconfirmed() {
+        for nodes in [
+            serde_json::json!([signed("unconfirmed")]),
+            serde_json::json!([broken("unreachable"), signed("unconfirmed")]),
+        ] {
+            let status = graded(nodes);
+            assert!(
+                matches!(&status, CheckStatus::Unconfirmed(r) if r.contains("signature")),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_walk_limit_is_reported_before_an_unconfirmed_signature() {
+        let status = graded(serde_json::json!([
+            signed("unconfirmed"),
+            broken("depthExceeded")
+        ]));
+        assert!(
+            matches!(&status, CheckStatus::Unconfirmed(r) if r.contains("stopped at a limit")),
+            "{status:?}"
+        );
+    }
+
+    #[test]
+    fn valid_signatures_change_nothing_in_the_grading() {
+        assert_eq!(
+            graded(serde_json::json!([signed("valid")])),
+            CheckStatus::Pass
+        );
+        let status = graded(serde_json::json!([signed("valid"), broken("unreachable")]));
+        assert!(matches!(status, CheckStatus::Absent(_)), "{status:?}");
+    }
+
+    /// A dossier stored before signatures were checked states none.
+    #[test]
+    fn a_report_without_signature_fields_is_graded_as_before() {
+        let ok = serde_json::json!({ "path": ["u://c"], "verified": true });
+        assert_eq!(graded(serde_json::json!([ok])), CheckStatus::Pass);
+        let status = graded(serde_json::json!([ok, broken("unreachable")]));
+        assert!(matches!(status, CheckStatus::Absent(_)), "{status:?}");
+        let status = graded(serde_json::json!([ok, broken("cycle")]));
+        assert!(matches!(status, CheckStatus::Fail(_)), "{status:?}");
     }
 
     /// A seal must cover the full view this dossier carries. The section names the

@@ -3395,11 +3395,10 @@ async fn node_signing_under_ec_key(
     let key = dpp_crypto::jws::PublicKey::from_jwk(jwk).expect("the published JWK is a key");
     dpp_crypto::jws::verify_jws(&proof, &key).expect("the proof verifies under the published key");
 
-    // Cited as a component of another passport, it verifies. The tree walk checks a
-    // component against its pin, the SHA-256 of the public proof the citing passport
-    // recorded, and never the signature, so what the curve can change here is the
-    // proof the public view serves. The route fetches only public HTTPS addresses, so
-    // the walk the route runs is given this node's public view under the address a
+    // Cited as a component of another passport, it verifies: its pin, the SHA-256 of
+    // the public proof the citing passport recorded, and its signature, under the DID
+    // document the node serves. The route fetches only public HTTPS addresses, so the
+    // walk the route runs is given this node's public view under the address a
     // supplier's citation would name.
     let cited = format!("https://supplier.example/dpp/{id}");
     let refs = [dpp_domain::passport::ComponentRef {
@@ -3411,6 +3410,12 @@ async fn node_signing_under_ec_key(
         role: None,
     }];
     let public_view = format!("{base}/vault/public/dpp/{id}");
+    use dpp_vault::middleware::credential::CredentialDirectory as _;
+    let node_did = did_document["id"].as_str().expect("a DID").to_owned();
+    let issuers = ServedDidDirectory {
+        node_did: node_did.clone(),
+        did_json_url: format!("{base}/identity/.well-known/did.json"),
+    };
     let tree = dpp_vault::domain::verify::verify_tree(
         &refs,
         |uri| {
@@ -3422,6 +3427,10 @@ async fn node_signing_under_ec_key(
                 let view = client.get(public_view).send().await.map_err(|_| ())?;
                 view.json().await.map_err(|_| ())
             }
+        },
+        |did: String, _now: bool| {
+            let issuers = &issuers;
+            async move { issuers.did_document(&did).await }
         },
         dpp_domain::graph::DEFAULT_DEPTH_CAP,
         dpp_vault::domain::verify::DEFAULT_NODE_CAP,
@@ -3435,6 +3444,10 @@ async fn node_signing_under_ec_key(
     );
     assert_eq!(tree.nodes[0].path, [cited], "{tree:?}");
     assert!(tree.nodes[0].verified, "{tree:?}");
+    let valid = Some(dpp_vault::domain::verify::SignatureStatus::Valid);
+    assert_eq!(tree.nodes[0].signature, valid, "{tree:?}");
+    assert_eq!(tree.nodes[0].signed_by, Some(node_did), "{tree:?}");
+    assert_eq!(tree.signatures, valid, "{tree:?}");
 
     // A stored evidence dossier verifies under the DID document the node serves.
     let evidence = client
