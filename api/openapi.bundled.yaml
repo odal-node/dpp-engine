@@ -688,8 +688,17 @@ paths:
       description: |
         Walks the passport's `componentRefs` breadth-first, fetching each node
         and checking its public JWS against the pinned hash. Fails closed on
-        every ambiguity, bounded by a depth cap and a total-node cap; the report
-        names the path from the root to any broken node.
+        every ambiguity, bounded by a depth cap, a total-node cap and a cap on the
+        size of the report; the report names the path from the root to any broken
+        node.
+
+        A supplier decides how long its components' addresses are, and each entry
+        repeats the ones above it. The walk therefore ends when the paths in the
+        report reach 4 MB as JSON, or when the references queued to be walked do.
+        The last entry then has the reason `nodeCapExceeded`, `verified` is false,
+        and what was still to be walked has no entry. A tree within the other two
+        caps, with addresses of up to 2 KB and 1,900 references in all, never gets
+        there.
 
         Integrity only: this proves each node's signed public view is unchanged
         (hash pin), not the cryptographic validity of the signature.
@@ -3937,8 +3946,9 @@ paths:
         Unauthenticated read of a published passport. Used by the resolver
         service internally. Returns 404 for drafts, 410 for suspended.
 
-        A passport that has been superseded serves the record that replaced it,
-        so the body's `id` is not always `dppId`: see the 200 below.
+        A passport that has been superseded answers with the record that replaced
+        it, so the body's `id` is not always `dppId`, and a 410 can be about the
+        replacement: see the 200 and the 410 below.
       tags:
         - Public (Vault)
       security: []
@@ -3964,6 +3974,8 @@ paths:
 
             What is served is the successor's own signed public view, and its `supersedesId` names the passport that was asked for: the pointer is part of a document the reader can verify rather than a claim beside one. The chain is followed rather than stepped once, so `A → B → C` serves `C` when `A` is scanned.
 
+            A replacement that is itself at the end of its life or its retention still stands for the passport it replaced, and is what is served.
+
             A superseded passport whose successor is **not published yet** keeps serving its own frozen view, as does one retired or deactivated with no replacement at all. In that view `status` reads as it did at publish, because the body is the payload `publicJwsSignature` was computed over.
 
             When (and only when) the body is a different record from the one asked for, the response carries `Content-Location` naming where that record lives (RFC 9110 §8.7). Its **presence** is the signal: a client can tell "this is your record" from "this is the record that replaced it" without comparing `id` against what it sent. It is a relative reference, so it resolves correctly wherever this API is mounted.
@@ -3988,7 +4000,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '410':
-          description: Passport has been suspended.
+          description: The passport has been suspended, or it was superseded and the record that replaced it has been. A label printed before an amendment is on the same product, so a recall of the replacement is its recall too.
           content:
             application/problem+json:
               schema:
@@ -7623,7 +7635,7 @@ components:
             - depthExceeded
             - nodeCapExceeded
             - malformedRef
-          description: The failure reason when `verified` is false.
+          description: 'The failure reason when `verified` is false. `nodeCapExceeded` stands for each limit of the walk: the nodes fetched, the components one node may list, the references queued, and the size of the report.'
     TransferRecord:
       type: object
       required:

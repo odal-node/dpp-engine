@@ -1,4 +1,4 @@
-//! The published passport that replaced a retired one.
+//! The passport that stands for a superseded one now.
 //!
 //! One indexed query. `supersedes_id` has been a real column on `odal.passport`
 //! since migration `0004`, with `idx_passport_supersedes` over it — so the
@@ -8,7 +8,7 @@
 use async_trait::async_trait;
 use sqlx::Row;
 
-use dpp_domain::{DppError, passport::Passport, passport::PassportId};
+use dpp_domain::{DppError, passport::Passport, passport::PassportId, status::PassportStatus};
 use dpp_types::successor::SuccessorLookup;
 
 use super::{PgDal, db_err};
@@ -49,8 +49,9 @@ impl SuccessorLookup for PgSuccessorRepo {
         // goes back to serving `A`. That is the original defect one amendment
         // further along, which is the first thing this has to get right.
         //
-        // Each hop therefore takes whatever row names the previous one, active
-        // or not, and stops at the first that is published.
+        // Each hop therefore takes whatever row names the previous one, and the
+        // walk ends at the first that is not itself superseded. A printed GS1 label
+        // is followed by the same rule, so the two public doors agree.
         let mut at = id.0;
         let mut hops = 0_u32;
 
@@ -79,21 +80,26 @@ impl SuccessorLookup for PgSuccessorRepo {
                 return Ok(None);
             };
 
-            let status: String = row.try_get("status").map_err(db_err)?;
-            if status == "active" {
-                return Passport::from_stored(
-                    row.try_get::<serde_json::Value, _>("doc").map_err(db_err)?,
-                    &self.lenses,
-                    &self.catalog,
-                )
-                .map(Some);
+            let status: PassportStatus =
+                serde_json::from_value(row.try_get::<String, _>("status").map_err(db_err)?.into())
+                    .map_err(|e| DppError::Serialisation(e.to_string()))?;
+            match status {
+                // Its own successor is further along.
+                PassportStatus::Superseded => {}
+                // It has no public view to send a scan to.
+                PassportStatus::Draft => return Ok(None),
+                // The end of the chain, whatever became of it. A suspended record
+                // is handed back as one: passing over it here is what let the
+                // replaced passport be served in its place.
+                _ => {
+                    return Passport::from_stored(
+                        row.try_get::<serde_json::Value, _>("doc").map_err(db_err)?,
+                        &self.lenses,
+                        &self.catalog,
+                    )
+                    .map(Some);
+                }
             }
-
-            // Not published, for either of two reasons with one answer: a
-            // successor not published yet has no public view to send a scan to,
-            // and one that is itself superseded has its own successor further
-            // along. The next hop tells them apart — it finds a row, or it does
-            // not.
             at = row.try_get::<uuid::Uuid, _>("id").map_err(db_err)?;
 
             hops += 1;
@@ -105,7 +111,7 @@ impl SuccessorLookup for PgSuccessorRepo {
                 tracing::warn!(
                     passport_id = %id,
                     hops,
-                    "successor chain did not reach a published record within the hop cap — \
+                    "successor chain did not reach its end within the hop cap — \
                      serving the passport that was asked for"
                 );
                 return Ok(None);

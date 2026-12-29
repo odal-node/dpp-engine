@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use dpp_domain::DppError;
+use dpp_domain::passport::Passport;
 use dpp_domain::schemas::{LensRegistry, UpcastError};
 use dpp_domain::status::PassportStatus;
 
@@ -77,21 +78,38 @@ pub async fn public_read_handler(
         // `supersedesId` names the passport that was asked for — so the reader
         // gets the pointer as part of a document they can verify.
         Ok(Some(p)) if p.status == PassportStatus::Superseded => {
-            match successor_view(&state, &p).await {
-                Ok(Some(s)) => {
-                    let id = s.id;
+            match current_successor(&state, &p).await {
+                Ok(Some(s)) if serves_publicly(&s) => {
+                    let view = match signed_public_view(&s) {
+                        Ok(v) => v,
+                        Err(e) => return internal_error(e),
+                    };
+                    // The successor's own product group and schema version: both
+                    // drive `?schema_view`, and taking either from the predecessor
+                    // would upcast one record's data against another's version.
                     let mut response = respond_public_view(
-                        s.view,
+                        view,
                         s.product_group.catalog_key(),
                         &s.schema_version,
                         query.schema_view.as_deref(),
                     );
-                    say_where_the_record_lives(&mut response, id);
+                    say_where_the_record_lives(&mut response, s.id);
                     response
                 }
+                // 🚨 The recall reaches the label that was printed before the
+                // amendment. The person scanning it holds the product that was
+                // withdrawn, and the replaced record still reads `active`.
+                Ok(Some(s)) if s.status == PassportStatus::Suspended => api_error(
+                    StatusCode::GONE,
+                    "SUSPENDED",
+                    "The passport that replaced this one has been suspended.",
+                ),
+                // Replaced, by a record in a status this build does not serve.
+                // Not a reason to serve the one that was replaced.
+                Ok(Some(_)) => not_found_error("DPP not found or not published."),
                 // Nothing published supersedes it. Its own frozen view is then
                 // the best thing there is, and it is what this route served
-                // before — see the residue noted on `successor_view`.
+                // before — see the residue noted on `current_successor`.
                 Ok(None) => match signed_public_view(&p) {
                     Ok(v) => respond_public_view(
                         v,
@@ -131,12 +149,8 @@ pub async fn public_read_handler(
     }
 }
 
-/// The signed public view of whatever replaced `retired`, if anything published
-/// has.
-///
-/// Returns the view together with the successor's own product group and schema
-/// version, because both drive `?schema_view` and taking either from the
-/// predecessor would upcast one record's data against another's version.
+/// The record that stands for `superseded` now, if one replaced it. The caller
+/// decides what its status means.
 ///
 /// # What this does not reach
 ///
@@ -146,23 +160,14 @@ pub async fn public_read_handler(
 /// successor to send a reader to and no authenticated way to say "this is over"
 /// inside a payload that was signed before it was, so that half is left as it
 /// was rather than papered over with a claim a consumer could not check.
-async fn successor_view(
+async fn current_successor(
     state: &AppState,
-    retired: &dpp_domain::passport::Passport,
-) -> Result<Option<SuccessorView>, DppError> {
+    superseded: &Passport,
+) -> Result<Option<Passport>, DppError> {
     let Some(lookup) = state.service.successors.as_ref() else {
         return Ok(None);
     };
-    let Some(successor) = lookup.successor_of(retired.id).await? else {
-        return Ok(None);
-    };
-    let view = signed_public_view(&successor)?;
-    Ok(Some(SuccessorView {
-        view,
-        product_group: successor.product_group,
-        schema_version: successor.schema_version,
-        id: successor.id,
-    }))
+    lookup.successor_of(superseded.id).await
 }
 
 /// Name the record this response actually carries, in `Content-Location`.
@@ -195,23 +200,6 @@ fn say_where_the_record_lives(
             .headers_mut()
             .insert(axum::http::header::CONTENT_LOCATION, value);
     }
-}
-
-/// The successor's signed public view, and what serving it takes.
-///
-/// A struct rather than a tuple because it grew a fourth member: the id is what
-/// `Content-Location` names, and `view.0`/`view.1`/`view.2` at the call site was
-/// already at the edge of readable.
-struct SuccessorView {
-    /// The successor's own signed public payload — not the predecessor's.
-    view: Value,
-    /// The successor's product group and schema version. Both drive
-    /// `?schema_view`, and taking either from the predecessor would upcast one
-    /// record's data against another record's version.
-    product_group: dpp_domain::product_group::ProductGroup,
-    schema_version: String,
-    /// Where the record being served actually lives.
-    id: dpp_domain::passport::PassportId,
 }
 
 /// Serve the plain public `view`, or — when `target` is `Some` — the view
