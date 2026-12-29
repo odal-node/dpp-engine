@@ -864,7 +864,10 @@ async fn record_a_discard(person: &mut Person) {
     c.pick("Which record?", "Jackets");
     c.pick("What does it show?", "deliveryDocumentation");
     c.answer("Path to the document:", "note.pdf");
+    c.answer("How many units", "1240");
+    c.enter("How many grams");
     c.said("Attached note.pdf");
+    c.said("Delivery figure: ");
     c.pick(GOODS, "Missing");
     year(c);
     c.pick("Which record?", "Jackets");

@@ -11,11 +11,11 @@ use serde_json::{Map, Value};
 
 use super::{
     Attempts, IdRow, MenuItem, ask, choose, client, confirm, file_path, hint, print_err, run,
-    wire_names,
+    skip_msg, wire_names,
 };
 use crate::{
     commands::unsold_goods::{run_discard_attach, run_discard_list, run_discard_missing},
-    console::schema_form::fill,
+    console::{schema_form::fill, validators::valid_optional_amount},
     core::unsold_goods::{action_discard_list, action_discard_record, stored_record_id},
     stateless::render::plain,
 };
@@ -76,12 +76,24 @@ pub(super) async fn unsold_goods() -> Result<()> {
                 let Some(file) = file_path("Path to the document:")? else {
                     continue;
                 };
+                let Some(units) = amount("How many units does it say were handed over?")? else {
+                    continue;
+                };
+                let Some(grams) = amount("How many grams does it say were handed over?")? else {
+                    continue;
+                };
+                let mut command = format!(
+                    "odal unsold-goods attach {} --kind {kind} --file {file}",
+                    record.id
+                );
+                for (flag, stated) in [("units", units), ("grams", grams)] {
+                    if let Some(stated) = stated {
+                        command.push_str(&format!(" --{flag} {stated}"));
+                    }
+                }
                 run(
-                    &format!(
-                        "odal unsold-goods attach {} --kind {kind} --file {file}",
-                        record.id
-                    ),
-                    run_discard_attach(&record.id, &kind, Path::new(&file)),
+                    &command,
+                    run_discard_attach(&record.id, &kind, Path::new(&file), units, grams),
                 )
                 .await;
             }
@@ -140,6 +152,15 @@ async fn record() -> Result<()> {
             Err(e) => attempts.failed(&e),
         }
     }
+}
+
+/// What a document says was handed over, if it says so. Nothing when the person goes back.
+fn amount(question: &str) -> Result<Option<Option<u64>>> {
+    Ok(ask(Text::new(question)
+        .with_help_message(skip_msg())
+        .with_validator(valid_optional_amount)
+        .prompt())?
+    .map(|typed| typed.trim().parse().ok()))
 }
 
 /// The two days a financial year runs between.

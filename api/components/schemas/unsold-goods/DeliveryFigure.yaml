@@ -1,0 +1,13 @@
+type: object
+description: The delivery figure dpp-core reads from an evidence file.
+additionalProperties: false
+minProperties: 1
+properties:
+  units:
+    type: integer
+    format: int64
+    minimum: 0
+  grams:
+    type: integer
+    format: int64
+    minimum: 0

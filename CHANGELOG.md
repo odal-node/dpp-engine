@@ -34,6 +34,17 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
   **Migration:** remove the variable and set credentials you generate.
 
+### Added
+
+- **A delivery document can state its figure (#646, #786).** `units` and `grams` can be
+  stated when a document is attached. The first figure stays with the document, for every
+  record that cites the same file, and a different one later is refused with `409`. A
+  document attached without its figure can be sent again with it. A refusal stores
+  nothing. The answers that create and list discard records carry core's lint findings,
+  which are neither stored nor a reason to refuse a record. In the CLI,
+  `unsold-goods attach` takes `--units` and `--grams`, and `unsold-goods list` shows the
+  number of findings.
+
 ### Fixed
 
 - **The label of an amended product reports a recall of its replacement (#909).** When a passport

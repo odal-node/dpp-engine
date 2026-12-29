@@ -132,6 +132,16 @@ pub fn valid_optional_url(input: &str) -> Check {
     }
 }
 
+/// Optional whole number of units or grams (blank allowed).
+pub fn valid_optional_amount(input: &str) -> Check {
+    let t = input.trim();
+    if t.is_empty() || t.parse::<u64>().is_ok() {
+        Ok(Validation::Valid)
+    } else {
+        Ok(Validation::Invalid("Must be a whole number".into()))
+    }
+}
+
 /// Optional positive day count (blank allowed).
 pub fn valid_optional_days(input: &str) -> Check {
     let t = input.trim();
