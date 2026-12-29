@@ -203,6 +203,85 @@ async fn a_twice_amended_passport_resolves_all_the_way_to_the_live_record() {
     );
 }
 
+/// 🚨 A successor that was suspended is an answer, and not the same one as none.
+///
+/// `None` makes the public read serve the replaced passport, whose signed view
+/// still reads `active`: the withdrawn product's own label would say nothing had
+/// happened. The record is handed back with its status, at whatever distance along
+/// the chain it stands.
+///
+/// What follows a suspended record does not hide it. A draft is a replacement
+/// being prepared, and a published one takes the label over when the record it
+/// names is superseded, which a suspended one is not.
+#[tokio::test]
+async fn a_suspended_successor_is_returned_and_not_passed_over() {
+    let pg = start_pg().await;
+    let repo = PgPassportRepo::new(pg.dal.clone());
+    let successors = PgSuccessorRepo::new(pg.dal.clone());
+
+    let a = repo
+        .create(passport(PassportStatus::Superseded, None))
+        .await
+        .expect("create A");
+    let b = repo
+        .create(passport(PassportStatus::Superseded, Some(a.id)))
+        .await
+        .expect("create B");
+    let c = repo
+        .create(passport(PassportStatus::Suspended, Some(b.id)))
+        .await
+        .expect("create C");
+
+    let mut after = "nothing".to_owned();
+    for next in [
+        None,
+        Some(PassportStatus::Draft),
+        Some(PassportStatus::Published),
+    ] {
+        if let Some(status) = next {
+            after = status.to_string();
+            repo.create(passport(status, Some(c.id)))
+                .await
+                .expect("create a record after C");
+        }
+        for scanned in [a.id, b.id] {
+            let found = successors
+                .successor_of(scanned)
+                .await
+                .expect("lookup")
+                .unwrap_or_else(|| panic!("C stands for it, with {after} after C"));
+            assert_eq!(found.id, c.id, "with {after} after C");
+            assert_eq!(found.status, PassportStatus::Suspended);
+        }
+    }
+}
+
+/// A successor at the end of its life still stands for what it replaced.
+///
+/// It keeps serving its own view, and that view is the corrected one.
+#[tokio::test]
+async fn a_deactivated_successor_still_stands_for_what_it_replaced() {
+    let pg = start_pg().await;
+    let repo = PgPassportRepo::new(pg.dal.clone());
+    let successors = PgSuccessorRepo::new(pg.dal.clone());
+
+    let old = repo
+        .create(passport(PassportStatus::Superseded, None))
+        .await
+        .expect("create predecessor");
+    let new = repo
+        .create(passport(PassportStatus::Deactivated, Some(old.id)))
+        .await
+        .expect("create successor");
+
+    let found = successors
+        .successor_of(old.id)
+        .await
+        .expect("lookup")
+        .expect("the successor replaced it, and its product reached end of life");
+    assert_eq!(found.id, new.id);
+}
+
 /// A chain that reaches no published record answers `None`.
 ///
 /// `A → B`, both retired, nothing live. The walk runs out rather than returning

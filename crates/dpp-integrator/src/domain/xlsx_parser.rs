@@ -1,23 +1,23 @@
 //! XLSX parser for bulk import uploads.
-//! Includes zip-bomb, dimension-bomb, and pathological-attribute pre-scan
-//! guards before delegating to calamine.
+//! Includes zip-bomb and pathological-attribute pre-scan guards before
+//! delegating to calamine, and a dimension-bomb guard on the cells it reads.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{BufRead, Cursor, Read};
 
-use calamine::{Data, DataRef, Reader, ReaderRef, Xlsx};
+use calamine::{Data, DataRef, Range, Reader, Xlsx, XlsxError};
 use quick_xml::Reader as XmlReader;
 use quick_xml::events::Event;
 use zip::ZipArchive;
 
 use crate::domain::csv_parser::{MAX_RETAINED_BYTES, MAX_ROWS, ParseError, normalize_header};
 
-/// Maximum implied dense-range size (cols × rows) for any worksheet. calamine
+/// Maximum dense-range size (cols × rows) of the worksheet that is read. calamine
 /// materialises a dense `vec![_; rows*cols]` from the *actual* min/max cell
-/// positions, so a few-byte file with a cell at e.g. `XFD1048576` would force a
-/// ~500 GB allocation (a "dimension bomb"). We scan the raw cell references and
-/// reject *before* calamine allocates. (~160 MB worst case at this cap.)
+/// positions, so a file of 1 KB with two cells far apart asks for gigabytes (a
+/// "dimension bomb"; calamine's own cap is 100 million cells). [`bounded_range`]
+/// holds the cells to this *before* that allocation. (~160 MB at this cap.)
 const MAX_DENSE_CELLS: u64 = 5_000_000;
 
 /// Maximum total *decompressed* bytes read from the archive, enforced by
@@ -48,8 +48,7 @@ const MAX_SHARED_STRINGS: u64 = 1_000_000;
 /// Column headers are normalised identically to [`super::csv_parser::parse_csv`].
 /// Empty rows are silently skipped.
 pub fn parse_xlsx(bytes: &[u8]) -> Result<Vec<HashMap<String, String>>, ParseError> {
-    // Reject zip-bombs and dimension-bombs BEFORE calamine decompresses the
-    // archive or allocates the dense worksheet range.
+    // Reject zip-bombs BEFORE calamine decompresses the archive.
     precheck_xlsx(bytes)?;
 
     let cursor = Cursor::new(bytes.to_vec());
@@ -59,14 +58,12 @@ pub fn parse_xlsx(bytes: &[u8]) -> Result<Vec<HashMap<String, String>>, ParseErr
     let sheet_names = wb.sheet_names().to_vec();
     let first_sheet = sheet_names.first().ok_or(ParseError::Empty)?.clone();
 
-    // The borrowed range, not `worksheet_range`: that one gives every cell its own
+    // A borrowed range, not `worksheet_range`: that one gives every cell its own
     // `String`, so a shared string named by 100,000 cells was copied 100,000 times
     // before the retained-bytes budget below was looked at, and 32 KiB of text
     // became 3 GiB. Here a shared string is a `&str` into the workbook's own
     // table, and is copied only once the budget has accepted it.
-    let range = wb
-        .worksheet_range_ref(&first_sheet)
-        .map_err(|e| ParseError::Csv(format!("XLSX range error: {e}")))?;
+    let range = bounded_range(&mut wb, &first_sheet)?;
 
     let mut rows_iter = range.rows();
 
@@ -120,6 +117,49 @@ pub fn parse_xlsx(bytes: &[u8]) -> Result<Vec<HashMap<String, String>>, ParseErr
     }
 
     Ok(result)
+}
+
+/// The cells of `sheet`, refused once the range they span passes
+/// [`MAX_DENSE_CELLS`].
+///
+/// What `worksheet_range_ref` does, with the size looked at first. The position of
+/// each cell is the one the reader gives, on the sheet the reader opened, so there
+/// is no second reading of the file that has to agree with it. There was one, and
+/// it did not: a sheet stored outside `xl/worksheets/`, a lower-case reference and
+/// a cell placed by its row alone each went past it.
+fn bounded_range<'a>(
+    wb: &'a mut Xlsx<Cursor<Vec<u8>>>,
+    sheet: &str,
+) -> Result<Range<DataRef<'a>>, ParseError> {
+    let unreadable = |e: XlsxError| ParseError::Csv(format!("XLSX range error: {e}"));
+    let mut reader = match wb.worksheet_cells_reader(sheet) {
+        Ok(reader) => reader,
+        // A chart or dialog sheet holds no cells, which is not an error.
+        Err(XlsxError::NotAWorksheet(_)) => return Ok(Range::default()),
+        Err(e) => return Err(unreadable(e)),
+    };
+
+    let mut cells = Vec::new();
+    let (mut first, mut last) = ((u32::MAX, u32::MAX), (0, 0));
+    while let Some(cell) = reader.next_cell().map_err(unreadable)? {
+        // A cell with a format and no value takes no room in the range.
+        if matches!(cell.get_value(), DataRef::Empty) {
+            continue;
+        }
+        let (row, col) = cell.get_position();
+        first = (first.0.min(row), first.1.min(col));
+        last = (last.0.max(row), last.1.max(col));
+        let rows = u64::from(last.0 - first.0) + 1;
+        let cols = u64::from(last.1 - first.1) + 1;
+        if rows * cols > MAX_DENSE_CELLS {
+            return Err(ParseError::Csv(format!(
+                "XLSX worksheet implies an oversized dense range \
+                 ({cols} cols × {rows} rows); maximum is {MAX_DENSE_CELLS} cells"
+            )));
+        }
+        cells.push(cell);
+    }
+    Range::from_sparse(cells).map_err(|e| unreadable(e.into()))
 }
 
 /// A cell's text. A string cell is **borrowed** (trimmed), not copied, so its
@@ -178,10 +218,10 @@ impl<R: Read> Read for LimitedReader<'_, R> {
 /// Reject malicious workbooks before calamine reads them:
 /// - **zip-bomb**: total decompressed bytes are capped (`MAX_DECOMPRESSED_BYTES`),
 ///   enforced by streaming so a lying central-directory size can't bypass it.
-/// - **dimension-bomb**: each worksheet's cell references are scanned and the
-///   implied dense range (max-col × max-row) is capped (`MAX_DENSE_CELLS`).
-/// - **pathological attributes**: every XML part (not just worksheets) is
-///   scanned for tags exceeding `MAX_ATTRS_PER_TAG`.
+/// - **pathological attributes**: every part named `.xml` or `.rels` (not just
+///   worksheets) is scanned for tags exceeding `MAX_ATTRS_PER_TAG`.
+///
+/// How far apart the cells are is not judged here: see [`bounded_range`].
 fn precheck_xlsx(bytes: &[u8]) -> Result<(), ParseError> {
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| ParseError::Csv(format!("XLSX is not a valid zip: {e}")))?;
@@ -200,7 +240,6 @@ fn precheck_xlsx(bytes: &[u8]) -> Result<(), ParseError> {
         // as `/`, so the checks name parts the same way: otherwise a part named
         // `xl/SharedStrings.xml` is read as the shared strings and escapes their cap.
         let name = name.replace('\\', "/").to_ascii_lowercase();
-        let is_worksheet = name.starts_with("xl/worksheets/") && name.ends_with(".xml");
         let is_shared_strings = name == "sharedstrings.xml" || name.ends_with("/sharedstrings.xml");
         let is_xml = name.ends_with(".xml") || name.ends_with(".rels");
         let mut limited = LimitedReader {
@@ -208,11 +247,7 @@ fn precheck_xlsx(bytes: &[u8]) -> Result<(), ParseError> {
             remaining: &mut budget,
         };
         if is_xml {
-            scan_xml_entry(
-                std::io::BufReader::new(limited),
-                is_worksheet,
-                is_shared_strings,
-            )?;
+            scan_xml_entry(std::io::BufReader::new(limited), is_shared_strings)?;
         } else {
             // Non-XML entries (rare in an XLSX; e.g. embedded media): decompress
             // to a sink only to enforce the byte budget against zip-bombs.
@@ -224,35 +259,27 @@ fn precheck_xlsx(bytes: &[u8]) -> Result<(), ParseError> {
 }
 
 /// Stream an XML part and reject it if any tag exceeds `MAX_ATTRS_PER_TAG`
-/// attributes, or (when `track_dimensions` is set, i.e. this is a worksheet)
-/// its cells reference an oversized dense range. Returns early as soon as
-/// either cap is exceeded, so a bomb is rejected without reading the whole
-/// file.
+/// attributes, or (when `track_shared_strings` is set) it declares too many
+/// shared strings. Returns early as soon as either cap is exceeded, so a bomb is
+/// rejected without reading the whole file.
 ///
 /// Deliberately uses `.attributes().with_checks(false)` rather than
 /// `.attributes()`/`try_get_attribute`: the checked variants do a duplicate-name
 /// scan over every attribute, so counting attributes with them would do the
 /// very work this guard exists to bound. Keep it unchecked here regardless of
 /// what the parser costs — a guard that scales with its input is not a guard.
-fn scan_xml_entry<R: BufRead>(
-    reader: R,
-    track_dimensions: bool,
-    track_shared_strings: bool,
-) -> Result<(), ParseError> {
+fn scan_xml_entry<R: BufRead>(reader: R, track_shared_strings: bool) -> Result<(), ParseError> {
     let mut xml = XmlReader::from_reader(reader);
     let mut buf = Vec::new();
-    let (mut max_col, mut max_row): (u64, u64) = (0, 0);
     loop {
         match xml.read_event_into(&mut buf) {
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                // The reader resolves a prefixed element (`x:c`) to the same cell as
-                // an unprefixed one, so the check matches local names, as it does.
-                let is_cell = track_dimensions && e.local_name().as_ref() == "c";
+                // The reader resolves a prefixed element to the same one as an
+                // unprefixed one, so the check matches local names, as it does.
                 let is_shared_strings_root =
                     track_shared_strings && e.local_name().as_ref() == "sst";
                 let mut attr_count = 0usize;
-                let mut r_value: Option<String> = None;
                 for attr in e.attributes().with_checks(false) {
                     attr_count += 1;
                     if attr_count > MAX_ATTRS_PER_TAG {
@@ -261,36 +288,21 @@ fn scan_xml_entry<R: BufRead>(
                                  maximum is {MAX_ATTRS_PER_TAG}"
                         )));
                     }
-                    if let Ok(attr) = attr {
-                        if is_cell && attr.key.local_name().as_ref() == "r" {
-                            r_value = Some(attr.value.into_owned());
-                        } else if is_shared_strings_root
-                            && attr.key.local_name().as_ref() == "uniqueCount"
-                        {
-                            // The reader reserves room for this many strings before
-                            // reading any, so the declared `uniqueCount` is bounded
-                            // here. `count` totals the references to them and sizes
-                            // nothing; an ordinary large workbook exceeds the cap by it.
-                            let declared = attr.value.trim().parse::<u64>().unwrap_or(0);
-                            if declared > MAX_SHARED_STRINGS {
-                                return Err(ParseError::Csv(format!(
-                                    "XLSX declares {declared} shared strings; \
-                                     maximum is {MAX_SHARED_STRINGS}"
-                                )));
-                            }
+                    if let Ok(attr) = attr
+                        && is_shared_strings_root
+                        && attr.key.local_name().as_ref() == "uniqueCount"
+                    {
+                        // The reader reserves room for this many strings before
+                        // reading any, so the declared `uniqueCount` is bounded
+                        // here. `count` totals the references to them and sizes
+                        // nothing; an ordinary large workbook exceeds the cap by it.
+                        let declared = attr.value.trim().parse::<u64>().unwrap_or(0);
+                        if declared > MAX_SHARED_STRINGS {
+                            return Err(ParseError::Csv(format!(
+                                "XLSX declares {declared} shared strings; \
+                                 maximum is {MAX_SHARED_STRINGS}"
+                            )));
                         }
-                    }
-                }
-                if let Some(r) = r_value
-                    && let Some((col, row)) = parse_cell_ref(r.as_bytes())
-                {
-                    max_col = max_col.max(col);
-                    max_row = max_row.max(row);
-                    if max_col.saturating_mul(max_row) > MAX_DENSE_CELLS {
-                        return Err(ParseError::Csv(format!(
-                            "XLSX worksheet implies an oversized dense range \
-                                 ({max_col} cols × {max_row} rows); maximum is {MAX_DENSE_CELLS} cells"
-                        )));
                     }
                 }
             }
@@ -300,38 +312,6 @@ fn scan_xml_entry<R: BufRead>(
         buf.clear();
     }
     Ok(())
-}
-
-/// Parse an A1-style cell reference (`b"XFD1048576"`) into a 1-based `(col, row)`.
-/// An absurdly long reference (overflow) yields `(u64::MAX, u64::MAX)` so the
-/// caller's span check rejects it; a malformed reference yields `None`.
-fn parse_cell_ref(r: &[u8]) -> Option<(u64, u64)> {
-    let split = r.iter().position(|b| b.is_ascii_digit())?;
-    let (letters, digits) = r.split_at(split);
-    if letters.is_empty() || digits.is_empty() || !letters.iter().all(|b| b.is_ascii_uppercase()) {
-        return None;
-    }
-    let mut col: u64 = 0;
-    for &b in letters {
-        match col
-            .checked_mul(26)
-            .and_then(|v| v.checked_add((b - b'A' + 1) as u64))
-        {
-            Some(v) => col = v,
-            None => return Some((u64::MAX, u64::MAX)),
-        }
-    }
-    let mut row: u64 = 0;
-    for &b in digits {
-        match row
-            .checked_mul(10)
-            .and_then(|v| v.checked_add((b - b'0') as u64))
-        {
-            Some(v) => row = v,
-            None => return Some((u64::MAX, u64::MAX)),
-        }
-    }
-    Some((col, row))
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -346,43 +326,8 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[test]
-    fn parse_cell_ref_handles_a1_notation() {
-        assert_eq!(parse_cell_ref(b"A1"), Some((1, 1)));
-        assert_eq!(parse_cell_ref(b"Z9"), Some((26, 9)));
-        assert_eq!(parse_cell_ref(b"AA1"), Some((27, 1)));
-        assert_eq!(parse_cell_ref(b"XFD1048576"), Some((16384, 1048576)));
-        assert_eq!(parse_cell_ref(b"notaref"), None);
-        assert_eq!(parse_cell_ref(b"123"), None);
-    }
-
-    /// RT2-1: a worksheet with cells far apart implies a huge dense allocation
-    /// and must be rejected by the scan before calamine ever sees it.
-    #[test]
-    fn scan_rejects_dimension_bomb() {
-        let xml = br#"<worksheet><sheetData>
-            <row r="1"><c r="A1"><v>1</v></c></row>
-            <row r="1048576"><c r="XFD1048576"><v>1</v></c></row>
-        </sheetData></worksheet>"#;
-        let res = scan_xml_entry(Cursor::new(&xml[..]), true, false);
-        assert!(
-            res.is_err(),
-            "far-apart cells (dimension bomb) must be rejected"
-        );
-    }
-
-    #[test]
-    fn scan_accepts_small_sheet() {
-        let xml = br#"<worksheet><sheetData>
-            <row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row>
-            <row r="2"><c r="A2"><v>3</v></c></row>
-        </sheetData></worksheet>"#;
-        let res = scan_xml_entry(Cursor::new(&xml[..]), true, false);
-        assert!(res.is_ok(), "a small contiguous sheet must be accepted");
-    }
-
-    /// Build a minimal zip (the worksheet entry is all `precheck_xlsx` needs) so
-    /// we exercise the full archive → scan path, not just `scan_worksheet`.
+    /// Build a minimal zip (one part is all `precheck_xlsx` needs) so we exercise
+    /// the full archive → scan path, not just `scan_xml_entry`.
     fn zip_with(entries: &[(&str, &[u8])]) -> Vec<u8> {
         use std::io::Write;
         let mut buf = Vec::new();
@@ -403,28 +348,14 @@ mod tests {
         buf
     }
 
-    /// RT2-1, full path: an archive whose worksheet is a dimension bomb must be
-    /// rejected by `precheck_xlsx` before calamine opens it.
-    #[test]
-    fn precheck_rejects_dimension_bomb_archive() {
-        let bomb =
-            br#"<worksheet><sheetData><c r="A1"/><c r="XFD1048576"/></sheetData></worksheet>"#;
-        let zip = zip_with(&[("xl/worksheets/sheet1.xml", bomb)]);
-        assert!(
-            precheck_xlsx(&zip).is_err(),
-            "dimension-bomb archive must be rejected"
-        );
-    }
-
     /// An entry name that is not valid UTF-8 is decoded (zip falls back to
     /// CP437) and the entry is still classified and scanned by it. The guard
     /// keys on the name, so a name it could not read would be a way to dodge the
     /// scan; this pins that it is not.
     #[test]
     fn a_non_utf8_entry_name_does_not_dodge_the_scan() {
-        let bomb =
-            br#"<worksheet><sheetData><c r="A1"/><c r="XFD1048576"/></sheetData></worksheet>"#;
-        let mut zip = zip_with(&[("xl/worksheets/s1.xml", bomb)]);
+        let bomb = attr_bomb_xml(MAX_ATTRS_PER_TAG + 1);
+        let mut zip = zip_with(&[("xl/worksheets/s1.xml", &bomb)]);
         // Corrupt the byte after `xl/worksheets/` in the local header (name
         // starts at +30) and in the central directory entry (name at +46), so
         // the two agree. 0xFF is never valid UTF-8.
@@ -437,10 +368,10 @@ mod tests {
             .expect("a central directory entry");
         zip[central + 46 + NAME_OFFSET] = 0xFF;
 
-        let err = precheck_xlsx(&zip).expect_err("the dimension bomb must still be caught");
+        let err = precheck_xlsx(&zip).expect_err("the attribute bomb must still be caught");
         assert!(
-            matches!(&err, ParseError::Csv(m) if m.contains("oversized dense range")),
-            "rejected by the worksheet scan, not for some other reason: {err:?}"
+            matches!(&err, ParseError::Csv(m) if m.contains("too many attributes")),
+            "rejected by the XML scan, not for some other reason: {err:?}"
         );
     }
 
@@ -458,7 +389,7 @@ mod tests {
     #[test]
     fn scan_rejects_attribute_bomb_in_worksheet() {
         let xml = attr_bomb_xml(MAX_ATTRS_PER_TAG + 1);
-        let res = scan_xml_entry(Cursor::new(&xml[..]), true, false);
+        let res = scan_xml_entry(Cursor::new(&xml[..]), false);
         assert!(
             res.is_err(),
             "a tag exceeding MAX_ATTRS_PER_TAG must be rejected"
@@ -468,19 +399,8 @@ mod tests {
     #[test]
     fn scan_accepts_tag_at_attribute_cap() {
         let xml = attr_bomb_xml(MAX_ATTRS_PER_TAG);
-        let res = scan_xml_entry(Cursor::new(&xml[..]), true, false);
+        let res = scan_xml_entry(Cursor::new(&xml[..]), false);
         assert!(res.is_ok(), "a tag exactly at the cap must be accepted");
-    }
-
-    /// A prefixed cell is measured like an unprefixed one. The reader resolves
-    /// `x:c` to the same cell, so a guard that matched only the bare name let a
-    /// far-away cell past the dense-range check.
-    #[test]
-    fn a_namespace_prefixed_cell_is_measured_too() {
-        let xml = br#"<worksheet><sheetData>
-            <x:row xmlns:x="urn:x"><x:c r="A1"/><x:c r="XFD1048576"/></x:row>
-        </sheetData></worksheet>"#;
-        assert!(scan_xml_entry(Cursor::new(&xml[..]), true, false).is_err());
     }
 
     /// The reader reserves room for a declared shared-string count before reading
@@ -491,9 +411,9 @@ mod tests {
             r#"<sst xmlns="urn:s" count="1" uniqueCount="{}"/>"#,
             MAX_SHARED_STRINGS + 1
         );
-        assert!(scan_xml_entry(Cursor::new(declared.as_bytes()), false, true).is_err());
+        assert!(scan_xml_entry(Cursor::new(declared.as_bytes()), true).is_err());
         let small = br#"<sst xmlns="urn:s" count="1" uniqueCount="1"/>"#;
-        assert!(scan_xml_entry(Cursor::new(&small[..]), false, true).is_ok());
+        assert!(scan_xml_entry(Cursor::new(&small[..]), true).is_ok());
     }
 
     /// `count` totals the references to shared strings, and 100,000 rows of eleven
@@ -505,7 +425,7 @@ mod tests {
             r#"<sst xmlns="urn:s" count="{}" uniqueCount="1"/>"#,
             MAX_SHARED_STRINGS + 1
         );
-        assert!(scan_xml_entry(Cursor::new(declared.as_bytes()), false, true).is_ok());
+        assert!(scan_xml_entry(Cursor::new(declared.as_bytes()), true).is_ok());
     }
 
     /// The reader finds the shared strings under any letter case, so a part named
@@ -561,6 +481,30 @@ mod tests {
     /// over the shared-string table `shared`. `references` is the `count` the
     /// table declares, the total number of cells that name one of its strings.
     fn package(shared: &[&str], rows: &str, references: usize) -> Vec<u8> {
+        package_with_sheet_at("worksheets/sheet1.xml", shared, rows, references)
+    }
+
+    /// [`package`] with its sheet stored at `target`, below `xl/`. The workbook says
+    /// where its sheets are, and nothing holds that to a folder or a file name.
+    fn package_with_sheet_at(
+        target: &str,
+        shared: &[&str],
+        rows: &str,
+        references: usize,
+    ) -> Vec<u8> {
+        let sheet = format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#
+        );
+        package_with_part_at(target, shared, &sheet, references)
+    }
+
+    /// [`package_with_sheet_at`] with `part` as the whole of the sheet's XML.
+    fn package_with_part_at(
+        target: &str,
+        shared: &[&str],
+        part: &str,
+        references: usize,
+    ) -> Vec<u8> {
         const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
         const DOC: &str = "http://schemas.openxmlformats.org/officeDocument/2006";
@@ -573,7 +517,7 @@ mod tests {
             r#"<workbook xmlns="{MAIN}" xmlns:r="{DOC}/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#
         );
         let workbook_rels = format!(
-            r#"<Relationships xmlns="{REL}"><Relationship Id="rId1" Type="{DOC}/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{DOC}/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#
+            r#"<Relationships xmlns="{REL}"><Relationship Id="rId1" Type="{DOC}/relationships/worksheet" Target="{target}"/><Relationship Id="rId2" Type="{DOC}/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#
         );
         let strings: String = shared
             .iter()
@@ -583,8 +527,6 @@ mod tests {
             r#"<sst xmlns="{MAIN}" count="{references}" uniqueCount="{}">{strings}</sst>"#,
             shared.len()
         );
-        let sheet =
-            format!(r#"<worksheet xmlns="{MAIN}"><sheetData>{rows}</sheetData></worksheet>"#);
 
         zip_with(&[
             ("[Content_Types].xml", content_types.as_bytes()),
@@ -592,7 +534,7 @@ mod tests {
             ("xl/workbook.xml", workbook.as_bytes()),
             ("xl/_rels/workbook.xml.rels", workbook_rels.as_bytes()),
             ("xl/sharedStrings.xml", shared_strings.as_bytes()),
-            ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+            (&format!("xl/{target}"), part.as_bytes()),
         ])
     }
 
@@ -636,6 +578,109 @@ mod tests {
             })
             .collect();
         package(shared, &format!(r#"<row r="1">{cells}</row>"#), width)
+    }
+
+    /// Every way a workbook can put two cells far enough apart to ask for a range
+    /// past the cap: ten million cells here, about 300 MB, from under 3 KB.
+    ///
+    /// 🚨 The size used to be worked out by a scan of our own, which had to agree
+    /// with the reader about where a sheet is and where a cell is. In all of these
+    /// but the first and the last it did not, and the reader allocated the range.
+    /// What is held to the cap now is the position the reader itself gives.
+    #[test]
+    fn cells_too_far_apart_are_refused_however_they_are_written() {
+        const HEADER: &str = r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row>"#;
+        let sheet = "worksheets/sheet1.xml";
+        let plain = r#"<row r="625000"><c r="P625000" t="s"><v>0</v></c></row>"#;
+        let implied = format!(
+            r#"<row r="625000">{}</row>"#,
+            r#"<c t="s"><v>0</v></c>"#.repeat(16)
+        );
+        let ways = [
+            ("a plain reference", sheet, plain),
+            ("a sheet in another folder", "data.xml", plain),
+            (
+                "a sheet with another extension",
+                "worksheets/sheet1.dat",
+                plain,
+            ),
+            (
+                "a lower-case reference",
+                sheet,
+                r#"<row r="625000"><c r="p625000" t="s"><v>0</v></c></row>"#,
+            ),
+            ("cells placed by their row alone", sheet, &implied),
+            (
+                "a second reference under a prefix",
+                sheet,
+                r#"<row r="625000"><c r="P625000" x:r="A2" t="s"><v>0</v></c></row>"#,
+            ),
+            (
+                "prefixed elements",
+                sheet,
+                r#"<x:row r="625000"><x:c r="P625000" t="s"><x:v>0</x:v></x:c></x:row>"#,
+            ),
+        ];
+
+        let accepted: Vec<&str> = ways
+            .iter()
+            .filter(|(_, target, far)| {
+                let rows = format!("{HEADER}{far}");
+                let bytes = package_with_sheet_at(target, &["productName"], &rows, 2);
+                assert!(bytes.len() < 3_000, "{} bytes", bytes.len());
+                match parse_xlsx(&bytes) {
+                    Err(ParseError::Csv(m)) if m.contains("oversized dense range") => false,
+                    Err(other) => panic!("refused, but not for its size: {other:?}"),
+                    Ok(_) => true,
+                }
+            })
+            .map(|(way, ..)| *way)
+            .collect();
+        assert!(accepted.is_empty(), "accepted: {accepted:?}");
+    }
+
+    /// What the cap counts is the block of cells that hold something, wherever on the
+    /// sheet it stands: exactly five million are read and one row more is not.
+    #[test]
+    fn the_cap_is_on_the_block_that_holds_values() {
+        let names = |rows: &str| {
+            parse_xlsx(&package(&["productName", "Cotton Tee"], rows, 2)).map(|rows| {
+                rows.iter()
+                    .map(|r| r["productName"].clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let data = r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row>
+            <row r="2"><c r="A2" t="s"><v>1</v></c></row>"#;
+
+        // A format that reaches the last cell of the sheet, with no value in it.
+        let styled = format!(r#"{data}<row r="1048576"><c r="XFD1048576" s="0"/></row>"#);
+        assert_eq!(
+            names(&styled).expect("two cells hold values"),
+            ["Cotton Tee"]
+        );
+
+        let far_down = r#"<row r="1048575"><c r="XFD1048575" t="s"><v>0</v></c></row>
+            <row r="1048576"><c r="XFD1048576" t="s"><v>1</v></c></row>"#;
+        assert_eq!(names(far_down).expect("two adjacent cells"), ["Cotton Tee"]);
+
+        let to_row =
+            |last: u32| format!(r#"{data}<row r="{last}"><c r="P{last}" t="s"><v>1</v></c></row>"#);
+        assert_eq!(16 * 312_500, MAX_DENSE_CELLS);
+        assert_eq!(names(&to_row(312_500)).expect("at the cap"), ["Cotton Tee"]);
+        assert!(names(&to_row(312_501)).is_err(), "one row past it");
+    }
+
+    /// A chart sheet listed first holds no cells, so there is nothing to import. That
+    /// is an empty upload and not an unreadable one.
+    #[test]
+    fn a_chart_sheet_listed_first_leaves_no_rows_to_import() {
+        let chart = r#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews/></chartsheet>"#;
+        let bytes = package_with_part_at("chartsheets/sheet1.xml", &["productName"], chart, 0);
+
+        let err = parse_xlsx(&bytes).expect_err("a chart sheet has no rows");
+
+        assert!(matches!(err, ParseError::Empty), "{err:?}");
     }
 
     #[test]
