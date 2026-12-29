@@ -102,6 +102,7 @@ mod tests {
     #[tokio::test]
     async fn an_entry_written_during_a_request_carries_its_id() {
         use axum::{Router, body::Body, http::Request, routing::post};
+        use dpp_common::request_id::RequestLayers as _;
         use tower::ServiceExt;
 
         let spy = Arc::new(Spy::default());
@@ -118,16 +119,8 @@ mod tests {
                     }
                 }),
             )
-            // Same three layers, in the same order, as `router::build` — the
-            // propagate layer is what puts the id on the *response*, and
-            // without it the assertion below would compare against nothing.
-            .layer(axum::middleware::from_fn(
-                dpp_common::request_id::inject_request_id,
-            ))
-            .layer(tower_http::request_id::PropagateRequestIdLayer::x_request_id())
-            .layer(tower_http::request_id::SetRequestIdLayer::x_request_id(
-                dpp_common::request_id::UuidRequestId,
-            ));
+            // The layers `router::build` puts around its routes.
+            .with_request_layers();
 
         let response = app
             .oneshot(Request::post("/").body(Body::empty()).unwrap())

@@ -2402,6 +2402,7 @@ dependencies = [
  "hmac",
  "metrics",
  "metrics-exporter-prometheus",
+ "proc-macro2",
  "rcgen",
  "reqwest",
  "rustix",
@@ -2521,7 +2522,6 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "tracing",
- "tracing-subscriber",
  "uuid",
 ]
 

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use dpp_domain::{
-    identifier::gtin::Gtin,
+    identifier::{ProductIdentifier, gtin::Gtin},
     passport::ManufacturerInfo,
     product_group::{
         BatteryChemistry, BatteryData, BatteryType, CarbonFootprintClass,
@@ -12,7 +12,6 @@ use dpp_domain::{
 };
 
 use dpp_rules::batteries::{
-    battery_facts::BatteryFacts,
     passport_content::{MissingFact, undetermined_fields},
     passport_scope::{PASSPORT_REQUIRED_FROM, passport_scope},
 };
@@ -204,62 +203,12 @@ pub fn validate_battery_row(
     let commodity_code = optional_commodity_code(row, "commodityCode", row_num, &mut errors);
     let carrier_serial = optional_carrier_serial(row, "carrierSerial", row_num, &mut errors);
 
-    // A battery whose content rules turn on its placing date cannot publish
-    // without one: core's publish gate refuses it at `/placedOnMarketDate`. The
-    // row is refused here instead, by asking core the same question, so an import
-    // never creates a draft that can only fail later. Core owes the date only for
-    // a battery that Art. 77(1) brings into the passport obligation, and reads an
-    // absent date as the day that obligation starts. So the question is asked here
-    // only when `passport_scope` says a passport is owed or cannot yet say, because
-    // the capacity is not stated. An industrial battery at or below 2 kWh, and a
-    // portable or starting-lighting-ignition one, import without a date. The
-    // operator's Art. 47 declaration is passed as read, and core asks for the date
-    // before it looks at the declaration. Second-life status is not passed: core
-    // infers that limb from `batteryStatus` privately, so a re-used, repurposed or
-    // remanufactured battery is asked for its date here although publish would not
-    // need it. A capacity cell that does not parse is refused on its own column, and
-    // the date is not also asked for, since the capacity that decides whether it is
-    // owed was never read.
-    if placed_on_market_date.is_none()
-        && !errors.iter().any(|e| e.field == "placedOnMarketDate")
-        && !errors.iter().any(|e| e.field == "ratedCapacityKwh")
-    {
-        let category = battery_type
-            .as_ref()
-            .and_then(|t| serde_json::to_value(t).ok())
-            .and_then(|v| v.as_str().map(str::to_owned));
-        if let Some(category) = category {
-            let scope = passport_scope(&category, rated_capacity_kwh, PASSPORT_REQUIRED_FROM);
-            let asks_for_date = scope.is_required() || scope.is_undetermined();
-            let facts = BatteryFacts {
-                placed_on_market: None,
-                operator_scope: due_diligence_operator_scope.map(Into::into),
-                ..BatteryFacts::default()
-            };
-            if asks_for_date
-                && undetermined_fields(&category, facts)
-                    .any(|(_, fact)| fact == MissingFact::PlacingDate)
-            {
-                errors.push(RowError {
-                    row: row_num,
-                    field: "placedOnMarketDate".into(),
-                    message: format!(
-                        "required for a {category} battery: whether its due diligence report \
-                         is owed depends on the date it was placed on the market, and a \
-                         passport without it cannot be published"
-                    ),
-                });
-            }
-        }
-    }
-
     // The Annex VI Part A / Annex XIII columns the per-category templates carry.
     //
-    // Read here, above the guard, rather than inline in the struct below: a
-    // malformed number has to reach `errors` while `errors` is still checked. A
-    // parse further down would push into a vector nothing looks at again, and
-    // the bad cell would import as an absent value — the silent data loss this
-    // whole change exists to stop.
+    // Read here, before the battery is built, rather than inline in the struct
+    // below: a malformed number has to reach `errors` for every row, and a row
+    // with no usable `batteryType` is returned before the struct. A bad cell that
+    // is not reported would import as an absent value, which is silent data loss.
     let manufacturing_date = optional_date(row, "manufacturingDate", row_num, &mut errors);
     let minimal_voltage = optional_f64(row, "minimalVoltageV", row_num, &mut errors);
     let maximum_voltage = optional_f64(row, "maximumVoltageV", row_num, &mut errors);
@@ -315,25 +264,26 @@ pub fn validate_battery_row(
         });
     }
 
-    if !errors.is_empty() {
+    // Every column has been read. A row with no usable `batteryType` was already
+    // refused for it, and without a category there is no date to ask for.
+    let Some(battery_type) = battery_type else {
         return Err(errors);
-    }
+    };
 
-    let chemistry_raw =
-        battery_chemistry.expect("field verified present by errors.is_empty() guard above");
-    let battery_chemistry_parsed: BatteryChemistry =
-        serde_json::from_value(serde_json::Value::String(chemistry_raw))
-            .unwrap_or(BatteryChemistry::Other);
-
-    let battery_data = ProductGroupData::Battery(Box::new(BatteryData {
-        product_identifier: dpp_domain::identifier::ProductIdentifier::gs1(
-            gtin.expect("field verified present by errors.is_empty() guard above"),
+    // Built before the row's errors are returned, so that core can be asked about
+    // this battery and every error of the row is reported together. Where a
+    // required value is missing or refused, a placeholder stands in: the column has
+    // already pushed its error, so the row is returned as refused below.
+    let data = BatteryData {
+        product_identifier: gtin.map_or_else(
+            || ProductIdentifier::Did { did: String::new() },
+            ProductIdentifier::gs1,
         ),
-        battery_chemistry: battery_chemistry_parsed,
-        nominal_voltage_v: nominal_voltage_v
-            .expect("field verified present by errors.is_empty() guard above"),
-        nominal_capacity_ah: nominal_capacity_ah
-            .expect("field verified present by errors.is_empty() guard above"),
+        battery_chemistry: battery_chemistry
+            .and_then(|s| serde_json::from_value(serde_json::Value::String(s)).ok())
+            .unwrap_or(BatteryChemistry::Other),
+        nominal_voltage_v: nominal_voltage_v.unwrap_or_default(),
+        nominal_capacity_ah: nominal_capacity_ah.unwrap_or_default(),
         expected_lifetime_cycles,
         co2e_per_unit_kg,
         recycled_content_cobalt_pct: recycled_cobalt,
@@ -344,8 +294,7 @@ pub fn validate_battery_row(
         rated_capacity_kwh,
         carbon_footprint_class,
         due_diligence_url,
-        battery_type: battery_type
-            .expect("field verified present by errors.is_empty() guard above"),
+        battery_type,
         battery_weight_kg,
         operating_temp_min_c,
         operating_temp_max_c,
@@ -435,7 +384,61 @@ pub fn validate_battery_row(
         power_temperature_range: None,
         usage_history: None,
         voltage_temperature_range: None,
-    }));
+    };
+
+    // A battery whose content rules turn on its placing date cannot publish
+    // without one: core's publish gate refuses it at `/placedOnMarketDate`. The
+    // row is refused here instead, by asking core the same question, so an import
+    // never creates a draft that can only fail later. Core owes the date only for
+    // a battery that Art. 77(1) brings into the passport obligation, and reads an
+    // absent date as the day that obligation starts. So the question is asked here
+    // only when `passport_scope` says a passport is owed or cannot yet say, because
+    // the capacity is not stated. An industrial battery at or below 2 kWh, and a
+    // portable or starting-lighting-ignition one, import without a date. The facts
+    // are core's own reading of the battery: its second-life status, under which no
+    // date is owed, and the operator's Art. 47 declaration, which core looks at
+    // only after the date. A capacity cell that does not parse is refused on its own
+    // column, and the date is not also asked for, since the capacity that decides
+    // whether it is owed was never read.
+    if placed_on_market_date.is_none()
+        && !errors.iter().any(|e| e.field == "placedOnMarketDate")
+        && !errors.iter().any(|e| e.field == "ratedCapacityKwh")
+    {
+        let category = data.battery_type.wire_str();
+        let scope = passport_scope(category, rated_capacity_kwh, PASSPORT_REQUIRED_FROM);
+        let asks_for_date = scope.is_required() || scope.is_undetermined();
+        // No date is passed in and the data holds none, so core has no two dates
+        // to find in disagreement; its refusal is still a row error if it gives one.
+        match data.content_facts(None) {
+            Ok(facts) => {
+                if asks_for_date
+                    && undetermined_fields(category, facts)
+                        .any(|(_, fact)| fact == MissingFact::PlacingDate)
+                {
+                    errors.push(RowError {
+                        row: row_num,
+                        field: "placedOnMarketDate".into(),
+                        message: format!(
+                            "required for a {category} battery: whether its due diligence report \
+                             is owed depends on the date it was placed on the market, and a \
+                             passport without it cannot be published"
+                        ),
+                    });
+                }
+            }
+            Err(e) => errors.push(RowError {
+                row: row_num,
+                field: "placedOnMarketDate".into(),
+                message: e.message,
+            }),
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    let battery_data = ProductGroupData::Battery(Box::new(data));
 
     Ok(CreatePassportRequest {
         product_name: product_name
@@ -713,21 +716,56 @@ mod tests {
         validate_battery_row(&row, 1).expect("a starting-lighting-ignition battery needs no date");
     }
 
-    /// Core infers second life from `batteryStatus` privately, so the importer
-    /// cannot see it and still asks for the date. This pins that choice.
+    /// A re-used, repurposed or remanufactured battery publishes without a
+    /// placing date, so its row imports without one.
     #[test]
-    fn a_second_life_battery_is_still_asked_for_its_date() {
+    fn a_second_life_battery_imports_without_its_date() {
+        for status in ["re-used", "repurposed", "remanufactured"] {
+            let mut row = battery_row();
+            row.remove("placedOnMarketDate");
+            row.insert("ratedCapacityKwh".into(), "4.8".into());
+            row.insert("batteryStatus".into(), status.into());
+            if let Err(errs) = validate_battery_row(&row, 1) {
+                panic!("a {status} battery needs no date: {errs:?}");
+            }
+        }
+    }
+
+    /// The same row with a status that is not a second life is still refused.
+    #[test]
+    fn an_original_battery_is_still_asked_for_its_date() {
         let mut row = battery_row();
         row.remove("placedOnMarketDate");
         row.insert("ratedCapacityKwh".into(), "4.8".into());
-        row.insert("batteryStatus".into(), "repurposed".into());
-        let errs =
-            validate_battery_row(&row, 1).expect_err("a second-life battery is asked for its date");
+        row.insert("batteryStatus".into(), "original".into());
+        let errs = validate_battery_row(&row, 1).expect_err("an original battery needs its date");
         assert!(
             errs.iter()
                 .any(|e| e.row == 1 && e.field == "placedOnMarketDate"),
             "{errs:?}"
         );
+    }
+
+    /// The date is asked for in the same pass as every other column, so one
+    /// import reports all that is wrong with a row.
+    #[test]
+    fn a_missing_date_is_reported_beside_the_rows_other_errors() {
+        let mut row = battery_row();
+        row.remove("placedOnMarketDate");
+        row.remove("batteryChemistry");
+        row.remove("nominalVoltageV");
+        row.remove("nominalCapacityAh");
+        row.insert("gtin".into(), "1234".into());
+        let errs = validate_battery_row(&row, 1).expect_err("the row is refused");
+        for field in [
+            "gtin",
+            "batteryChemistry",
+            "nominalVoltageV",
+            "nominalCapacityAh",
+            "placedOnMarketDate",
+        ] {
+            assert!(errs.iter().any(|e| e.field == field), "{field}: {errs:?}");
+        }
     }
 
     /// A capacity cell that does not parse is refused on its own column. The row

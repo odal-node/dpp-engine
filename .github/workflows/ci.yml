@@ -1093,6 +1093,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
+          build-args: GIT_SHA=${{ github.sha }}
           push: false
           load: true
           tags: ${{ matrix.image }}:ci
@@ -1158,6 +1159,21 @@ jobs:
             exit 1
           fi
           echo "${{ matrix.image }}: the graph is rooted at ${root}, this workspace's version."
+
+      # `build_info` reports the commit an image was built from, which reaches the
+      # build only as an argument: `.git` is not in the context. Lose the argument
+      # here or in the Dockerfile and the binary says `unknown`, with every other
+      # check still passing. The binary is the one the step above copied out.
+      - name: The shipped binary names its commit
+        if: steps.scope.outputs.build == 'true'
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          if ! grep -q -a -F -- "$GITHUB_SHA" "./${IMAGE}"; then
+            echo "::error::${IMAGE} does not hold the commit it was built from, so its build_info would say 'unknown'."
+            exit 1
+          fi
 
       # The licences the image must carry: the engine's own, and the notices of
       # every third-party crate linked into the binary, which most of those

@@ -10,8 +10,13 @@ description: >-
 
 
   * **Art. 32(1)(a)–(b)**: the certificate was a qualified certificate issued by
-    a qualified trust service provider. A Trusted List question (Art. 22),
-    answered by `issuer`.
+    a qualified trust service provider. Answered by `issuer` in part: it says
+    what the Trusted Lists (Art. 22) say about the issuer at sealing. **Two things
+    are not read:** the certificate's own statement that it is a qualified
+    certificate for electronic seals, and what the list says the service may issue
+    certificates for (seals, signatures or websites). A website or signature
+    certificate from a listed service is therefore answered `qualifiedAtSealing`
+    too.
   * **Art. 32(1)(f)**: the seal was created by a qualified electronic seal
     creation device, which Annex III(j) requires the certificate to declare in
     machine-processable form. Answered by `creationDevice`.

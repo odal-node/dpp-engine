@@ -64,6 +64,9 @@ COPY --from=planner-published /build/dpp-engine/recipe.json recipe.json
 RUN cargo chef cook --release --locked -p dpp-resolver --recipe-path recipe.json
 
 FROM cacher-published AS builder-published
+# The commit `build_info` reports on `/metrics`. `.git` is not in the build context,
+# so whoever builds passes it, and without it the binary says `unknown`.
+ARG GIT_SHA
 # Absolute, here and in builder-local: see node.Dockerfile. This stage inherits
 # the cacher's WORKDIR, and a relative destination builds the stand-in crates.
 COPY dpp-engine/ /build/dpp-engine/
@@ -104,6 +107,9 @@ COPY --from=planner-local /build/dpp-engine/recipe.json recipe.json
 RUN cargo chef cook --release -p dpp-resolver --recipe-path recipe.json
 
 FROM cacher-local AS builder-local
+# The commit `build_info` reports on `/metrics`. `.git` is not in the build context,
+# so whoever builds passes it, and without it the binary says `unknown`.
+ARG GIT_SHA
 COPY dpp-core/   /build/dpp-core/
 COPY dpp-engine/ /build/dpp-engine/
 COPY dpp-engine/.cargo/config.toml.example /build/dpp-engine/.cargo/config.toml

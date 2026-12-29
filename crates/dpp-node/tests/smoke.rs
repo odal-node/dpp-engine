@@ -2,8 +2,12 @@
 //!
 //! Run with:
 //! ```sh
-//! cargo test -p dpp-node --features integration-tests -- --nocapture
+//! cargo nextest run -p dpp-node --features integration-tests --test smoke
 //! ```
+//!
+//! With nextest, as `just test-integration` and CI do, because it gives each test
+//! a process of its own. The metrics recorder belongs to the process, so under
+//! `cargo test` a test that counts requests counts those of the others too.
 //!
 //! Tier 1 — No DB required: health endpoints + auth middleware (no DB access).
 //! Tier 2 — Full DPP lifecycle through the assembled node (requires Docker).
@@ -40,6 +44,9 @@ use dpp_vault::{
         registry_identity_service::RegistryIdentityService,
         service::{OperatorIdentity, PassportService},
         webhook_service::WebhookService,
+    },
+    infra::auth::{
+        api_key_provider::ApiKeyAuthProvider, composite_provider::CompositeAuthProvider,
     },
     state::{AppState as VaultState, DbPing},
 };
@@ -174,6 +181,7 @@ async fn start_node_wired(
     // smoke tests drive the full lifecycle; none assert the empty default.
     seed_complete_operator(&operator_repo).await;
     let api_key_repo = Arc::new(PgApiKeyRepo::new(dal.clone()));
+    let api_keys = api_key_repo.clone();
     let job_store = Arc::new(PgJobStore::new(dal.clone()));
 
     // In-process signing — the fused node signs via LocalIdentityService exactly
@@ -233,7 +241,8 @@ async fn start_node_wired(
         .with_versions(version_store)
         // Wired as `boot::db` wires it, so the public-read branch that resolves
         // a superseded carrier on to its successor is actually exercised here.
-        .with_successors(Arc::new(dpp_dal::pg::PgSuccessorRepo::new(dal.clone()))),
+        .with_successors(Arc::new(dpp_dal::pg::PgSuccessorRepo::new(dal.clone())))
+        .with_state_changes(Arc::new(dpp_dal::pg::PgStateChangeLog::new(dal.clone()))),
     );
     let operator_service = Arc::new(OperatorService::new(operator_repo));
     let api_key_service = Arc::new(ApiKeyService::new(api_key_repo));
@@ -246,7 +255,12 @@ async fn start_node_wired(
         webhook_repo,
         false,
     ));
-    let auth_provider: Arc<dyn dpp_types::auth::AuthProvider> = Arc::new(TestAuthProvider);
+    // As `main` wires it, with the test's own provider behind it for unsigned tokens.
+    let auth_provider: Arc<dyn dpp_types::auth::AuthProvider> =
+        Arc::new(CompositeAuthProvider::new(vec![
+            Box::new(ApiKeyAuthProvider::new(api_keys)),
+            Box::new(TestAuthProvider),
+        ]));
     let scan_repo = Arc::new(PgScanTelemetryRepo::new(dal.clone()));
     let discard_records = Arc::new(dpp_dal::pg::PgDiscardRecordRepo::new(dal.clone()));
     let evidence_store = Arc::new(dpp_dal::pg::PgEvidenceFileRepo::new(dal.clone()));
@@ -876,6 +890,44 @@ async fn the_nodes_own_did_resolves_by_the_did_web_method() {
     );
     let document: serde_json::Value = resp.json().await.expect("the DID document must be JSON");
     assert_eq!(document, served, "both paths must serve the one document");
+}
+
+/// A web page on another origin may read the node's DID document on both of its
+/// paths, while the vault API still answers no origin: this harness configures
+/// no `CORS_ALLOWED_ORIGINS`, so the API sends no `Access-Control-Allow-Origin`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_did_document_answers_any_origin_and_the_vault_api_none() {
+    let (base, _c) = start_db_and_node().await;
+    let client = reqwest::Client::new();
+    const ORIGIN: &str = "https://verify.example";
+
+    for path in ["/identity/.well-known/did.json", "/.well-known/did.json"] {
+        let resp = client
+            .get(format!("{base}{path}"))
+            .header("origin", ORIGIN)
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("GET {path} failed: {e}"));
+        assert_eq!(resp.status(), 200, "{path} must serve the document");
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .map(|v| v.to_str().unwrap()),
+            Some("*"),
+            "{path} must answer any origin"
+        );
+    }
+
+    let resp = client
+        .get(format!("{base}/vault/api/v1/info"))
+        .header("origin", ORIGIN)
+        .send()
+        .await
+        .expect("GET /vault/api/v1/info failed");
+    assert!(
+        resp.headers().get("access-control-allow-origin").is_none(),
+        "the vault API must not answer any origin when none is configured"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2189,6 +2241,51 @@ async fn a_battery_placed_from_the_due_diligence_date_without_its_declaration_is
     assert!(body.contains("dueDiligenceOperatorScope"), "{body}");
 }
 
+/// A second-life battery owes no placing date, so a row that states none goes
+/// through the importer and core's publish gate.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_life_battery_without_a_placing_date_imports_and_publishes() {
+    let (base, _container) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000095");
+    let client = reqwest::Client::new();
+    seed_battery_registry_identity(&client, &base, &token).await;
+
+    let template = client
+        .get(format!("{base}/integrator/api/v1/templates/battery-ev"))
+        .send()
+        .await
+        .expect("template request failed")
+        .text()
+        .await
+        .expect("template is text");
+    let dateless = template_with_blank_cell(&template, "placedOnMarketDate");
+    assert!(dateless.contains(",original,"), "{dateless}");
+    let second_life = dateless.replacen(",original,", ",re-used,", 1);
+    let imported = import_battery_csv(&client, &base, &token, "battery-ev", second_life).await;
+    assert_eq!(imported["errorCount"], 0, "{imported}");
+    let id = imported["created"][0]["passportId"]
+        .as_str()
+        .expect("the row was created")
+        .to_owned();
+
+    let published = client
+        .post(format!("{base}/vault/api/v1/dpp/{id}/publish"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .expect("publish request failed");
+    let status = published.status();
+    let body: serde_json::Value = published.json().await.expect("publish response is JSON");
+    assert_eq!(status, 200, "publish refused the imported battery: {body}");
+    assert_eq!(body["status"], "active");
+    assert!(body["placedOnMarketDate"].is_null(), "{body}");
+    assert_eq!(
+        body["productGroupData"]["batteryStatus"], "re-used",
+        "{body}"
+    );
+}
+
 // End-of-life deactivates the passport (retained, not deleted) and records
 // the typed EOL reason in the hash-chained audit trail.
 #[tokio::test(flavor = "multi_thread")]
@@ -3019,6 +3116,52 @@ async fn unknown_product_group_import_increments_import_rejections_total() {
     assert!(
         output.contains(r#"reason="unknown_product_group""#),
         "import_rejections_total unknown_product_group-reason not found:\n{output}"
+    );
+}
+
+/// Each mounted router carries the metrics layer, under the node's own. A
+/// request is still counted once and timed once, whichever of them serves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_node_counts_and_times_each_request_once() {
+    let handle = prometheus_handle();
+    let (base, _container) = start_db_and_node().await;
+
+    let served = [
+        "/health",
+        "/vault/health",
+        "/identity/health",
+        "/integrator/health",
+    ];
+    for route in served {
+        let resp = reqwest::get(format!("{base}{route}"))
+            .await
+            .expect("GET request failed");
+        assert_eq!(resp.status(), 200, "{route}");
+    }
+    let resp = reqwest::get(format!("{base}/vault/nothing-here"))
+        .await
+        .expect("GET request failed");
+    assert_eq!(resp.status(), 404);
+
+    let output = handle.render();
+    for route in served {
+        for line in [
+            format!(r#"http_requests_total{{route="{route}",method="GET",status="200"}} 1"#),
+            format!(r#"http_request_duration_seconds_count{{route="{route}",method="GET"}} 1"#),
+        ] {
+            assert!(
+                output.lines().any(|found| found == line),
+                "no line `{line}` in:\n{output}"
+            );
+        }
+    }
+    let unserved: Vec<&str> = output
+        .lines()
+        .filter(|line| line.starts_with("http_requests_total{") && line.contains(r#"status="404""#))
+        .collect();
+    assert!(
+        matches!(unserved.as_slice(), [line] if line.ends_with(" 1")),
+        "an unserved path under a mount is counted once: {unserved:?}"
     );
 }
 
@@ -5689,4 +5832,431 @@ async fn rotating_through_es384_and_es512_keeps_each_passport_verifiable() {
         "ES512",
         p521_rotation["keyId"].as_str().expect("P-521 key id"),
     );
+}
+
+// ---------------------------------------------------------------------------
+// One request id, and what never reaches a log line
+// ---------------------------------------------------------------------------
+
+/// Every log line written on this thread while the guard lives, as the node
+/// writes them at `LOG_LEVEL=trace`. A test using it keeps the default
+/// current-thread runtime, so that the node it starts logs on this thread too.
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self {
+        self.clone()
+    }
+}
+
+impl Logs {
+    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        let logs = Self::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_env_filter(tracing_subscriber::EnvFilter::new("trace"))
+            .with_writer(logs.clone())
+            .finish();
+        (logs, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).expect("UTF-8")
+    }
+}
+
+const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+fn traceparent() -> String {
+    format!("00-{TRACE_ID}-00f067aa0ba902b7-01")
+}
+
+#[tokio::test]
+async fn a_callers_trace_id_is_on_every_log_line_of_its_request_and_on_the_answer() {
+    let (base, _pg) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000101");
+    let client = reqwest::Client::new();
+    let (logs, guard) = Logs::capture();
+
+    let created = client
+        .post(format!("{base}/vault/api/v1/dpp"))
+        .bearer_auth(&token)
+        .header("traceparent", traceparent())
+        .json(&serde_json::json!({
+            "productName": "Traced Battery",
+            "manufacturer": {"name": "TraceCorp", "address": "Berlin, DE"},
+        }))
+        .send()
+        .await
+        .expect("create request failed");
+    assert_eq!(created.status(), 201);
+    assert_eq!(created.headers()["x-request-id"], TRACE_ID);
+    let created: serde_json::Value = created.json().await.expect("JSON");
+    let id = created["id"].as_str().expect("an id");
+
+    let published = client
+        .post(format!("{base}/vault/api/v1/dpp/{id}/publish"))
+        .bearer_auth(&token)
+        .header("traceparent", traceparent())
+        .send()
+        .await
+        .expect("publish request failed");
+    assert_eq!(published.status(), 200);
+    assert_eq!(published.headers()["x-request-id"], TRACE_ID);
+    drop(guard);
+
+    // What the node and the libraries it serves with wrote. The test's own
+    // client logs on this thread too, outside any request.
+    let mut queries = 0;
+    let mut served = 0;
+    for line in logs.text().lines() {
+        let line: serde_json::Value = serde_json::from_str(line).expect("JSON");
+        let target = line["target"].as_str().expect("a target");
+        match target {
+            "sqlx::query" => queries += 1,
+            _ if target.starts_with("tower_http") => served += 1,
+            _ if target.starts_with("dpp_") => {}
+            _ => continue,
+        }
+        let ids: Vec<&str> = line["spans"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|span| span["request_id"].as_str())
+            .collect();
+        assert_eq!(ids, [TRACE_ID], "{line}");
+    }
+    assert!(
+        queries > 0,
+        "no statement was logged, so nothing was checked"
+    );
+    assert!(served > 0, "no request was logged, so nothing was checked");
+}
+
+/// What a webhook receiver was sent: the event and `X-Odal-Request-Id`.
+type Delivered = Arc<std::sync::Mutex<Vec<(String, Option<String>)>>>;
+
+/// Subscribe a receiver to every event, and answer where it records them.
+async fn subscribe_a_receiver(dal: PgDal) -> Delivered {
+    use dpp_types::{CreateWebhookRequest, WebhookSubscriptionStore as _};
+
+    let delivered = Delivered::default();
+    let seen = delivered.clone();
+    let app = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(move |headers: axum::http::HeaderMap| async move {
+            let header = |name: &str| {
+                headers
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned)
+            };
+            seen.lock().unwrap().push((
+                header("x-odal-event").unwrap_or_default(),
+                header("x-odal-request-id"),
+            ));
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a receiver");
+    let url = format!("http://{}/hook", listener.local_addr().expect("address"));
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("receiver") });
+    PgWebhookRepo::new(dal)
+        .create(
+            &CreateWebhookRequest {
+                url,
+                events: vec!["*".into()],
+                description: None,
+            },
+            &format!("whsec_{}", uuid::Uuid::now_v7().simple()),
+        )
+        .await
+        .expect("subscribe");
+    delivered
+}
+
+/// Send every due delivery, as the node's drain does.
+async fn drain_webhooks(dal: PgDal) {
+    let outbox: Arc<dyn dpp_types::WebhookOutbox> = Arc::new(PgWebhookRepo::new(dal));
+    dpp_node::infra::webhook_drain::drain_once(
+        &outbox,
+        &dpp_node::infra::webhook_drain::delivery_client(),
+        500,
+        true,
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_webhook_delivery_carries_the_id_of_the_request_that_caused_it() {
+    let (base, pg) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000102");
+    let client = reqwest::Client::new();
+    let delivered = subscribe_a_receiver(pg.dal.clone()).await;
+
+    let created: serde_json::Value = client
+        .post(format!("{base}/vault/api/v1/dpp"))
+        .bearer_auth(&token)
+        .header("traceparent", traceparent())
+        .json(&serde_json::json!({
+            "productName": "Traced Battery",
+            "manufacturer": {"name": "TraceCorp", "address": "Berlin, DE"},
+        }))
+        .send()
+        .await
+        .expect("create request failed")
+        .json()
+        .await
+        .expect("JSON");
+    let id = created["id"].as_str().expect("an id");
+    let published = client
+        .post(format!("{base}/vault/api/v1/dpp/{id}/publish"))
+        .bearer_auth(&token)
+        .header("x-request-id", "publish-1")
+        .send()
+        .await
+        .expect("publish request failed");
+    assert_eq!(published.status(), 200);
+
+    drain_webhooks(pg.dal.clone()).await;
+    let got = delivered.lock().unwrap().clone();
+    let id_of = |event: &str| {
+        got.iter()
+            .find(|(sent, _)| sent == event)
+            .unwrap_or_else(|| panic!("no {event} in {got:?}"))
+            .1
+            .clone()
+    };
+    assert_eq!(id_of("dpp.passport.created").as_deref(), Some(TRACE_ID));
+    assert_eq!(
+        id_of("dpp.passport.published").as_deref(),
+        Some("publish-1")
+    );
+
+    // An import creates its passports through further requests to the vault, and
+    // those are still the upload's doing.
+    delivered.lock().unwrap().clear();
+    let template = client
+        .get(format!("{base}/integrator/api/v1/templates/battery-ev"))
+        .send()
+        .await
+        .expect("template request failed")
+        .text()
+        .await
+        .expect("template is text");
+    let file = reqwest::multipart::Part::text(template).file_name("battery.csv");
+    let imported = client
+        .post(format!("{base}/integrator/api/v1/import/battery-ev"))
+        .bearer_auth(&token)
+        .header("x-request-id", "import-1")
+        .multipart(reqwest::multipart::Form::new().part("file", file))
+        .send()
+        .await
+        .expect("import request failed");
+    assert_eq!(imported.status(), 200);
+
+    drain_webhooks(pg.dal.clone()).await;
+    let got = delivered.lock().unwrap().clone();
+    let mut events: Vec<&str> = got.iter().map(|(event, _)| event.as_str()).collect();
+    events.sort_unstable();
+    assert_eq!(events, ["dpp.import.completed", "dpp.passport.created"]);
+    assert!(
+        got.iter().all(|(_, id)| id.as_deref() == Some("import-1")),
+        "{got:?}"
+    );
+}
+
+/// Drives the routes that take a passport, a secret or personal data, and fails
+/// if any of it is written to the log, refused requests included.
+#[tokio::test]
+async fn no_passport_body_token_or_credential_reaches_a_log_line() {
+    let (base, _pg) = start_db_and_node().await;
+    let token = make_jwt("00000000-0000-0000-0000-000000000103");
+    let client = reqwest::Client::new();
+    let create = format!("{base}/vault/api/v1/dpp");
+    // A key of the node's own, made and then used.
+    let key: serde_json::Value = client
+        .post(format!("{base}/vault/api/v1/api-keys"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"name": "leak-check", "scope": "admin"}))
+        .send()
+        .await
+        .expect("key request failed")
+        .json()
+        .await
+        .expect("JSON");
+    let key = key["secret"]
+        .as_str()
+        .expect("the secret, shown once")
+        .to_owned();
+    let credential = issue_repairer_credential(&base, &token, &client).await;
+
+    let (logs, guard) = Logs::capture();
+    let body = serde_json::json!({
+        "productName": "secret-product-name",
+        "manufacturer": {"name": "secret-manufacturer", "address": "secret-address"},
+    });
+    let created: serde_json::Value = client
+        .post(&create)
+        .bearer_auth(&token)
+        .json(&body)
+        .send()
+        .await
+        .expect("create request failed")
+        .json()
+        .await
+        .expect("JSON");
+    let id = created["id"].as_str().expect("an id");
+    let publish = client
+        .post(format!("{base}/vault/api/v1/dpp/{id}/publish"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("publish request failed");
+    assert_eq!(publish.status(), 200);
+    // Refused: a body that is not a passport, and one that is not JSON.
+    for refused in [
+        r#"{"productName": ["secret-refused-value"]}"#,
+        r#"{"productName": "secret-broken-json"#,
+    ] {
+        let response = client
+            .post(&create)
+            .bearer_auth(&token)
+            .header("content-type", "application/json")
+            .body(refused)
+            .send()
+            .await
+            .expect("request failed");
+        assert!(response.status().is_client_error());
+    }
+    for bearer in [
+        key.as_str(),
+        "secretbearer-of-another-system",
+        "odal_sk_secretmistypedkey",
+    ] {
+        client
+            .get(format!("{base}/vault/api/v1/dpps"))
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .expect("request failed");
+    }
+    for presented in [credential.as_str(), "secret-credential-that-is-none"] {
+        client
+            .get(format!("{base}/vault/credential/dpp/{id}"))
+            .header("X-DPP-Credential", presented)
+            .send()
+            .await
+            .expect("request failed");
+    }
+    // Personal data, held beside a draft whose marked field it relates to.
+    let textile: serde_json::Value = client
+        .post(&create)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "productName": "Leak-check Tee",
+            "personalData": {"repairHistoryUrl": {"held": "nothing"}},
+            "productGroup": "textile",
+            "manufacturer": {"name": "TeeCorp", "address": "Berlin, DE"},
+            "productGroupData": {
+                "carbonFootprintKgCo2e": 4.2,
+                "careInstructions": "Machine wash cold",
+                "chemicalComplianceStandard": "OEKO-TEX 100",
+                "countryOfOrigin": "IT",
+                "countryOfRawMaterialOrigin": "IN",
+                "disassemblyInstructions": "Remove the label before recycling",
+                "endOfLifeInstructions": "Return to a textile collection point",
+                "expectedWashCycles": 50,
+                "fibreComposition": [{"fibre": "cotton", "pct": 100}],
+                "microplasticSheddingMgPerWash": 12,
+                "productGroup": "textile",
+                "productIdentifier": {"gtin": "09506000134369", "scheme": "gs1"},
+                "productWeightGrams": 220,
+                "recyclabilityClass": "B",
+                "recycledContentPct": 30,
+                "repairHistoryUrl": "https://repairs.example.com/item/secret-item",
+                "sparePartsAvailable": false,
+                "waterUseLitres": 1800,
+            },
+        }))
+        .send()
+        .await
+        .expect("textile create failed")
+        .json()
+        .await
+        .expect("JSON");
+    let textile_id = textile["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no textile draft: {textile}"));
+    let held = client
+        .post(format!(
+            "{base}/vault/api/v1/dpp/{textile_id}/personal-data"
+        ))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "field": "repairHistoryUrl",
+            "content": {"owner": "secret-personal-data"},
+        }))
+        .send()
+        .await
+        .expect("personal data request failed");
+    assert_eq!(held.status(), 201);
+    client
+        .get(format!("{base}/vault/api/v1/dpps"))
+        .basic_auth("admin", Some("secret-admin-password"))
+        .send()
+        .await
+        .expect("request failed");
+    // In a query and a path, where a caller can put anything.
+    for path in [
+        format!("{base}/vault/api/v1/dpps?token=secret-in-a-query"),
+        format!("{base}/vault/api/v1/secret-in-a-path"),
+    ] {
+        client.get(path).send().await.expect("request failed");
+    }
+    drop(guard);
+
+    let text = logs.text();
+    assert!(text.contains("sqlx::query"), "nothing was captured");
+    // A key's lookup prefix is logged; the rest of it never is.
+    let past_the_prefix = &key["odal_sk_".len() + 4..];
+    for secret in [
+        "secret-product-name",
+        "secret-manufacturer",
+        "secret-address",
+        "secret-refused-value",
+        "secret-broken-json",
+        &token,
+        past_the_prefix,
+        "secretbearer",
+        "mistypedkey",
+        &credential,
+        "secret-credential",
+        "secret-in-a-query",
+        "secret-in-a-path",
+        "secret-item",
+        "secret-personal-data",
+        "secret-admin-password",
+        // `admin:secret-admin-password`, as a Basic credential carries it.
+        "YWRtaW46c2VjcmV0LWFkbWluLXBhc3N3b3Jk",
+    ] {
+        let line = text.lines().find(|line| line.contains(secret));
+        assert_eq!(line, None, "{secret:?} reached a log line");
+    }
 }

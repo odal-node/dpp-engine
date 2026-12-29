@@ -1,6 +1,6 @@
 //! The paths an operator takes that no other suite walks: installing a fresh node
 //! and onboarding it with `odal`, upgrading a node that already holds passports to
-//! this build, and stopping a node.
+//! this build, watching it, and stopping it.
 //!
 //! # Why the real binaries
 //!
@@ -101,6 +101,46 @@ async fn a_node_given_the_privileged_login_migrates_when_it_starts() {
 
     let after = printed(&migrate(&pg.admin_url));
     assert!(after.contains("the schema is current"), "{after}");
+}
+
+// ── Watching a node ─────────────────────────────────────────────────────────
+
+/// `main` installs the recorder, records the build on it and serves it, which
+/// only the started binary shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_serves_build_info_on_its_metrics_listener() {
+    let server = start_pg().await;
+    let pg = empty_database(&server).await;
+    let (port, _claim) = node_process::free_port();
+    let metrics = format!("127.0.0.1:{port}");
+    let settings = Settings {
+        env: vec![("METRICS_ADDR", metrics.clone())],
+        ..Settings::default()
+    };
+    let _node = Node::start_with(&pg.app_url, &pg.admin_url, settings).await;
+
+    // The listener is started beside the API, so it may answer a moment later.
+    let url = format!("http://{metrics}/metrics");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let served = loop {
+        match reqwest::get(&url).await {
+            Ok(answer) => break answer.text().await.expect("the metrics"),
+            Err(e) => assert!(Instant::now() < deadline, "no metrics listener: {e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let git_sha = option_env!("GIT_SHA")
+        .filter(|sha| !sha.is_empty())
+        .unwrap_or("unknown");
+    let line = format!(
+        r#"build_info{{version="{}",git_sha="{git_sha}"}} 1"#,
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(
+        served.lines().any(|found| found == line),
+        "no line `{line}` in:\n{served}"
+    );
 }
 
 // ── Stopping a node ─────────────────────────────────────────────────────────

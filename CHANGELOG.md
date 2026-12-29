@@ -12,6 +12,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **The resolver logs as the node does: JSON, unless `LOG_FORMAT=pretty` (#666).** It
+  logged plain text whatever `LOG_FORMAT` said.
+
+  **Migration:** a log pipeline that parsed the resolver's text lines reads JSON
+  instead.
 - **The resolver's plain JSON answer is the signed payload itself, and the signature can
   be asked for (#853).** `GET /dpp/{dppId}` with `Accept: application/json`, `*/*` or no
   header answers `application/json`, with the bytes the operator signed. It answered
@@ -36,6 +41,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Added
 
+- **One request id on every log line (#666).** A caller's W3C `traceparent` is accepted:
+  when it is valid, its trace id is the request's id. Every log line of a request in the
+  node and the resolver carries the id, and so do the webhook deliveries the request
+  causes, in `X-Odal-Request-Id`. Migration `0059` adds the column. A caller's own
+  `x-request-id` is now kept only when it is 1 to 128 ASCII characters with no space or
+  control character, and a new one is minted otherwise. The route a log line names is the mounted one, without
+  the path and query the caller wrote, and a Bearer token that is not one of the node's
+  keys no longer has its first characters logged.
 - **A delivery document can state its figure (#646, #786).** `units` and `grams` can be
   stated when a document is attached. The first figure stays with the document, for every
   record that cites the same file, and a different one later is refused with `409`. A
@@ -66,6 +79,20 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   erased (#597, #797).** An admin lists what may be erased and then names the documents to
   erase. Only the bytes go: the hash, the citations, the figure and a record of the erasure stay, and the export
   names the day a document was erased.
+- **Both binaries say which build they are (#667).** Each metrics listener serves
+  `build_info{version,git_sha}`, always `1`, so the versions of a fleet can be read where
+  its other metrics are. The published images carry the commit. A build from source says
+  `unknown` unless `GIT_SHA` is set while it compiles, which `just up` and the image
+  recipes do. `docs/ops/METRICS-PLAN.md` now lists `registry_outbox_abandoned` and
+  `registry_outbox_recovered_total`, which were already served, and a test keeps its
+  names the same as the code's.
+
+- **A web page on any domain can read the node's DID document (#908).** The DID document
+  answered without `Access-Control-Allow-Origin`, so a browser did not let a page on another
+  domain read it, and a page could not check that a file was signed by the key the issuer
+  publishes. It now answers `*` at `/.well-known/did.json`, at `/identity/.well-known/did.json`
+  and from the standalone identity service. The document is public and holds public keys only.
+  `CORS_ALLOWED_ORIGINS` still governs every other route.
 
 - **The component tree check verifies each component's signature (#680).**
   `GET /vault/api/v1/dpp/{dppId}/verify-tree`, and the same report in an evidence dossier,
@@ -110,6 +137,11 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   be more components than the report lists, and `odal verify` exits `3`. A tampered
   component still fails, and one that was unreachable or not published is still reported
   as incomplete.
+- **A second-life battery imports from CSV without a placing date (#633).** A row whose
+  `batteryStatus` is `re-used`, `repurposed` or `remanufactured` was refused without
+  `placedOnMarketDate`, although publish accepts such a battery. The importer now reads the
+  status through dpp-core, as publish does, and the battery templates mark the column
+  `[REQUIRED unless second-life]`.
 - **The label of an amended product reports a recall of its replacement (#909).** When a passport
   was amended and the record that replaced it was then suspended, `GET /dpp/{dppId}` for
   the first passport answered `200` with that first passport, whose signed status still
@@ -189,6 +221,18 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   other party of a transfer.
 - **`odal passport tree` names a broken component by its path (#680).** It showed every one
   as `(root)`, because it read the path as text and the node sends a list.
+- **The node counts each HTTP request once (#923).** A request to a route under `/vault`,
+  `/identity` or `/integrator` was recorded twice in `http_requests_total` and in
+  `http_request_duration_seconds`, while `/health` and a path the node does not serve were
+  recorded once. After upgrading, expect the counts and request rates of the mounted
+  routes to halve, and a ratio taken over all routes, such as the share of `5xx` answers,
+  to shift. The standalone services counted once already.
+- **The API description says what `qualifiedAtSealing` does not check (#881).** It called
+  the answer the whole of Art. 32(1)(a) and (b). The node establishes that a listed and
+  granted service issued the seal's certificate. It does not read the certificate's own
+  statement that it is a qualified certificate for electronic seals, nor what the list says
+  the service may issue certificates for, so a website or signature certificate from such a
+  service gets the same answer. The answer itself has not changed.
 
 ## [0.18.0] - 2026-12-27
 

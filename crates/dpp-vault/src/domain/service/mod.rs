@@ -453,6 +453,7 @@ impl PassportService {
                 let mut change = change.with_webhook(WebhookEvent {
                     event_type: event.event_type.clone(),
                     body,
+                    request_id: dpp_common::request_id::current(),
                 });
                 // What `RequestStampedAudit` does for the separate path.
                 change.audit = change
@@ -604,7 +605,11 @@ impl PassportService {
         if let Some(webhooks) = &self.webhooks {
             match serde_json::to_string(&event) {
                 Ok(body) => {
-                    if let Err(e) = webhooks.enqueue(&event.event_type, &body).await {
+                    let request_id = dpp_common::request_id::current();
+                    if let Err(e) = webhooks
+                        .enqueue(&event.event_type, &body, request_id.as_deref())
+                        .await
+                    {
                         tracing::warn!(
                             event_type = %event.event_type,
                             event_id = %event.event_id,
@@ -894,7 +899,12 @@ mod separate_commit_tests {
 
     #[async_trait]
     impl WebhookOutbox for CaptureWebhookOutbox {
-        async fn enqueue(&self, event_type: &str, body: &str) -> Result<u64, DppError> {
+        async fn enqueue(
+            &self,
+            event_type: &str,
+            body: &str,
+            _: Option<&str>,
+        ) -> Result<u64, DppError> {
             self.0
                 .lock()
                 .unwrap()
@@ -902,7 +912,13 @@ mod separate_commit_tests {
             Ok(1)
         }
 
-        async fn enqueue_for(&self, _: uuid::Uuid, _: &str, _: &str) -> Result<u64, DppError> {
+        async fn enqueue_for(
+            &self,
+            _: uuid::Uuid,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<u64, DppError> {
             Ok(0)
         }
 
