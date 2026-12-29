@@ -635,30 +635,30 @@ build:
 
 # Build the node image (context = parent dir with dpp-core/ + dpp-engine/ as siblings)
 docker-node:
-    docker build -f docker/node.Dockerfile -t ghcr.io/odal-node/dpp-node:dev ..
+    docker build -f docker/node.Dockerfile --build-arg GIT_SHA="$(git rev-parse HEAD)" -t ghcr.io/odal-node/dpp-node:dev ..
 
 # Build the resolver container image (same sibling-repo context as above)
 docker-resolver:
-    docker build -f docker/resolver.Dockerfile -t ghcr.io/odal-node/dpp-resolver:dev ..
+    docker build -f docker/resolver.Dockerfile --build-arg GIT_SHA="$(git rev-parse HEAD)" -t ghcr.io/odal-node/dpp-resolver:dev ..
 
 # Build the node image from the sibling ../dpp-core SOURCE (pre-publish dev:
 # the engine uses core API that isn't on crates.io yet). Same parent context;
 # BUILD_MODE=local flips node.Dockerfile to patch in the sibling core.
 docker-node-local:
-    docker build -f docker/node.Dockerfile --build-arg BUILD_MODE=local -t ghcr.io/odal-node/dpp-node:dev ..
+    docker build -f docker/node.Dockerfile --build-arg GIT_SHA="$(git rev-parse HEAD)" --build-arg BUILD_MODE=local -t ghcr.io/odal-node/dpp-node:dev ..
 
 # Build the resolver image from the sibling ../dpp-core source (pre-publish dev)
 docker-resolver-local:
-    docker build -f docker/resolver.Dockerfile --build-arg BUILD_MODE=local -t ghcr.io/odal-node/dpp-resolver:dev ..
+    docker build -f docker/resolver.Dockerfile --build-arg GIT_SHA="$(git rev-parse HEAD)" --build-arg BUILD_MODE=local -t ghcr.io/odal-node/dpp-resolver:dev ..
 
 # Bring up the full self-host stack, building node/resolver from crates.io.
 up:
-    {{ COMPOSE }} -f docker/docker-compose.yml up -d --build
+    GIT_SHA="$(git rev-parse HEAD)" {{ COMPOSE }} -f docker/docker-compose.yml up -d --build
 
 # Bring up the full stack, building node/resolver from the sibling ../dpp-core
 # source (pre-publish dev — use until dpp-core's changes are published).
 up-local:
-    {{ COMPOSE }} -f docker/docker-compose.yml -f docker/docker-compose.local.yml up -d --build
+    GIT_SHA="$(git rev-parse HEAD)" {{ COMPOSE }} -f docker/docker-compose.yml -f docker/docker-compose.local.yml up -d --build
 
 # ---------------------------------------------------------------------------
 # Run / dev (dpp-engine is a service; these have no analogue in dpp-core)

@@ -12,6 +12,8 @@ use dpp_types::{
     auth::{AuthContext, AuthError, AuthProvider},
 };
 
+use crate::domain::api_key_service::KEY_PREFIX;
+
 /// Auth provider that validates `odal_sk_…` Bearer tokens via SHA-256 hash comparison.
 ///
 /// Only the token hash is stored in the database; the plaintext is never kept
@@ -42,7 +44,12 @@ impl AuthProvider for ApiKeyAuthProvider {
     async fn authenticate(&self, token: &str) -> Result<AuthContext, AuthError> {
         let hash = hex::encode(Sha256::digest(token.as_bytes()));
         let prefix = crate::domain::api_key_service::lookup_prefix(token);
-        tracing::Span::current().record("key_prefix", prefix.as_str());
+        // Only for what has the shape of this node's keys. The first characters of
+        // anything else sent as a Bearer token (a password, another system's token)
+        // are part of a secret.
+        if token.starts_with(KEY_PREFIX) {
+            tracing::Span::current().record("key_prefix", prefix.as_str());
+        }
 
         let record = match self.repo.find_active_by_prefix(&prefix).await {
             Err(e) => return Err(AuthError::Invalid(format!("key lookup failed: {e}"))),

@@ -29,6 +29,10 @@ use dpp_integrator::domain::validate::{SUPPORTED_PRODUCT_GROUPS, columns_for, te
 #[ignore = "writes into the source tree; run via `just regenerate-templates`"]
 fn regenerate_templates() {
     for group in SUPPORTED_PRODUCT_GROUPS {
+        // Battery templates are rendered per category by `battery_template`, so no file is read.
+        if *group == "battery" {
+            continue;
+        }
         let columns = columns_for(group).expect("a supported product group has columns");
         let header = template_header(&columns);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

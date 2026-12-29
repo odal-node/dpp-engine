@@ -11,7 +11,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use dpp_common::plugin_admin::PluginInstallError;
+use dpp_common::{plugin_admin::PluginInstallError, request_id::carry_blocking};
 
 use crate::state::AppState;
 
@@ -110,8 +110,10 @@ pub async fn install_plugin_handler(
         .is_some_and(|f| f.ends_with(".cwasm"));
 
     // Install is blocking (wasm compile + disk IO); keep it off the async worker.
-    match tokio::task::spawn_blocking(move || admin.install(&product_group, wasm, sig, precompiled))
-        .await
+    match tokio::task::spawn_blocking(carry_blocking(move || {
+        admin.install(&product_group, wasm, sig, precompiled)
+    }))
+    .await
     {
         Ok(Ok(report)) => (StatusCode::CREATED, Json(report)).into_response(),
         Ok(Err(e)) => install_error(e),

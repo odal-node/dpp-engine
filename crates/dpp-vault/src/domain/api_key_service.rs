@@ -13,7 +13,7 @@ use dpp_types::api_key::{
     ApiKey, ApiKeyRecord, ApiKeyRepository, ApiKeyScope, CreatedApiKeyResponse,
 };
 
-const KEY_PREFIX: &str = "odal_sk_";
+pub(crate) const KEY_PREFIX: &str = "odal_sk_";
 const KEY_ENTROPY_BYTES: usize = 24;
 
 /// Number of leading characters of a secret stored as its lookup prefix.

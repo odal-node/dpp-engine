@@ -128,10 +128,12 @@ odal --profile prod passport publish
 ```
 
 Battery templates are keyed by category: `battery-ev`, `battery-lmt` and
-`battery-industrial`. A CSV row carries the template's columns only, and an EV, LMT or
-industrial battery over 2 kWh owes the full Annex XIII content. Its row imports as a
-draft, and `publish` refuses it until that content is supplied, naming every missing
-field. Supply it as JSON, which `odal passport import` also accepts:
+`battery-industrial`. An EV, LMT or industrial battery over 2 kWh owes the full Annex XIII
+content, and its category's template has a column for every data point that is mandatory
+for it. A row imports as a draft, and `publish` refuses a draft that lacks a mandatory
+data point, naming every missing field. A CSV row carries the template's columns only, and
+a few optional data points have no column, the usage history among them. Supply those as
+JSON, which `odal passport import` also accepts:
 [`ops/demo/passports/`](../../ops/demo/passports/) has publishable examples for each
 category.
 
@@ -140,10 +142,11 @@ Fill `placedOnMarketDate` for every EV and LMT battery, and for every industrial
 over 2 kWh or with no stated `ratedCapacityKwh`: without it, core cannot tell whether the
 due diligence report is owed and refuses the publish, so the importer refuses the row
 first. A portable or starting-lighting-ignition battery, and an industrial battery of
-2 kWh or less, carry no passport and import without it. Declaring
-`belowTurnoverThreshold` does not excuse a missing date: the date decides whether the
-declaration is asked for at all. For a battery placed on or after 18 August 2027,
-`dueDiligenceOperatorScope` states your Art. 47 declaration, `subject` or
+2 kWh or less, carry no passport and import without it. A battery whose `batteryStatus`
+is `re-used`, `repurposed` or `remanufactured` also imports, and publishes, without a
+date. Declaring `belowTurnoverThreshold` does not excuse a missing date: the date decides
+whether the declaration is asked for at all. For a battery placed on or after 18 August
+2027, `dueDiligenceOperatorScope` states your Art. 47 declaration, `subject` or
 `belowTurnoverThreshold`, and `dueDiligenceUrl` gives the address of the report unless
 the battery is exempt. For a battery placed before that date, `dueDiligenceUrl` and
 `dueDiligenceOperatorScope` are not asked for.

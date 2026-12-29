@@ -4,15 +4,8 @@ use axum::{
     Router, middleware,
     routing::{get, post},
 };
-use tower_http::{
-    request_id::{PropagateRequestIdLayer, SetRequestIdLayer},
-    trace::TraceLayer,
-};
 
-use dpp_common::{
-    metrics::http_metrics_middleware,
-    request_id::{UuidRequestId, inject_request_id},
-};
+use dpp_common::request_id::RequestLayers as _;
 
 use crate::{
     handlers::{
@@ -39,11 +32,7 @@ pub fn build(state: AppState) -> Router {
         .route("/internal/verify", post(verify_handler))
         .route("/internal/keys/rotate", post(rotate_key_handler))
         .route_layer(middleware::from_fn(mtls_middleware))
-        .layer(TraceLayer::new_for_http())
-        .layer(middleware::from_fn(http_metrics_middleware))
-        .layer(middleware::from_fn(inject_request_id))
-        .layer(PropagateRequestIdLayer::x_request_id())
-        .layer(SetRequestIdLayer::x_request_id(UuidRequestId))
+        .with_request_layers()
         .with_state(state.clone());
 
     build_public(state).merge(internal)
@@ -59,11 +48,7 @@ pub fn build_public(state: AppState) -> Router {
         .route("/ready", get(ready_handler))
         // Public DID document endpoint — no auth required
         .route("/.well-known/did.json", get(did_document_handler))
-        .layer(TraceLayer::new_for_http())
-        .layer(middleware::from_fn(http_metrics_middleware))
-        .layer(middleware::from_fn(inject_request_id))
-        .layer(PropagateRequestIdLayer::x_request_id())
-        .layer(SetRequestIdLayer::x_request_id(UuidRequestId))
+        .with_request_layers()
         .with_state(state)
 }
 
@@ -163,6 +148,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// A web page on another origin may read the public DID document: a plain
+    /// GET with an `Origin` gets `*`, and no credentials are allowed.
+    #[tokio::test]
+    async fn the_did_document_is_readable_from_any_origin() {
+        let (store, _dir) = temp_store();
+        store.generate_key("root").expect("provision root key");
+        let state = crate::state::AppState {
+            store: Arc::new(store),
+            did_web_base_url: "http://localhost".into(),
+        };
+        let app = super::build_public(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/.well-known/did.json")
+                    .header("origin", "https://verify.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .map(|v| v.to_str().unwrap()),
+            Some("*"),
+            "the DID document must answer any origin"
+        );
+        assert!(
+            resp.headers()
+                .get("access-control-allow-credentials")
+                .is_none(),
+            "the DID document must not allow credentials"
+        );
     }
 
     /// Wrong CN in client certificate → 403 Forbidden (enforcement on by default).
