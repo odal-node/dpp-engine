@@ -116,6 +116,7 @@ path template (for example `/vault/api/v1/dpp/{dppId}`), never the requested URL
 | `seal_downgraded_total` | counter | | Seals returned at a lower conformance level than requested |
 | `seal_outbox_pending`, `seal_outbox_exhausted` | gauge | | Seal queue depth and give-ups |
 | `seal_broken`, `seal_unreadable`, `seal_certificate_failed` | gauge | | Stored seals the audit found invalid, unparseable, or with a failing certificate |
+| `seal_certificate_unconfirmed` | gauge | | Stored seals whose certificate is revoked or outside its validity period, with nothing showing that the seal was made while it was good. Grows as certificates expire, so no alert is built on it |
 | `seal_archival_due`, `seal_archival_lapsed`, `seal_archival_unverifiable` | gauge | | Archive timestamps due for renewal, already lapsed, or not checkable |
 | `seal_archival_renewal_total` | counter | `outcome` = `renewed`, `raced`, `store_failed`, `authority_refused`, `no_gain`, `not_renewable`, `source_failed`, `unusable` | |
 | `trusted_list_verified`, `trusted_list_unavailable` | gauge | | EU Trusted Lists verified, and territories that could not be read |

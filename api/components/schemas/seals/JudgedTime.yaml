@@ -23,8 +23,8 @@ properties:
       clock: the validation time, not the signing time.
 
 
-      This separates a failure from an open question. ETSI EN 319 102-1 treats a
-      time nothing proves as no time at all, which is why a verdict resting on an
-      unattested moment is reported with a `NO_POE` sub-indication rather than as
-      `totalFailed`. Without it, every seal whose certificate has since expired
-      (eventually all of them) would read as invalid.
+      An attested time shows that the seal existed before it, not that it was
+      made then. A certificate not yet valid at that time is therefore a failure.
+      One already expired or revoked at that time is not: the seal may have been
+      made while it was good and stamped later. ETSI EN 319 102-1 reports that as
+      `indeterminate` with a `NO_POE` sub-indication, attested or not.

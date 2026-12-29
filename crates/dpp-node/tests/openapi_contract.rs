@@ -1603,6 +1603,15 @@ fn seal_validation_status_lists_every_status_the_node_can_answer() {
         }
     }
 
+    // Listed and never answered: both need proof that the seal was made after
+    // the certificate died, which the node does not read.
+    for reserved in ["revoked", "expired"] {
+        assert!(
+            answered[1].insert(format!("\"{reserved}\"")),
+            "{reserved} is answered after all"
+        );
+    }
+
     let spec = spec();
     let properties = &schemas(&spec)["SealValidationStatus"]["properties"];
     for (values, field) in answered.iter().zip(["indication", "subIndication"]) {
@@ -1614,7 +1623,7 @@ fn seal_validation_status_lists_every_status_the_node_can_answer() {
             .collect();
         assert_eq!(
             *values, listed,
-            "{field}: what the node answers, then the schema"
+            "{field}: what the node answers or reserves, then the schema"
         );
     }
 }
@@ -4903,10 +4912,11 @@ mod fixtures {
         dpp_types::SealAuditReport {
             completed_at: ts(),
             checked: 1200,
-            sound: 1180,
+            sound: 1176,
             superseded: 17,
             broken: 2,
             certificate_failed: 1,
+            certificate_unconfirmed: 4,
             unreadable: 1,
             archival_lapsed: 3,
             archival_due: 9,

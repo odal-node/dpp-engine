@@ -20,4 +20,7 @@ properties:
       Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check
       that does not apply to this dossier. `unconfirmed` is one that applies and
       could not be made, and the dossier is not verified without it: `issuer_key`,
-      when the issuer's published DID document could not be read.
+      when the issuer's published DID document could not be read; `qualified_seal`,
+      when the seal's certificate is revoked or outside its validity period and
+      nothing shows that the seal was made while it was good; `component_graph`,
+      when the component walk stopped at a limit.
