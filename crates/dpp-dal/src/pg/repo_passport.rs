@@ -429,7 +429,7 @@ impl PgPassportRepo {
         id: PassportId,
         delta: serde_json::Value,
     ) -> Result<Passport, DppError> {
-        self.patch_doc_in_tx(tx, id, delta, Determination::Untouched)
+        self.patch_doc_in_tx(tx, id, delta, Determination::Untouched, None)
             .await
     }
 
@@ -442,18 +442,23 @@ impl PgPassportRepo {
     /// where the host writes it. The statement is the delta's, so the version
     /// archived is the record as it was, and the document and the two columns
     /// projected from the determination change together.
+    ///
+    /// `schema_version` is the other thing only the host writes, when the content as
+    /// edited needs another version than the passport declared.
     pub(crate) async fn patch_with_determination_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         id: PassportId,
         delta: serde_json::Value,
         determination: Option<&ComplianceResult>,
+        schema_version: Option<&str>,
     ) -> Result<Passport, DppError> {
         let determination = match determination {
             Some(result) => Determination::Store(result),
             None => Determination::Remove,
         };
-        self.patch_doc_in_tx(tx, id, delta, determination).await
+        self.patch_doc_in_tx(tx, id, delta, determination, schema_version)
+            .await
     }
 
     async fn patch_doc_in_tx(
@@ -462,6 +467,7 @@ impl PgPassportRepo {
         id: PassportId,
         delta: serde_json::Value,
         determination: Determination<'_>,
+        schema_version: Option<&str>,
     ) -> Result<Passport, DppError> {
         // Reject protected/state-machine fields up front: they are set only via
         // the publish pipeline / update_status and back scalar columns this path
@@ -501,14 +507,18 @@ impl PgPassportRepo {
                 }
             }
         }
+        if let (Some(version), serde_json::Value::Object(pm)) = (schema_version, &mut doc) {
+            pm.insert("schemaVersion".to_owned(), version.into());
+        }
         let passport = self.read_doc(doc.clone())?;
-        // The scalar columns are all protected fields (rejected above), so they
-        // can never drift from the doc via this path. The two the determination
-        // projects are the exception, and are written only when it is: `$3` says
-        // so, and then both follow the document exactly.
+        // The scalar columns are all protected fields (rejected above), so a delta
+        // cannot move them. What the host writes beside it can: the schema version,
+        // whose column follows the document, and the two the determination projects,
+        // written only when it is. `$3` says so, and then both follow exactly.
         sqlx::query(
             r#"UPDATE odal.passport SET
                  doc             = $2,
+                 schema_version  = COALESCE($2->>'schemaVersion', schema_version),
                  assessed_at     = CASE WHEN $3
                                         THEN NULLIF($2->'complianceResult'->>'assessedAt','')::timestamptz
                                         ELSE assessed_at END,

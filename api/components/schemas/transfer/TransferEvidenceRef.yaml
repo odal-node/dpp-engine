@@ -1,0 +1,13 @@
+type: object
+description: A document supporting a handover, by the SHA-256 of its bytes.
+required:
+  - documentType
+  - sha256
+properties:
+  documentType:
+    type: string
+    description: What the document is, as an identifier the caller chooses.
+    example: contract
+  sha256:
+    type: string
+    description: The lowercase hexadecimal SHA-256 of the document's bytes.

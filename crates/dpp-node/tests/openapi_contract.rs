@@ -415,6 +415,12 @@ const UNCHECKED: &[(&str, &str)] = &[
          second copy to drift",
     ),
     (
+        "ActorIdentifier",
+        "a tagged union on `scheme`, open to schemes this build has no name for; the generic \
+        object checker cannot union its variants. `an_actor_identifier_serialises_as_documented` \
+        serialises both named variants and compares their members with the schema",
+    ),
+    (
         "DiscardReceiverIdentifier",
         "an externally-tagged `oneOf`; the generic object checker cannot union its \
         EUID and other-scheme variants. `discard_receiver_identifier_variants_are_\
@@ -643,6 +649,10 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("SealedEnvelope", fixtures::sealed_envelope());
     case!("ResponsibleOperator", fixtures::responsible_operator());
     case!("TransferRecord", fixtures::transfer_record());
+    case!(
+        "TransferEvidenceRef",
+        fixtures::transfer_record().evidence_refs.unwrap()[0]
+    );
 
     // ── dpp-types: platform records ───────────────────────────────────────
     case!("ApiKey", fixtures::api_key());
@@ -2035,6 +2045,28 @@ fn every_schema_is_covered() {
         "these names are registered here but no longer exist in the spec: {}",
         joined(&stale)
     );
+}
+
+#[test]
+fn an_actor_identifier_serialises_as_documented() {
+    let spec = spec();
+    let documented: BTreeSet<String> = schemas(&spec)["ActorIdentifier"]["properties"]
+        .as_object()
+        .expect("the schema has properties")
+        .keys()
+        .cloned()
+        .collect();
+    let mut emitted = BTreeSet::new();
+    for value in [
+        json!({ "scheme": "icd", "icd": "0199", "value": "529900T8BM49AURSDO55" }),
+        json!({ "scheme": "gs1", "ai": "417", "gln": "9506000134352" }),
+    ] {
+        let identifier: dpp_domain::identifier::ActorIdentifier =
+            serde_json::from_value(value).expect("a named scheme deserialises");
+        let wire = serde_json::to_value(identifier).expect("it serialises");
+        emitted.extend(wire.as_object().expect("an object").keys().cloned());
+    }
+    assert_eq!(emitted, documented);
 }
 
 #[test]
@@ -3573,12 +3605,19 @@ mod fixtures {
             electronic_address: Some("compliance@nordwerk.example".into()),
             country: Some("DE".into()),
             did_web_url: Some("did:web:nordwerk.example".into()),
-            registered_trade_mark: None,
-            website: None,
-            email: None,
-            telephone: None,
-            identifier: None,
+            registered_trade_mark: Some("NORDWERK".into()),
+            website: Some("https://nordwerk.example".into()),
+            email: Some("compliance@nordwerk.example".into()),
+            telephone: Some("+49 30 1234567".into()),
+            identifier: Some(actor_identifier()),
         }
+    }
+
+    fn actor_identifier() -> dpp_domain::identifier::actor::ActorIdentifier {
+        serde_json::from_value(serde_json::json!({
+            "scheme": "gs1", "ai": "417", "gln": "9506000134352"
+        }))
+        .expect("a GLN identifier")
     }
 
     pub fn material() -> MaterialEntry {
@@ -3637,9 +3676,9 @@ mod fixtures {
             name: "Werk Nord".into(),
             country: "DE".into(),
             address: Some("Werkstrasse 4, 21079 Hamburg, DE".into()),
-            identifier: None,
-            locality: None,
-            region: None,
+            identifier: Some(actor_identifier()),
+            locality: Some("Hamburg".into()),
+            region: Some("HH".into()),
         }
     }
 
@@ -3704,8 +3743,13 @@ mod fixtures {
             rejected_at: Some(ts()),
             cancelled_at: Some(ts()),
             notes: Some("Sold to distributor".into()),
-            effective_at: None,
-            evidence_refs: None,
+            effective_at: Some(ts()),
+            evidence_refs: Some(vec![
+                serde_json::from_value(serde_json::json!({
+                    "documentType": "contract", "sha256": "a".repeat(64)
+                }))
+                .expect("an evidence reference"),
+            ]),
         }
     }
 

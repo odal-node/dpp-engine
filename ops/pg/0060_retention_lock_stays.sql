@@ -7,6 +7,9 @@
 -- lock is set by the write that publishes, while the row is still a draft and
 -- the guard does not look at it, so nothing that is allowed today is refused.
 --
+-- The guard reads the column, so clearing that is refused as well: with the
+-- document untouched, the comparison of documents alone would let it through.
+--
 -- The rest of the function is the one of 0028.
 -- ============================================================================
 
@@ -22,7 +25,8 @@ BEGIN
     RAISE EXCEPTION 'ODAL_RETENTION: passports are never deleted (ESPR retention)';
   END IF;
   IF OLD.retention_locked
-     AND (OLD.doc - mutable_keys) IS DISTINCT FROM (NEW.doc - mutable_keys) THEN
+     AND (NOT NEW.retention_locked
+          OR (OLD.doc - mutable_keys) IS DISTINCT FROM (NEW.doc - mutable_keys)) THEN
     RAISE EXCEPTION 'ODAL_RETENTION: retention-locked passport content is immutable';
   END IF;
   NEW.updated_at := now();

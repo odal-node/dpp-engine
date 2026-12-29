@@ -7,7 +7,7 @@ use super::dashboard::{FinishedTask, order_of, plan_pages, report_for};
 use async_trait::async_trait;
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use dpp_domain::{
     ProductGroup,
     error::DppError,
@@ -39,6 +39,21 @@ pub(super) const MAX_TASK_PAGES: u32 = 20;
 /// already read costs nothing; this bounds what a single pass can spend on the
 /// ones that are new.
 const MAX_RESULT_READS: usize = 100;
+
+/// How far apart this node's clock and the registry's may stand.
+const CLOCK_SKEW: TimeDelta = TimeDelta::minutes(5);
+
+/// Whether `task` was opened late enough to be `request`'s own submission.
+///
+/// The request's key is a version 7 UUID and says when it was made, and no task opened
+/// before that can hold it. A key that says nothing rules nothing out.
+fn may_be_of(request: &RegistrationRequest, task: &RegistryTask) -> bool {
+    let made = request.request_id.get_timestamp().and_then(|at| {
+        let (seconds, nanos) = at.to_unix();
+        DateTime::from_timestamp(i64::try_from(seconds).ok()?, nanos)
+    });
+    made.is_none_or(|made| task.submitted_at >= made - CLOCK_SKEW)
+}
 
 /// What reading the dashboard's task list found.
 struct TaskSearch {
@@ -602,6 +617,9 @@ impl RegistrySyncPort for EuRegistrySync {
         let upi = request.data_carrier_uri.as_str();
         let search = self.registration_tasks().await?;
         let mut exhaustive = search.complete;
+        // Whether a task that could be this request's names no passport, as one that
+        // failed does. It was read, and reading it ruled nothing out.
+        let mut unnamed = false;
         let mut matches: Vec<Arc<FinishedTask>> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut network_reads = 0usize;
@@ -637,6 +655,9 @@ impl RegistrySyncPort for EuRegistrySync {
                 exhaustive = false;
                 continue;
             };
+            if finished.unique_product_identifiers().next().is_none() {
+                unnamed |= may_be_of(request, &finished.task);
+            }
             if finished
                 .unique_product_identifiers()
                 .any(|reported| reported == upi)
@@ -649,14 +670,14 @@ impl RegistrySyncPort for EuRegistrySync {
             [] => Ok(SubmissionLookup::NotFound { exhaustive }),
             // A second match may be among the tasks not read. Named, so the
             // operator who reconciles the row by hand has the candidate.
-            [only] if !exhaustive => {
+            [only] if !exhaustive || unnamed => {
                 tracing::warn!(
                     candidate = only.task.task_id,
                     "one registry submission reports this passport's unique product identifier, \
-                     and not every task was read, so it is not known to be this request's — not \
-                     recording it"
+                     and a task that was not read or names no passport may be this request's \
+                     instead — not recording it"
                 );
-                Ok(SubmissionLookup::NotFound { exhaustive })
+                Ok(SubmissionLookup::NotFound { exhaustive: false })
             }
             [only] => Ok(SubmissionLookup::Found {
                 task_id: only.task.task_id.clone(),

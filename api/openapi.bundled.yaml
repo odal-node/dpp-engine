@@ -2125,7 +2125,7 @@ paths:
       operationId: recordDppRegistryHandle
       summary: Record the registry's handle for a submission this node lost it for
       description: |
-        Records the correlation identifier of a passport's registry submission, for a
+        Records the task identifier of a passport's registry submission, for a
         registration that is waiting for a person.
 
         The node's drain recovers a lost handle itself where it can, by the unique
@@ -2135,7 +2135,7 @@ paths:
         placed, and an adapter that cannot look a submission up. A row in one of them
         stays `submitted` and says why in `message` on
         `GET /vault/api/v1/dpp/{dppId}/registry`. Someone who has read the right
-        correlation identifier off the registry's own interface gives it to the row
+        task identifier off the registry's own interface gives it to the row
         here.
 
         **The handle is checked, not taken on trust.** The submission it names is
@@ -2210,7 +2210,7 @@ paths:
             The registration is not in a state that takes a handle. The detail says
             which: the registry has not accepted the submission yet, so there is no
             handle to record; it has already ruled, so none is needed; or the row
-            already holds a different correlation identifier, which is never
+            already holds a different task identifier, which is never
             overwritten.
           content:
             application/problem+json:
@@ -2268,7 +2268,7 @@ paths:
         was submitted under. A list too long to read in full, a task still being
         checked, and a connection that cannot look a submission up are each refused
         with `422`: none of them shows the registry to hold nothing. A submission the
-        registry does hold is a `409`, and names its correlation identifier.
+        registry does hold is a `409`, and names its task identifier.
 
         **Only after an attempt has failed.** The registration must be `pending`, must
         have been tried at least once, and must be waiting for its next attempt. A row
@@ -2334,7 +2334,7 @@ paths:
             The registration cannot be abandoned. The detail says which: the registry
             has accepted the submission, so it holds a registration or is deciding one;
             the registry has already ruled; the registry holds a submission for the
-            passport's identifier (the detail names its correlation identifier, or the
+            passport's identifier (the detail names its task identifier, or the
             candidates); or the node has not tried the registration yet, or is about to
             or is trying it now.
           content:
@@ -6852,6 +6852,35 @@ components:
           format: uri
           description: did:web URL for the manufacturer
           example: https://ecotech.example.com/.well-known/did.json
+        registeredTradeMark:
+          type:
+            - string
+            - 'null'
+          description: Registered trade mark, where the manufacturer identifies itself by one.
+          example: ECOTECH
+        website:
+          type:
+            - string
+            - 'null'
+          description: The manufacturer's web address.
+          example: https://ecotech.example.com
+        email:
+          type:
+            - string
+            - 'null'
+          description: The manufacturer's e-mail address.
+          example: compliance@ecotech.example.com
+        telephone:
+          type:
+            - string
+            - 'null'
+          description: The manufacturer's telephone number, in whatever form it is given.
+          example: +49 30 1234567
+        identifier:
+          description: The manufacturer's own unique identifier, whoever the responsible operator is.
+          oneOf:
+            - $ref: '#/components/schemas/ActorIdentifier'
+            - type: 'null'
     FacilitySnapshot:
       type: object
       description: 'Annex III facility details copied by value into the passport at create time. Self-contained on purpose: the signed passport stays a complete record even after the operator retires the facility from their mutable registry.'
@@ -6880,6 +6909,39 @@ components:
             rather than merely what it hopes for.
         address:
           type: string
+        locality:
+          type: string
+          description: The town or city of the facility.
+          example: Hamburg
+        region:
+          type: string
+          description: The state, province or other area below the country.
+          example: HH
+        identifier:
+          description: The facility's identifier in a typed scheme, beside `scheme` and `value`.
+          $ref: '#/components/schemas/ActorIdentifier'
+    ActorIdentifier:
+      type: object
+      description: 'An actor''s or a facility''s identifier, in the scheme it names: `icd`, with `icd` and `value` (an ISO/IEC 6523 code and the identifier in it), or `gs1`, with `ai` and `gln`. A scheme this node does not know is kept member for member as it was read.'
+      required:
+        - scheme
+      properties:
+        scheme:
+          type: string
+          example: gs1
+        icd:
+          type: string
+          example: '0199'
+        value:
+          type: string
+          example: 529900T8BM49AURSDO55
+        ai:
+          type: string
+          example: '417'
+        gln:
+          type: string
+          example: '9506000134352'
+      additionalProperties: true
     MaterialEntry:
       type: object
       required:
@@ -8039,6 +8101,15 @@ components:
         initiatedAt:
           type: string
           format: date-time
+        effectiveAt:
+          type: string
+          format: date-time
+          description: When the handover takes effect, which may differ from when it was recorded.
+        evidenceRefs:
+          type: array
+          description: Documents supporting the handover, each by the SHA-256 of its bytes.
+          items:
+            $ref: '#/components/schemas/TransferEvidenceRef'
         completedAt:
           type:
             - string
@@ -8058,6 +8129,20 @@ components:
           type:
             - string
             - 'null'
+    TransferEvidenceRef:
+      type: object
+      description: A document supporting a handover, by the SHA-256 of its bytes.
+      required:
+        - documentType
+        - sha256
+      properties:
+        documentType:
+          type: string
+          description: What the document is, as an identifier the caller chooses.
+          example: contract
+        sha256:
+          type: string
+          description: The lowercase hexadecimal SHA-256 of the document's bytes.
     ResponsibleOperator:
       type: object
       required:
@@ -8878,7 +8963,7 @@ components:
           description: The registry's own record id, once it has issued one.
         message:
           type: string
-          description: 'The last thing the registry (or the drain) said about it. On a `submitted` row that is waiting for a person it is the reason: the candidate correlation identifiers of an ambiguous lookup, that the handle was not found, or a submission state this node has no name for. A person settles such a row with `POST /vault/api/v1/dpp/{dppId}/registry/handle`.'
+          description: 'The last thing the registry (or the drain) said about it. On a `submitted` row that is waiting for a person it is the reason: the candidate task identifiers of an ambiguous lookup, that the handle was not found, or a submission state this node has no name for. A person settles such a row with `POST /vault/api/v1/dpp/{dppId}/registry/handle`.'
         attempts:
           type: integer
         stalled:
@@ -8917,7 +9002,7 @@ components:
           description: 'Stated rather than implied: the registration is abandoned, the passport stays published and is counted as abandoned, and publishing it again queues it afresh.'
     RecordRegistryHandleRequest:
       type: object
-      description: The correlation identifier of a passport's registry submission, as the registry's own interface lists it.
+      description: The task identifier of a passport's registry submission, as the registry's own interface lists it. This is the `taskId` of the registry's responses, not the `correlationId` they also carry.
       required:
         - correlationId
       additionalProperties: false
@@ -8927,10 +9012,10 @@ components:
           minLength: 1
           maxLength: 200
           pattern: ^\S+$
-          description: The registry's identifier for the submission. Not empty, at most 200 characters, and without whitespace or control characters. It is checked against the registry before it is recorded.
+          description: The registry's `taskId` for the submission. Not empty, at most 200 characters, and without whitespace or control characters. It is checked against the registry before it is recorded.
     RecordRegistryHandleResponse:
       type: object
-      description: The result of recording a registry submission's correlation identifier by hand.
+      description: The result of recording a registry submission's task identifier by hand.
       required:
         - passportId
         - correlationId
@@ -8941,7 +9026,7 @@ components:
           type: string
         correlationId:
           type: string
-          description: The correlation identifier the registration now holds.
+          description: The task identifier the registration now holds.
         recorded:
           type: boolean
           description: '`true` when this request recorded the handle. `false` when the registration already held it, in which case nothing was checked or written.'
@@ -8952,7 +9037,7 @@ components:
           description: 'Stated rather than implied: the handle is recorded and nothing else. The node''s drain applies the registry''s ruling on its next pass.'
     SubmissionReport:
       type: object
-      description: What the registry reported about a submission, read by its correlation identifier.
+      description: What the registry reported about a submission, read by its task identifier.
       required:
         - outcome
       properties:

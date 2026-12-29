@@ -37,7 +37,7 @@ use dpp_domain::product_group::{
     MaterialComposition, StateOfHealth, TemperatureRange, WasteBatteryManagement,
 };
 
-use super::fields::{optional_f64, optional_str};
+use super::fields::{normalize_key, optional_f64, optional_str};
 use super::request::RowError;
 
 /// Maximum indexed slots read for any repeating group.
@@ -196,7 +196,13 @@ pub(super) fn parse_localized(
     let texts: BTreeMap<String, String> = row
         .iter()
         .filter_map(|(column, text)| {
-            let tag = column.strip_prefix(field)?.strip_prefix('_')?;
+            // The field is matched as any column is; the tag after it is kept as written.
+            let tag = column.match_indices('_').find_map(|(at, _)| {
+                let (name, tail) = column.split_at_checked(at)?;
+                (normalize_key(name) == normalize_key(field))
+                    .then(|| tail.strip_prefix('_'))
+                    .flatten()
+            })?;
             let text = text.trim();
             (!text.is_empty()).then(|| (tag.to_owned(), text.to_owned()))
         })
@@ -574,6 +580,21 @@ mod tests {
         assert_eq!(text.get("de-DE"), Some("Wasser"));
         assert_eq!(text.iter().count(), 2, "a blank cell is no text");
         assert!(errors.is_empty());
+    }
+
+    /// A column is found as any other is: in either case, with or without separators.
+    #[test]
+    fn a_text_column_is_matched_as_any_other_column_is() {
+        for column in [
+            "ExtinguishingAgent_en-IE",
+            "extinguishing_agent_en-IE",
+            "Extinguishing Agent_en-IE",
+        ] {
+            let r = row(&[(column, "Water")]);
+            let text = parse_localized(&r, "extinguishingAgent", 1, &mut errs());
+            let text = text.unwrap_or_else(|| panic!("{column} was passed over"));
+            assert_eq!(text.get("en-IE"), Some("Water"), "{column}");
+        }
     }
 
     /// A header that names no language is a mistake the operator has to see. Dropping the

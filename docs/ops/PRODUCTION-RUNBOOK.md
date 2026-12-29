@@ -348,7 +348,7 @@ lost. `GET /vault/api/v1/dpp/{dppId}/registry` says where the passport stands.
   and it is refused unless **all** of it was read and none of it reports this
   passport's unique product identifier, because a first attempt that got through and
   lost its reply looks exactly like one that never did. A submission the registry
-  does hold is a `409` naming its correlation identifier; a list too long to read, or
+  does hold is a `409` naming its task identifier; a list too long to read, or
   a task still being checked, is a `422`. It also refuses a row the node has not yet
   tried, or is about to, so wait for an attempt to fail. The row becomes `abandoned`,
   counted separately on `GET /vault/api/v1/registry` and in the
@@ -357,9 +357,9 @@ lost. `GET /vault/api/v1/dpp/{dppId}/registry` says where the passport stands.
   the audit trail as `registry_abandoned` with your reason. Publishing the passport
   again queues it afresh.
 - A **`submitted`** row is one the registry holds and has not ruled on, and the node
-  polls it by the correlation identifier it was given. If a crash or a failed write
+  polls it by the task identifier it was given. If a crash or a failed write
   lost that identifier, the node looks the submission up by the unique product
-  identifier the passport was submitted under, and logs *recovered the correlation
+  identifier the passport was submitted under, and logs *recovered the task
   identifier* when it finds it. Nothing more is needed then.
 
 Two cases mean a person is needed, and the row's `message` says which:
@@ -372,12 +372,14 @@ Two cases mean a person is needed, and the row's `message` says which:
   it was not, and one submission among the tasks read reports the identifier, the log
   line *one registry submission reports this passport's unique product identifier,
   and not every task was read* names it. It may be a predecessor's, beside this
-  passport's own task that is still being checked or was not read, so the node does
-  not record it.
+  passport's own task that is still being checked, was not read, or failed and names
+  no passport, so the node does not record it.
 
-Either way, read the right correlation identifier off the registry's own dashboard and
-record it: `odal registry handle <passport-id> <correlation-id>`
-(`POST /vault/api/v1/dpp/{dppId}/registry/handle`, admin scope). The node reads that
+Either way, read the right task identifier off the registry's own dashboard and
+record it: `odal registry handle <passport-id> <task-id>`
+(`POST /vault/api/v1/dpp/{dppId}/registry/handle`, admin scope). It is the
+submission's `taskId`; the registry also shows a `correlationId`, which is not it,
+although the field of the request is named `correlationId`. The node reads that
 submission back from the registry and **refuses unless it reports this passport's
 unique product identifier**, so a typo or a neighbouring passport's handle is not
 recorded and the row stays as it was; the refusal names what the registry did show.

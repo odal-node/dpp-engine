@@ -202,6 +202,7 @@ impl PassportService {
         // it actually applied, then build the delta from *those* — never from
         // the request body.
         let applied = apply_patch(&mut passport, &patch)?;
+        let declared = passport.schema_version.clone();
         declare_a_version_that_fits(&mut passport);
         guard_personal_data(&passport)?;
         self.guard_component_graph(id, &passport.component_refs)
@@ -211,6 +212,10 @@ impl PassportService {
         // caller's patch, and the host writes it through the write's own slot.
         apply_compliance(&mut passport, &*self.compliance)?;
         apply_lint(&mut passport);
+
+        // Not in the delta either: a caller may not set the version, and the host may.
+        let schema_version =
+            (passport.schema_version != declared).then(|| passport.schema_version.clone());
 
         let mut delta = delta_for(&passport, &applied);
         // Lint findings are cheap to recompute and always refreshed — see
@@ -234,6 +239,7 @@ impl PassportService {
                 id,
                 delta: serde_json::Value::Object(delta),
                 determination: passport.compliance_result,
+                schema_version,
             }),
             event,
         )

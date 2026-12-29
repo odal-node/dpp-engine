@@ -296,6 +296,7 @@ impl dpp_types::RegistrySyncOutbox for RacedRegistryOutbox {
     async fn resubmit(
         &self,
         _: PassportId,
+        _: &str,
         _: serde_json::Value,
         _: String,
     ) -> Result<(), DppError> {

@@ -438,6 +438,7 @@ mod tests {
         async fn resubmit(
             &self,
             _passport_id: PassportId,
+            _failed: &str,
             _payload: serde_json::Value,
             _message: String,
         ) -> Result<(), DppError> {

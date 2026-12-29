@@ -154,7 +154,7 @@ pub async fn action_registry_abandon(
     serde_json::from_str(&body).context("registry abandon response was not JSON")
 }
 
-/// `POST /api/v1/dpp/{id}/registry/handle` — record the registry's correlation
+/// `POST /api/v1/dpp/{id}/registry/handle` — record the registry's task
 /// identifier for a submission the node lost the handle of.
 ///
 /// Every non-success is an error, including the `422` that means the registry

@@ -535,10 +535,11 @@ impl RegistrySyncOutbox for RulingsAreNotRecorded {
     async fn resubmit(
         &self,
         id: PassportId,
+        failed: &str,
         payload: serde_json::Value,
         message: String,
     ) -> Result<(), DppError> {
-        self.0.resubmit(id, payload, message).await
+        self.0.resubmit(id, failed, payload, message).await
     }
     async fn commit_publish(
         &self,
@@ -1952,4 +1953,23 @@ async fn a_never_verified_operator_also_holds_the_drain() {
     drain_once(&outbox, &port, Some(&never), 50, &CancellationToken::new()).await;
 
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// Two passes over one row can both read the same failed task. The slower one must not take
+/// back the handle of the task that has replaced it.
+#[tokio::test]
+async fn a_failure_of_an_earlier_task_leaves_its_replacement_alone() {
+    let pg = start_pg().await;
+    let outbox: Arc<dyn RegistrySyncOutbox> = Arc::new(PgRegistrySyncRepo::new(pg.dal.clone()));
+    let id = create_and_publish(&pg.dal, &outbox).await;
+    outbox.mark_submitted(id, "TASK-2".into()).await.unwrap();
+
+    let late = outbox
+        .resubmit(id, "TASK-1", serde_json::json!({}), "TASK-1 failed".into())
+        .await;
+
+    assert!(late.is_err(), "there is no row waiting on TASK-1");
+    let row = outbox.pending_for(id).await.unwrap().unwrap();
+    assert_eq!(row.status, RegistrySyncStatus::Submitted);
+    assert_eq!(row.registry_id.as_deref(), Some("TASK-2"));
 }

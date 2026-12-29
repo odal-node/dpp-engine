@@ -42,6 +42,15 @@ properties:
   initiatedAt:
     type: string
     format: date-time
+  effectiveAt:
+    type: string
+    format: date-time
+    description: When the handover takes effect, which may differ from when it was recorded.
+  evidenceRefs:
+    type: array
+    description: Documents supporting the handover, each by the SHA-256 of its bytes.
+    items:
+      $ref: ./TransferEvidenceRef.yaml
   completedAt:
     type:
       - string

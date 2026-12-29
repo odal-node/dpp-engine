@@ -527,6 +527,7 @@ impl PassportService {
                 id,
                 delta,
                 determination,
+                schema_version,
             }) => {
                 let mut patched = self.repo.patch_fields(id, delta).await?;
                 // The port refuses `complianceResult` in a delta, so the
@@ -537,8 +538,16 @@ impl PassportService {
                 // built on in-memory ports.
                 let as_json =
                     |d: &Option<dpp_domain::ComplianceResult>| serde_json::to_value(d).ok();
+                let mut rewrite = false;
+                if let Some(version) = schema_version {
+                    patched.schema_version = version;
+                    rewrite = true;
+                }
                 if as_json(&patched.compliance_result) != as_json(&determination) {
                     patched.compliance_result = determination;
+                    rewrite = true;
+                }
+                if rewrite {
                     patched = self.repo.update(patched).await?;
                 }
                 Some(patched)
@@ -812,6 +821,7 @@ mod separate_commit_tests {
         async fn resubmit(
             &self,
             _: PassportId,
+            _: &str,
             _: serde_json::Value,
             _: String,
         ) -> Result<(), DppError> {

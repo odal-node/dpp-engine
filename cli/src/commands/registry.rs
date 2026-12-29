@@ -89,7 +89,7 @@ pub async fn run_registry_abandon(id: &str, reason: &str, json: bool) -> Result<
     Ok(())
 }
 
-/// `odal registry handle <id> <correlation-id>` — record the registry's handle for a
+/// `odal registry handle <id> <task-id>` — record the registry's handle for a
 /// submission this node lost it for, once the node has read the submission back
 /// from the registry and found it to be this passport's.
 pub async fn run_registry_handle(id: &str, correlation_id: &str, json: bool) -> Result<()> {

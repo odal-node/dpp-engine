@@ -255,14 +255,24 @@ async fn a_draft_from_before_an_upgrade_is_completed_and_published() {
     let resp = client.put_json(&format!("/api/v1/dpp/{id}"), patch).await;
     assert_eq!(resp.status(), 200, "{}", resp.text().await.unwrap());
 
+    let declared: String =
+        dpp_dal::pg::sqlx::query_scalar(
+            "SELECT schema_version FROM odal.passport WHERE id = $1::uuid AND doc->>'schemaVersion' = schema_version",
+        )
+        .bind(&id)
+        .fetch_one(pg.dal.pool())
+        .await
+        .expect("the document and the column agree");
+    let catalog = dpp_domain::ProductGroupCatalog::new();
+    let current = catalog.current_schema_version("battery").unwrap();
+    assert_eq!(declared, current, "the draft says what it was completed as");
+
     let resp = client
         .post_json(&format!("/api/v1/dpp/{id}/publish"), json!({}))
         .await;
     let status = resp.status();
     let published: Value = resp.json().await.expect("an answer in JSON");
     assert_eq!(status, 200, "{published}");
-    let current = dpp_domain::ProductGroupCatalog::new();
-    let current = current.current_schema_version("battery").unwrap();
     assert_eq!(published["schemaVersion"], current);
 }
 

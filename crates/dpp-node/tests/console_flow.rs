@@ -614,7 +614,7 @@ async fn publish_and_prove(person: &mut Person) {
     c.pick(ACTIVE, "EU registry");
     c.pick("EU registry", "Status");
     c.pick("EU registry", "Record a handle");
-    c.answer("The registry's correlation id:", "CORR-1");
+    c.answer("The registry's task id:", "CORR-1");
     c.pick("EU registry", "Give up");
     c.answer("Why is it given up?", "never sent");
     c.yes("Give up this submission?");

@@ -364,3 +364,18 @@ async fn it_can_be_republished_through_the_registry_outbox() {
     assert_eq!(after["status"], "active");
     only_the_status_moved(&before, &after);
 }
+
+/// The column is what the guard reads. Cleared by itself, with the document untouched, the
+/// next write would find an unlocked row.
+#[tokio::test]
+async fn the_lock_column_cannot_be_cleared() {
+    let pg = start_pg().await;
+    let id = seed(&pg, published_before_the_lens_hop()).await;
+
+    let refused = sqlx::query("UPDATE odal.passport SET retention_locked = false WHERE id = $1")
+        .bind(id.0)
+        .execute(pg.dal.pool())
+        .await
+        .expect_err("a locked row stays locked");
+    assert!(refused.to_string().contains("ODAL_RETENTION"), "{refused}");
+}

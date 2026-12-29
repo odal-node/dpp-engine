@@ -1144,6 +1144,7 @@ async fn a_patch_stores_the_determination_beside_the_delta_and_archives_the_old_
                 id: draft.id,
                 delta: serde_json::json!({ "productName": "Renamed" }),
                 determination: Some(determination(2.0, Some("ruleset@2"))),
+                schema_version: None,
             },
             draft.id,
         ))
@@ -1195,6 +1196,7 @@ async fn a_patch_with_no_determination_removes_the_stored_one() {
                 id: draft.id,
                 delta: serde_json::json!({ "productName": "Renamed" }),
                 determination: None,
+                schema_version: None,
             },
             draft.id,
         ))

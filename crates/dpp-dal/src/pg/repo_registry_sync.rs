@@ -352,6 +352,7 @@ impl RegistrySyncOutbox for PgRegistrySyncRepo {
     async fn resubmit(
         &self,
         passport_id: PassportId,
+        failed: &str,
         payload: serde_json::Value,
         message: String,
     ) -> Result<(), DppError> {
@@ -367,11 +368,12 @@ impl RegistrySyncOutbox for PgRegistrySyncRepo {
                  next_attempt_at = now()
                    + (LEAST(power(2, attempts + 1), 3600) * (0.75 + random() * 0.5))
                      * interval '1 second'
-               WHERE passport_id = $1 AND status = 'submitted'"#,
+               WHERE passport_id = $1 AND status = 'submitted' AND registry_id = $4"#,
         )
         .bind(passport_id.0)
         .bind(&payload)
         .bind(&message)
+        .bind(failed)
         .execute(self.dal.pool())
         .await
         .map_err(db_err)?;

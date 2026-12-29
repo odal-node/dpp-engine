@@ -1,6 +1,6 @@
 type: object
 description: >-
-  The result of recording a registry submission's correlation identifier by hand.
+  The result of recording a registry submission's task identifier by hand.
 required:
   - passportId
   - correlationId
@@ -11,7 +11,7 @@ properties:
     type: string
   correlationId:
     type: string
-    description: The correlation identifier the registration now holds.
+    description: The task identifier the registration now holds.
   recorded:
     type: boolean
     description: >-

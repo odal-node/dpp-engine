@@ -1,6 +1,6 @@
 type: object
 description: >-
-  What the registry reported about a submission, read by its correlation
+  What the registry reported about a submission, read by its task
   identifier.
 required:
   - outcome

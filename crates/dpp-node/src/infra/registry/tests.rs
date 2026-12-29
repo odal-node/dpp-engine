@@ -1900,3 +1900,50 @@ async fn a_product_identifier_over_the_registry_cap_is_refused_before_it_is_sent
         "the registry was contacted for an identifier it would refuse"
     );
 }
+
+/// A request made at `minute` past eight on the day the published registry's tasks start.
+/// The task opened first is stamped eight o'clock, the next one a minute later.
+fn request_made_at(minute: i64) -> RegistrationRequest {
+    let at = chrono::DateTime::parse_from_rfc3339("2027-03-01T08:00:00Z").unwrap()
+        + chrono::TimeDelta::minutes(minute);
+    let seconds = u64::try_from(at.timestamp()).unwrap();
+    let mut request = valid_request();
+    request.request_id = Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, seconds, 0));
+    request
+}
+
+/// A task that failed names no passport, so it may be this request's, and the one task that
+/// does name the identifier another passport's: the record this one replaces.
+#[tokio::test]
+async fn a_match_is_not_taken_while_a_task_of_this_request_names_no_passport() {
+    let (registry, sync) = published_registry().await;
+    let request = request_made_at(0);
+    let upi = &request.data_carrier_uri;
+    registry.other_submission(upi, Some(Ruling::Registered));
+    registry.other_submission(upi, Some(Ruling::Error("try again")));
+
+    let lookup = sync.find_submission(&request).await.unwrap();
+
+    assert!(
+        matches!(lookup, SubmissionLookup::NotFound { exhaustive: false }),
+        "{lookup:?}"
+    );
+}
+
+/// One opened before the request was made cannot be its task, or every failure the registry
+/// ever had would leave a lost handle to a person.
+#[tokio::test]
+async fn an_older_task_that_names_no_passport_does_not_hold_the_match_back() {
+    let (registry, sync) = published_registry().await;
+    let request = request_made_at(6);
+    let upi = &request.data_carrier_uri;
+    registry.other_submission(upi, Some(Ruling::Error("try again")));
+    let this = registry.other_submission(upi, Some(Ruling::Registered));
+
+    let lookup = sync.find_submission(&request).await.unwrap();
+
+    assert!(
+        matches!(&lookup, SubmissionLookup::Found { task_id, .. } if *task_id == this),
+        "{lookup:?}"
+    );
+}

@@ -87,7 +87,7 @@ fn refusal(why: AbandonError) -> Response {
             RegistrySyncStatus::Submitted => {
                 "The registry has accepted this passport's submission, so it holds a registration \
                  or is deciding one. That is not abandoned from here: wait for its ruling, or \
-                 record its correlation identifier if the row has none."
+                 record its task identifier if the row has none."
             }
             RegistrySyncStatus::Registered
             | RegistrySyncStatus::Rejected
@@ -151,8 +151,8 @@ fn held(lookup: &SubmissionLookup) -> String {
 fn not_shown(lookup: &SubmissionLookup) -> String {
     let why = match lookup {
         SubmissionLookup::NotFound { exhaustive: false } => {
-            "Part of the registry's task list was not read, or a task is still being checked and \
-             reports no passport yet, so a submission for this passport may be among what was not \
+            "Part of the registry's task list was not read, or a task is still being checked \
+             or names no passport, so a submission for this passport may be among what was not \
              seen."
         }
         _ => "This node's registry connection cannot look a submission up.",

@@ -89,6 +89,9 @@ pub enum PassportWrite {
         delta: serde_json::Value,
         /// The determination of the content as edited, or `None` for none.
         determination: Option<ComplianceResult>,
+        /// The schema version the passport declares from now on, when the edit needs
+        /// another one. The host's own, like the determination: a delta may not carry it.
+        schema_version: Option<String>,
     },
 }
 
