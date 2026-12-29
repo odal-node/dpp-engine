@@ -408,17 +408,19 @@ Every request the node or the resolver serves has one id:
   with no space or control character among them;
 - otherwise a new UUIDv7.
 
-It is answered in `x-request-id` and, on an error, as `requestId` in the body. Every
-log line written while the request is served carries it as `request_id` on the
-`request` span, beside the method and the route as it is mounted. That includes the
-rows of an import, which finish after the upload has been answered. The same id is on
-the audit entries the request writes, and each webhook delivery it causes sends it as
-`X-Odal-Request-Id`.
+It is answered in the `x-request-id` header. An error answered as JSON also has it in
+the body, as `requestId`, unless the body is over 64 KiB; the header has it either way.
+Every log line written while the request is served carries it as `request_id` on the
+`request` span, beside the method and the route as it is mounted, at every `LOG_LEVEL`.
+That includes the rows of an import, which finish after the upload has been answered.
+The same id is on the audit entries the request writes, and each webhook delivery it
+causes sends it as `X-Odal-Request-Id`.
 
-To follow a request, take the id from the response and search for it:
+To follow a request, take the id from the response and search for it in place of
+`REQUEST_ID`:
 
 ```bash
-docker compose logs node | grep <request-id>
+docker compose logs node | grep -F -- 'REQUEST_ID'
 ```
 
 The resolver's read of a passport from the node is a request of its own, with its own

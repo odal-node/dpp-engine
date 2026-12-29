@@ -21,7 +21,7 @@ use tower_http::{
 };
 use tracing::Instrument as _;
 
-use crate::metrics::http_metrics_middleware;
+use crate::{metrics::http_metrics_middleware, telemetry::REQUEST_SPAN_TARGET};
 
 /// The header a request id arrives in and is answered in.
 const REQUEST_ID: &str = "x-request-id";
@@ -176,11 +176,13 @@ async fn accept_caller_id(mut request: Request, next: Next) -> impl IntoResponse
 
 /// The span every log line of a request is written in, and so carries its id.
 ///
-/// At `ERROR` so that no `LOG_LEVEL` drops it: a span the filter drops takes its
-/// fields off every line inside it. It names the route as it is mounted, never
-/// the path or query the caller wrote, which can hold anything.
+/// At `ERROR`, under a target [`crate::telemetry::init`] always leaves on, so that
+/// no `LOG_LEVEL` drops it: a span the filter drops takes its fields off every
+/// line inside it. It names the route as it is mounted, never the path or query
+/// the caller wrote, which can hold anything.
 fn request_span(request: &Request, id: &str) -> tracing::Span {
     tracing::error_span!(
+        target: REQUEST_SPAN_TARGET,
         "request",
         request_id = %id,
         method = %request.method(),
@@ -472,7 +474,7 @@ mod tests {
             let lines = Self::default();
             let subscriber = tracing_subscriber::fmt()
                 .json()
-                .with_env_filter(tracing_subscriber::EnvFilter::new(level))
+                .with_env_filter(crate::telemetry::filter(level))
                 .with_writer(lines.clone())
                 .finish();
             (lines, tracing::subscriber::set_default(subscriber))
@@ -595,6 +597,27 @@ mod tests {
             let id = answered_id(&[("x-request-id", dropped)]).await;
             assert!(is_minted(&id), "{dropped:?} answered {id}");
         }
+    }
+
+    /// A `LOG_LEVEL` that names one crate and turns off the rest drops whatever
+    /// it does not name, which must not be the span the id is on.
+    #[tokio::test]
+    async fn a_level_naming_one_crate_and_no_other_keeps_the_id_on_its_lines() {
+        async fn works() -> &'static str {
+            tracing::debug!(target: "dpp_vault", "in the vault");
+            "ok"
+        }
+
+        let (lines, _guard) = Lines::capture("off,dpp_vault=debug");
+        let app = Router::new().route("/", get(works)).with_request_layers();
+        let request = Request::builder()
+            .uri("/")
+            .header("x-request-id", "req-1")
+            .body(Body::empty())
+            .expect("a request");
+        app.oneshot(request).await.expect("an answer");
+
+        assert_eq!(lines.ids_of("in the vault"), ["req-1"]);
     }
 
     /// Every line, whatever task or thread writes it, and whatever `LOG_LEVEL`

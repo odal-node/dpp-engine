@@ -5837,7 +5837,7 @@ async fn subscribe_a_receiver(dal: PgDal) -> Delivered {
                 events: vec!["*".into()],
                 description: None,
             },
-            "whsec_test",
+            &format!("whsec_{}", uuid::Uuid::now_v7().simple()),
         )
         .await
         .expect("subscribe");
