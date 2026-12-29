@@ -5848,7 +5848,7 @@
       "get": {
         "operationId": "getDidDocument",
         "summary": "did:web DID document",
-        "description": "Serves the operator's `did:web` DID document. Public, unauthenticated.\n",
+        "description": "Serves the operator's `did:web` DID document. Public, unauthenticated. A web\npage on any domain may read it.\n",
         "tags": [
           "Identity"
         ],
@@ -5856,6 +5856,15 @@
         "responses": {
           "200": {
             "description": "The DID document.",
+            "headers": {
+              "Access-Control-Allow-Origin": {
+                "description": "Always `*`, so a web page on any domain may read the document.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5871,7 +5880,7 @@
       "get": {
         "operationId": "getRootDidDocument",
         "summary": "did:web DID document, at the did:web resolution path",
-        "description": "Serves the operator's `did:web` DID document at the path the did:web method\nresolves a pathless DID to: `did:web:<host>` is looked up at\n`https://<host>/.well-known/did.json`. The node's DID is pathless, so this\nis where a verifier fetches it.\n\nThe same document as `/identity/.well-known/did.json`, which stays for\ncallers that already use it. The standalone identity service serves this\npath too. Public, unauthenticated.\n",
+        "description": "Serves the operator's `did:web` DID document at the path the did:web method\nresolves a pathless DID to: `did:web:<host>` is looked up at\n`https://<host>/.well-known/did.json`. The node's DID is pathless, so this\nis where a verifier fetches it. A web page on any domain may read it.\n\nThe same document as `/identity/.well-known/did.json`, which stays for\ncallers that already use it. The standalone identity service serves this\npath too. Public, unauthenticated.\n",
         "tags": [
           "Identity"
         ],
@@ -5879,6 +5888,15 @@
         "responses": {
           "200": {
             "description": "The DID document.",
+            "headers": {
+              "Access-Control-Allow-Origin": {
+                "description": "Always `*`, so a web page on any domain may read the document.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
