@@ -180,6 +180,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   proofs being replaced, the seal among them. The public signature never contained them.
   A passport that has grown is small again after its next publish; what is archived stays
   as it was signed.
+- **An import that a stop or a crash cut off is marked failed when the node starts
+  (#852, #936).** It stayed `queued` or `processing` until the clean-up deleted it, and no
+  `dpp.import.failed` was sent. A node now ends such jobs before it serves. An apply job
+  is `failed`, with a reason that says to upload the file again with a new
+  `Idempotency-Key`, and its subscribers are told. Some of its rows may have been
+  imported. A dry run that had its report is `completed`. A job cut off before its upload
+  was validated is `failed` and sends no event. The stored report now names the product
+  group, and one rejected cell with a NUL in it no longer loses the whole report.
 - **An Excel upload cannot ask for more memory than the import allows (#910).** Two cells far
   apart make a sheet of everything between them. The import refuses that past five
   million cells, but judged it by its own scan of the file, which missed a sheet stored

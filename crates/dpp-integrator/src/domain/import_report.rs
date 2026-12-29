@@ -70,6 +70,10 @@ pub struct ReportRow {
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
     pub mode: ImportMode,
+    /// The product group the file was uploaded as. Reports written by earlier
+    /// releases do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_group: Option<String>,
     pub total_rows: usize,
     pub rows: Vec<ReportRow>,
 }
