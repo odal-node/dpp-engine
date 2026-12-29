@@ -1,7 +1,10 @@
 use axum::{
     Json,
     extract::State,
-    http::{HeaderValue, StatusCode, header::CACHE_CONTROL},
+    http::{
+        HeaderValue, StatusCode,
+        header::{ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL},
+    },
     response::IntoResponse,
 };
 use dpp_common::http_problem;
@@ -26,10 +29,15 @@ pub async fn did_document_handler(State(state): State<AppState>) -> impl IntoRes
     match did_builder::build_did_document(&state.store, &state.did_web_base_url, operator_id) {
         Ok(doc) => (
             StatusCode::OK,
-            [(
-                CACHE_CONTROL,
-                HeaderValue::from_static(DID_DOCUMENT_CACHE_CONTROL),
-            )],
+            [
+                (
+                    CACHE_CONTROL,
+                    HeaderValue::from_static(DID_DOCUMENT_CACHE_CONTROL),
+                ),
+                // The document is public and holds public keys only, and the
+                // did:web method asks for it to be readable from any origin.
+                (ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*")),
+            ],
             Json(doc),
         )
             .into_response(),

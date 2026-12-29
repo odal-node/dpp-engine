@@ -203,7 +203,7 @@ keeps an append-only history.
 | `odal passport lint <id>` | Re-run the advisory plausibility checks and store the findings. Also reports publish readiness | write |
 | `odal passport history <id>` | Show the hash-chained audit trail | read |
 | `odal passport stats <id> [--days 30]` | Scan and QR-render counts for one passport | read |
-| `odal passport tree <id>` | Walk the component (BOM) tree and check each node against the hash its parent pinned. An integrity check, not a signature check | read |
+| `odal passport tree <id>` | Walk the component (BOM) tree and check each node against the hash its parent pinned, and its signature against the issuer's `did:web` document. A broken node or an invalid signature fails the command; an `unconfirmed` signature is shown and does not | read |
 | `odal passport find --product-group --identifier [--batch]` | Look a passport up by product identifier (GTIN-14, identification link or DID) and batch | read |
 | `odal passport export [--format json\|csv] [--status] [-o]` | Export every matching passport. `--status` takes `draft`, `active`, `suspended`, `superseded`, `retired` or `deactivated` | read |
 | `odal passport evidence <id> [-o]` | Generate and store a signed evidence dossier. The output is the stored record: the dossier, with the id and hash the node stored it under. `odal verify` takes it as it is | write |
@@ -229,7 +229,7 @@ be transferred.
 
 | Command | What it does | Scope |
 |---|---|---|
-| `odal verify <dossier-id \| file>` | Verify an evidence dossier: its signatures, its hash chains, and that the issuer publishes the key that signed it. The node does it and looks the issuer up. Exit 0 verified, 1 a check failed, 2 the dossier could not be read, 3 intact and the signer not confirmed | read |
+| `odal verify <dossier-id \| file>` | Verify an evidence dossier: its signatures, its hash chains, and that the issuer publishes the key that signed it. The node does it and looks the issuer up. Exit 0 verified, 1 a check failed, 2 the dossier could not be read, 3 nothing failed and a check could not be settled: the signer, the seal's certificate or the component tree | read |
 | `odal verify --offline [--did-file <file> \| --did-url <url>] <file>` | The same without a node or profile. Exit 2 also when the file given with `--did-file` could not be read. The issuer's DID document has to come from the issuer, not together with the dossier: without it the answer is exit 3, because anybody can sign a changed dossier again with a key of their own | none |
 | `odal snapshot verify <path \| url> (--key <key> \| --did-url <url>)` | Check a continuity snapshot's signed freshness bound. Needs no node; `--key` accepts a base64url Ed25519 key or a JWK carrying its curve. Exit 0 proven and current, 1 expired, stripped or unproven, 2 the check could not be made | none |
 | `odal seal status [id]` | Sealing state, operator-wide or for one passport | read |

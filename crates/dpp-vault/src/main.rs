@@ -139,6 +139,11 @@ async fn serve() -> anyhow::Result<()> {
         )
         .with_registry_reader(operator_repo.clone())
         .with_evidence_store(evidence_repo)
+        // No in-process identity here, so this node's own DID is read over the
+        // network like any other.
+        .with_issuer_directory(Arc::new(
+            dpp_vault::infra::credential_directory::HttpCredentialDirectory::new(),
+        ))
         .with_webhooks(webhook_repo.clone())
         .with_state_changes(Arc::new(dpp_dal::pg::PgStateChangeLog::new(dal.clone()))),
     );

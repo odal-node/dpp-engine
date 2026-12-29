@@ -5,7 +5,7 @@ get:
     Serves the operator's `did:web` DID document at the path the did:web method
     resolves a pathless DID to: `did:web:<host>` is looked up at
     `https://<host>/.well-known/did.json`. The node's DID is pathless, so this
-    is where a verifier fetches it.
+    is where a verifier fetches it. A web page on any domain may read it.
 
     The same document as `/identity/.well-known/did.json`, which stays for
     callers that already use it. The standalone identity service serves this
@@ -16,6 +16,13 @@ get:
   responses:
     '200':
       description: The DID document.
+      headers:
+        Access-Control-Allow-Origin:
+          description: >-
+            Always `*`, so a web page on any domain may read the document.
+          required: true
+          schema:
+            type: string
       content:
         application/json:
           schema:

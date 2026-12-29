@@ -763,7 +763,7 @@
       "get": {
         "operationId": "verifyDppTree",
         "summary": "Recursively verify a passport's component tree (BOM)",
-        "description": "Walks the passport's `componentRefs` breadth-first, fetching each node\nand checking its public JWS against the pinned hash. Fails closed on\nevery ambiguity, bounded by a depth cap, a total-node cap and a cap on the\nsize of the report; the report names the path from the root to any broken\nnode.\n\nA supplier decides how long its components' addresses are, and each entry\nrepeats the ones above it. The walk therefore ends when the paths in the\nreport reach 4 MB as JSON, or when the references queued to be walked do.\nThe last entry then has the reason `nodeCapExceeded`, `verified` is false,\nand what was still to be walked has no entry. A tree within the other two\ncaps, with addresses of up to 2 KB and 1,900 references in all, never gets\nthere.\n\nIntegrity only: this proves each node's signed public view is unchanged\n(hash pin), not the cryptographic validity of the signature.\n",
+        "description": "Walks the passport's `componentRefs` breadth-first, fetching each node\nand checking its public JWS against the pinned hash, then the signature\nof each node whose pin matched. Fails closed on every ambiguity, bounded\nby a depth cap, a total-node cap and a cap on the size of the report; the\nreport names the path from the root to any broken node.\n\nA supplier decides how long its components' addresses are, and each entry\nrepeats the ones above it. The walk therefore ends when the paths and\nsigners in the report reach 4 MB as JSON, or when the references queued\nto be walked do.\nThe last entry then has the reason `nodeCapExceeded`, `verified` is false,\nand what was still to be walked has no entry. A tree within the other two\ncaps, with addresses of up to 2 KB and 1,900 references in all, never gets\nthere.\n\nA node's `verified` says that its signed public view is unchanged: it was\nfetched, it is published and it matches the pin. Its `signature` says in\naddition whether that view is validly signed: the `did:web` document of\nthe issuer the proof's `kid` names is read, and the pinned proof is\nchecked under the key it lists. A `valid` signature says who signed, not\nthat the signer is the maker of the component or is trusted. An `invalid`\none makes the report's `verified` false. An `unconfirmed` one does not,\nand is never to be read as verified: the issuer's document could not be\nread, the proof names no `did:web`, its algorithm is one this node does\nnot verify, or it is an issuer beyond the 32 one walk asks. A document\nread is kept for five minutes, and read again when a signature does not\nverify under it.\n",
         "tags": [
           "DPP Management"
         ],
@@ -5848,7 +5848,7 @@
       "get": {
         "operationId": "getDidDocument",
         "summary": "did:web DID document",
-        "description": "Serves the operator's `did:web` DID document. Public, unauthenticated.\n",
+        "description": "Serves the operator's `did:web` DID document. Public, unauthenticated. A web\npage on any domain may read it.\n",
         "tags": [
           "Identity"
         ],
@@ -5856,6 +5856,15 @@
         "responses": {
           "200": {
             "description": "The DID document.",
+            "headers": {
+              "Access-Control-Allow-Origin": {
+                "description": "Always `*`, so a web page on any domain may read the document.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5871,7 +5880,7 @@
       "get": {
         "operationId": "getRootDidDocument",
         "summary": "did:web DID document, at the did:web resolution path",
-        "description": "Serves the operator's `did:web` DID document at the path the did:web method\nresolves a pathless DID to: `did:web:<host>` is looked up at\n`https://<host>/.well-known/did.json`. The node's DID is pathless, so this\nis where a verifier fetches it.\n\nThe same document as `/identity/.well-known/did.json`, which stays for\ncallers that already use it. The standalone identity service serves this\npath too. Public, unauthenticated.\n",
+        "description": "Serves the operator's `did:web` DID document at the path the did:web method\nresolves a pathless DID to: `did:web:<host>` is looked up at\n`https://<host>/.well-known/did.json`. The node's DID is pathless, so this\nis where a verifier fetches it. A web page on any domain may read it.\n\nThe same document as `/identity/.well-known/did.json`, which stays for\ncallers that already use it. The standalone identity service serves this\npath too. Public, unauthenticated.\n",
         "tags": [
           "Identity"
         ],
@@ -5879,6 +5888,15 @@
         "responses": {
           "200": {
             "description": "The DID document.",
+            "headers": {
+              "Access-Control-Allow-Origin": {
+                "description": "Always `*`, so a web page on any domain may read the document.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -9074,7 +9092,16 @@
         "properties": {
           "verified": {
             "type": "boolean",
-            "description": "True iff every visited node verified."
+            "description": "True iff every visited node verified and no signature is invalid."
+          },
+          "signatures": {
+            "type": "string",
+            "enum": [
+              "valid",
+              "invalid",
+              "unconfirmed"
+            ],
+            "description": "The worst of the nodes' `signature` answers: `invalid`, then `unconfirmed`, then `valid`. Absent when no node has one."
           },
           "nodes": {
             "type": "array",
@@ -9116,6 +9143,19 @@
               "malformedRef"
             ],
             "description": "The failure reason when `verified` is false. `nodeCapExceeded` stands for each limit of the walk: the nodes fetched, the components one node may list, the references queued, and the size of the report."
+          },
+          "signature": {
+            "type": "string",
+            "enum": [
+              "valid",
+              "invalid",
+              "unconfirmed"
+            ],
+            "description": "Present on a node whose pin matched. `valid`: the signature verifies under a key the issuer's DID document lists. `invalid`: the document was read, and the signature does not verify, or the document does not list the key the `kid` names. `unconfirmed`: the question could not be put, for instance because the document could not be read."
+          },
+          "signedBy": {
+            "type": "string",
+            "description": "The `did:web` the `kid` of the node's proof names. Absent when the proof names none. It is stated by the component's supplier, and only a `valid` signature shows that its holder signed."
           }
         }
       },
@@ -9483,7 +9523,7 @@
                 "type": "null"
               }
             ],
-            "description": "Who stamped `attestedSealedAt`, and what the EU Trusted Lists say of them: Regulation (EU) No 910/2014 Art. 42 and Art. 41(2), via the `TSA/QTST` service type.\n\n**This decides whether the time is believed.** `certificate.judgedAt.attested` is `true` only when this is `qualifiedAtStamping`. Otherwise the time is still shown and the certificate is judged against this node's own clock and reported as unproven (`outOfBoundsNoPoe`, not `expired`) so a token minted by an authority nobody lists cannot turn an out-of-window certificate into anything but an open question.\n\n**Read `consulted` and `unchecked` before acting on a `notListed` standing**, for the reason given on `qualification`.\n\nNull means **not read**. A seal that was read and carries no usable timestamp answers `noAttestedTime`, which is a finding."
+            "description": "Who stamped `attestedSealedAt`, and what the EU Trusted Lists say of them: Regulation (EU) No 910/2014 Art. 42 and Art. 41(2), via the `TSA/QTST` service type.\n\n**This decides whether the time is believed.** `certificate.judgedAt.attested` is `true` only when this is `qualifiedAtStamping`. Otherwise the time is still shown and the certificate is judged against this node's own clock, so a token minted by an authority nobody lists cannot choose the moment the certificate is judged at.\n\n**Read `consulted` and `unchecked` before acting on a `notListed` standing**, for the reason given on `qualification`.\n\nNull means **not read**. A seal that was read and carries no usable timestamp answers `noAttestedTime`, which is a finding."
           },
           "verification": {
             "type": "string",
@@ -10094,7 +10134,7 @@
           },
           "detail": {
             "type": "string",
-            "description": "Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check\nthat does not apply to this dossier. `unconfirmed` is one that applies and\ncould not be made, and the dossier is not verified without it: `issuer_key`,\nwhen the issuer's published DID document could not be read.\n"
+            "description": "Present when status is `fail`, `absent` or `unconfirmed`. `absent` is a check\nthat does not apply to this dossier. `unconfirmed` is one that applies and\ncould not be made, and the dossier is not verified without it: `issuer_key`,\nwhen the issuer's published DID document could not be read; `qualified_seal`,\nwhen the seal's certificate is revoked or outside its validity period and\nnothing shows that the seal was made while it was good; `component_graph`,\nwhen the component walk stopped at a limit, or when a component's\nsignature could not be confirmed.\n"
           }
         }
       },
@@ -13442,7 +13482,7 @@
               "tryLater",
               null
             ],
-            "description": "The table 6 value qualifying the indication, where one applies.\n\n`sigCryptoFailure`: the signature value could not be verified with the public key in the signing certificate: a seal this node reports as `notIntact`.\n\n`hashFailure`: a hash of signed data does not match. Reported for a seal that is intact over a *different* digest, because validating **this passport's current signature** against it fails on the hash. The seal remains a sound attestation of the signature it does cover, which is why the node counts it apart and refuses to repair it.\n\n`revoked`, `expired`, `notYetValid`: with `totalFailed`. At the time a time stamp in the seal states, the signing certificate was already revoked, had expired, or was not valid yet.\n\n`revokedNoPoe`: with `indeterminate`. The certificate is revoked, and nothing in the seal proves on which side of the revocation it was made.\n\n`outOfBoundsNoPoe`: with `indeterminate`. The certificate is outside its validity window, and nothing in the seal proves that it was made inside it. The ordinary state of an old seal without a time stamp this node believes.\n\n`tryLater`: with `indeterminate`. The seal carries no usable revocation information, so the question could not be asked. **The ordinary answer for a sound seal** below `B-LT`, and not a defect.\n\n`null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. With `coversThisSignature`, the certificate was not checked, or every check of it passed, which is not a validation. With `unknown`, the bytes could not be read."
+            "description": "The table 6 value qualifying the indication, where one applies.\n\n`sigCryptoFailure`: the signature value could not be verified with the public key in the signing certificate: a seal this node reports as `notIntact`.\n\n`hashFailure`: a hash of signed data does not match. Reported for a seal that is intact over a *different* digest, because validating **this passport's current signature** against it fails on the hash. The seal remains a sound attestation of the signature it does cover, which is why the node counts it apart and refuses to repair it.\n\n`notYetValid`: with `totalFailed`. A time stamp in the seal shows that it existed before the signing certificate was valid.\n\n`revoked`, `expired`: not answered by this node. Both need proof that the seal was made after the certificate was revoked or had expired, which takes a time stamp over the content, applied before signing. The node reads none. A signature time stamp only shows that the seal existed before the time it states.\n\n`revokedNoPoe`: with `indeterminate`. The certificate is revoked, and nothing shows that the seal was made before that. A revocation later than a time stamp this node believes does not count, because the seal existed before it; `certificate.revocation` still shows it.\n\n`outOfBoundsNoPoe`: with `indeterminate`. The certificate is outside its validity window at the judged time (see `certificate.judgedAt`), and nothing shows that the seal was made inside it. The ordinary state of an old seal without a time stamp this node believes.\n\n`tryLater`: with `indeterminate`. The seal carries no usable revocation information, so the question could not be asked. **The ordinary answer for a sound seal** below `B-LT`, and not a defect.\n\n`null` is the standard's own custom-diagnostic case: no table 6 value fits, so `binding` carries the diagnostic instead of stretching one that nearly does. With `coversThisSignature`, the certificate was not checked, or every check of it passed, which is not a validation. With `unknown`, the bytes could not be read."
           }
         }
       },
@@ -13491,7 +13531,7 @@
           },
           "attested": {
             "type": "boolean",
-            "description": "True when the moment came from a timestamp token inside the seal, whose signature and imprint were both checked. False means it is the node's own clock: the validation time, not the signing time.\n\nThis separates a failure from an open question. ETSI EN 319 102-1 treats a time nothing proves as no time at all, which is why a verdict resting on an unattested moment is reported with a `NO_POE` sub-indication rather than as `totalFailed`. Without it, every seal whose certificate has since expired (eventually all of them) would read as invalid."
+            "description": "True when the moment came from a timestamp token inside the seal, whose signature and imprint were both checked. False means it is the node's own clock: the validation time, not the signing time.\n\nAn attested time shows that the seal existed before it, not that it was made then. A certificate not yet valid at that time is therefore a failure. One already expired or revoked at that time is not: the seal may have been made while it was good and stamped later. ETSI EN 319 102-1 reports that as `indeterminate` with a `NO_POE` sub-indication, attested or not."
           }
         }
       },
@@ -13613,7 +13653,7 @@
       },
       "IssuerStanding": {
         "type": "object",
-        "description": "What the EU Trusted Lists say about the certificate's issuer: Regulation (EU) No 910/2014 Art. 32(1)(a)–(b), reached for seals by Art. 40.\n\n**\"At sealing\" throughout, never \"now.\"** A provider granted qualified status in 2029 was not qualified in 2027, and a present-tense check would certify a seal that never was; a provider withdrawn last week did not retroactively unmake the seals it issued. Art. 32(1)(b) asks about the time of signing, and trusted lists carry the history to answer it.\n\nDiscriminated by `standing`. The shape of the rest depends on which one it is.",
+        "description": "What the EU Trusted Lists say about the certificate's issuer: Regulation (EU) No 910/2014 Art. 32(1)(a)–(b), reached for seals by Art. 40. It is not a finding that the certificate is itself a qualified certificate for seals: see `qualifiedAtSealing` for what is not read.\n\n**\"At sealing\" throughout, never \"now.\"** A provider granted qualified status in 2029 was not qualified in 2027, and a present-tense check would certify a seal that never was; a provider withdrawn last week did not retroactively unmake the seals it issued. Art. 32(1)(b) asks about the time of signing, and trusted lists carry the history to answer it.\n\nDiscriminated by `standing`. The shape of the rest depends on which one it is.",
         "required": [
           "standing"
         ],
@@ -13629,7 +13669,7 @@
               "notQualifiedAtSealing",
               "qualifiedAtSealing"
             ],
-            "description": "`selfIssued`: the certificate is its own issuer: nobody issued it to this node. What the local development backend produces. A seal here carries **no legal weight whatsoever**; it attests that a key this node holds signed a digest.\n\n`notListed`: some provider issued it, and no list consulted names that issuer as a qualified CA. The only verdict claiming an **absence**: read `consulted` and `unchecked` before acting on it.\n\n`chainIncomplete`: the seal did not carry enough certificates to reach a root, and no list names any issuer it does refer to. **Weaker than `notListed` deliberately**: the walk ran out of links, so a listed CA may sit above the gap and reporting an unlisted provider would be an accusation drawn from a certificate nobody shipped.\n\n`signatureNotFromListedCa`: a listed CA carries this name and **did not sign this certificate**. The forgery finding. Every listed certificate under that name was tried (a CA mid-rotation publishes several) and none verifies the signature over this certificate's `tbsCertificate`.\n\n`pathUnverifiable`: a listed CA carries this name and the signature could not be checked: usually a key algorithm this build does not verify. **Not an accusation, and never to be read as one.**\n\n`notQualifiedAtSealing`: a listed CA issued it, and its status at the sealing moment was not granted.\n\n`qualifiedAtSealing`: a granted qualified CA issued this certificate and was granted when the seal was made, and its signature over the certificate verifies under a key the list publishes."
+            "description": "`selfIssued`: the certificate is its own issuer: nobody issued it to this node. What the local development backend produces. A seal here carries **no legal weight whatsoever**; it attests that a key this node holds signed a digest.\n\n`notListed`: some provider issued it, and no list consulted names that issuer as a qualified CA. The only verdict claiming an **absence**: read `consulted` and `unchecked` before acting on it.\n\n`chainIncomplete`: the seal did not carry enough certificates to reach a root, and no list names any issuer it does refer to. **Weaker than `notListed` deliberately**: the walk ran out of links, so a listed CA may sit above the gap and reporting an unlisted provider would be an accusation drawn from a certificate nobody shipped.\n\n`signatureNotFromListedCa`: a listed CA carries this name and **did not sign this certificate**. The forgery finding. Every listed certificate under that name was tried (a CA mid-rotation publishes several) and none verifies the signature over this certificate's `tbsCertificate`.\n\n`pathUnverifiable`: a listed CA carries this name and the signature could not be checked: usually a key algorithm this build does not verify. **Not an accusation, and never to be read as one.**\n\n`notQualifiedAtSealing`: a listed CA issued it, and its status at the sealing moment was not granted.\n\n`qualifiedAtSealing`: a granted qualified CA issued this certificate and was granted when the seal was made, and its signature over the certificate verifies under a key the list publishes. **Not read:** whether the certificate states that it is qualified for electronic seals, and what the list says the service may issue certificates for (seals, signatures or websites). A website or signature certificate from a listed service gets this answer too."
           },
           "issuer": {
             "type": "string",
@@ -13748,7 +13788,7 @@
       },
       "SealQualification": {
         "type": "object",
-        "description": "What Regulation (EU) No 910/2014 Art. 32(1) says about a seal, read off the seal and the EU Trusted Lists this node holds. Art. 40 applies Art. 32 to seals *mutatis mutandis*.\n\nTwo legs, and they are independent: a seal can hold either without the other, which is why they are two fields rather than one ladder:\n\n* **Art. 32(1)(a)–(b)**: the certificate was a qualified certificate issued by\n  a qualified trust service provider. A Trusted List question (Art. 22),\n  answered by `issuer`.\n* **Art. 32(1)(f)**: the seal was created by a qualified electronic seal\n  creation device, which Annex III(j) requires the certificate to declare in\n  machine-processable form. Answered by `creationDevice`.\n\n\n**This is not a qualified validation result.** Under Art. 33, reached for seals by Art. 40, a *qualified* validation service is itself a provider service whose result carries that provider's seal. Nothing here is signed and nothing here is qualified: this is a reading of published lists, and conditions (c), (d) and (h) of Art. 32(1) are not checked at all.",
+        "description": "What Regulation (EU) No 910/2014 Art. 32(1) says about a seal, read off the seal and the EU Trusted Lists this node holds. Art. 40 applies Art. 32 to seals *mutatis mutandis*.\n\nTwo legs, and they are independent: a seal can hold either without the other, which is why they are two fields rather than one ladder:\n\n* **Art. 32(1)(a)–(b)**: the certificate was a qualified certificate issued by\n  a qualified trust service provider. Answered by `issuer` in part: it says\n  what the Trusted Lists (Art. 22) say about the issuer at sealing. **Two things\n  are not read:** the certificate's own statement that it is a qualified\n  certificate for electronic seals, and what the list says the service may issue\n  certificates for (seals, signatures or websites). A website or signature\n  certificate from a listed service is therefore answered `qualifiedAtSealing`\n  too.\n* **Art. 32(1)(f)**: the seal was created by a qualified electronic seal\n  creation device, which Annex III(j) requires the certificate to declare in\n  machine-processable form. Answered by `creationDevice`.\n\n\n**This is not a qualified validation result.** Under Art. 33, reached for seals by Art. 40, a *qualified* validation service is itself a provider service whose result carries that provider's seal. Nothing here is signed and nothing here is qualified: this is a reading of published lists, and conditions (c), (d) and (h) of Art. 32(1) are not checked at all.",
         "required": [
           "issuer",
           "creationDevice",
@@ -13857,6 +13897,7 @@
           "superseded",
           "broken",
           "certificateFailed",
+          "certificateUnconfirmed",
           "unreadable",
           "archivalLapsed",
           "archivalDue",
@@ -13878,7 +13919,7 @@
           },
           "sound": {
             "type": "integer",
-            "description": "Seals covering their passport's current signature.\n\nIn EN 319 102-1's terms this is `indeterminate`, **not** `totalPassed`: nothing about these seals has failed, and their certificates have not been validated by this node. See `validation` on `GET /vault/api/v1/dpp/{dppId}/seal`."
+            "description": "Seals covering their passport's current signature, with nothing against their certificate. One that is revoked or outside its validity period is counted in `certificateUnconfirmed` instead, unless a time stamp shows that the seal existed while the certificate was good.\n\nIn EN 319 102-1's terms this is `indeterminate`, **not** `totalPassed`: nothing about these seals has failed, and their certificates have not been validated by this node. See `validation` on `GET /vault/api/v1/dpp/{dppId}/seal`."
           },
           "superseded": {
             "type": "integer",
@@ -13890,7 +13931,11 @@
           },
           "certificateFailed": {
             "type": "integer",
-            "description": "Seals whose signature is sound and whose **certificate** was not, at the moment they were made: revoked before sealing, or outside its validity window, with an attested time to prove the order. `totalFailed` with a certificate sub-indication.\n\nCounted apart from `broken` because the two need opposite responses. A broken seal is worth replacing; a seal made under a revoked certificate would only be replaced by another from the same certificate, so `POST /vault/api/v1/dpp/{dppId}/seal/repair` refuses it and says why.\n\nWhere nothing attests when the seal was made, the same observation is *indeterminate* rather than a failure and the seal stays in `sound`: a certificate that has expired since is the ordinary state of an old seal."
+            "description": "Seals whose signature is sound and whose **certificate** was not yet valid at an attested time, which shows the seal existed before the certificate did. `totalFailed` / `notYetValid`.\n\nCounted apart from `broken` because the two need opposite responses. A broken seal is worth replacing; this one would only be replaced by another from the same certificate, so `POST /vault/api/v1/dpp/{dppId}/seal/repair` refuses it and says why.\n\nA certificate revoked or expired by the judged time is *indeterminate*, not a failure: see `certificateUnconfirmed`."
+          },
+          "certificateUnconfirmed": {
+            "type": "integer",
+            "description": "Seals covering their passport's current signature whose certificate is revoked or outside its validity period, with nothing showing that the seal was made while it was good. `indeterminate` with `revokedNoPoe` or `outOfBoundsNoPoe`: neither sound nor failed.\n\nThe number grows with time on a node whose seals carry no time stamp this node believes, because every certificate expires. The evidence dossier of such a passport answers `unconfirmed` for its seal.\n\n`0` in a report stored by a release that did not count these, where they are in `sound`. The next completed pass corrects it."
           },
           "unreadable": {
             "type": "integer",

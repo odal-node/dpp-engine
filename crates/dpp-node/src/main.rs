@@ -188,6 +188,18 @@ async fn command() -> anyhow::Result<()> {
         dpp_node::infra::credential_issuers::from_env(operator_did.as_deref());
     let credentials_live = credential_trust != TrustMode::Ghost;
 
+    // Where issuer DID documents are read, with one cache: by the component-tree
+    // walk always, and by credential reads where issuers are configured.
+    let issuer_directory: Arc<dyn dpp_vault::middleware::credential::CredentialDirectory> = {
+        let mut directory = dpp_vault::infra::credential_directory::HttpCredentialDirectory::new();
+        // This node's own DID resolves against the in-process identity rather
+        // than the node's own public hostname.
+        if let Some(did) = operator_did {
+            directory = directory.with_local_issuer(did, identity.clone());
+        }
+        Arc::new(directory)
+    };
+
     // ── eIDAS qualified seal ─────────────────────────────────────────────────
     // Shared between the audit task that fills it and the route that reports it.
     let seal_audit = Arc::new(dpp_types::SealAuditLog::default());
@@ -295,6 +307,7 @@ async fn command() -> anyhow::Result<()> {
     .with_transfer_store(db.transfer_store.clone())
     .with_transfer_outbox(db.transfer_outbox.clone())
     .with_evidence_store(db.evidence_store.clone())
+    .with_issuer_directory(issuer_directory.clone())
     .with_webhooks(db.webhook_outbox.clone())
     .with_state_changes(db.state_changes.clone());
     if let Some(base) = cfg.snapshot_public_base_url.clone() {
@@ -396,16 +409,7 @@ async fn command() -> anyhow::Result<()> {
         // Only wired when issuers are configured: with none, the audience-scoped
         // route serves the public view and the trust report says the capability
         // is absent.
-        credential_directory: credentials_live.then(|| {
-            let mut directory =
-                dpp_vault::infra::credential_directory::HttpCredentialDirectory::new();
-            // Operator-issued credentials resolve against the in-process
-            // identity rather than the node's own public hostname.
-            if let Some(did) = operator_did.clone() {
-                directory = directory.with_local_issuer(did, identity.clone());
-            }
-            Arc::new(directory) as Arc<dyn dpp_vault::middleware::credential::CredentialDirectory>
-        }),
+        credential_directory: credentials_live.then_some(issuer_directory),
         trusted_issuers: credentials_live
             .then(|| Arc::new(trusted_issuers) as Arc<dyn dpp_vc::TrustedIssuerRegistry>),
         // Unconditional, and deliberately not gated on `credentials_live`:

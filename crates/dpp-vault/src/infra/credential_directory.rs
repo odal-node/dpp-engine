@@ -30,6 +30,9 @@
 //! - Response bodies are capped at [`MAX_BODY`], so an anonymous request cannot
 //!   make the node buffer an unbounded document.
 //!
+//! The component-tree walk reads issuer documents here too, for the issuer a
+//! component's proof names, which is the supplier's choice.
+//!
 //! # The operator's own DID never goes over the network
 //!
 //! When the issuer is this node's own DID — the operator-issued credentials the
@@ -63,6 +66,7 @@ use dpp_domain::ports::identity::IdentityPort;
 use dpp_vc::{DppAccessCredential, StatusList};
 use reqwest::Client;
 
+use crate::domain::verify::did_web_url;
 use crate::middleware::credential::CredentialDirectory;
 
 /// How long a fetched issuer DID document is trusted before refetching.
@@ -112,23 +116,6 @@ impl HttpCredentialDirectory {
         self
     }
 
-    /// `did:web:example.com` → `https://example.com/.well-known/did.json`,
-    /// `did:web:example.com:a:b` → `https://example.com/a/b/did.json`, per the
-    /// did:web method. Anything that is not a `did:web` is unresolvable here.
-    fn did_web_url(did: &str) -> Option<String> {
-        let rest = did.strip_prefix("did:web:")?;
-        let mut parts = rest.split(':');
-        let host = parts.next().filter(|h| !h.is_empty())?;
-        // Percent-decoding of the host's optional `%3A` port separator.
-        let host = host.replace("%3A", ":");
-        let path: Vec<&str> = parts.collect();
-        Some(if path.is_empty() {
-            format!("https://{host}/.well-known/did.json")
-        } else {
-            format!("https://{host}/{}/did.json", path.join("/"))
-        })
-    }
-
     fn cached(&self, did: &str) -> Option<serde_json::Value> {
         let cache = self.did_cache.lock().ok()?;
         let (at, doc) = cache.get(did)?;
@@ -162,6 +149,14 @@ impl Default for HttpCredentialDirectory {
 #[async_trait::async_trait]
 impl CredentialDirectory for HttpCredentialDirectory {
     async fn did_document(&self, issuer_did: &str) -> Option<serde_json::Value> {
+        // Never filled for the operator's own DID, which is read in process.
+        if let Some(doc) = self.cached(issuer_did) {
+            return Some(doc);
+        }
+        self.did_document_now(issuer_did).await
+    }
+
+    async fn did_document_now(&self, issuer_did: &str) -> Option<serde_json::Value> {
         // The operator's own DID resolves in-process — never a network fetch,
         // and never subject to the guard, because there is no outbound request.
         if let Some((did, identity)) = &self.local_issuer
@@ -169,11 +164,7 @@ impl CredentialDirectory for HttpCredentialDirectory {
         {
             return identity.own_did_document().await.ok();
         }
-
-        if let Some(doc) = self.cached(issuer_did) {
-            return Some(doc);
-        }
-        let url = Self::did_web_url(issuer_did)?;
+        let url = did_web_url(issuer_did).ok()?;
 
         // The target came from an unverified payload on an unauthenticated
         // route. `outbound::fetch_json` applies the guard before the request,
@@ -189,7 +180,7 @@ impl CredentialDirectory for HttpCredentialDirectory {
                 tracing::debug!(
                     issuer_did,
                     error = %e,
-                    "issuer DID could not be fetched; credential cannot be verified"
+                    "issuer DID could not be fetched"
                 );
                 None
             }
@@ -210,10 +201,14 @@ impl CredentialDirectory for HttpCredentialDirectory {
 mod tests {
     use super::*;
 
+    fn url_of(did: &str) -> Option<String> {
+        did_web_url(did).ok()
+    }
+
     #[test]
     fn did_web_maps_to_the_well_known_document() {
         assert_eq!(
-            HttpCredentialDirectory::did_web_url("did:web:issuer.example").as_deref(),
+            url_of("did:web:issuer.example").as_deref(),
             Some("https://issuer.example/.well-known/did.json")
         );
     }
@@ -221,7 +216,7 @@ mod tests {
     #[test]
     fn a_pathful_did_web_maps_to_that_path() {
         assert_eq!(
-            HttpCredentialDirectory::did_web_url("did:web:issuer.example:org:keys").as_deref(),
+            url_of("did:web:issuer.example:org:keys").as_deref(),
             Some("https://issuer.example/org/keys/did.json")
         );
     }
@@ -229,7 +224,7 @@ mod tests {
     #[test]
     fn a_port_in_the_did_is_decoded() {
         assert_eq!(
-            HttpCredentialDirectory::did_web_url("did:web:localhost%3A8080").as_deref(),
+            url_of("did:web:localhost%3A8080").as_deref(),
             Some("https://localhost:8080/.well-known/did.json")
         );
     }
@@ -240,28 +235,33 @@ mod tests {
     #[test]
     fn other_did_methods_are_unresolvable() {
         for did in ["did:key:z6Mk", "did:example:123", "not-a-did", "did:web:"] {
-            assert!(
-                HttpCredentialDirectory::did_web_url(did).is_none(),
-                "{did} must not resolve"
-            );
+            assert!(url_of(did).is_none(), "{did} must not resolve");
         }
+    }
+
+    /// A held copy answers until it is asked past, and asking past it is a fetch.
+    #[tokio::test]
+    async fn a_held_copy_is_not_used_when_the_document_is_wanted_now() {
+        let did = "did:web:localhost%3A8080";
+        let directory = HttpCredentialDirectory::new();
+        directory.store(did, &serde_json::json!({ "id": did }));
+        assert!(directory.did_document(did).await.is_some());
+        assert!(directory.did_document_now(did).await.is_none(), "guarded");
     }
 
     /// URL derivation is deliberately separate from the guard: `did:web` *can*
     /// name an internal host, and the point is that deriving the URL succeeds
     /// while fetching it is refused. Both halves asserted together so neither
-    /// can be removed on the assumption the other covers it.
+    /// can be removed on the assumption the other covers it. An IP address is no
+    /// `did:web` at all, and is not fetched either.
     #[tokio::test]
-    async fn an_internal_issuer_derives_a_url_but_is_never_fetched() {
+    async fn an_internal_issuer_is_never_fetched() {
+        assert!(url_of("did:web:localhost%3A8080").is_some());
         for did in [
             "did:web:localhost%3A8080",
             "did:web:127.0.0.1",
             "did:web:169.254.169.254",
         ] {
-            assert!(
-                HttpCredentialDirectory::did_web_url(did).is_some(),
-                "{did} still derives a URL"
-            );
             assert!(
                 HttpCredentialDirectory::new()
                     .did_document(did)

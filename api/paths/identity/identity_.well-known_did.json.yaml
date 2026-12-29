@@ -2,13 +2,21 @@ get:
   operationId: getDidDocument
   summary: did:web DID document
   description: |
-    Serves the operator's `did:web` DID document. Public, unauthenticated.
+    Serves the operator's `did:web` DID document. Public, unauthenticated. A web
+    page on any domain may read it.
   tags:
     - Identity
   security: []
   responses:
     '200':
       description: The DID document.
+      headers:
+        Access-Control-Allow-Origin:
+          description: >-
+            Always `*`, so a web page on any domain may read the document.
+          required: true
+          schema:
+            type: string
       content:
         application/json:
           schema:

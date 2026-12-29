@@ -20,6 +20,7 @@ required:
   - superseded
   - broken
   - certificateFailed
+  - certificateUnconfirmed
   - unreadable
   - archivalLapsed
   - archivalDue
@@ -43,7 +44,10 @@ properties:
   sound:
     type: integer
     description: >-
-      Seals covering their passport's current signature.
+      Seals covering their passport's current signature, with nothing against
+      their certificate. One that is revoked or outside its validity period is
+      counted in `certificateUnconfirmed` instead, unless a time stamp shows that
+      the seal existed while the certificate was good.
 
 
       In EN 319 102-1's terms this is `indeterminate`, **not** `totalPassed`:
@@ -76,21 +80,35 @@ properties:
   certificateFailed:
     type: integer
     description: >-
-      Seals whose signature is sound and whose **certificate** was not, at the
-      moment they were made: revoked before sealing, or outside its validity
-      window, with an attested time to prove the order. `totalFailed` with a
-      certificate sub-indication.
+      Seals whose signature is sound and whose **certificate** was not yet valid
+      at an attested time, which shows the seal existed before the certificate
+      did. `totalFailed` / `notYetValid`.
 
 
       Counted apart from `broken` because the two need opposite responses. A
-      broken seal is worth replacing; a seal made under a revoked certificate
-      would only be replaced by another from the same certificate, so
+      broken seal is worth replacing; this one would only be replaced by another
+      from the same certificate, so
       `POST /vault/api/v1/dpp/{dppId}/seal/repair` refuses it and says why.
 
 
-      Where nothing attests when the seal was made, the same observation is
-      *indeterminate* rather than a failure and the seal stays in `sound`: a
-      certificate that has expired since is the ordinary state of an old seal.
+      A certificate revoked or expired by the judged time is *indeterminate*, not
+      a failure: see `certificateUnconfirmed`.
+  certificateUnconfirmed:
+    type: integer
+    description: >-
+      Seals covering their passport's current signature whose certificate is
+      revoked or outside its validity period, with nothing showing that the seal
+      was made while it was good. `indeterminate` with `revokedNoPoe` or
+      `outOfBoundsNoPoe`: neither sound nor failed.
+
+
+      The number grows with time on a node whose seals carry no time stamp this
+      node believes, because every certificate expires. The evidence dossier of
+      such a passport answers `unconfirmed` for its seal.
+
+
+      `0` in a report stored by a release that did not count these, where they
+      are in `sound`. The next completed pass corrects it.
   unreadable:
     type: integer
     description: >-

@@ -130,6 +130,12 @@ pub trait CredentialDirectory: Send + Sync {
     /// The issuer's `did:web` document, for the signing key.
     async fn did_document(&self, issuer_did: &str) -> Option<serde_json::Value>;
 
+    /// The same document, read now and not from a copy held. For a signature that
+    /// does not verify under the held copy: the issuer may have changed its key since.
+    async fn did_document_now(&self, issuer_did: &str) -> Option<serde_json::Value> {
+        self.did_document(issuer_did).await
+    }
+
     /// The credential's revocation status list.
     ///
     /// `None` means **revoked** whenever the credential declares a status —

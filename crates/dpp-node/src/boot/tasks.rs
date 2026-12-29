@@ -736,6 +736,7 @@ pub fn spawn_seal_audit(
                             superseded: progress.superseded,
                             broken: progress.broken,
                             certificate_failed: progress.certificate_failed,
+                            certificate_unconfirmed: progress.certificate_unconfirmed,
                             unreadable: progress.unreadable,
                             broken_passports: progress.broken_passports,
                             archival_lapsed: progress.archival_lapsed,
@@ -830,6 +831,8 @@ pub fn spawn_seal_audit(
                 // different responses, and an operator alerting on one should
                 // not be woken by the other.
                 metrics::gauge!("seal_certificate_failed").set(walk.certificate_failed as f64);
+                metrics::gauge!("seal_certificate_unconfirmed")
+                    .set(walk.certificate_unconfirmed as f64);
                 // Separate gauges for the same reason the counts are separate:
                 // a lapsed archive timestamp wants renewing, and one that
                 // cannot be tied to its seal wants investigating. An operator
@@ -845,6 +848,7 @@ pub fn spawn_seal_audit(
                     superseded: walk.superseded,
                     broken: walk.broken,
                     certificate_failed: walk.certificate_failed,
+                    certificate_unconfirmed: walk.certificate_unconfirmed,
                     unreadable: walk.unreadable,
                     truncated: (walk.broken_passports.len() as u64) < walk.broken,
                     broken_passports: walk.broken_passports.clone(),
@@ -874,6 +878,7 @@ pub fn spawn_seal_audit(
                     superseded = walk.superseded,
                     broken = walk.broken,
                     certificate_failed = walk.certificate_failed,
+                    certificate_unconfirmed = walk.certificate_unconfirmed,
                     unreadable = walk.unreadable,
                     "seal audit completed a pass over every stored seal"
                 );
@@ -891,6 +896,7 @@ pub fn spawn_seal_audit(
                         superseded: walk.superseded,
                         broken: walk.broken,
                         certificate_failed: walk.certificate_failed,
+                        certificate_unconfirmed: walk.certificate_unconfirmed,
                         unreadable: walk.unreadable,
                         archival_lapsed: walk.archival_lapsed,
                         archival_due: walk.archival_due,

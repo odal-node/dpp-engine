@@ -119,8 +119,11 @@ pub struct SealAuditReport {
     /// Seals covering their passport's current signature.
     ///
     /// EN 319 102-1 `INDETERMINATE`, not `TOTAL-PASSED` — see
-    /// [`SealBinding::validation_status`]. Nothing about these seals has failed;
-    /// their certificates have not been validated.
+    /// [`SealBinding::validation_status`]. Nothing about these seals has been
+    /// shown to fail, and their certificates have not been validated. A
+    /// certificate that is revoked or outside its validity period puts the seal
+    /// in [`Self::certificate_unconfirmed`] instead, unless a time stamp shows
+    /// that the seal existed while it was good.
     pub sound: u64,
     /// Seals over a different digest — ordinarily a passport re-published after
     /// sealing, which is not a defect.
@@ -134,19 +137,26 @@ pub struct SealAuditReport {
     /// verdict stable: no additional validation data can lift it. That is what
     /// makes a replacement worth buying for these and for nothing else here.
     pub broken: u64,
-    /// Seals whose signature is sound and whose **certificate** was not, at the
-    /// moment they were made.
+    /// Seals whose signature is sound and whose **certificate** was not yet
+    /// valid at an attested time, which shows the seal existed before it.
     ///
-    /// `TOTAL-FAILED` with a certificate sub-indication — revoked before
-    /// sealing, or outside its validity window, with an attested time to prove
-    /// the order. Where nothing attests the moment, the finding is indeterminate
-    /// and the seal stays in [`Self::sound`]: a certificate that has expired
-    /// since is the ordinary state of an old seal, not a defect in it.
+    /// `TOTAL-FAILED` / `NOT_YET_VALID`. A certificate revoked or expired by the
+    /// judged time is indeterminate, and counted in
+    /// [`Self::certificate_unconfirmed`].
     ///
     /// Apart from `broken` because the two need opposite actions: a broken seal
     /// is worth replacing, and one made under a revoked certificate would only
     /// be replaced by another from the same certificate.
     pub certificate_failed: u64,
+    /// Seals covering their passport's current signature whose certificate is
+    /// revoked or outside its validity period, with nothing showing that the
+    /// seal was made while it was good.
+    ///
+    /// `INDETERMINATE` with a `NO_POE` sub-indication, so neither sound nor
+    /// failed. Certificates expire, so an estate of seals without a believed
+    /// time stamp ends up here.
+    #[serde(default)]
+    pub certificate_unconfirmed: u64,
     /// Seals this node could not read. Not a finding.
     ///
     /// `INDETERMINATE` with a custom diagnostic — the format is one this node
@@ -323,6 +333,12 @@ pub struct SealAuditProgress {
     pub broken: u64,
     /// Certificate-failed so far.
     pub certificate_failed: u64,
+    /// Certificate unconfirmed so far.
+    ///
+    /// No default, unlike the counts below: a walk begun by a release without
+    /// this count put these seals under `sound` or `certificate_failed`, so its
+    /// totals cannot be continued. It does not read, and the walk starts over.
+    pub certificate_unconfirmed: u64,
     /// Unreadable so far.
     pub unreadable: u64,
     /// Archival protection already gone, so far.
@@ -824,13 +840,16 @@ pub enum ValidationSubIndication {
     /// A hash of signed data does not match the value in the signature — here,
     /// the passport's current signature against the digest the seal covers.
     HashFailure,
-    /// The signing certificate was revoked before the seal was made, and a
-    /// timestamp proves the order.
+    /// The signing certificate was revoked before the seal was made.
+    ///
+    /// Not produced by this node: proving that order takes a time stamp over the
+    /// content, applied before signing, and it reads none.
     Revoked,
-    /// The signing certificate had expired when the seal was made, and a
-    /// timestamp proves it.
+    /// The signing certificate had expired when the seal was made.
+    ///
+    /// Not produced by this node, for the reason [`Self::Revoked`] gives.
     Expired,
-    /// The signing certificate was not yet valid when the seal was made, and a
+    /// The seal existed before the signing certificate was valid, and a
     /// timestamp proves it.
     NotYetValid,
     /// The certificate is revoked, and nothing here proves the seal was made
@@ -842,8 +861,8 @@ pub enum ValidationSubIndication {
     /// while valid. Reporting this as a failure would condemn every sound seal
     /// from a provider that later rotated a key.
     RevokedNoPoe,
-    /// The certificate is outside its validity window, and nothing here proves
-    /// the seal was made while it was inside.
+    /// The certificate is outside its validity window at the judged time, and
+    /// nothing here proves the seal was made while it was inside.
     ///
     /// The ordinary state of a long-lived seal: certificates expire, sealed
     /// passports are kept for a decade, and a `B-B` seal carries no time anybody
@@ -944,6 +963,9 @@ pub struct ValidityWindow {
 pub struct JudgedTime {
     /// The moment used.
     pub at: DateTime<Utc>,
+    /// An attested moment is one the seal existed before, not the moment it was
+    /// made.
+    ///
     /// True when it came from a timestamp token inside the seal, checked, **and
     /// stamped by an authority the Trusted Lists name as qualified** — see
     /// [`TimestampStanding`](crate::qualification::TimestampStanding).
@@ -953,8 +975,7 @@ pub struct JudgedTime {
     /// though `attestedSealedAt` still shows the time it states.
     ///
     /// False means it is this node's clock — the validation time, not the
-    /// signing time. Every verdict resting on an unattested moment is reported
-    /// with a `NO_POE` sub-indication for exactly this reason: EN 319 102-1
+    /// signing time. An unattested moment settles nothing: EN 319 102-1
     /// treats a time nothing proves as no time at all, and so does this.
     pub attested: bool,
 }
@@ -1025,6 +1046,16 @@ pub struct CertificateStanding {
 }
 
 impl SealValidationStatus {
+    /// Whether the certificate is revoked or outside its validity period, with
+    /// nothing showing that the seal was made while it was good.
+    #[must_use]
+    pub fn certificate_unconfirmed(&self) -> bool {
+        matches!(
+            self.sub_indication,
+            Some(ValidationSubIndication::RevokedNoPoe | ValidationSubIndication::OutOfBoundsNoPoe)
+        )
+    }
+
     /// The EN 319 102-1 status for a seal, from everything this node checked.
     ///
     /// # The order is the point
@@ -1032,11 +1063,12 @@ impl SealValidationStatus {
     /// A seal can fail in several ways at once, and the reported answer must be
     /// the one that decides the outcome. Cryptography first: a signature that
     /// does not verify makes every later question moot, because the attributes
-    /// those questions read sit inside it. Then the certificate, whose failures
-    /// are `TOTAL-FAILED` only when a timestamp proves the ordering — without
-    /// one they are indeterminate, and reporting them as failures would condemn
-    /// every sound seal whose certificate has since expired, which is all of
-    /// them eventually.
+    /// those questions read sit inside it. Then the certificate. A signature
+    /// time stamp shows that the seal existed before the stamped time, not that
+    /// it was made then, so it fails only a certificate that was not yet valid
+    /// at that time. One expired or revoked by then is indeterminate
+    /// (ETSI EN 319 102-1 clause 5.5.4 step 4): the seal may have been made
+    /// while it was good.
     ///
     /// # Passing is still not reachable
     ///
@@ -1071,33 +1103,25 @@ impl SealValidationStatus {
 
         // **Everything provable first, in order of severity; then the things
         // that could not be established.** An unresolved question must never
-        // mask a settled failure — a certificate proven to have been expired
-        // when the seal was made is `TOTAL-FAILED` whether or not a CRL happened
-        // to travel with the seal, and reporting `TRY_LATER` there would hide a
-        // stable finding behind a missing file.
-        //
-        // Revocation outranks expiry among the failures: expiry is scheduled and
-        // ordinary, revocation is someone saying this key should not have been
-        // used.
-        if let RevocationStanding::Revoked { at } = &cert.revocation
-            && proven
-            && *at <= cert.judged_at.at
-        {
-            return failed(Sub::Revoked);
-        }
-        if proven {
-            match cert.validity.standing {
-                WindowStanding::Expired => return failed(Sub::Expired),
-                WindowStanding::NotYetValid => return failed(Sub::NotYetValid),
-                WindowStanding::Inside => {}
-            }
+        // mask a settled failure — a seal proven to have existed before its
+        // certificate was valid is `TOTAL-FAILED` whether or not a CRL happened
+        // to travel with it, and reporting `TRY_LATER` there would hide a stable
+        // finding behind a missing file.
+        if proven && cert.validity.standing == WindowStanding::NotYetValid {
+            return failed(Sub::NotYetValid);
         }
 
         // Nothing failed. What is left is what could not be settled, most
         // informative first: a revocation this node cannot place in time says
         // more than a certificate outside its window, which says more than a
         // list that never arrived.
-        if matches!(cert.revocation, RevocationStanding::Revoked { .. }) {
+        //
+        // A revocation later than a proven time is placed: the seal existed
+        // before it, so it does not count against the seal (clause 5.5.4 step
+        // 4 a). A reader still sees it in [`CertificateStanding::revocation`].
+        if let RevocationStanding::Revoked { at } = &cert.revocation
+            && !(proven && *at > cert.judged_at.at)
+        {
             return unsure(Some(Sub::RevokedNoPoe));
         }
         if cert.validity.standing != WindowStanding::Inside {
@@ -1441,65 +1465,58 @@ mod validation_vocabulary {
         }
     }
 
-    /// **An expired certificate fails only when a timestamp proves the order.**
+    /// **A certificate expired by the stamped time is not a failure.**
     ///
-    /// Art. 32(1)(b) asks whether the certificate was valid *at the time of
-    /// signing*, so the verdict turns entirely on whether the signing time is
-    /// known. With an attested time the seal was made after expiry and that is a
-    /// failure; without one, all that is known is that the certificate is
-    /// expired *now* — which is the eventual state of every certificate, and
-    /// says nothing about a seal made years earlier.
+    /// A signature time stamp shows that the seal existed before that time, not
+    /// that it was made after the certificate expired. Without a stamp it is the
+    /// same open question, asked against this node's clock.
     #[test]
-    fn an_expired_certificate_fails_only_against_a_proven_time() {
-        let proven = standing(WindowStanding::Expired, true, clean());
-        let status = SealValidationStatus::of(&SealBinding::CoversThisSignature, Some(&proven));
-        assert_eq!(status.indication, ValidationIndication::TotalFailed);
-        assert_eq!(
-            status.sub_indication,
-            Some(ValidationSubIndication::Expired)
-        );
-
-        let unproven = standing(WindowStanding::Expired, false, clean());
-        let status = SealValidationStatus::of(&SealBinding::CoversThisSignature, Some(&unproven));
-        assert_eq!(
-            status.indication,
-            ValidationIndication::Indeterminate,
-            "without a proof of existence this must not read as a failure"
-        );
-        assert_eq!(
-            status.sub_indication,
-            Some(ValidationSubIndication::OutOfBoundsNoPoe)
-        );
+    fn a_certificate_expired_before_the_stamped_time_is_indeterminate() {
+        for attested in [true, false] {
+            let cert = standing(WindowStanding::Expired, attested, clean());
+            let status = SealValidationStatus::of(&SealBinding::CoversThisSignature, Some(&cert));
+            assert_eq!(status.indication, ValidationIndication::Indeterminate);
+            assert_eq!(
+                status.sub_indication,
+                Some(ValidationSubIndication::OutOfBoundsNoPoe)
+            );
+        }
     }
 
-    /// The same rule for revocation, and the asymmetry matters more here: a
-    /// certificate revoked *after* a seal was made does not unmake the seal.
+    /// The same for revocation.
     #[test]
-    fn a_revoked_certificate_fails_only_against_a_proven_time() {
+    fn a_certificate_revoked_before_the_stamped_time_is_indeterminate() {
         let revoked_before = RevocationStanding::Revoked {
             at: "2027-01-05T00:00:00Z".parse().expect("a time"),
         };
-        let proven = standing(WindowStanding::Inside, true, revoked_before.clone());
-        let status = SealValidationStatus::of(&SealBinding::CoversThisSignature, Some(&proven));
+        for attested in [true, false] {
+            let cert = standing(WindowStanding::Inside, attested, revoked_before.clone());
+            let status = SealValidationStatus::of(&SealBinding::CoversThisSignature, Some(&cert));
+            assert_eq!(status.indication, ValidationIndication::Indeterminate);
+            assert_eq!(
+                status.sub_indication,
+                Some(ValidationSubIndication::RevokedNoPoe)
+            );
+        }
+    }
+
+    /// A seal that existed before its certificate became valid cannot be sound.
+    #[test]
+    fn a_certificate_not_yet_valid_at_the_stamped_time_is_total_failed() {
+        let cert = standing(WindowStanding::NotYetValid, true, clean());
+        let status = SealValidationStatus::of(&SealBinding::CoversThisSignature, Some(&cert));
         assert_eq!(status.indication, ValidationIndication::TotalFailed);
         assert_eq!(
             status.sub_indication,
-            Some(ValidationSubIndication::Revoked)
-        );
-
-        let unproven = standing(WindowStanding::Inside, false, revoked_before);
-        let status = SealValidationStatus::of(&SealBinding::CoversThisSignature, Some(&unproven));
-        assert_eq!(status.indication, ValidationIndication::Indeterminate);
-        assert_eq!(
-            status.sub_indication,
-            Some(ValidationSubIndication::RevokedNoPoe)
+            Some(ValidationSubIndication::NotYetValid)
         );
     }
 
-    /// A revocation *after* the attested sealing time is not a finding at all —
-    /// the seal was made while the certificate was good.
+    /// A revocation *after* the attested time does not count: the seal existed
+    /// before it. ETSI EN 319 102-1 lets validation go on (clause 5.5.4 step 4 a,
+    /// and the example in A.3.3). `revokedNoPoe` would say that there is no proof.
     #[test]
-    fn a_revocation_after_sealing_does_not_condemn_the_seal() {
+    fn a_revocation_after_the_stamped_time_does_not_count() {
         let later = RevocationStanding::Revoked {
             at: "2027-12-01T00:00:00Z".parse().expect("a time"),
         };
@@ -1507,9 +1524,8 @@ mod validation_vocabulary {
         let status = SealValidationStatus::of(&SealBinding::CoversThisSignature, Some(&cert));
         assert_eq!(status.indication, ValidationIndication::Indeterminate);
         assert_eq!(
-            status.sub_indication,
-            Some(ValidationSubIndication::RevokedNoPoe),
-            "reported, because a reader should see it — but not as a failure"
+            status.sub_indication, None,
+            "the proof of existence is there"
         );
     }
 
@@ -1532,7 +1548,7 @@ mod validation_vocabulary {
 
     /// **A settled failure is not hidden behind an unanswered question.**
     ///
-    /// A certificate proven expired when the seal was made is `TOTAL-FAILED`
+    /// A certificate proven not yet valid when the seal existed is `TOTAL-FAILED`
     /// whether or not a revocation list travelled with the seal. Reporting
     /// `TRY_LATER` because no CRL was found would let a missing file suppress a
     /// stable finding — and `TRY_LATER` invites a reader to come back later,
@@ -1540,7 +1556,7 @@ mod validation_vocabulary {
     #[test]
     fn a_missing_crl_does_not_mask_a_proven_window_failure() {
         let cert = standing(
-            WindowStanding::Expired,
+            WindowStanding::NotYetValid,
             true,
             RevocationStanding::NotAvailable,
         );
@@ -1548,7 +1564,7 @@ mod validation_vocabulary {
         assert_eq!(status.indication, ValidationIndication::TotalFailed);
         assert_eq!(
             status.sub_indication,
-            Some(ValidationSubIndication::Expired)
+            Some(ValidationSubIndication::NotYetValid)
         );
     }
 

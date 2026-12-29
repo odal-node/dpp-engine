@@ -188,7 +188,8 @@ pub enum Commands {
     /// a key of their own into a dossier and sign it again.
     ///
     /// Exit 0 verified, 1 a check failed, 2 the dossier or the file given with
-    /// --did-file could not be read, 3 intact and the signer not confirmed.
+    /// --did-file could not be read, 3 nothing failed and a check could not be
+    /// settled: the signer, the seal's certificate or the component tree.
     Verify {
         /// Stored dossier id, or path to a file holding a dossier or the record
         /// `odal passport evidence -o` wrote
@@ -489,7 +490,7 @@ pub enum PassportCommands {
         discard_record: Option<String>,
     },
     /// Walk and verify the component (BOM) tree — checks each node's signed
-    /// public view against the hash pinned by its parent
+    /// public view against the hash pinned by its parent, and its signature
     Tree {
         /// Passport ID of the tree root
         id: String,

@@ -656,11 +656,19 @@ pub async fn seal_repair_handler(
             );
             if status.indication == dpp_types::ValidationIndication::TotalFailed {
                 return validation_error(
-                    "This seal verifies, and the certificate that made it was not valid at the \
-                     time — revoked, or outside its validity window, with an attested time to \
-                     prove it. Re-sealing does not repair that: the replacement would come from \
-                     the same certificate. The passport needs a seal from a credential that was \
-                     valid, which is a provider question rather than a queue one.",
+                    "This seal verifies, and a time stamp shows it existed before the certificate \
+                     that made it was valid. Re-sealing does not repair that: the replacement \
+                     would come from the same certificate. The passport needs a seal from a \
+                     credential that was valid, which is a provider question rather than a queue \
+                     one.",
+                );
+            }
+            if status.certificate_unconfirmed() {
+                return validation_error(
+                    "This seal verifies and covers this passport's current signature, but its \
+                     certificate is revoked or outside its validity window, and nothing shows \
+                     that the seal was made while it was good. It is not a broken seal, and \
+                     this route only replaces one.",
                 );
             }
             return validation_error(

@@ -8,7 +8,8 @@ use dpp_types::passport_scope::ScopeStatus;
 use serde_json::{Value, json};
 
 use super::super::types::{
-    LintReport, PassportScopeReport, PassportSummary, PublishReadiness, TreeReport,
+    ComponentSignature, LintReport, PassportScopeReport, PassportSummary, PublishReadiness,
+    TreeReport,
 };
 use crate::{
     config::Config,
@@ -177,11 +178,8 @@ pub async fn action_eol(
     Ok(())
 }
 
-/// Walk and verify the component (BOM) tree.
-///
-/// Integrity only: this proves each node's signed public view is unchanged
-/// against the hash its parent pinned. It is not a signature check, and the
-/// rendering must not imply that it is.
+/// Walk and verify the component (BOM) tree: each node against the hash its
+/// parent pinned, and each pinned signature against its issuer's document.
 pub async fn action_verify_tree(id: &str, client: &OdalClient, cfg: &Config) -> Result<TreeReport> {
     let url = format!("{}/api/v1/dpp/{id}/verify-tree", cfg.vault_url);
     let (status, body) = client.get(&url).await?;
@@ -212,7 +210,7 @@ pub async fn action_verify_tree(id: &str, client: &OdalClient, cfg: &Config) -> 
                         .unwrap_or_default()
                 })
                 .map(|n| {
-                    let path = n.get("path").and_then(Value::as_str).unwrap_or("(root)");
+                    let path = path_of(n);
                     match n.get("reason").and_then(Value::as_str) {
                         Some(r) => format!("{path}  {r}"),
                         None => path.to_owned(),
@@ -222,11 +220,42 @@ pub async fn action_verify_tree(id: &str, client: &OdalClient, cfg: &Config) -> 
         })
         .unwrap_or_default();
 
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let components = nodes
+        .map(|a| {
+            a.iter()
+                .filter_map(|n| {
+                    Some(ComponentSignature {
+                        path: path_of(n),
+                        signature: text(n, "signature")?,
+                        signed_by: text(n, "signedBy"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     Ok(TreeReport {
         verified,
         nodes_checked: nodes.map(|a| a.len() as u64),
         failures,
+        signatures: text(&v, "signatures"),
+        components,
     })
+}
+
+/// The root-to-node path of a report entry, which the node sends as a list.
+fn path_of(node: &Value) -> String {
+    node.get("path")
+        .and_then(Value::as_array)
+        .map(|path| {
+            path.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" > ")
+        })
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| "(root)".to_owned())
 }
 
 /// Find a passport by (product group, product identifier, batch) — the identity
