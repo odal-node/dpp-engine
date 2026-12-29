@@ -711,8 +711,8 @@ paths:
         and is never to be read as verified: the issuer's document could not be
         read, the proof names no `did:web`, its algorithm is one this node does
         not verify, or it is an issuer beyond the 32 one walk asks. A document
-        read is kept for five minutes, and read again when it does not list the
-        key a proof names.
+        read is kept for five minutes, and read again when a signature does not
+        verify under it.
       tags:
         - DPP Management
       security:

@@ -23,8 +23,8 @@
 //! A node whose pin matched has its signature checked as well, over the pinned
 //! proof, under the key that the `did:web` document of the issuer its `kid` names
 //! lists. The issuer is the supplier's to choose, so one walk asks no more than
-//! [`MAX_ISSUERS`] of them and each at most once, or twice where a held copy of its
-//! document does not list the key. A valid signature says who signed, not that the
+//! [`MAX_ISSUERS`] of them and each at most once, or twice where the signature does
+//! not verify under a held copy of its document. A valid signature says who signed, not that the
 //! signer is the maker of the component or is trusted.
 //!
 //! A node's components are read from that
@@ -378,29 +378,30 @@ where
     let Some(answer) = asked.get_mut(did) else {
         return SignatureStatus::Unconfirmed;
     };
-    // `None` where there is no document of this issuer, whatever was served in its
-    // place, and `Some(None)` where it does not list the key the proof names.
-    let listed = |document: &Option<Value>| {
-        document
+    let judged = |document: &Option<Value>| {
+        // Whatever is served in its place, it has said nothing about the key.
+        let Some(document) = document
             .as_ref()
             .filter(|d| d.get("id").and_then(Value::as_str) == Some(did))
-            .map(|d| resolve_public_key(proof, d))
+        else {
+            return SignatureStatus::Unconfirmed;
+        };
+        match resolve_public_key(proof, document) {
+            Some(key) if verify_jws(proof, &key).is_ok() => SignatureStatus::Valid,
+            _ => SignatureStatus::Invalid,
+        }
     };
-    let mut key = listed(&answer.document);
+    let status = judged(&answer.document);
     // A held copy may be older than the key. Calling a sound signature invalid for
     // that would accuse the supplier, and a dossier keeps the answer.
-    if matches!(key, Some(None)) && !answer.now {
+    if status == SignatureStatus::Invalid && !answer.now {
         *answer = Asked {
             document: issuer_document(did.to_owned(), true).await,
             now: true,
         };
-        key = listed(&answer.document);
+        return judged(&answer.document);
     }
-    match key {
-        None => SignatureStatus::Unconfirmed,
-        Some(Some(key)) if verify_jws(proof, &key).is_ok() => SignatureStatus::Valid,
-        Some(_) => SignatureStatus::Invalid,
-    }
+    status
 }
 
 /// The components a pinned `proof` lists, and the indices of any `componentRefs`
@@ -1117,6 +1118,27 @@ mod tests {
         let (report, asked) = judged_from(&cells, &old, &old).await;
         assert_eq!(report.signatures, Some(SignatureStatus::Invalid));
         assert_eq!(asked, [MAKER, MAKER]);
+    }
+
+    /// An issuer may put a new key under the name of the old one. The held copy then
+    /// lists the name, and the signature does not verify under what it holds.
+    #[tokio::test]
+    async fn a_key_replaced_under_its_own_name_is_looked_up_again() {
+        let kid = format!("{MAKER}#key-1");
+        let listing = |key: &SigningKey| {
+            let mut document = document(MAKER, key);
+            document["verificationMethod"][0]["id"] = json!(kid);
+            document["assertionMethod"] = json!([kid]);
+            document
+        };
+        let cell = signed_under("u://cell", &json!({ "alg": "EdDSA", "kid": kid }), &key(2));
+
+        let (report, asked) = judged_from(&[&cell], &[listing(&key(1))], &[listing(&key(2))]).await;
+        assert_signature(&report, SignatureStatus::Valid, Some(MAKER));
+        assert_eq!(asked, [MAKER, MAKER]);
+
+        let (report, _) = judged(&[&cell], &[listing(&key(1))]).await;
+        assert_signature(&report, SignatureStatus::Invalid, Some(MAKER));
     }
 
     /// An address that serves something else has not said anything about the key.
