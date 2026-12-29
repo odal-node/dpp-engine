@@ -26,6 +26,15 @@ use uuid::Uuid;
 /// The largest document one evidence file may be: 25 MiB.
 pub const EVIDENCE_FILE_MAX_BYTES: usize = 25 * 1024 * 1024;
 
+/// A record's citation of one content-addressed evidence file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceCitation {
+    /// Lower-case hex SHA-256 of the cited file.
+    pub sha256: String,
+    /// The core evidence kind under which the record cites the file.
+    pub kind: EvidenceKind,
+}
+
 /// What became of a request to attach a document to a discard record.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttachOutcome {
@@ -105,6 +114,12 @@ pub trait DiscardRecordStore: Send + Sync {
     /// # Errors
     /// Database failures.
     async fn held_kinds(&self, record_id: Uuid) -> Result<Vec<EvidenceKind>, DppError>;
+
+    /// The content-addressed files and kinds attached to a record.
+    ///
+    /// # Errors
+    /// Database failures or a stored evidence kind that core cannot read.
+    async fn evidence_citations(&self, record_id: Uuid) -> Result<Vec<EvidenceCitation>, DppError>;
 }
 
 /// Content-addressed storage for evidence documents.

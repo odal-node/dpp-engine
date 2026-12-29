@@ -1,0 +1,30 @@
+type: object
+description: One core figure comparison and the values derived from it.
+required:
+  - disclosed
+  - documented
+  - documents
+  - difference
+  - share
+  - isWithinTolerance
+additionalProperties: false
+properties:
+  disclosed:
+    type: integer
+    format: int64
+    minimum: 0
+  documented:
+    type: integer
+    format: int64
+    minimum: 0
+  documents:
+    type: integer
+    minimum: 0
+  difference:
+    type: integer
+    format: int64
+    minimum: 0
+  share:
+    type: [number, 'null']
+  isWithinTolerance:
+    type: boolean

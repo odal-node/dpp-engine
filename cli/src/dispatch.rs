@@ -4,7 +4,8 @@ use crate::cli_args::{
     Commands, CredentialCommands, FacilityCommands, KeyCommands, OperatorCommands,
     OperatorIdCommands, PassportCommands, PersonalDataCommands, PluginCommands,
     ProductGroupCommands, ProfileCommands, RegistryCommands, RulesetCommands, SchemaCommands,
-    SealCommands, SnapshotCommands, TransferCommands, UnsoldGoodsCommands, WebhookCommands,
+    SealCommands, SnapshotCommands, TransferCommands, UnsoldGoodsCommands,
+    UnsoldGoodsDisclosureCommands, WebhookCommands,
 };
 use crate::commands::{
     bootstrap::run_bootstrap,
@@ -50,7 +51,10 @@ use crate::commands::{
     stats::{run_operator_stats, run_passport_stats},
     status::run_status,
     transfer::{run_transfer_initiate, run_transfer_resolve},
-    unsold_goods::{run_discard_attach, run_discard_list, run_discard_missing, run_discard_record},
+    unsold_goods::{
+        run_discard_attach, run_discard_list, run_discard_missing, run_discard_record,
+        run_disclosure_draft,
+    },
     up::run_up,
     update::run_update,
     validate::run_validate,
@@ -258,6 +262,17 @@ pub async fn dispatch(cmd: Commands) -> anyhow::Result<()> {
                 grams,
             } => run_discard_attach(&record, &kind, &file, units, grams).await,
             UnsoldGoodsCommands::Missing { record } => run_discard_missing(&record).await,
+            UnsoldGoodsCommands::Disclosure { command } => match command {
+                UnsoldGoodsDisclosureCommands::Draft {
+                    financial_year_start,
+                    financial_year_end,
+                    input,
+                    json,
+                } => {
+                    run_disclosure_draft(&financial_year_start, &financial_year_end, &input, json)
+                        .await
+                }
+            },
         },
         Commands::Webhook {
             command: WebhookCommands::List,

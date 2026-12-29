@@ -1,0 +1,5 @@
+type: object
+description: >-
+  dpp-core DisclosingEntity used as the report header. The node parses this as
+  the core type and validates the assembled report against core's versioned
+  disclosure schema.

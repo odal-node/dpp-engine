@@ -44,6 +44,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   which are neither stored nor a reason to refuse a record. In the CLI,
   `unsold-goods attach` takes `--units` and `--grams`, and `unsold-goods list` shows the
   number of findings.
+- **A year's unsold-goods disclosure can be drafted from its discard records (#646, #787).**
+  `odal unsold-goods disclosure draft` takes the dates of the financial year and a file with
+  the report's header, line descriptions and measures. The node builds the report from the
+  records it holds and stores nothing. The answer also has core's findings and schema errors,
+  the records left out and why, the records whose derogation lacks a document, and a
+  comparison with the delivery documents.
 
 ### Fixed
 
