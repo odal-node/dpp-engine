@@ -79,6 +79,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   erased (#597, #797).** An admin lists what may be erased and then names the documents to
   erase. Only the bytes go: the hash, the citations, the figure and a record of the erasure stay, and the export
   names the day a document was erased.
+- **Both binaries say which build they are (#667).** Each metrics listener serves
+  `build_info{version,git_sha}`, always `1`, so the versions of a fleet can be read where
+  its other metrics are. The published images carry the commit. A build from source says
+  `unknown` unless `GIT_SHA` is set while it compiles, which `just up` and the image
+  recipes do. `docs/ops/METRICS-PLAN.md` now lists `registry_outbox_abandoned` and
+  `registry_outbox_recovered_total`, which were already served, and a test keeps its
+  names the same as the code's.
 
 ### Removed
 
@@ -165,6 +172,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   recorded once. After upgrading, expect the counts and request rates of the mounted
   routes to halve, and a ratio taken over all routes, such as the share of `5xx` answers,
   to shift. The standalone services counted once already.
+- **The API description says what `qualifiedAtSealing` does not check (#881).** It called
+  the answer the whole of Art. 32(1)(a) and (b). The node establishes that a listed and
+  granted service issued the seal's certificate. It does not read the certificate's own
+  statement that it is a qualified certificate for electronic seals, nor what the list says
+  the service may issue certificates for, so a website or signature certificate from such a
+  service gets the same answer. The answer itself has not changed.
 
 ## [0.18.0] - 2026-12-27
 

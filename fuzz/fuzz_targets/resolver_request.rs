@@ -6,9 +6,9 @@
 //! A path under `/01/` is a `400` exactly when `DigitalLink::parse` refuses it. A redirect
 //! leads to a passport on the resolver's own host, whatever the request or the vault names.
 //! A body is as long as its header says and what its content type says, and a problem document
-//! repeats its status. And no JSON-LD body holds a field the public may not see, although the vault
-//! here sends all of them: the resolver filters what it is given and does not trust it to be a
-//! public view.
+//! repeats its status. No body served as data holds a field the public may not see, although the
+//! vault here sends all of them: the resolver refuses such a view with `502` and does not trust
+//! what it is given to be public. And a signed view is served as the text that was signed.
 //!
 //! Signatures are not checked in this run (`operator_did_url` is empty, as in the
 //! resolver's own end-to-end tests), so the code behind the signature check is reached.
@@ -22,6 +22,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::State;
 use axum::http::{Method, Request, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use base64::Engine;
 use dpp_digital_link::DigitalLink;
 use dpp_domain::Disclosure;
 use dpp_domain::access::ProductGroupAccessPolicy;
@@ -132,11 +133,12 @@ struct Vault {
 
 #[derive(Arbitrary, Debug)]
 enum VaultBody {
-    /// A battery passport with every field, restricted ones included.
+    /// A battery passport with every field, restricted ones included, and no signature.
     Passport,
-    /// A whole stored record of a battery passport, which every representation can be made of.
+    /// A whole stored record of a battery passport. Its public signature is over a public view,
+    /// which every representation can be made of.
     Stored,
-    /// The same, with one member replaced or added.
+    /// `Passport`, with one member replaced or added.
     Changed {
         place: u16,
         name: String,
@@ -255,6 +257,18 @@ static PASSPORT: LazyLock<(Value, BTreeSet<String>)> = LazyLock::new(|| {
 
 const STORED: &str =
     include_str!("../../crates/dpp-dal/tests/fixtures/passport_docs/battery/v2.10.0.json");
+
+/// The public signature `STORED` carries, and the text it is over.
+static SIGNED: LazyLock<(String, String)> = LazyLock::new(|| {
+    let stored: Value = serde_json::from_str(STORED).expect("a record");
+    let proof = stored["publicJwsSignature"].as_str().expect("a proof");
+    let payload = proof.split('.').nth(1).expect("a payload");
+    let text = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .expect("base64url");
+    let text = String::from_utf8(text).expect("a text");
+    (proof.to_owned(), text)
+});
 
 fn path_and_query(input: &Input) -> String {
     let mut out = match &input.path {
@@ -375,7 +389,6 @@ fn sgtin_96(
     }
     let hex = format!("{epc:024x}");
     let compressed = if base64 {
-        use base64::Engine;
         let bytes: Vec<u8> = (0..12).map(|i| (epc >> (88 - 8 * i)) as u8).collect();
         let text = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
         format!("/ex{text}")
@@ -457,12 +470,7 @@ fuzz_target!(|input: Input| {
     let answer = vault_answer(&input.vault);
     let vault_is_well = answer.0 != StatusCode::INTERNAL_SERVER_ERROR
         && answer.0 != StatusCode::SERVICE_UNAVAILABLE
-        && match input.vault.body {
-            VaultBody::Stored => true,
-            // Its texts stand where numbers belong, so it cannot be read for an AAS.
-            VaultBody::Passport => !accept.to_ascii_lowercase().contains("aas"),
-            VaultBody::Changed { .. } | VaultBody::Text(_) => false,
-        };
+        && matches!(input.vault.body, VaultBody::Passport | VaultBody::Stored);
     *resolver.answer.lock().expect("the vault's answer") = answer;
 
     let (parts, body) = resolver.runtime.block_on(async {
@@ -472,6 +480,13 @@ fuzz_target!(|input: Input| {
         (parts, body)
     });
     let status = parts.status;
+    let path = uri.path();
+    let content_type = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
 
     if let Some(length) = parts.headers.get(header::CONTENT_LENGTH)
         && !input.head
@@ -483,11 +498,15 @@ fuzz_target!(|input: Input| {
         );
     }
     assert_ne!(status, StatusCode::INTERNAL_SERVER_ERROR, "GET {target}");
-    if vault_is_well {
+    // As data, a view that holds what the public may not see is refused, and that is a `502`.
+    let refused_view = matches!(input.vault.body, VaultBody::Passport)
+        && status == StatusCode::BAD_GATEWAY
+        && path.starts_with("/dpp/")
+        && content_type.starts_with("application/problem+json");
+    if vault_is_well && !refused_view {
         assert!(!status.is_server_error(), "GET {target} is a {status}");
     }
 
-    let path = uri.path();
     if path.starts_with("/01/") {
         let link = DigitalLink::parse(&format!("https://resolver.invalid{path}"));
         // A query that names two link types cannot be read either, and is a 400 of its own.
@@ -528,19 +547,13 @@ fuzz_target!(|input: Input| {
         );
     }
 
-    let content_type = parts
-        .headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
     if content_type.contains("json") && !input.head {
         let document: Value = serde_json::from_slice(&body)
             .unwrap_or_else(|e| panic!("GET {target}: {content_type} that is none: {e}"));
         if content_type.starts_with("application/problem+json") {
             assert_eq!(document["status"], status.as_u16(), "GET {target}");
         }
-        if content_type.starts_with("application/ld+json") {
+        if status.is_success() {
             let text = document.to_string();
             for hidden in &PASSPORT.1 {
                 assert!(
@@ -549,6 +562,26 @@ fuzz_target!(|input: Input| {
                     input.vault
                 );
             }
+        }
+    }
+
+    if status.is_success()
+        && path.starts_with("/dpp/")
+        && matches!(input.vault.body, VaultBody::Stored)
+        && !input.head
+    {
+        let (proof, signed) = &*SIGNED;
+        let served = match content_type.as_str() {
+            "application/json" => Some(signed),
+            "application/jose" => Some(proof),
+            _ => None,
+        };
+        if let Some(served) = served {
+            assert_eq!(
+                String::from_utf8_lossy(&body),
+                served.as_str(),
+                "GET {target} as {content_type}"
+            );
         }
     }
 });

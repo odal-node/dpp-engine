@@ -190,6 +190,7 @@ async fn main() -> anyhow::Result<()> {
             .install_recorder()
             .context("Failed to install Prometheus metrics recorder")?,
     );
+    dpp_common::metrics::record_build_info();
     spawn_metrics_server(cfg.metrics_addr.clone(), prometheus_handle);
 
     tracing::info!(

@@ -75,6 +75,23 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
     response
 }
 
+/// Set `build_info`, the gauge that is always `1` and whose labels say what is
+/// running: the release, and the commit `GIT_SHA` named when the binary was
+/// compiled. The container builds pass it; a build without it says `unknown`.
+///
+/// Call once, after the recorder is installed.
+pub fn record_build_info() {
+    let git_sha = option_env!("GIT_SHA")
+        .filter(|sha| !sha.is_empty())
+        .unwrap_or("unknown");
+    metrics::gauge!(
+        "build_info",
+        "version" => env!("CARGO_PKG_VERSION"),
+        "git_sha" => git_sha
+    )
+    .set(1.0);
+}
+
 /// Count one publish refused because a passport could not be signed, on the
 /// Prometheus counter `/metrics` exports. The durable count is kept beside it by
 /// the publish path, see `dpp_types::node_signal`.
