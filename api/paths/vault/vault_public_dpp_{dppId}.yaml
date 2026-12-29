@@ -5,8 +5,9 @@ get:
     Unauthenticated read of a published passport. Used by the resolver
     service internally. Returns 404 for drafts, 410 for suspended.
 
-    A passport that has been superseded serves the record that replaced it,
-    so the body's `id` is not always `dppId`: see the 200 below.
+    A passport that has been superseded answers with the record that replaced
+    it, so the body's `id` is not always `dppId`, and a 410 can be about the
+    replacement: see the 200 and the 410 below.
   tags:
     - Public (Vault)
   security: []
@@ -49,6 +50,10 @@ get:
         `C` when `A` is scanned.
 
 
+        A replacement that is itself at the end of its life or its retention
+        still stands for the passport it replaced, and is what is served.
+
+
         A superseded passport whose successor is **not published yet** keeps
         serving its own frozen view, as does one retired or deactivated with no
         replacement at all. In that view `status` reads as it did at publish,
@@ -83,7 +88,10 @@ get:
           schema:
             $ref: ../../components/schemas/errors/Problem.yaml
     '410':
-      description: Passport has been suspended.
+      description: >-
+        The passport has been suspended, or it was superseded and the record
+        that replaced it has been. A label printed before an amendment is on the
+        same product, so a recall of the replacement is its recall too.
       content:
         application/problem+json:
           schema:
