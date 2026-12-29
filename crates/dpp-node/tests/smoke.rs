@@ -2,8 +2,12 @@
 //!
 //! Run with:
 //! ```sh
-//! cargo test -p dpp-node --features integration-tests -- --nocapture
+//! cargo nextest run -p dpp-node --features integration-tests --test smoke
 //! ```
+//!
+//! With nextest, as `just test-integration` and CI do, because it gives each test
+//! a process of its own. The metrics recorder belongs to the process, so under
+//! `cargo test` a test that counts requests counts those of the others too.
 //!
 //! Tier 1 — No DB required: health endpoints + auth middleware (no DB access).
 //! Tier 2 — Full DPP lifecycle through the assembled node (requires Docker).
