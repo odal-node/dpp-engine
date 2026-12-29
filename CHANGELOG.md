@@ -81,6 +81,14 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   the resolver's rate limit answered `429` in plain text. All three are
   `application/problem+json` now. The `429` keeps its `Retry-After`, and the API
   description lists it on the resolver's routes.
+- **No outbound request goes to a reserved address range (#912).** The guard on webhooks, on
+  passports linked from another operator and on `did:web` documents refused the usual
+  private ranges and missed others: `240.0.0.0/4`, the rest of `0.0.0.0/8`, `192.0.0.0/24`,
+  `192.88.99.0/24`, IPv6 addresses that carry a private IPv4 address (NAT64, 6to4), and
+  IPv6 space that is not allocated to public hosts. It now follows the IANA registries of
+  special-purpose addresses. A webhook to such an address is refused when it is created,
+  and one stored earlier is no longer delivered, unless `WEBHOOK_ALLOW_PRIVATE_TARGETS`
+  is set.
 - **The public passport page has no HTML error (#856).** The box around the QR code had a
   label and no role to go with it, on every page, and so did each fibre on a textile page.
   A screen reader may pass over such a label. The box has a role now, and the bar of
