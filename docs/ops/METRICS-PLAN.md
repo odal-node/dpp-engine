@@ -48,6 +48,9 @@ path template (for example `/vault/api/v1/dpp/{dppId}`), never the requested URL
 
 ### HTTP (every service, `dpp_common::metrics`)
 
+Each request is counted and timed once, on the node too, where the router of each
+service sits inside the node's own.
+
 | Metric | Type | Labels |
 |---|---|---|
 | `http_requests_total` | counter | `route`, `method`, `status` |

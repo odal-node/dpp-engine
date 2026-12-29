@@ -146,6 +146,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   finding for a missing responsible operator, the answers of `registry/abandon` and the
   `404` for an unknown product group had the same mistake, and so did descriptions
   throughout the API description. A test now fails for a route that nothing serves.
+- **The node counts each HTTP request once.** A request to a route under `/vault`,
+  `/identity` or `/integrator` was recorded twice in `http_requests_total` and in
+  `http_request_duration_seconds`, while `/health` and a path the node does not serve were
+  recorded once. After upgrading, expect the counts and request rates of the mounted
+  routes to halve, and a ratio taken over all routes, such as the share of `5xx` answers,
+  to shift. The standalone services counted once already.
 
 ## [0.18.0] - 2026-12-27
 

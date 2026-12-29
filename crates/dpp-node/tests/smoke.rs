@@ -3022,6 +3022,52 @@ async fn unknown_product_group_import_increments_import_rejections_total() {
     );
 }
 
+/// Each mounted router carries the metrics layer, under the node's own. A
+/// request is still counted once and timed once, whichever of them serves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_node_counts_and_times_each_request_once() {
+    let handle = prometheus_handle();
+    let (base, _container) = start_db_and_node().await;
+
+    let served = [
+        "/health",
+        "/vault/health",
+        "/identity/health",
+        "/integrator/health",
+    ];
+    for route in served {
+        let resp = reqwest::get(format!("{base}{route}"))
+            .await
+            .expect("GET request failed");
+        assert_eq!(resp.status(), 200, "{route}");
+    }
+    let resp = reqwest::get(format!("{base}/vault/nothing-here"))
+        .await
+        .expect("GET request failed");
+    assert_eq!(resp.status(), 404);
+
+    let output = handle.render();
+    for route in served {
+        for line in [
+            format!(r#"http_requests_total{{route="{route}",method="GET",status="200"}} 1"#),
+            format!(r#"http_request_duration_seconds_count{{route="{route}",method="GET"}} 1"#),
+        ] {
+            assert!(
+                output.lines().any(|found| found == line),
+                "no line `{line}` in:\n{output}"
+            );
+        }
+    }
+    let unserved: Vec<&str> = output
+        .lines()
+        .filter(|line| line.starts_with("http_requests_total{") && line.contains(r#"status="404""#))
+        .collect();
+    assert!(
+        matches!(unserved.as_slice(), [line] if line.ends_with(" 1")),
+        "an unserved path under a mount is counted once: {unserved:?}"
+    );
+}
+
 /// Resolves the node's own issuer DID by fetching the document the node
 /// actually publishes.
 ///
