@@ -1,52 +1,196 @@
-//! UUIDv7 request-id generation and injection into error response bodies.
+//! The request id: taken from the caller or minted, written on every log line of
+//! the request and on its error bodies, and carried on to the work the request
+//! causes.
+//!
+//! What never goes into a span or a log field is listed in
+//! `docs/ops/PRODUCTION-RUNBOOK.md`, under "Logs".
+
+use std::future::Future;
 
 use axum::{
+    Router,
     body::Body,
-    extract::Request,
-    http::{HeaderValue, Response},
-    middleware::Next,
+    extract::{MatchedPath, Request},
+    http::{HeaderMap, HeaderValue, Response},
+    middleware::{self, Next},
     response::IntoResponse,
 };
-use tower_http::request_id::{MakeRequestId, RequestId};
+use tower_http::{
+    request_id::{MakeRequestId, PropagateRequestIdLayer, RequestId, SetRequestIdLayer},
+    trace::TraceLayer,
+};
+use tracing::Instrument as _;
+
+use crate::metrics::http_metrics_middleware;
+
+/// The header a request id arrives in and is answered in.
+const REQUEST_ID: &str = "x-request-id";
+
+/// The W3C Trace Context header.
+const TRACEPARENT: &str = "traceparent";
+
+/// `version-traceid-parentid-flags`: the length of version `00`.
+const TRACEPARENT_LEN: usize = 55;
+
+/// The longest `x-request-id` taken from a caller. It is written on every log
+/// line of the request, on its audit entries and on its webhook deliveries.
+const MAX_CALLER_ID: usize = 128;
 
 /// Maximum error-body size buffered to inject `requestId`. Larger bodies are
 /// passed through unmodified (the id remains in the `x-request-id` header).
 const MAX_INJECT_BYTES: usize = 64 * 1024;
 
-/// Whether a `Content-Type` names a JSON media type: plain `application/json`
-/// or any RFC 6839 `+json` structured suffix — including this platform's
-/// `application/problem+json` error type, which `contains("application/json")`
-/// alone does **not** match.
-fn is_json_content_type(content_type: &str) -> bool {
-    content_type.contains("application/json") || content_type.contains("+json")
-}
-
 tokio::task_local! {
-    /// The `x-request-id` of the request being served on this task, scoped by
+    /// The id of the request being served on this task, scoped by
     /// [`inject_request_id`] for the lifetime of the handler call.
     static CURRENT_REQUEST_ID: String;
 }
 
-/// The `x-request-id` of the request currently being served, when there is one.
+/// The id of the request currently being served, when there is one.
 ///
 /// This is the read side of a task-local the HTTP middleware sets, and it
 /// exists so a write deep in the service layer can be correlated back to the
 /// request that caused it without threading an id through every signature
 /// between the two. It is deliberately the *only* ambient value in this
 /// codebase: a request id is diagnostic, so a caller that silently gets `None`
-/// loses a support handle and nothing else. Never make a decision on it.
+/// loses a support handle and nothing else. Never make a decision on it, and
+/// never use it as a key: a caller can choose it.
 ///
-/// Returns `None` outside a request — a background sweep, a test calling a
-/// service directly, or **any work moved to another task with
-/// `tokio::spawn`**, since a task-local does not cross a spawn boundary.
+/// Returns `None` outside a request — a background sweep, or a test calling a
+/// service directly. A task-local does not cross `tokio::spawn`, so work handed
+/// to another task keeps it only through [`carry`] or [`carry_blocking`].
 #[must_use]
 pub fn current() -> Option<String> {
     CURRENT_REQUEST_ID.try_with(Clone::clone).ok()
 }
 
+/// `work`, still under the current request's id and span when another task runs
+/// it. Both stop at a `tokio::spawn`, so call this where a request hands work on.
+pub fn carry<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    let id = current();
+    async move {
+        match id {
+            Some(id) => CURRENT_REQUEST_ID.scope(id, work).await,
+            None => work.await,
+        }
+    }
+    .instrument(tracing::Span::current())
+}
+
+/// [`carry`] for a closure handed to `tokio::task::spawn_blocking`.
+pub fn carry_blocking<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let id = current();
+    let span = tracing::Span::current();
+    move || {
+        let _entered = span.enter();
+        match id {
+            Some(id) => CURRENT_REQUEST_ID.sync_scope(id, work),
+            None => work(),
+        }
+    }
+}
+
+/// `request` to another part of this deployment, under the id of the request it
+/// is made for, so that one search finds what both logged.
+pub fn forward(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    match current() {
+        Some(id) => request.header(REQUEST_ID, id),
+        None => request,
+    }
+}
+
+/// What every HTTP surface here puts around its routes.
+pub trait RequestLayers {
+    /// The request's id and span, the request metrics and the HTTP trace events.
+    ///
+    /// The id is the trace id of the caller's `traceparent` when that is valid,
+    /// otherwise the caller's own `x-request-id` when that is short and has no
+    /// space or control character, otherwise a new UUIDv7. It is answered in `x-request-id`.
+    ///
+    /// A router mounted in another, both wrapped here, gets one id and one span:
+    /// the outer one's.
+    fn with_request_layers(self) -> Self;
+}
+
+impl<S> RequestLayers for Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    fn with_request_layers(self) -> Self {
+        // The trace events' layer is given the request's span, so that what it
+        // logs while the response body is sent carries the id too. A span of its
+        // own would record the path and the query as the caller wrote them.
+        let traced =
+            TraceLayer::new_for_http().make_span_with(|_: &Request| tracing::Span::current());
+        self.layer(traced)
+            .layer(middleware::from_fn(http_metrics_middleware))
+            .layer(middleware::from_fn(inject_request_id))
+            .layer(PropagateRequestIdLayer::x_request_id())
+            .layer(SetRequestIdLayer::x_request_id(UuidRequestId))
+            .layer(middleware::from_fn(accept_caller_id))
+    }
+}
+
+/// The trace id of the caller's `traceparent` (W3C Trace Context, section 3.2),
+/// when it sent one that can be followed.
+fn trace_id(headers: &HeaderMap) -> Option<HeaderValue> {
+    let mut sent = headers.get_all(TRACEPARENT).iter();
+    let value = sent.next()?.as_bytes();
+    // Two of them name two traces, and neither is the one to follow.
+    if sent.next().is_some() {
+        return None;
+    }
+    let head = value.get(..TRACEPARENT_LEN)?;
+    let (version, trace, parent, flags) = (&head[..2], &head[3..35], &head[36..52], &head[53..]);
+    // Version `00` ends here. A later one may go on, after a further `-`.
+    let ends = match value.get(TRACEPARENT_LEN) {
+        None => true,
+        Some(&next) => next == b'-' && version != b"00",
+    };
+    let hex = |field: &[u8]| field.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let zero = |field: &[u8]| field.iter().all(|&b| b == b'0');
+    let valid = ends
+        && [head[2], head[35], head[52]] == *b"---"
+        && version != b"ff"
+        && [version, trace, parent, flags].into_iter().all(hex)
+        && !zero(trace)
+        && !zero(parent);
+    valid.then(|| HeaderValue::from_bytes(trace).ok()).flatten()
+}
+
+/// Settle what id a request arrives with, before [`SetRequestIdLayer`] mints one
+/// for a request that has none. Both headers are the caller's word: an unusable
+/// one is dropped here and never answered back.
+async fn accept_caller_id(mut request: Request, next: Next) -> impl IntoResponse {
+    let headers = request.headers_mut();
+    if let Some(trace) = trace_id(headers) {
+        headers.insert(REQUEST_ID, trace);
+    } else if headers.get(REQUEST_ID).is_some_and(|id| {
+        let id = id.as_bytes();
+        !(1..=MAX_CALLER_ID).contains(&id.len()) || !id.iter().all(u8::is_ascii_graphic)
+    }) {
+        headers.remove(REQUEST_ID);
+    }
+    next.run(request).await
+}
+
+/// The span every log line of a request is written in, and so carries its id.
+///
+/// At `ERROR` so that no `LOG_LEVEL` drops it: a span the filter drops takes its
+/// fields off every line inside it. It names the route as it is mounted, never
+/// the path or query the caller wrote, which can hold anything.
+fn request_span(request: &Request, id: &str) -> tracing::Span {
+    tracing::error_span!(
+        "request",
+        request_id = %id,
+        method = %request.method(),
+        route = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str),
+    )
+}
+
 /// Generates a UUIDv7-based request ID for `SetRequestIdLayer`.
 #[derive(Clone, Default)]
-pub struct UuidRequestId;
+struct UuidRequestId;
 
 impl MakeRequestId for UuidRequestId {
     fn make_request_id<B>(&mut self, _: &axum::http::Request<B>) -> Option<RequestId> {
@@ -55,29 +199,37 @@ impl MakeRequestId for UuidRequestId {
     }
 }
 
-/// Middleware that injects the `x-request-id` value into non-2xx JSON response
-/// bodies as a `"requestId"` field, enabling support conversations to start
-/// with a stable identifier ("what's the request id?").
+/// Open the request's span, scope its id for the work below, and put the id in
+/// a non-2xx JSON body as `"requestId"`, so a support conversation can start
+/// with it ("what's the request id?").
 ///
 /// Must run AFTER `SetRequestIdLayer` in the request direction (i.e., be
 /// added BEFORE it in the `.layer()` call sequence).
-pub async fn inject_request_id(request: Request, next: Next) -> impl IntoResponse {
-    let request_id = request
+async fn inject_request_id(request: Request, next: Next) -> Response<Body> {
+    // A mounted router is behind the same layers twice; the outer ones did this.
+    if current().is_some() {
+        return next.run(request).await;
+    }
+    let Some(id) = request
         .extensions()
         .get::<RequestId>()
         .and_then(|id| id.header_value().to_str().ok())
-        .map(|s| s.to_owned());
-
-    // Scope the id for the handler call, so a write in the service layer can
-    // stamp it without every intervening signature carrying it. See [`current`].
-    let response = match request_id.clone() {
-        Some(id) => CURRENT_REQUEST_ID.scope(id, next.run(request)).await,
-        None => next.run(request).await,
+        .map(str::to_owned)
+    else {
+        return next.run(request).await;
     };
+    let span = request_span(&request, &id);
+    // Scoped, so a write in the service layer can stamp it without every
+    // intervening signature carrying it. See [`current`].
+    CURRENT_REQUEST_ID
+        .scope(id.clone(), answer(request, next, id))
+        .instrument(span)
+        .await
+}
 
-    let Some(id) = request_id else {
-        return response;
-    };
+/// The response to `request`, with `id` in its body when it is a JSON error.
+async fn answer(request: Request, next: Next, id: String) -> Response<Body> {
+    let response = next.run(request).await;
 
     // Only inject into non-2xx responses with a JSON content-type.
     if response.status().is_success() {
@@ -140,9 +292,20 @@ pub async fn inject_request_id(request: Request, next: Next) -> impl IntoRespons
     Response::from_parts(parts, Body::from(new_body))
 }
 
+/// Whether a `Content-Type` names a JSON media type: plain `application/json`
+/// or any RFC 6839 `+json` structured suffix — including this platform's
+/// `application/problem+json` error type, which `contains("application/json")`
+/// alone does **not** match.
+fn is_json_content_type(content_type: &str) -> bool {
+    content_type.contains("application/json") || content_type.contains("+json")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{Router, http::StatusCode, routing::get};
+    use std::sync::{Arc, Mutex};
+    use tower::ServiceExt as _;
 
     #[test]
     fn json_content_type_matches_problem_json() {
@@ -162,8 +325,7 @@ mod tests {
 
     /// An error answer of `size` bytes of detail, as a caller gets it.
     async fn answered(size: usize) -> (HeaderValue, serde_json::Value) {
-        use axum::{Router, http::StatusCode, middleware, routing::get};
-        use tower::ServiceExt as _;
+        use axum::middleware;
 
         let app = Router::new()
             .route(
@@ -203,8 +365,7 @@ mod tests {
     /// An error that states a length over the limit is passed on whole, without the id.
     #[tokio::test]
     async fn an_error_that_states_a_length_over_the_limit_arrives_whole() {
-        use axum::{Router, http::StatusCode, http::header, middleware, routing::get};
-        use tower::ServiceExt as _;
+        use axum::{http::header, middleware};
 
         let sent = format!(r#"{{"detail":"{}"}}"#, "x".repeat(MAX_INJECT_BYTES));
         let body = sent.clone();
@@ -279,5 +440,260 @@ mod tests {
             })
             .await;
         assert_eq!(seen, None);
+    }
+
+    /// What a subscriber wrote, one JSON object per line.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Lines {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self {
+            self.clone()
+        }
+    }
+
+    impl Lines {
+        /// Capture this thread's log lines, filtered as `LOG_LEVEL=level`
+        /// filters them, until the guard drops.
+        fn capture(level: &str) -> (Self, tracing::subscriber::DefaultGuard) {
+            let lines = Self::default();
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .with_env_filter(tracing_subscriber::EnvFilter::new(level))
+                .with_writer(lines.clone())
+                .finish();
+            (lines, tracing::subscriber::set_default(subscriber))
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).expect("UTF-8")
+        }
+
+        /// The line saying `message`, and the request ids of the spans it is in.
+        fn ids_of(&self, message: &str) -> Vec<String> {
+            let line = self
+                .text()
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSON"))
+                .find(|line| line["fields"]["message"] == message)
+                .unwrap_or_else(|| panic!("nothing said {message:?}: {}", self.text()));
+            line["spans"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|span| span["request_id"].as_str().map(str::to_owned))
+                .collect()
+        }
+    }
+
+    const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const PARENT: &str = "00f067aa0ba902b7";
+
+    /// What the response to a `GET` with these headers names in `x-request-id`.
+    async fn answered_id(headers: &[(&str, &[u8])]) -> String {
+        let app = Router::new()
+            .route("/", get(|| async { "ok" }))
+            .with_request_layers();
+        let mut request = Request::builder().uri("/");
+        for (name, value) in headers {
+            request = request.header(*name, HeaderValue::from_bytes(value).expect("a header"));
+        }
+        let response = app
+            .oneshot(request.body(Body::empty()).expect("a request"))
+            .await
+            .expect("an answer");
+        assert!(response.headers().get("traceparent").is_none());
+        response.headers()["x-request-id"]
+            .to_str()
+            .expect("text")
+            .to_owned()
+    }
+
+    fn is_minted(id: &str) -> bool {
+        id.parse::<uuid::Uuid>()
+            .is_ok_and(|id| id.get_version_num() == 7)
+    }
+
+    #[tokio::test]
+    async fn a_valid_traceparent_gives_the_request_its_trace_id() {
+        for version_and_rest in [
+            format!("00-{TRACE}-{PARENT}-01"),
+            format!("00-{TRACE}-{PARENT}-00"),
+            // A later version may carry more, behind a further `-`.
+            format!("01-{TRACE}-{PARENT}-01-what-comes-next"),
+            format!("cc-{TRACE}-{PARENT}-01"),
+        ] {
+            let sent = version_and_rest.as_bytes();
+            let id = answered_id(&[("traceparent", sent)]).await;
+            assert_eq!(id, TRACE, "{version_and_rest}");
+            // It is followed rather than an `x-request-id` sent beside it.
+            let id = answered_id(&[("x-request-id", b"mine"), ("traceparent", sent)]).await;
+            assert_eq!(id, TRACE, "{version_and_rest}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_malformed_traceparent_is_ignored_and_a_fresh_id_minted() {
+        let zeros = "0".repeat(32);
+        for sent in [
+            String::new(),
+            format!("00-{TRACE}-{PARENT}"),
+            format!("00-{}-{PARENT}-01", TRACE.to_uppercase()),
+            format!("00-{zeros}-{PARENT}-01"),
+            format!("00-{TRACE}-{}-01", &zeros[..16]),
+            format!("ff-{TRACE}-{PARENT}-01"),
+            format!("0g-{TRACE}-{PARENT}-01"),
+            format!("00-{TRACE}-{PARENT}-0g"),
+            format!("00_{TRACE}_{PARENT}_01"),
+            format!("00-{TRACE}0-{PARENT}-01"),
+            // Version `00` ends at its flags.
+            format!("00-{TRACE}-{PARENT}-01-more"),
+            format!("00-{TRACE}-{PARENT}-011"),
+            format!("01-{TRACE}-{PARENT}-01more"),
+        ] {
+            let id = answered_id(&[("traceparent", sent.as_bytes())]).await;
+            assert!(is_minted(&id), "{sent:?} answered {id}");
+        }
+        let one = format!("00-{TRACE}-{PARENT}-01");
+        let two = [
+            ("traceparent", one.as_bytes()),
+            ("traceparent", one.as_bytes()),
+        ];
+        let id = answered_id(&two).await;
+        assert!(is_minted(&id), "two of them: {id}");
+    }
+
+    #[tokio::test]
+    async fn a_callers_own_id_is_kept_only_when_short_and_printable() {
+        let longest = "a".repeat(MAX_CALLER_ID);
+        for kept in ["req-1", longest.as_str()] {
+            assert_eq!(
+                answered_id(&[("x-request-id", kept.as_bytes())]).await,
+                kept
+            );
+        }
+        let too_long = "a".repeat(MAX_CALLER_ID + 1);
+        for dropped in [
+            b"".as_slice(),
+            b"two words",
+            b"caf\xc3\xa9",
+            too_long.as_bytes(),
+        ] {
+            let id = answered_id(&[("x-request-id", dropped)]).await;
+            assert!(is_minted(&id), "{dropped:?} answered {id}");
+        }
+    }
+
+    /// Every line, whatever task or thread writes it, and whatever `LOG_LEVEL`
+    /// lets through.
+    #[tokio::test]
+    async fn every_line_of_a_request_carries_its_id() {
+        async fn works() -> StatusCode {
+            tracing::error!("in the handler");
+            tokio::spawn(carry(async {
+                assert_eq!(current().as_deref(), Some(TRACE));
+                tracing::error!("on another task");
+            }))
+            .await
+            .expect("the task");
+            let work = carry_blocking(|| {
+                assert_eq!(current().as_deref(), Some(TRACE));
+                tracing::error!("on a blocking thread");
+            });
+            // A node sets its subscriber for every thread; this test, for one.
+            let subscriber = tracing::dispatcher::get_default(Clone::clone);
+            tokio::task::spawn_blocking(move || {
+                tracing::dispatcher::with_default(&subscriber, work);
+            })
+            .await
+            .expect("the thread");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+
+        let (lines, _guard) = Lines::capture("error");
+        let app = Router::new().route("/", get(works)).with_request_layers();
+        let request = Request::builder()
+            .uri("/")
+            .header("traceparent", format!("00-{TRACE}-{PARENT}-01"))
+            .body(Body::empty())
+            .expect("a request");
+        app.oneshot(request).await.expect("an answer");
+
+        for message in [
+            "in the handler",
+            "on another task",
+            "on a blocking thread",
+            // The HTTP trace events' own line for a `5xx`.
+            "response failed",
+        ] {
+            assert_eq!(lines.ids_of(message), [TRACE], "{message}");
+        }
+    }
+
+    /// The node mounts each service's router in its own, and both are built here.
+    #[tokio::test]
+    async fn a_mounted_router_has_one_id_and_one_span() {
+        let (lines, _guard) = Lines::capture("trace");
+        let inner = Router::new()
+            .route(
+                "/items/{item}",
+                get(|| async {
+                    tracing::info!("in the mounted router");
+                    "ok"
+                }),
+            )
+            .with_request_layers();
+        let app = Router::new().nest("/mounted", inner).with_request_layers();
+        let request = Request::builder()
+            .uri("/mounted/items/written-by-the-caller?token=also-written-by-the-caller")
+            .body(Body::empty())
+            .expect("a request");
+        let response = app.oneshot(request).await.expect("an answer");
+
+        let id = response.headers()["x-request-id"]
+            .to_str()
+            .expect("text")
+            .to_owned();
+        assert_eq!(lines.ids_of("in the mounted router"), [id.as_str()]);
+        // What is logged while the body is sent, after the handler has returned.
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("a body");
+        assert_eq!(lines.ids_of("end of stream"), [id.as_str()]);
+        let text = lines.text();
+        assert!(
+            text.contains(r#""route":"/mounted/items/{item}""#),
+            "{text}"
+        );
+        // Neither the path nor the query as the caller wrote them.
+        assert!(!text.contains("written-by-the-caller"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_call_made_for_a_request_carries_its_id() {
+        let client = reqwest::Client::new();
+        let sent = || {
+            forward(client.get("http://localhost/"))
+                .build()
+                .expect("a request")
+        };
+        assert!(sent().headers().get("x-request-id").is_none());
+        let within = CURRENT_REQUEST_ID
+            .scope("req-1".to_owned(), async { sent() })
+            .await;
+        assert_eq!(within.headers()["x-request-id"], "req-1");
     }
 }

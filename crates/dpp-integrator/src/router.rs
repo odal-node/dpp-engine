@@ -6,15 +6,8 @@ use axum::{
     middleware,
     routing::{get, post},
 };
-use tower_http::{
-    request_id::{PropagateRequestIdLayer, SetRequestIdLayer},
-    trace::TraceLayer,
-};
 
-use dpp_common::{
-    metrics::http_metrics_middleware,
-    request_id::{UuidRequestId, inject_request_id},
-};
+use dpp_common::request_id::RequestLayers as _;
 
 use crate::{
     admission,
@@ -97,11 +90,7 @@ pub fn build(state: AppState) -> Router {
 
     keyed(other_routes)
         .merge(import)
-        .layer(TraceLayer::new_for_http())
-        .layer(middleware::from_fn(http_metrics_middleware))
-        .layer(middleware::from_fn(inject_request_id))
-        .layer(PropagateRequestIdLayer::x_request_id())
-        .layer(SetRequestIdLayer::x_request_id(UuidRequestId))
+        .with_request_layers()
         .with_state(state)
 }
 

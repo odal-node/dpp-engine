@@ -169,6 +169,7 @@ fn notice(event_type: &str) -> dpp_types::state_change::WebhookEvent {
     dpp_types::state_change::WebhookEvent {
         event_type: event_type.into(),
         body: "{}".into(),
+        request_id: Some("import-1".into()),
     }
 }
 

@@ -20,7 +20,6 @@ use axum::{
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use tracing_subscriber::{EnvFilter, fmt};
 
 use dpp_common::{http_problem::Problem, shutdown};
 use dpp_resolver::{config::Config, infra::cache::Cache, router, state::AppState};
@@ -180,7 +179,7 @@ async fn main() -> anyhow::Result<()> {
 
     let cfg = Config::from_env().context("Failed to load configuration")?;
 
-    fmt().with_env_filter(EnvFilter::new(&cfg.log_level)).init();
+    dpp_common::telemetry::init(&cfg.log_level);
 
     // Install the Prometheus recorder so the resolver's own counters
     // (`jws_verify_total`, `cache_requests_total`, …) are actually collected.

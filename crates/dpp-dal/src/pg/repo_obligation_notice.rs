@@ -88,7 +88,8 @@ impl ObligationNoticeStore for PgObligationNoticeRepo {
             // pass or by another instance. Only a notice this call recorded is
             // queued, so its deliveries are queued once.
             if inserted.rows_affected() == 1 {
-                fan_out(&mut *tx, &notice.event_type, &notice.body).await?;
+                // No request caused a dated obligation.
+                fan_out(&mut *tx, &notice.event_type, &notice.body, None).await?;
                 recorded.push(notice.notice_id);
             }
         }

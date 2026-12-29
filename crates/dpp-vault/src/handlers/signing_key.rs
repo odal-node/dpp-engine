@@ -12,7 +12,10 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use dpp_common::{event_codes, json_body::JsonObject, signing_key_admin::SigningKeyRotationError};
+use dpp_common::{
+    event_codes, json_body::JsonObject, request_id::carry_blocking,
+    signing_key_admin::SigningKeyRotationError,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{middleware::scope::RequireAdmin, state::AppState};
@@ -73,13 +76,13 @@ pub async fn rotate_signing_key_handler(
 
     let requested = body.algorithm;
     let compromised = body.compromised;
-    let rotated = tokio::task::spawn_blocking(move || {
+    let rotated = tokio::task::spawn_blocking(carry_blocking(move || {
         if compromised {
             admin.rotate_compromised()
         } else {
             admin.rotate(requested.as_deref())
         }
-    })
+    }))
     .await;
     match rotated {
         Ok(Ok(rotated)) => {
