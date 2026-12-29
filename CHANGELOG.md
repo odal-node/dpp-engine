@@ -38,6 +38,19 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   well-known sample credentials.
 
   **Migration:** remove the variable and set credentials you generate.
+- **Every program starts its log in one way, and a misspelt `LOG_LEVEL` stops the start
+  (#506).** The standalone vault, identity and integrator services logged plain text
+  whatever `LOG_FORMAT` said. A value such as `inof` was read as the name of a crate and
+  switched every line off, a blank one did the same, and one that could not be read
+  became `info` without saying so. Every program and `dpp-node migrate` now write JSON
+  unless `LOG_FORMAT=pretty`, a blank `LOG_LEVEL` means `info`, and a value that cannot
+  be read is refused and named. The reason a program does not start, or ends on an error,
+  is an `ERROR` line of the log on standard output, where it was `Error: ...` on
+  standard error.
+
+  **Migration:** read the logs of the three standalone services as JSON, and the reason
+  for a failed start from standard output. Give a crate named alone in `LOG_LEVEL` a
+  level: `dpp_vault` becomes `dpp_vault=trace`.
 
 ### Added
 

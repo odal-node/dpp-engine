@@ -94,7 +94,7 @@ binary, with its default and its reasoning. The ones you need to run the node:
 | `RESOLVER_BASE_URL` | `http://localhost:8003` | Origin printed into QR codes. Required; no default |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | | Local admin credential for `odal bootstrap`. Leave unset once a key exists if you do not want the path |
 | `NODE_PROFILE` | `development` (default) | Exactly `development`, `sandbox` or `production`; any other value refuses to start. `sandbox` refuses to start while a required trust adapter is a stub; `production` also refuses sandbox adapters |
-| `LOG_LEVEL` | `info` | A `tracing` filter, so `dpp_vault=debug,info` also works |
+| `LOG_LEVEL` | `info` | A `tracing` filter, so `dpp_vault=debug,info` also works. Blank means `info`. A value that cannot be read, a misspelt level included, refuses to start; to name a crate, give it a level (`dpp_vault=trace`) |
 | `LOG_FORMAT` | unset | `pretty` for readable terminal output; JSON otherwise |
 
 The node refuses to start on the placeholder admin credentials that older example
@@ -157,7 +157,9 @@ Details: [AUTH.md](../architecture/AUTH.md).
 
 ## Observability
 
-- **Logs:** `tracing`, JSON by default, `LOG_FORMAT=pretty` for terminals.
+- **Logs:** `tracing`, JSON by default, `LOG_FORMAT=pretty` for terminals. Every program
+  starts its log with `dpp_common::telemetry::run`, which `just debug-check` holds the
+  `main.rs` files to.
 - **Metrics:** Prometheus on a private listener, `METRICS_ADDR` (default
   `127.0.0.1:9100` for the node, `127.0.0.1:9101` for the resolver), not on the API
   port.

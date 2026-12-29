@@ -11,7 +11,7 @@ mTLS checks and the guarded outbound HTTP client. Part of
 |---|---|
 | `http_problem` | `Problem`, the RFC 9457 problem document every handler returns on error, with constructors such as `not_found` and `unprocessable` |
 | `extract`, `json_body` | The JSON and query extractors every service uses: they refuse with a problem document, and refuse a body with a NUL in a string or nested deeper than 64 levels. `JsonObject` is for a body that has to be an object |
-| `telemetry` | `init(log_level)`: a `tracing` subscriber writing JSON, or human-readable output with `LOG_FORMAT=pretty`. There is no OpenTelemetry exporter |
+| `telemetry` | `run(program)`: the start-up of every binary. Starts a `tracing` subscriber from `LOG_LEVEL` and `LOG_FORMAT` (JSON, or human-readable output with `pretty`), runs the program, and writes the error it ends on as one line. There is no OpenTelemetry exporter |
 | `metrics` | Axum middleware recording an HTTP request counter and latency histogram for Prometheus |
 | `config` | What several services read from the environment: `resolver_base_url`, and URL credential redaction for logs |
 | `event`, `event_codes` | The `EventBus` trait, the versioned `DppEvent` envelope and its subjects, and stable codes for security and business log events |

@@ -1,9 +1,8 @@
-use std::sync::Arc;
+use std::{process::ExitCode, sync::Arc};
 
 use anyhow::Context;
 use async_trait::async_trait;
 use tokio::net::TcpListener;
-use tracing_subscriber::{EnvFilter, fmt};
 
 use dpp_common::{event::NoOpEventBus, event_codes};
 use dpp_dal::pg::{
@@ -46,12 +45,14 @@ impl DbPing for PgPing {
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ExitCode {
+    // First: `.env` may hold `LOG_LEVEL` and `LOG_FORMAT`.
     dotenvy::dotenv().ok();
+    dpp_common::telemetry::run(serve()).await
+}
 
+async fn serve() -> anyhow::Result<()> {
     let cfg = Config::from_env().context("Failed to load configuration")?;
-
-    fmt().with_env_filter(EnvFilter::new(&cfg.log_level)).init();
 
     tracing::info!(
         url = %dpp_common::config::redact_url_credentials(&cfg.database_url),

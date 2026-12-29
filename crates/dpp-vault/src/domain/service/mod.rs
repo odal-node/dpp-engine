@@ -500,6 +500,17 @@ impl PassportService {
 
     /// The parts of `change` written one after another through the separate
     /// ports, for a service with no state-change log.
+    ///
+    /// **It can leave part of a change written.** Each write commits by itself, in
+    /// this order: the passport, with its registration where the registry outbox
+    /// takes both; the status the registry is owed; the transfer chain; the audit
+    /// entry. The first failure is returned and ends it, and what was written before
+    /// it stays. A suspension whose registry status cannot be queued is a suspended
+    /// passport with no audit entry, answered as an error.
+    ///
+    /// No shipped program takes this path: `dpp-node` and `dpp-vault` both wire the
+    /// log, which writes a change whole or not at all. It is for a service built on
+    /// in-memory ports.
     async fn commit_separately(&self, change: StateChange) -> Result<Option<Passport>, DppError> {
         let StateChange {
             passport,
