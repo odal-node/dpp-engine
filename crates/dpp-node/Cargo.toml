@@ -90,8 +90,6 @@ dpp-dal        = { path = "../dpp-dal", features = ["test-harness"] }
 dpp-resolver   = { path = "../dpp-resolver" }
 serial_test    = "4"
 wat            = "1"
-# Reads the crates' sources in the metrics catalogue test.
-proc-macro2    = { workspace = true }
 futures        = "0.3"
 # To corrupt a real seal's signature in the seal-audit test. Garbage bytes are
 # classified `unknown` — correctly, since nothing could be checked — so a seal
@@ -111,6 +109,8 @@ x509-cert      = "0.2"
 # timestamp is genuinely near its end. Already in the graph via `dpp-seal`.
 rcgen          = "0.14"
 time           = { version = "0.3", default-features = false }
+# Reads the crates' sources in the metrics catalogue test.
+proc-macro2    = { workspace = true }
 criterion      = { workspace = true }
 uuid           = { workspace = true }
 testcontainers = { workspace = true }
