@@ -5,13 +5,12 @@ post:
     Verify, persist, and hot-swap a signed product group plugin: no node restart.
 
     The node verifies the uploaded artifact's detached signature against its
-    pinned publisher key, gates the plugin's declared ABI, instantiate-smokes
-    the module, persists it (so a restart re-loads it), and atomically swaps
-    it into service. Any rejection is fail-closed: the previously installed
+    pinned publisher key, checks that the plugin asks this node for nothing, was built
+    for a plugin contract this node speaks and serves the product group, persists it
+    (so a restart re-loads it), and atomically swaps it into service. Any rejection is fail-closed: the previously installed
     plugin keeps serving. Admin-scoped.
 
-    Both a portable `.wasm` (compiled on the node) and a precompiled `.cwasm`
-    (loaded only if it matches this node's engine) are accepted.
+    The node compiles the `.wasm` itself. A precompiled plugin (`.cwasm`) is refused.
   tags:
     - Plugins
   security:
@@ -33,10 +32,8 @@ post:
               type: string
               format: binary
               description: >
-                The `.wasm` or precompiled `.cwasm` plugin artifact. Its
-                filename determines the product group when `productGroup` is omitted
-                (`product-group-<key>.wasm`) and whether it is treated as precompiled
-                (`.cwasm`).
+                The `.wasm` plugin artifact. Its filename determines the product group
+                when `productGroup` is omitted (`product-group-<key>.wasm`).
             sig:
               type: string
               format: binary

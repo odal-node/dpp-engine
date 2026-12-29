@@ -18,7 +18,7 @@ post:
     was submitted under. A list too long to read in full, a task still being
     checked, and a connection that cannot look a submission up are each refused
     with `422`: none of them shows the registry to hold nothing. A submission the
-    registry does hold is a `409`, and names its correlation identifier.
+    registry does hold is a `409`, and names its task identifier.
 
     **Only after an attempt has failed.** The registration must be `pending`, must
     have been tried at least once, and must be waiting for its next attempt. A row
@@ -82,7 +82,7 @@ post:
         The registration cannot be abandoned. The detail says which: the registry
         has accepted the submission, so it holds a registration or is deciding one;
         the registry has already ruled; the registry holds a submission for the
-        passport's identifier (the detail names its correlation identifier, or the
+        passport's identifier (the detail names its task identifier, or the
         candidates); or the node has not tried the registration yet, or is about to
         or is trying it now.
       content:

@@ -38,22 +38,21 @@
     "recycledContentReportingYear": 2026,
     "capacityThresholdForExhaustionPct": 70.0,
     "expectedLifetimeCycles": 1800,
-    "expectedLifetimeReferenceTest": "UNECE GTR 22 / IEC 62660-1:2018, 25 degC",
+    "cycleLifeReferenceTest": { "en-IE": "UNECE GTR 22 / IEC 62660-1:2018, 25 degC" },
     "initialRoundTripEfficiencyPct": 94.0,
     "roundTripEfficiencyAtHalfCycleLifePct": 88.0,
     "cycleLifeTestCRate": 1.0,
     "internalCellResistanceMohm": 1.1,
     "internalPackResistanceMohm": 42.0,
     "notInUseTemperatureRange": { "minC": -30.0, "maxC": 55.0 },
-    "notInUseTemperatureReferenceTest": "IEC 62660-1:2018 storage profile",
+    "notInUseTemperatureRangeTest": { "en-IE": "IEC 62660-1:2018 storage profile" },
     "commercialWarrantyPeriodMonths": 96,
-    "hazardSymbol": null,
     "hazardousSubstances": [
       { "name": "Nickel sulfate", "casNumber": "7786-81-4", "concentrationPct": 2.4 },
       { "name": "Cobalt sulfate", "casNumber": "10124-43-3", "concentrationPct": 0.9 },
       { "name": "Lithium hexafluorophosphate", "casNumber": "21324-40-3", "concentrationPct": 0.9 }
     ],
-    "usableExtinguishingAgent": "Large volumes of water for cooling; do not use CO2 on cell fire",
+    "extinguishingAgent": { "en-IE": "Large volumes of water for cooling; do not use CO2 on cell fire" },
     "criticalRawMaterials": [
       { "name": "Cobalt", "casNumber": "7440-48-4", "weightGrams": 5200.0, "countryOfOrigin": "CD" },
       { "name": "Lithium", "casNumber": "7439-93-2", "weightGrams": 8100.0, "countryOfOrigin": "CL" },
@@ -76,14 +75,27 @@
       { "name": "Lithium hexafluorophosphate", "weightPct": 13.0, "casNumber": "21324-40-3" },
       { "name": "Vinylene carbonate additive", "weightPct": 2.0, "casNumber": "872-36-6" }
     ],
+    "detailedComposition": { "en-IE": "Cathode: LiNi0.8Mn0.1Co0.1O2 96.5 %, PVDF binder 2 %, Conductive carbon black 1.5 %. Anode: Graphite 90 %, Silicon oxide 6 %, SBR/CMC binder 4 %. Electrolyte: Ethylene carbonate 30 %, Ethyl methyl carbonate 55 %, Lithium hexafluorophosphate 13 %, Vinylene carbonate additive 2 %." },
     "componentPartNumbers": ["VBX-CELL-4680-NMC811", "VBX-MODULE-24S", "VBX-BMS-MASTER-V4", "VBX-PACK-HV-75"],
     "sparePartsContacts": "hv-service@voltex.example; +49 841 5550 400 (certified HV workshops only)",
-    "disassemblyInstructionsUrl": "https://voltex.example/service/ev75/disassembly",
-    "safetyMeasures": "High-voltage (>60 V DC). HV-qualified personnel only. Service disconnect plug removed and locked out. Insulated PPE class 00.",
-    "testReportResults": "IEC 62660-2:2018 pass; ISO 6469-1:2019 pass; UN 38.3 pass; report VBX-TR-2026-0507",
-    "markingInformation": "Separate-collection symbol per Art. 13(4); capacity 75 kWh; HV warning label",
-    "euDeclarationOfConformity": "EU-DoC VBX-2026-EV-0142 dated 2026-05-18, per Regulation (EU) 2023/1542 Art. 18",
-    "wasteBatteryInformation": "EV battery - handled by the vehicle manufacturer take-back scheme. Do not open or discharge. Contact hv-service@voltex.example. Producer registration DE-BATT-00981.",
+    "sparePartsDocument": [{ "url": "https://voltex.example/docs/09590000000045/spare-parts.pdf", "mediaType": "application/pdf", "title": "Spare parts and their sources", "language": "en-IE" }],
+    "dismantlingInformationDocument": [{ "url": "https://voltex.example/service/ev75/disassembly", "mediaType": "text/html", "title": "Dismantling information", "language": "en-IE" }],
+    "safetyMeasuresDocument": [{ "url": "https://voltex.example/docs/09590000000045/safety-measures.pdf", "mediaType": "application/pdf", "title": "Safety measures", "language": "en-IE" }],
+    "testReportDocument": [{ "url": "https://voltex.example/docs/09590000000045/test-report.pdf", "mediaType": "application/pdf", "title": "Test report", "language": "en-IE" }],
+    "separateCollectionSymbolApplied": true,
+    "euDeclarationOfConformityDocument": { "url": "https://voltex.example/docs/09590000000045/declaration-of-conformity.pdf", "mediaType": "application/pdf", "title": "EU declaration of conformity", "language": "en-IE" },
+    "wasteBatteryManagement": {
+      "endUserRoleInWastePrevention": { "en-IE": "Charge to 80 % for daily use and avoid long storage at a full or empty state of charge. A weak module can be replaced on its own." },
+      "endUserRoleInSeparateCollection": { "en-IE": "The battery stays in the vehicle until a certified workshop removes it. It is never household waste." },
+      "separateCollectionPoints": { "en-IE": "Certified high-voltage workshops and authorised treatment facilities for end-of-life vehicles." },
+      "takeBackCollectionPoints": { "en-IE": "Every dealer of the vehicle brand takes the battery back free of charge." },
+      "preparationForReuseFacilities": { "en-IE": "The manufacturer's battery centre tests returned packs and modules for re-use in vehicles." },
+      "preparationForRepurposingFacilities": { "en-IE": "Packs below 70 % of their capacity are assessed for repurposing as stationary storage." },
+      "wasteBatteryTreatmentFacilities": { "en-IE": "Treatment by a permitted recycler under contract with the manufacturer." },
+      "wasteBatterySafetyInstructions": { "en-IE": "High voltage. Do not open or discharge. After an accident keep 15 m of distance and call the fire service." },
+      "batteryLabelSymbolMeaning": { "en-IE": "The crossed-out wheeled bin means that the battery is collected separately from other waste." },
+      "batterySubstancesImpact": { "en-IE": "The electrolyte and its fluorine compounds are toxic to people and water, and can form hydrogen fluoride in a fire." }
+    },
     "batteryStatus": "original",
     "dynamicPerformance": {
       "ratedCapacityAh": 209.0,
@@ -102,7 +114,6 @@
     },
     "usageHistory": {
       "chargeDischargeCycles": 8,
-      "negativeEvents": [],
       "stateOfCharge": [
         { "recordedAt": "2026-07-15T09:00:00Z", "stateOfChargePct": 82.0 },
         { "recordedAt": "2026-07-22T09:00:00Z", "stateOfChargePct": 64.0 }

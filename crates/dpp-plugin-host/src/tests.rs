@@ -8,14 +8,14 @@ use dpp_domain::{
 };
 use dpp_plugin_traits::{
     METRIC_CO2E_SCORE, METRIC_RECYCLED_CONTENT_PCT, METRIC_REPAIRABILITY_INDEX,
-    PluginComplianceStatus, PluginResult,
+    PluginComplianceStatus, PluginContext, PluginResult,
 };
 
 use dpp_common::plugin_admin::{PluginAdmin, PluginInstallError};
 
-use crate::host_funcs::build_linker;
 use crate::loader::LoadedPlugin;
-use crate::runtime::{DEFAULT_FUEL, HostState, build_engine, build_store};
+use crate::runtime::{DEFAULT_FUEL, build_engine, build_store};
+use crate::support::{COMPLIANT, Does, Fake};
 use crate::{WasmPluginHost, plugin_result_to_compliance};
 
 // ProductGroup → catalog key mapping is `ProductGroup::catalog_key()` in dpp-core (tested there).
@@ -312,74 +312,6 @@ fn discover_strips_the_prefix_once_not_repeatedly() {
     );
 }
 
-// ── enrich_input() ───────────────────────────────────────────────────────
-
-#[test]
-fn enrich_input_adds_is_in_force_flag() {
-    use crate::host::enrich_input;
-    let input = serde_json::json!({"gtin": "12345678901234", "co2ePerUnitKg": 1.5});
-    let enriched = enrich_input(input, "battery");
-    // Must contain the injected flag (battery is in-force).
-    assert!(enriched.get("__isInForce").is_some());
-    assert!(enriched.get("gtin").is_some(), "original fields preserved");
-}
-
-#[test]
-fn enrich_input_non_object_passes_through() {
-    use crate::host::enrich_input;
-    let input = serde_json::json!("not an object");
-    let enriched = enrich_input(input.clone(), "battery");
-    assert_eq!(enriched, input, "non-object input must not be modified");
-}
-
-// ── generate_passport_payload() ──────────────────────────────────────────
-
-#[test]
-fn generate_passport_payload_no_plugin_returns_unknown_product_group() {
-    let host = WasmPluginHost::new();
-    let data = ProductGroupData::Textile(Box::new(TextileData {
-        product_identifier: dpp_domain::ProductIdentifier::gs1(
-            dpp_domain::Gtin::parse("09506000134352").unwrap(),
-        ),
-        fibre_composition: vec![FibreEntry {
-            fibre: "Cotton".into(),
-            pct: 100.0,
-            country_of_origin: None,
-        }],
-        country_of_origin: "DE".into(),
-        care_instructions: "Machine wash".into(),
-        chemical_compliance_standard: "OEKO-TEX 100".into(),
-        recycled_content_pct: None,
-        repair_score: None,
-        carbon_footprint_kg_co2e: None,
-        water_use_litres: None,
-        microplastic_shedding_mg_per_wash: None,
-        durability_score: None,
-        expected_wash_cycles: None,
-        country_of_raw_material_origin: None,
-        svhc_substances: None,
-        allergens: None,
-        substances_of_concern: None,
-        recyclability_class: None,
-        end_of_life_instructions: None,
-        reuse_condition: None,
-        prior_use_cycles: None,
-        disassembly_instructions: None,
-        spare_parts_available: None,
-        product_weight_grams: None,
-        repair_history_url: None,
-        repair_count: None,
-        pef_score: None,
-    }));
-    let result = host.generate_passport_payload(&ProductGroup::Textile, &data);
-    assert!(result.is_err());
-    let err = result.unwrap_err();
-    assert_eq!(
-        err.kind,
-        dpp_domain::compliance::ComplianceErrorKind::UnknownProductGroup
-    );
-}
-
 // ── runtime ──────────────────────────────────────────────────────────────
 
 #[test]
@@ -406,14 +338,14 @@ fn a_module_declaring_two_memories_is_refused_at_compile_time() {
 #[test]
 fn build_store_has_fuel() {
     let engine = build_engine().unwrap();
-    let store = build_store(&engine, None, None).unwrap();
+    let store = build_store(&engine).unwrap();
     assert!(store.get_fuel().unwrap() > 0);
 }
 
 #[test]
 fn build_store_fuel_equals_default() {
     let engine = build_engine().unwrap();
-    let store = build_store(&engine, None, None).unwrap();
+    let store = build_store(&engine).unwrap();
     assert_eq!(store.get_fuel().unwrap(), DEFAULT_FUEL);
 }
 
@@ -426,7 +358,7 @@ fn build_store_fuel_equals_default() {
 #[test]
 fn memory_growth_beyond_cap_is_refused() {
     let engine = build_engine().unwrap();
-    let mut store = build_store(&engine, None, None).unwrap();
+    let mut store = build_store(&engine).unwrap();
 
     // WAT: starts with 1 page, tries to grow by 1024 pages → total 1025 pages
     // (67_174_400 bytes) which exceeds the 64 MiB cap.
@@ -441,7 +373,7 @@ fn memory_growth_beyond_cap_is_refused() {
 
     let wasm = wat::parse_str(wat_src).expect("parse WAT");
     let module = wasmtime::Module::new(&engine, &wasm).expect("compile WAT module");
-    let linker = wasmtime::Linker::<HostState>::new(&engine);
+    let linker = wasmtime::Linker::new(&engine);
     let instance = linker
         .instantiate(&mut store, &module)
         .expect("instantiate WAT module");
@@ -458,336 +390,16 @@ fn memory_growth_beyond_cap_is_refused() {
     );
 }
 
-/// A plugin's tables grow to 100,000 elements and no further.
-///
-/// A table lives on the host's side, and `table.grow` costs one instruction of
-/// fuel whatever it asks for, so nothing but this limit stands in its way.
-/// Memory stops the same way, at its last byte allowed.
-#[test]
-fn a_table_and_a_memory_grow_to_their_limit_and_no_further() {
-    let engine = build_engine().unwrap();
-    let wasm = wat::parse_str(
-        r#"
-        (module
-          (memory 1)
-          (table 1 funcref)
-          (func (export "grow_table") (param i32) (result i32)
-            ref.null func
-            local.get 0
-            table.grow 0)
-          (func (export "grow_memory") (param i32) (result i32)
-            local.get 0
-            memory.grow)
-        )"#,
-    )
-    .expect("parse WAT");
-    let module = wasmtime::Module::new(&engine, &wasm).expect("compile");
-    let grow = |export: &str, by: i32| {
-        let mut store = build_store(&engine, None, None).unwrap();
-        let instance = wasmtime::Linker::<HostState>::new(&engine)
-            .instantiate(&mut store, &module)
-            .expect("instantiate");
-        instance
-            .get_typed_func::<i32, i32>(&mut store, export)
-            .expect("the export")
-            .call(&mut store, by)
-            .expect("growing never traps")
-    };
-
-    // Both start at one, and answer their old size, or -1 when they are refused.
-    assert_eq!(grow("grow_table", 99_999), 1, "100,000 elements");
-    assert_eq!(grow("grow_table", 100_000), -1, "one more");
-    // 64 MiB is 1,024 pages.
-    assert_eq!(grow("grow_memory", 1_023), 1, "64 MiB");
-    assert_eq!(grow("grow_memory", 1_024), -1, "one page more");
-}
-
-/// `odal::log` must not let a guest choose a host allocation.
-///
-/// The regression: `vec![0u8; len as usize]` with `len` straight from the guest,
-/// so `odal.log(0, 0xFFFFFFFF)` asked the host for 4 GiB — in the *host* heap,
-/// which the `ResourceLimiter` does not cover, for one instruction of fuel.
-///
-/// Asserting "the host did not allocate 4 GiB" directly is not possible in a
-/// unit test, so this asserts the two properties that make it impossible: the
-/// call returns normally (no abort, no trap) with a length far beyond both the
-/// cap and the guest's own 1-page memory, and it does so promptly.
-#[test]
-fn a_huge_log_length_does_not_allocate_host_memory() {
-    let engine = build_engine().unwrap();
-    let mut store = build_store(&engine, None, None).unwrap();
-    let linker = build_linker(&engine).expect("linker");
-
-    // One page of memory, and a call passing the largest u32 length there is.
-    let wat_src = r#"
-        (module
-          (import "odal" "log" (func $log (param i32 i32)))
-          (memory (export "memory") 1)
-          (func (export "shout")
-            i32.const 0
-            i32.const -1      ;; 0xFFFFFFFF as u32
-            call $log)
-        )
-    "#;
-    let wasm = wat::parse_str(wat_src).expect("parse WAT");
-    let module = wasmtime::Module::new(&engine, &wasm).expect("compile");
-    let instance = linker
-        .instantiate(&mut store, &module)
-        .expect("instantiate");
-    let shout = instance
-        .get_typed_func::<(), ()>(&mut store, "shout")
-        .expect("shout");
-
-    let started = std::time::Instant::now();
-    shout
-        .call(&mut store, ())
-        .expect("a huge log length must be ignored, not trap or abort");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
-        "the call took {:?} — a length this large should be rejected before any \
-         allocation, so it must be near-instant",
-        started.elapsed()
-    );
-}
-
-/// The clamp truncates rather than drops: a message inside the guest's memory
-/// still reaches the log path even when the declared length exceeds the cap.
-#[test]
-fn a_log_within_memory_is_read() {
-    let engine = build_engine().unwrap();
-    let mut store = build_store(&engine, None, None).unwrap();
-    let linker = build_linker(&engine).expect("linker");
-
-    let wat_src = r#"
-        (module
-          (import "odal" "log" (func $log (param i32 i32)))
-          (memory (export "memory") 1)
-          (data (i32.const 16) "hello from a plugin")
-          (func (export "speak")
-            i32.const 16
-            i32.const 19
-            call $log)
-        )
-    "#;
-    let wasm = wat::parse_str(wat_src).expect("parse WAT");
-    let module = wasmtime::Module::new(&engine, &wasm).expect("compile");
-    let instance = linker
-        .instantiate(&mut store, &module)
-        .expect("instantiate");
-    instance
-        .get_typed_func::<(), ()>(&mut store, "speak")
-        .expect("speak")
-        .call(&mut store, ())
-        .expect("an in-range log must succeed");
-}
-
-/// Where a test keeps what is logged.
-#[derive(Clone, Default)]
-struct Written(Arc<std::sync::Mutex<Vec<u8>>>);
-impl std::io::Write for Written {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// What `run` logs.
-fn logged_by(run: impl FnOnce()) -> Vec<u8> {
-    let written = Written::default();
-    let writer = written.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    tracing::subscriber::with_default(subscriber, run);
-    let written = written.0.lock().unwrap();
-    written.clone()
-}
-
-/// What a plugin logs is written up to 8 KiB, and only where it lies in the plugin's own
-/// memory to the last byte.
-#[test]
-fn a_log_is_written_up_to_its_cap_and_from_the_plugin_s_memory_only() {
-    let engine = build_engine().unwrap();
-    let linker = build_linker(&engine).expect("linker");
-    // One page, 65,536 bytes, every one of them a tilde.
-    let wasm = wat::parse_str(
-        r#"
-        (module
-          (import "odal" "log" (func $log (param i32 i32)))
-          (memory (export "memory") 1)
-          (func (export "say") (param i32 i32)
-            (memory.fill (i32.const 0) (i32.const 126) (i32.const 65536))
-            (call $log (local.get 0) (local.get 1))))"#,
-    )
-    .expect("parse WAT");
-    let module = wasmtime::Module::new(&engine, &wasm).expect("compile");
-    let logged = |at: i32, length: i32| {
-        let written = logged_by(|| {
-            let mut store = build_store(&engine, None, None).unwrap();
-            linker
-                .instantiate(&mut store, &module)
-                .expect("instantiate")
-                .get_typed_func::<(i32, i32), ()>(&mut store, "say")
-                .expect("the export")
-                .call(&mut store, (at, length))
-                .expect("logging never traps");
-        });
-        written.iter().filter(|byte| **byte == b'~').count()
-    };
-
-    assert_eq!(logged(16, 19), 19);
-    assert_eq!(logged(0, 8_192), 8_192, "the cap");
-    assert_eq!(logged(0, 8_193), 8_192, "one more");
-    assert_eq!(logged(65_532, 4), 4, "the last bytes");
-    assert_eq!(logged(65_533, 4), 0, "one past them");
-}
-
-/// Every clock a plugin can ask gives the one pinned instant, and says that it only ticks
-/// once a second.
-#[test]
-fn both_wasi_clocks_give_the_pinned_instant_and_how_coarse_it_is() {
-    let engine = build_engine().unwrap();
-    let mut store = build_store(&engine, None, None).unwrap();
-    let wasm = wat::parse_str(
-        r#"
-        (module
-          (import "wasi_snapshot_preview1" "clock_time_get"
-            (func $time (param i32 i64 i32) (result i32)))
-          (import "wasi_snapshot_preview1" "clock_res_get"
-            (func $resolution (param i32 i32) (result i32)))
-          (memory (export "memory") 1)
-          (func (export "time") (param i32) (result i64)
-            (drop (call $time (local.get 0) (i64.const 1) (i32.const 8)))
-            (i64.load (i32.const 8)))
-          (func (export "resolution") (param i32) (result i64)
-            (drop (call $resolution (local.get 0) (i32.const 8)))
-            (i64.load (i32.const 8))))"#,
-    )
-    .expect("parse WAT");
-    let module = wasmtime::Module::new(&engine, &wasm).expect("compile");
-    let instance = build_linker(&engine)
-        .expect("linker")
-        .instantiate(&mut store, &module)
-        .expect("instantiate");
-    let mut ask = |export: &str, clock: i32| {
-        instance
-            .get_typed_func::<i32, i64>(&mut store, export)
-            .expect("the export")
-            .call(&mut store, clock)
-            .expect("a clock answers")
-    };
-
-    let (wall, monotonic) = (0, 1);
-    assert_eq!(ask("time", monotonic), ask("time", wall));
-    assert_eq!(ask("resolution", wall), 1_000_000_000);
-    assert_eq!(ask("resolution", monotonic), 1_000_000_000);
-}
-
-/// Both clocks a plugin can reach return the same pinned instant.
-///
-/// `odal::now_ms` was always pinned; `wasi_snapshot_preview1::clock_time_get`
-/// was host-real, and that is the one `SystemTime::now()` compiles to — so the
-/// determinism the receipts rest on had a door in it that ordinary Rust walks
-/// through. Two calls to the WASI clock, separated by a sleep, must agree.
-#[test]
-fn the_wasi_clock_is_pinned_like_odal_now_ms() {
-    let engine = build_engine().unwrap();
-    let mut store = build_store(&engine, None, None).unwrap();
-    let linker = build_linker(&engine).expect("linker");
-
-    // clock_time_get(id=0 /* realtime */, precision, result_ptr) -> errno
-    let wat_src = r#"
-        (module
-          (import "wasi_snapshot_preview1" "clock_time_get"
-            (func $now (param i32 i64 i32) (result i32)))
-          (memory (export "memory") 1)
-          (func (export "read_clock") (result i64)
-            i32.const 0
-            i64.const 1
-            i32.const 8
-            call $now
-            drop
-            i32.const 8
-            i64.load)
-        )
-    "#;
-    let wasm = wat::parse_str(wat_src).expect("parse WAT");
-    let module = wasmtime::Module::new(&engine, &wasm).expect("compile");
-    let instance = linker
-        .instantiate(&mut store, &module)
-        .expect("instantiate");
-    let read = instance
-        .get_typed_func::<(), i64>(&mut store, "read_clock")
-        .expect("read_clock");
-
-    let first = read.call(&mut store, ()).expect("first read");
-    std::thread::sleep(std::time::Duration::from_millis(25));
-    let second = read.call(&mut store, ()).expect("second read");
-
-    assert_eq!(
-        first, second,
-        "the ambient WASI clock must be pinned for the life of the store — \
-         a plugin calling SystemTime::now() twice must not observe time passing"
-    );
-    assert!(
-        first > 0,
-        "the pinned clock must still report a real instant"
-    );
-}
-
-/// A fresh store is a fresh instant. Pinning within an invocation is the
-/// property; freezing across the process would make every determination claim
-/// it was made at boot.
-#[test]
-fn a_new_store_gets_a_new_instant() {
-    let engine = build_engine().unwrap();
-    let a = build_store(&engine, None, None).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    let b = build_store(&engine, None, None).unwrap();
-    assert!(
-        b.data().now_ms_pinned >= a.data().now_ms_pinned,
-        "a later store must not report an earlier instant"
-    );
-}
-
 // ── hot-reload: atomic swap under load + last-good on rejection ────────────
 
-/// Build a minimal product group plugin whose `describe()` advertises the given ABI
-/// version and whose `calculate_metrics` returns a fixed `co2e_score` (so two
-/// builds are behaviourally distinguishable). Input is ignored — the exports
-/// return pointers into canned `data` segments, mirroring the loader-test
-/// fixtures. An `abi_major` ahead of the host makes the load gate refuse it.
-fn plugin_wasm(abi_major: u32, abi_minor: u32, co2e: f64) -> Vec<u8> {
-    let describe = format!(
-        r#"{{"abiVersion":{{"major":{abi_major},"minor":{abi_minor}}},"supportedSchemas":[],"capabilities":[]}}"#
-    );
-    let calc =
-        format!(r#"{{"ok":{{"complianceStatus":"COMPLIANT","metrics":{{"co2e_score":{co2e}}}}}}}"#);
-    let describe_off = 4096u32;
-    let calc_off = 8192u32;
-    let pack = |o: u32, l: u32| (((o as u64) << 32) | l as u64) as i64;
-    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    let wat = format!(
-        r#"(module
-  (memory (export "memory") 2)
-  (data (i32.const {describe_off}) "{d}")
-  (data (i32.const {calc_off}) "{c}")
-  (func (export "alloc") (param i32) (result i32) i32.const 1024)
-  (func (export "dealloc") (param i32) (param i32))
-  (func (export "describe") (result i64) i64.const {dp})
-  (func (export "calculate_metrics") (param i32) (param i32) (result i64) i64.const {cp})
-)"#,
-        d = esc(&describe),
-        c = esc(&calc),
-        dp = pack(describe_off, describe.len() as u32),
-        cp = pack(calc_off, calc.len() as u32),
-    );
-    wat::parse_str(&wat).expect("hot-reload fixture WAT must parse")
+/// A battery plugin that answers with this CO₂e figure, so two builds can be told apart.
+fn plugin_wasm(co2e: f64) -> Vec<u8> {
+    Fake::battery(co2e).component()
+}
+
+/// What a caller knows about nothing in particular.
+fn unknown() -> PluginContext {
+    PluginContext::default()
 }
 
 fn write_wasm(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> std::path::PathBuf {
@@ -812,7 +424,7 @@ fn hot_swap_under_load_never_drops_a_request() {
 
     let engine = build_engine().unwrap();
     let dir = tempfile::TempDir::new().unwrap();
-    let v1_path = write_wasm(&dir, "product-group-battery.wasm", &plugin_wasm(1, 0, 1.5));
+    let v1_path = write_wasm(&dir, "product-group-battery.wasm", &plugin_wasm(1.5));
 
     let host = Arc::new(WasmPluginHost::new());
     host.register("battery".into(), load_dev(&engine, &v1_path));
@@ -832,7 +444,7 @@ fn hot_swap_under_load_never_drops_a_request() {
         handles.push(std::thread::spawn(move || {
             for _ in 0..300 {
                 match host.get_plugin("battery") {
-                    Some(p) => match p.invoke_calculate(&input) {
+                    Some(p) => match p.invoke_calculate(&input, &unknown()) {
                         Ok(r) => {
                             let v = r.co2e_score.unwrap_or(f64::NAN);
                             if (v - 1.5).abs() < 1e-9 {
@@ -863,11 +475,7 @@ fn hot_swap_under_load_never_drops_a_request() {
     {
         std::thread::yield_now();
     }
-    let v2_path = write_wasm(
-        &dir,
-        "product-group-battery-v2.wasm",
-        &plugin_wasm(1, 0, 2.5),
-    );
+    let v2_path = write_wasm(&dir, "product-group-battery-v2.wasm", &plugin_wasm(2.5));
     host.reload_plugin(load_dev(&engine, &v2_path));
 
     for h in handles {
@@ -891,7 +499,7 @@ fn hot_swap_under_load_never_drops_a_request() {
     let final_score = host
         .get_plugin("battery")
         .unwrap()
-        .invoke_calculate(&input)
+        .invoke_calculate(&input, &unknown())
         .unwrap()
         .co2e_score
         .unwrap();
@@ -903,35 +511,39 @@ fn hot_swap_under_load_never_drops_a_request() {
 
 /// Green test: an artifact that fails the load gate never reaches the swap, so
 /// the previously bound plugin keeps serving (last-good discipline). Here the
-/// replacement is ABI-incompatible; the same holds for any `from_file` failure
+/// replacement speaks another contract; the same holds for any `from_file` failure
 /// (bad signature, non-compiling module) — all reject before `reload_plugin`.
 #[test]
 fn rejected_reload_leaves_previous_plugin_serving() {
     let engine = build_engine().unwrap();
     let dir = tempfile::TempDir::new().unwrap();
-    let v1_path = write_wasm(&dir, "product-group-battery.wasm", &plugin_wasm(1, 0, 1.5));
+    let v1_path = write_wasm(&dir, "product-group-battery.wasm", &plugin_wasm(1.5));
 
     let host = WasmPluginHost::new();
     host.register("battery".into(), load_dev(&engine, &v1_path));
 
-    // A replacement declaring a future major ABI: the load gate refuses it.
+    // A replacement built for a later contract: the load gate refuses it.
     let bad_path = write_wasm(
         &dir,
         "product-group-battery-bad.wasm",
-        &plugin_wasm(2, 0, 9.9),
+        &Fake {
+            contract: "3.0.0",
+            ..Fake::battery(9.9)
+        }
+        .component(),
     );
     unsafe { std::env::set_var("ALLOW_UNSIGNED_PLUGINS", "true") };
     let rejected = LoadedPlugin::from_file(&engine, &bad_path, "battery", None);
     assert!(
         rejected.is_err(),
-        "ABI-incompatible artifact must be refused before any swap"
+        "a plugin for another contract must be refused before any swap"
     );
 
     // v1 is still bound and serving its original result.
     let score = host
         .get_plugin("battery")
         .unwrap()
-        .invoke_calculate(&serde_json::json!({}))
+        .invoke_calculate(&serde_json::json!({}), &unknown())
         .unwrap()
         .co2e_score
         .unwrap();
@@ -977,19 +589,19 @@ fn install_verifies_persists_and_serves() {
         dir.path().to_path_buf(),
     );
 
-    let wasm = plugin_wasm(1, 0, 1.5);
+    let wasm = plugin_wasm(1.5);
     let sig = sign_wasm(&signer, &wasm);
     let report = host
-        .install("battery", wasm, sig, false)
+        .install("battery", wasm, sig)
         .expect("a correctly signed plugin must install");
     assert_eq!(report.product_group, "battery");
-    assert_eq!(report.abi_version, "1.0");
+    assert_eq!(report.abi_version, "2.0");
 
     // Serving.
     let score = host
         .get_plugin("battery")
         .unwrap()
-        .invoke_calculate(&serde_json::json!({}))
+        .invoke_calculate(&serde_json::json!({}), &unknown())
         .unwrap()
         .co2e_score
         .unwrap();
@@ -1008,142 +620,28 @@ fn install_verifies_persists_and_serves() {
 
 // ── what a plugin answers, through the host ──────────────────────────────
 
-/// A host serving `product_groups` with one plugin, whose two calls run the bodies given.
-/// `answer` lies at byte 8,192 of its 5 MiB of memory; [`answered`] returns it.
-fn host_running(
-    product_groups: &[&str],
-    answer: &str,
-    calculate: &str,
-    generate: &str,
-) -> WasmPluginHost {
-    let engine = build_engine().unwrap();
-    let dir = tempfile::TempDir::new().unwrap();
-    let wasm = wat::parse_str(format!(
-        r#"(module
-  (memory (export "memory") 80)
-  (data (i32.const 8192) "{}")
-  (func (export "alloc") (param i32) (result i32) i32.const 1024)
-  (func (export "dealloc") (param i32) (param i32))
-  (func (export "calculate_metrics") (param i32) (param i32) (result i64) {calculate})
-  (func (export "generate_passport") (param i32) (param i32) (result i64) {generate})
-)"#,
-        answer.replace('"', "\\\"")
-    ))
-    .expect("parse WAT");
-    let path = write_wasm(&dir, "plugin.wasm", &wasm);
-    let host = WasmPluginHost::new();
-    for product_group in product_groups {
-        host.register((*product_group).to_owned(), load_dev(&engine, &path));
-    }
-    host
-}
-
-/// The body that returns the first `length` bytes from 8,192 on.
-fn answered(length: usize) -> String {
-    format!("i64.const {}", (8_192_u64 << 32) | length as u64)
-}
-
-/// Data of a group no schema here models: the plugins of these tests do not read it.
-fn any_data() -> ProductGroupData {
-    serde_json::from_value(serde_json::json!({ "productGroup": "unmodelled" }))
-        .expect("an unmodelled product group")
-}
-
 /// Whether a passport is owed for a product group today is the law's answer, which core
 /// holds. A battery's is in force and a textile's is not.
 #[test]
 fn a_plugin_states_compliance_only_for_a_group_whose_act_is_in_force() {
-    let calculated = r#"{"ok":{"complianceStatus":"COMPLIANT","metrics":{"co2e_score":1.5}}}"#;
-    let host = host_running(
-        &["battery", "textile"],
-        calculated,
-        &answered(calculated.len()),
-        "unreachable",
-    );
+    let engine = build_engine().unwrap();
+    let dir = tempfile::TempDir::new().unwrap();
+    let wasm = Fake::that(Does::Assess(COMPLIANT, vec![("co2e_score", 1.5)], 0)).component();
+    let path = write_wasm(&dir, "plugin.wasm", &wasm);
+    let host = WasmPluginHost::new();
+    // Data of a group no schema here models: the plugin does not read it.
+    let data: ProductGroupData =
+        serde_json::from_value(serde_json::json!({ "productGroup": "unmodelled" }))
+            .expect("an unmodelled product group");
     for (product_group, status) in [
         ("battery", ComplianceStatus::Compliant),
         ("textile", ComplianceStatus::NotAssessed),
     ] {
-        let result = ComplianceRegistry::compute(&host, product_group, &any_data(), None)
-            .expect(product_group);
+        host.register(product_group.to_owned(), load_dev(&engine, &path));
+        let result =
+            ComplianceRegistry::compute(&host, product_group, &data, None).expect(product_group);
         assert_eq!(result.compliance_status, status, "{product_group}");
         assert_eq!(result.co2e_score, Some(1.5), "{product_group}");
-    }
-
-    let generated = r#"{"ok":{"name":"a","complianceStatus":"COMPLIANT","complianceResult":{}}}"#;
-    let host = host_running(
-        &["battery", "textile"],
-        generated,
-        "unreachable",
-        &answered(generated.len()),
-    );
-    for (product_group, kept) in [
-        (ProductGroup::Battery, true),
-        (ProductGroup::Textile, false),
-    ] {
-        let payload = host
-            .generate_passport_payload(&product_group, &any_data())
-            .expect("an object");
-        assert_eq!(payload["name"], "a", "{product_group:?}");
-        for claim in ["complianceStatus", "complianceResult"] {
-            assert_eq!(payload.get(claim).is_some(), kept, "{product_group:?}");
-        }
-    }
-}
-
-#[test]
-fn a_generated_passport_that_is_not_an_object_is_refused() {
-    for (answer, named) in [
-        (r#"{"ok":[1]}"#, "array"),
-        (r#"{"ok":"a"}"#, "string"),
-        (r#"{"ok":null}"#, "null"),
-    ] {
-        let host = host_running(&["battery"], answer, "unreachable", &answered(answer.len()));
-        let error = host
-            .generate_passport_payload(&ProductGroup::Battery, &any_data())
-            .expect_err(named);
-        assert!(error.message.ends_with(named), "{}", error.message);
-    }
-}
-
-/// An answer of 4 MiB is read. One byte more is refused before the host makes room for it.
-#[test]
-fn an_answer_may_be_four_mebibytes_long_and_no_longer() {
-    const LIMIT: usize = 4 * 1024 * 1024;
-    let answer = r#"{"ok":{"complianceStatus":"COMPLIANT","metrics":{"co2e_score":1.5}}}"#;
-    let compute = |length: usize| {
-        // The rest of it is spaces, which JSON allows after a value.
-        let spaces = format!(
-            "(memory.fill (i32.const {}) (i32.const 32) (i32.const {}))",
-            8_192 + answer.len(),
-            length - answer.len()
-        );
-        let calculate = format!("{spaces} {}", answered(length));
-        let host = host_running(&["battery"], answer, &calculate, "unreachable");
-        ComplianceRegistry::compute(&host, "battery", &any_data(), None)
-    };
-    assert_eq!(compute(LIMIT).expect("4 MiB").co2e_score, Some(1.5));
-    let error = compute(LIMIT + 1).expect_err("one byte more");
-    assert!(error.message.contains("too large"), "{}", error.message);
-}
-
-/// The node counts plugins that ran out of fuel by this prefix, so it has to mean that and
-/// nothing else.
-#[test]
-fn only_a_plugin_that_ran_out_of_fuel_is_said_to_have() {
-    for (calculate, out_of_fuel) in [
-        ("(loop $again (br $again)) i64.const 0", true),
-        ("unreachable", false),
-    ] {
-        let host = host_running(&["battery"], "", calculate, "unreachable");
-        let error = ComplianceRegistry::compute(&host, "battery", &any_data(), None)
-            .expect_err("neither answers");
-        assert_eq!(
-            error.message.starts_with("fuel exhausted"),
-            out_of_fuel,
-            "{}",
-            error.message
-        );
     }
 }
 
@@ -1157,42 +655,15 @@ fn a_product_group_key_with_digits_and_hyphens_installs() {
         Some(signer.verifying_key()),
         dir.path().to_path_buf(),
     );
-    let wasm = plugin_wasm(1, 0, 1.5);
+    let wasm = Fake {
+        product_group: "group-2",
+        ..Fake::battery(1.5)
+    }
+    .component();
     let sig = sign_wasm(&signer, &wasm);
-    host.install("group-2", wasm, sig, false)
+    host.install("group-2", wasm, sig)
         .expect("a key of letters, a hyphen and a digit");
     assert!(dir.path().join("product-group-group-2.wasm").exists());
-}
-
-/// An old file that will not go away is not a reason to refuse the new plugin, and the log
-/// names it: the next start finds two files for one product group.
-#[test]
-fn an_install_stands_when_the_old_file_cannot_be_removed() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let signer = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-    let host = WasmPluginHost::with_runtime(
-        build_engine().unwrap(),
-        Some(signer.verifying_key()),
-        dir.path().to_path_buf(),
-    );
-    // A directory where the file of the other format would be.
-    let stale = dir.path().join("product-group-battery.cwasm");
-    std::fs::create_dir(&stale).unwrap();
-
-    let wasm = plugin_wasm(1, 0, 1.5);
-    let sig = sign_wasm(&signer, &wasm);
-    let log = logged_by(|| {
-        host.install("battery", wasm, sig, false)
-            .expect("the new plugin is installed");
-    });
-    assert!(host.get_plugin("battery").is_some());
-    assert!(stale.exists());
-    let log = String::from_utf8(log).expect("text");
-    assert!(
-        log.contains("could not remove a file left by a plugin install"),
-        "{log}"
-    );
-    assert!(log.contains("product-group-battery.cwasm error="), "{log}");
 }
 
 /// Green test #5: a node restart converges to the installed set.
@@ -1204,16 +675,16 @@ fn install_then_restart_converges_to_installed_set() {
     let pubkey = signer.verifying_key();
 
     let host = WasmPluginHost::with_runtime(engine.clone(), Some(pubkey), dir.path().to_path_buf());
-    let wasm = plugin_wasm(1, 0, 2.5);
+    let wasm = plugin_wasm(2.5);
     let sig = sign_wasm(&signer, &wasm);
-    host.install("battery", wasm, sig, false).expect("install");
+    host.install("battery", wasm, sig).expect("install");
 
     // Fresh host, same dir + pinned key → must serve the installed plugin.
     let rebooted = reboot(&engine, dir.path(), &pubkey);
     let score = rebooted
         .get_plugin("battery")
         .unwrap()
-        .invoke_calculate(&serde_json::json!({}))
+        .invoke_calculate(&serde_json::json!({}), &unknown())
         .unwrap()
         .co2e_score
         .unwrap();
@@ -1236,23 +707,22 @@ fn install_rejecting_bad_signature_keeps_previous() {
     );
 
     // Good v1 installed and serving.
-    let v1 = plugin_wasm(1, 0, 1.5);
+    let v1 = plugin_wasm(1.5);
     let v1_sig = sign_wasm(&signer, &v1);
-    host.install("battery", v1, v1_sig, false)
-        .expect("v1 install");
+    host.install("battery", v1, v1_sig).expect("v1 install");
 
     // v2 signed by the wrong key → rejected before any swap or overwrite.
     let wrong = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
-    let v2 = plugin_wasm(1, 0, 2.5);
+    let v2 = plugin_wasm(2.5);
     let bad_sig = sign_wasm(&wrong, &v2);
-    let err = host.install("battery", v2, bad_sig, false).unwrap_err();
+    let err = host.install("battery", v2, bad_sig).unwrap_err();
     assert!(matches!(err, PluginInstallError::Rejected(_)), "got: {err}");
 
     // v1 still serving.
     let score = host
         .get_plugin("battery")
         .unwrap()
-        .invoke_calculate(&serde_json::json!({}))
+        .invoke_calculate(&serde_json::json!({}), &unknown())
         .unwrap()
         .co2e_score
         .unwrap();
@@ -1270,7 +740,7 @@ fn install_rejecting_bad_signature_keeps_previous() {
     let rescore = rebooted
         .get_plugin("battery")
         .unwrap()
-        .invoke_calculate(&serde_json::json!({}))
+        .invoke_calculate(&serde_json::json!({}), &unknown())
         .unwrap()
         .co2e_score
         .unwrap();
@@ -1297,9 +767,9 @@ fn a_refused_install_does_not_name_a_path_on_the_node() {
 
     // Signed by a key the node does not trust: refused at the signature.
     let wrong = ed25519_dalek::SigningKey::from_bytes(&[32u8; 32]);
-    let wasm = plugin_wasm(1, 0, 1.5);
+    let wasm = plugin_wasm(1.5);
     let PluginInstallError::Rejected(message) = host
-        .install("battery", wasm.clone(), sign_wasm(&wrong, &wasm), false)
+        .install("battery", wasm.clone(), sign_wasm(&wrong, &wasm))
         .unwrap_err()
     else {
         panic!("a wrongly signed install is rejected");
@@ -1309,10 +779,10 @@ fn a_refused_install_does_not_name_a_path_on_the_node() {
         "the signature refusal names a path on the node: {message}"
     );
 
-    // Signed correctly, but not a module: refused when it is compiled.
+    // Signed correctly, but not a plugin: refused when it is compiled.
     let junk = b"not a wasm module".to_vec();
     let PluginInstallError::Rejected(message) = host
-        .install("battery", junk.clone(), sign_wasm(&signer, &junk), false)
+        .install("battery", junk.clone(), sign_wasm(&signer, &junk))
         .unwrap_err()
     else {
         panic!("a module that does not compile is rejected");
@@ -1328,7 +798,7 @@ fn a_refused_install_does_not_name_a_path_on_the_node() {
 fn install_not_supported_on_passthrough_host() {
     let host = WasmPluginHost::new();
     let err = host
-        .install("battery", vec![0u8; 8], vec![0u8; 64], false)
+        .install("battery", vec![0u8; 8], vec![0u8; 64])
         .unwrap_err();
     assert!(
         matches!(err, PluginInstallError::NotSupported),
@@ -1349,7 +819,7 @@ fn install_rejects_path_traversal_product_group() {
         dir.path().to_path_buf(),
     );
 
-    let wasm = plugin_wasm(1, 0, 1.5);
+    let wasm = plugin_wasm(1.5);
     let sig = sign_wasm(&signer, &wasm);
     for bad in [
         "../../evil",
@@ -1359,9 +829,7 @@ fn install_rejects_path_traversal_product_group() {
         "product_group.evil",
         "",
     ] {
-        let err = host
-            .install(bad, wasm.clone(), sig.clone(), false)
-            .unwrap_err();
+        let err = host.install(bad, wasm.clone(), sig.clone()).unwrap_err();
         assert!(
             matches!(err, PluginInstallError::Rejected(_)),
             "product_group '{bad}' must be rejected, got: {err}"
@@ -1374,123 +842,70 @@ fn install_rejects_path_traversal_product_group() {
     );
 }
 
-// ── AOT: signed precompiled `.cwasm` install ──────────────────────────────
+// ── precompiled plugins ───────────────────────────────────────────────────
 
-/// Precompile a `.wasm` into this engine's AOT (`.cwasm`) bytes.
-fn precompile(engine: &wasmtime::Engine, wasm: &[u8]) -> Vec<u8> {
-    engine
-        .precompile_module(wasm)
-        .expect("engine must precompile the fixture")
-}
-
+/// Signed and built for this very engine, a precompiled plugin is still refused, whatever
+/// its name says. The refusal names what to install instead, and nothing is kept.
 #[test]
-fn install_precompiled_cwasm_serves_and_persists() {
+fn a_precompiled_plugin_is_refused_and_told_what_to_install() {
+    use dpp_domain::ports::plugin_host::PluginHost;
+
     let engine = build_engine().unwrap();
     let dir = tempfile::TempDir::new().unwrap();
     let signer = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
-    let host = WasmPluginHost::with_runtime(
-        engine.clone(),
-        Some(signer.verifying_key()),
-        dir.path().to_path_buf(),
-    );
+    let key = signer.verifying_key();
+    let host = WasmPluginHost::with_runtime(engine.clone(), Some(key), dir.path().to_path_buf());
+    host.install(
+        "battery",
+        plugin_wasm(1.5),
+        sign_wasm(&signer, &plugin_wasm(1.5)),
+    )
+    .expect("the portable plugin");
 
-    let cwasm = precompile(&engine, &plugin_wasm(1, 0, 3.5));
-    let sig = sign_wasm(&signer, &cwasm);
-    let report = host
-        .install("battery", cwasm, sig, true)
-        .expect("a signed, engine-compatible .cwasm must install");
-    assert_eq!(report.product_group, "battery");
-
-    let score = host
-        .get_plugin("battery")
-        .unwrap()
-        .invoke_calculate(&serde_json::json!({}))
-        .unwrap()
-        .co2e_score
-        .unwrap();
-    assert!((score - 3.5).abs() < 1e-9);
-
-    // Persisted as `.cwasm` (not `.wasm`).
-    assert!(dir.path().join("product-group-battery.cwasm").exists());
-    assert!(dir.path().join("product-group-battery.cwasm.sig").exists());
-    assert!(!dir.path().join("product-group-battery.wasm").exists());
-}
-
-/// Restart convergence holds for AOT too: a fresh host deserializes the
-/// persisted `.cwasm` and serves it.
-#[test]
-fn install_precompiled_then_restart_converges() {
-    let engine = build_engine().unwrap();
-    let dir = tempfile::TempDir::new().unwrap();
-    let signer = ed25519_dalek::SigningKey::from_bytes(&[13u8; 32]);
-    let pubkey = signer.verifying_key();
-    let host = WasmPluginHost::with_runtime(engine.clone(), Some(pubkey), dir.path().to_path_buf());
-
-    let cwasm = precompile(&engine, &plugin_wasm(1, 0, 4.5));
-    let sig = sign_wasm(&signer, &cwasm);
-    host.install("battery", cwasm, sig, true).expect("install");
-
-    let rebooted = reboot(&engine, dir.path(), &pubkey);
-    let score = rebooted
-        .get_plugin("battery")
-        .unwrap()
-        .invoke_calculate(&serde_json::json!({}))
-        .unwrap()
-        .co2e_score
-        .unwrap();
+    let native = engine.precompile_component(&plugin_wasm(3.5)).unwrap();
+    let signature = sign_wasm(&signer, &native);
+    let refused = host
+        .install("battery", native.clone(), signature.clone())
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("signed `.wasm`"), "{refused}");
     assert!(
-        (score - 4.5).abs() < 1e-9,
-        "restart must re-load the .cwasm"
-    );
-}
-
-/// Green test #4: an artifact that is not a valid precompiled module for this
-/// engine is refused (deserialize's embedded engine/target compatibility check),
-/// even when its signature is valid — it never loads. Feeding plain `.wasm`
-/// bytes down the precompiled path stands in for a foreign-engine/version
-/// `.cwasm`: both fail the same header check.
-#[test]
-fn install_rejects_incompatible_precompiled_artifact() {
-    let engine = build_engine().unwrap();
-    let dir = tempfile::TempDir::new().unwrap();
-    let signer = ed25519_dalek::SigningKey::from_bytes(&[17u8; 32]);
-    let host = WasmPluginHost::with_runtime(
-        engine,
-        Some(signer.verifying_key()),
-        dir.path().to_path_buf(),
+        host.has_plugin("battery"),
+        "the plugin before it keeps serving"
     );
 
-    // Correctly signed, but the bytes are a plain module, not a precompiled
-    // artifact for this engine — so `precompiled = true` must be rejected.
-    let not_cwasm = plugin_wasm(1, 0, 1.5);
-    let sig = sign_wasm(&signer, &not_cwasm);
-    let err = host.install("battery", not_cwasm, sig, true).unwrap_err();
-    assert!(matches!(err, PluginInstallError::Rejected(_)), "got: {err}");
-
-    // Nothing was installed or persisted.
-    assert!(host.get_plugin("battery").is_none());
-    assert!(!dir.path().join("product-group-battery.cwasm").exists());
+    // Left by an earlier release: found, and refused by its name or by what is in it.
+    for bytes in [native, plugin_wasm(3.5)] {
+        let file = dir.path().join("product-group-textile.cwasm");
+        std::fs::write(&file, &bytes).unwrap();
+        std::fs::write(file.with_extension("cwasm.sig"), sign_wasm(&signer, &bytes)).unwrap();
+        let found = crate::loader::discover_plugins(dir.path()).unwrap();
+        let (group, path) = found
+            .iter()
+            .find(|(group, _)| group == "textile")
+            .expect("not skipped");
+        let Err(refused) = LoadedPlugin::from_file(&engine, path, group, Some(&key)) else {
+            panic!("a precompiled plugin must be refused");
+        };
+        assert!(refused.to_string().contains("signed `.wasm`"), "{refused}");
+    }
 }
 
-// ── schema_supported ─────────────────────────────────────────────────────────
-//
-// 🚨 The check that existed and never ran. Every plugin declares a supported
-// schema range; the only caller of `check_compatibility` was the load-time ABI
-// gate, which passes `None` for the version and so skips the comparison
-// entirely. All ten shipped plugins had drifted below the version their product
-// group serves, and nothing said so.
+// ── what a plugin is given, and whether it is asked at all ───────────────────
 
-fn caps(min: &str, max: &str) -> dpp_plugin_traits::PluginCapabilities {
-    dpp_plugin_traits::PluginCapabilities {
-        abi_version: dpp_plugin_traits::AbiVersion::current(),
-        min_host_version: None,
-        supported_schemas: vec![dpp_plugin_traits::SchemaVersionRange {
+fn descriptor(min: &str, max: &str) -> dpp_plugin_traits::PluginDescriptor {
+    dpp_plugin_traits::PluginDescriptor {
+        product_group: "battery".into(),
+        name: "Fake".into(),
+        version: "1.0.0".into(),
+        description: String::new(),
+        license: "BSL-1.1".into(),
+        author: "The host's tests".into(),
+        homepage: None,
+        schemas: vec![dpp_plugin_traits::SchemaVersionRange {
             min_version: min.to_owned(),
             max_version: max.to_owned(),
         }],
-        capabilities: vec![],
-        max_fuel: None,
-        max_memory_bytes: None,
     }
 }
 
@@ -1515,15 +930,17 @@ fn a_plugin_behind_the_catalog_is_refused_rather_than_handed_data_it_cannot_read
         current.starts_with("2."),
         "this fixture assumes battery is on a 2.x schema; it is {current}"
     );
-    let err = crate::host::schema_supported(&caps("1.0.0", "1.0.0"), "battery")
+    let err = crate::host::schema_supported(&descriptor("1.0.0", "1.0.0"), "battery")
         .expect_err("a plugin capped below the shipping schema must be refused");
     assert_eq!(err.kind, dpp_domain::ComplianceErrorKind::InvalidInput);
 }
 
+/// The plugin is told the version its data is in, so it can refuse one by itself too.
 #[test]
-fn a_plugin_covering_the_shipping_version_is_dispatched() {
+fn a_plugin_covering_the_shipping_version_is_told_that_version() {
     let now = current("battery");
-    assert!(crate::host::schema_supported(&caps("1.0.0", &now), "battery").is_ok());
+    let told = crate::host::schema_supported(&descriptor("1.0.0", &now), "battery").unwrap();
+    assert_eq!(told, Some(&*now));
 }
 
 /// An unknown key is the untyped forward-compatibility path, not an attack.
@@ -1533,20 +950,22 @@ fn a_plugin_covering_the_shipping_version_is_dispatched() {
 /// exists to serve rather than protect anything.
 #[test]
 fn a_product_group_the_catalog_does_not_know_is_not_second_guessed() {
-    assert!(crate::host::schema_supported(&caps("1.0.0", "1.0.0"), "photovoltaic").is_ok());
+    let told = crate::host::schema_supported(&descriptor("1.0.0", "1.0.0"), "photovoltaic");
+    assert_eq!(told.unwrap(), None);
 }
 
-/// 🚨 "Declared nothing" is not "supports nothing".
-///
-/// The loader sets an empty `supported_schemas` when a plugin has no
-/// `describe()` export, and lets it through deliberately so unversioned dev and
-/// test fixtures still run. Refusing it here would not catch the defect this
-/// gate exists for — a plugin that declares a range and drifts below it — it
-/// would silently break every plugin built before ranges existed. The trust
-/// boundary for an unknown plugin is the publisher signature checked at load.
+/// Every plugin of this contract declares what it accepts, so one that declares nothing
+/// accepts nothing.
 #[test]
-fn a_plugin_declaring_no_range_is_dispatched_rather_than_refused() {
-    let mut c = caps("1.0.0", "1.0.0");
-    c.supported_schemas.clear();
-    assert!(crate::host::schema_supported(&c, "battery").is_ok());
+fn a_plugin_that_declares_no_schema_version_is_refused() {
+    let mut silent = descriptor("1.0.0", "1.0.0");
+    silent.schemas.clear();
+    assert!(crate::host::schema_supported(&silent, "battery").is_err());
+}
+
+/// The bindings are generated from a file, and the contract is a constant of the crate
+/// that defines it.
+#[test]
+fn the_interface_file_is_the_contract() {
+    assert_eq!(include_str!("../wit/plugin.wit"), dpp_plugin_traits::WIT);
 }

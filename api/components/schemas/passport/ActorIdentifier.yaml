@@ -1,0 +1,25 @@
+type: object
+description: >-
+  An actor's or a facility's identifier, in the scheme it names: `icd`, with
+  `icd` and `value` (an ISO/IEC 6523 code and the identifier in it), or `gs1`,
+  with `ai` and `gln`. A scheme this node does not know is kept member for
+  member as it was read.
+required:
+  - scheme
+properties:
+  scheme:
+    type: string
+    example: gs1
+  icd:
+    type: string
+    example: '0199'
+  value:
+    type: string
+    example: 529900T8BM49AURSDO55
+  ai:
+    type: string
+    example: '417'
+  gln:
+    type: string
+    example: '9506000134352'
+additionalProperties: true

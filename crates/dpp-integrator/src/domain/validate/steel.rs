@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use dpp_domain::{
     passport::ManufacturerInfo,
-    product_group::{ProductGroup, ProductGroupData, ProductionRoute, SteelData},
+    product_group::{ProductGroup, ProductGroupData, SteelData, SteelProductionRoute},
 };
 
 use crate::domain::fields::{
@@ -65,10 +65,10 @@ pub fn validate_steel_row(
         return Err(errors);
     }
 
-    let production_route: ProductionRoute = serde_json::from_value(serde_json::Value::String(
+    let production_route: SteelProductionRoute = serde_json::from_value(serde_json::Value::String(
         production_route_raw.expect("field verified present by errors.is_empty() guard above"),
     ))
-    .unwrap_or(ProductionRoute::Other);
+    .unwrap_or(SteelProductionRoute::Other);
 
     Ok(CreatePassportRequest {
         product_name: product_name
@@ -90,6 +90,11 @@ pub fn validate_steel_row(
             electronic_address: None,
             country: manufacturer_country,
             did_web_url: None,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: None,
         co2e_per_unit: None,
@@ -168,7 +173,10 @@ mod tests {
         match req.product_group_data.unwrap() {
             ProductGroupData::Steel(d) => {
                 assert_eq!(d.co2e_per_tonne_steel, 1.85);
-                assert!(matches!(d.production_route, ProductionRoute::ElectricArc));
+                assert!(matches!(
+                    d.production_route,
+                    SteelProductionRoute::ElectricArc
+                ));
             }
             _ => panic!("expected steel product_group data"),
         }

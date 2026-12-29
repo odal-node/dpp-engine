@@ -528,7 +528,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "The fields being changed. Each one replaces the stored value as a\nwhole, `productGroupData` included: send all of it, not only the fact\nthat changes.\n\n`carrierSerial` is fixed when the passport is created. A value other\nthan the serial the passport prints is refused with `422` naming\n`/carrierSerial`, not ignored, because it is what the label carries.\nThe same value is accepted.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This\nnode release does not expose the versioned `lifeStatus` transition\nroute. The transfer route accepts reason `wasteHandover` for the\nhandover, but does not change either status.\n"
+                "description": "The fields being changed. Each one replaces the stored value as a\nwhole, `productGroupData` included: send all of it, not only the fact\nthat changes.\n\n`carrierSerial` is fixed when the passport is created. A value other\nthan the serial the passport prints is refused with `422` naming\n`/carrierSerial`, not ignored, because it is what the label carries.\nThe same value is accepted.\n\n`placedOnMarketDate` is fixed in the same way, because it decides\nwhich law governs the product: another date is refused with `422`\nnaming `/placedOnMarketDate`. Any other field that is fixed when the\npassport is created (`manufacturer`, `materials`, `batchId`,\n`commodityCode`) is left as it is, so a whole create body can be sent\nagain.\n\n`productGroupData.batteryStatus: waste` is refused with `422`. This\nnode release does not expose the versioned `lifeStatus` transition\nroute. The transfer route accepts reason `wasteHandover` for the\nhandover, but does not change either status.\n"
               }
             }
           }
@@ -2253,7 +2253,7 @@
       "post": {
         "operationId": "recordDppRegistryHandle",
         "summary": "Record the registry's handle for a submission this node lost it for",
-        "description": "Records the correlation identifier of a passport's registry submission, for a\nregistration that is waiting for a person.\n\nThe node's drain recovers a lost handle itself where it can, by the unique\nproduct identifier the passport was submitted under. It leaves three cases\nalone, because choosing would give a passport another passport's\nregistration: several submissions report the identifier, none could be\nplaced, and an adapter that cannot look a submission up. A row in one of them\nstays `submitted` and says why in `message` on\n`GET /vault/api/v1/dpp/{dppId}/registry`. Someone who has read the right\ncorrelation identifier off the registry's own interface gives it to the row\nhere.\n\n**The handle is checked, not taken on trust.** The submission it names is\nread back from the registry, and the request is refused unless that\nsubmission reports the unique product identifier this passport was submitted\nunder. A typo, or the handle of a neighbouring passport, is refused with\n`422` and nothing is recorded. An identifier is not unique to a passport — a\nsuccessor can be submitted under its predecessor's — so a match says the\nsubmission *reports* the identifier, which is all the registry says.\n\n**It records the handle and nothing else.** The node's drain polls the\nsubmission by it on its next pass and applies the registry's ruling then,\nwhich is the one place that decides what a registration or a refusal does to\na row. The row's attempts start again, so it stops reading as stalled while\nit is being polled. `registry` in the response is what the registry reported\nwhen the handle was checked, so the answer is known now without waiting for\nthat pass.\n\nThe write is recorded in the passport's audit trail as\n`registry_handle_recorded`, with who recorded which handle and what the\nregistry reported.\n\nNot idempotency-keyed, and does not need to be: a row that already holds this\nhandle answers `200` with `recorded: false` and changes nothing, so a retry\nafter a lost response does not fail on its own success. A row that holds a\n*different* handle is refused with `409`; one the registry gave is never\noverwritten.\n",
+        "description": "Records the task identifier of a passport's registry submission, for a\nregistration that is waiting for a person.\n\nThe node's drain recovers a lost handle itself where it can, by the unique\nproduct identifier the passport was submitted under. It leaves three cases\nalone, because choosing would give a passport another passport's\nregistration: several submissions report the identifier, none could be\nplaced, and an adapter that cannot look a submission up. A row in one of them\nstays `submitted` and says why in `message` on\n`GET /vault/api/v1/dpp/{dppId}/registry`. Someone who has read the right\ntask identifier off the registry's own interface gives it to the row\nhere.\n\n**The handle is checked, not taken on trust.** The submission it names is\nread back from the registry, and the request is refused unless that\nsubmission reports the unique product identifier this passport was submitted\nunder. A typo, or the handle of a neighbouring passport, is refused with\n`422` and nothing is recorded. An identifier is not unique to a passport — a\nsuccessor can be submitted under its predecessor's — so a match says the\nsubmission *reports* the identifier, which is all the registry says.\n\n**It records the handle and nothing else.** The node's drain polls the\nsubmission by it on its next pass and applies the registry's ruling then,\nwhich is the one place that decides what a registration or a refusal does to\na row. The row's attempts start again, so it stops reading as stalled while\nit is being polled. `registry` in the response is what the registry reported\nwhen the handle was checked, so the answer is known now without waiting for\nthat pass.\n\nThe write is recorded in the passport's audit trail as\n`registry_handle_recorded`, with who recorded which handle and what the\nregistry reported.\n\nNot idempotency-keyed, and does not need to be: a row that already holds this\nhandle answers `200` with `recorded: false` and changes nothing, so a retry\nafter a lost response does not fail on its own success. A row that holds a\n*different* handle is refused with `409`; one the registry gave is never\noverwritten.\n",
         "tags": [
           "Registry"
         ],
@@ -2316,7 +2316,7 @@
             }
           },
           "409": {
-            "description": "The registration is not in a state that takes a handle. The detail says\nwhich: the registry has not accepted the submission yet, so there is no\nhandle to record; it has already ruled, so none is needed; or the row\nalready holds a different correlation identifier, which is never\noverwritten.\n",
+            "description": "The registration is not in a state that takes a handle. The detail says\nwhich: the registry has not accepted the submission yet, so there is no\nhandle to record; it has already ruled, so none is needed; or the row\nalready holds a different task identifier, which is never\noverwritten.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2365,7 +2365,7 @@
       "post": {
         "operationId": "abandonDppRegistration",
         "summary": "Give up on a registration the registry never accepted",
-        "description": "Ends a passport's registry registration queue row as `abandoned`, for a\nregistration the registry never accepted. The node retries a `pending`\nregistration with backoff for as long as the passport is published; when the\nregistry refuses the payload on every attempt, or the product is withdrawn\nbefore it was ever registered, that is forever. This is how a person ends it.\n\n**The registry is checked, not taken on trust.** A `pending` registration\nwhose first attempt got through and whose reply was lost looks exactly like\none that never did: the registry holds a submission for the passport and this\nnode has no record that it does. Abandoning that one would leave a\nregistration the registry may grant that the node believes it dropped. So the\nregistry's task list is read, and the request is refused unless **all** of it\nwas read and none of it reports the unique product identifier the passport\nwas submitted under. A list too long to read in full, a task still being\nchecked, and a connection that cannot look a submission up are each refused\nwith `422`: none of them shows the registry to hold nothing. A submission the\nregistry does hold is a `409`, and names its correlation identifier.\n\n**Only after an attempt has failed.** The registration must be `pending`, must\nhave been tried at least once, and must be waiting for its next attempt. A row\nbeing attempted is still due, and only a finished attempt pushes it out, so\nthis cannot land between the node reading the row and submitting it. A\n`submitted` registration is one the registry holds and is never abandoned from\nhere.\n\n**It ends the queue row, not the passport.** The passport stays published, and\n`GET /vault/api/v1/registry` counts the registration as `abandoned` so it is\nnot read as still owed. Nothing the node's drain writes moves a row out of\n`abandoned`. Publishing the passport again queues it afresh.\n\nThe write is recorded in the passport's audit trail as `registry_abandoned`,\nwith who gave up on it, the reason, and what the row had been saying.\n\nNot idempotency-keyed, and does not need to be: a registration that is already\nabandoned answers `200` with `alreadyAbandoned: true` and changes nothing, asks\nthe registry nothing and writes the trail nothing, so a retry after a lost\nresponse does not fail on its own success.\n",
+        "description": "Ends a passport's registry registration queue row as `abandoned`, for a\nregistration the registry never accepted. The node retries a `pending`\nregistration with backoff for as long as the passport is published; when the\nregistry refuses the payload on every attempt, or the product is withdrawn\nbefore it was ever registered, that is forever. This is how a person ends it.\n\n**The registry is checked, not taken on trust.** A `pending` registration\nwhose first attempt got through and whose reply was lost looks exactly like\none that never did: the registry holds a submission for the passport and this\nnode has no record that it does. Abandoning that one would leave a\nregistration the registry may grant that the node believes it dropped. So the\nregistry's task list is read, and the request is refused unless **all** of it\nwas read and none of it reports the unique product identifier the passport\nwas submitted under. A list too long to read in full, a task still being\nchecked, and a connection that cannot look a submission up are each refused\nwith `422`: none of them shows the registry to hold nothing. A submission the\nregistry does hold is a `409`, and names its task identifier.\n\n**Only after an attempt has failed.** The registration must be `pending`, must\nhave been tried at least once, and must be waiting for its next attempt. A row\nbeing attempted is still due, and only a finished attempt pushes it out, so\nthis cannot land between the node reading the row and submitting it. A\n`submitted` registration is one the registry holds and is never abandoned from\nhere.\n\n**It ends the queue row, not the passport.** The passport stays published, and\n`GET /vault/api/v1/registry` counts the registration as `abandoned` so it is\nnot read as still owed. Nothing the node's drain writes moves a row out of\n`abandoned`. Publishing the passport again queues it afresh.\n\nThe write is recorded in the passport's audit trail as `registry_abandoned`,\nwith who gave up on it, the reason, and what the row had been saying.\n\nNot idempotency-keyed, and does not need to be: a registration that is already\nabandoned answers `200` with `alreadyAbandoned: true` and changes nothing, asks\nthe registry nothing and writes the trail nothing, so a retry after a lost\nresponse does not fail on its own success.\n",
         "tags": [
           "Registry"
         ],
@@ -2428,7 +2428,7 @@
             }
           },
           "409": {
-            "description": "The registration cannot be abandoned. The detail says which: the registry\nhas accepted the submission, so it holds a registration or is deciding one;\nthe registry has already ruled; the registry holds a submission for the\npassport's identifier (the detail names its correlation identifier, or the\ncandidates); or the node has not tried the registration yet, or is about to\nor is trying it now.\n",
+            "description": "The registration cannot be abandoned. The detail says which: the registry\nhas accepted the submission, so it holds a registration or is deciding one;\nthe registry has already ruled; the registry holds a submission for the\npassport's identifier (the detail names its task identifier, or the\ncandidates); or the node has not tried the registration yet, or is about to\nor is trying it now.\n",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4447,7 +4447,7 @@
       "post": {
         "operationId": "installPlugin",
         "summary": "Install a signed product group plugin",
-        "description": "Verify, persist, and hot-swap a signed product group plugin: no node restart.\n\nThe node verifies the uploaded artifact's detached signature against its\npinned publisher key, gates the plugin's declared ABI, instantiate-smokes\nthe module, persists it (so a restart re-loads it), and atomically swaps\nit into service. Any rejection is fail-closed: the previously installed\nplugin keeps serving. Admin-scoped.\n\nBoth a portable `.wasm` (compiled on the node) and a precompiled `.cwasm`\n(loaded only if it matches this node's engine) are accepted.\n",
+        "description": "Verify, persist, and hot-swap a signed product group plugin: no node restart.\n\nThe node verifies the uploaded artifact's detached signature against its\npinned publisher key, checks that the plugin asks this node for nothing, was built\nfor a plugin contract this node speaks and serves the product group, persists it\n(so a restart re-loads it), and atomically swaps it into service. Any rejection is fail-closed: the previously installed\nplugin keeps serving. Admin-scoped.\n\nThe node compiles the `.wasm` itself. A precompiled plugin (`.cwasm`) is refused.\n",
         "tags": [
           "Plugins"
         ],
@@ -4478,7 +4478,7 @@
                   "wasm": {
                     "type": "string",
                     "format": "binary",
-                    "description": "The `.wasm` or precompiled `.cwasm` plugin artifact. Its filename determines the product group when `productGroup` is omitted (`product-group-<key>.wasm`) and whether it is treated as precompiled (`.cwasm`).\n"
+                    "description": "The `.wasm` plugin artifact. Its filename determines the product group when `productGroup` is omitted (`product-group-<key>.wasm`).\n"
                   },
                   "sig": {
                     "type": "string",
@@ -7797,6 +7797,49 @@
             "format": "uri",
             "description": "did:web URL for the manufacturer",
             "example": "https://ecotech.example.com/.well-known/did.json"
+          },
+          "registeredTradeMark": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Registered trade mark, where the manufacturer identifies itself by one.",
+            "example": "ECOTECH"
+          },
+          "website": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The manufacturer's web address.",
+            "example": "https://ecotech.example.com"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The manufacturer's e-mail address.",
+            "example": "compliance@ecotech.example.com"
+          },
+          "telephone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The manufacturer's telephone number, in whatever form it is given.",
+            "example": "+49 30 1234567"
+          },
+          "identifier": {
+            "description": "The manufacturer's own unique identifier, whoever the responsible operator is.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorIdentifier"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -7828,8 +7871,52 @@
           },
           "address": {
             "type": "string"
+          },
+          "locality": {
+            "type": "string",
+            "description": "The town or city of the facility.",
+            "example": "Hamburg"
+          },
+          "region": {
+            "type": "string",
+            "description": "The state, province or other area below the country.",
+            "example": "HH"
+          },
+          "identifier": {
+            "description": "The facility's identifier in a typed scheme, beside `scheme` and `value`.",
+            "$ref": "#/components/schemas/ActorIdentifier"
           }
         }
+      },
+      "ActorIdentifier": {
+        "type": "object",
+        "description": "An actor's or a facility's identifier, in the scheme it names: `icd`, with `icd` and `value` (an ISO/IEC 6523 code and the identifier in it), or `gs1`, with `ai` and `gln`. A scheme this node does not know is kept member for member as it was read.",
+        "required": [
+          "scheme"
+        ],
+        "properties": {
+          "scheme": {
+            "type": "string",
+            "example": "gs1"
+          },
+          "icd": {
+            "type": "string",
+            "example": "0199"
+          },
+          "value": {
+            "type": "string",
+            "example": "529900T8BM49AURSDO55"
+          },
+          "ai": {
+            "type": "string",
+            "example": "417"
+          },
+          "gln": {
+            "type": "string",
+            "example": "9506000134352"
+          }
+        },
+        "additionalProperties": true
       },
       "MaterialEntry": {
         "type": "object",
@@ -8266,7 +8353,8 @@
           },
           "rulesetVersion": {
             "type": "string",
-            "description": "Version of the resolved calculation ruleset, when one ran."
+            "description": "What made the determination, and its version: the calculation ruleset, or the product group plugin.",
+            "example": "product-group-battery@0.26.0"
           },
           "assessedAt": {
             "type": "string",
@@ -9166,6 +9254,18 @@
             "type": "string",
             "format": "date-time"
           },
+          "effectiveAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the handover takes effect, which may differ from when it was recorded."
+          },
+          "evidenceRefs": {
+            "type": "array",
+            "description": "Documents supporting the handover, each by the SHA-256 of its bytes.",
+            "items": {
+              "$ref": "#/components/schemas/TransferEvidenceRef"
+            }
+          },
           "completedAt": {
             "type": [
               "string",
@@ -9192,6 +9292,25 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "TransferEvidenceRef": {
+        "type": "object",
+        "description": "A document supporting a handover, by the SHA-256 of its bytes.",
+        "required": [
+          "documentType",
+          "sha256"
+        ],
+        "properties": {
+          "documentType": {
+            "type": "string",
+            "description": "What the document is, as an identifier the caller chooses.",
+            "example": "contract"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The lowercase hexadecimal SHA-256 of the document's bytes."
           }
         }
       },
@@ -10185,7 +10304,7 @@
           },
           "message": {
             "type": "string",
-            "description": "The last thing the registry (or the drain) said about it. On a `submitted` row that is waiting for a person it is the reason: the candidate correlation identifiers of an ambiguous lookup, that the handle was not found, or a submission state this node has no name for. A person settles such a row with `POST /vault/api/v1/dpp/{dppId}/registry/handle`."
+            "description": "The last thing the registry (or the drain) said about it. On a `submitted` row that is waiting for a person it is the reason: the candidate task identifiers of an ambiguous lookup, that the handle was not found, or a submission state this node has no name for. A person settles such a row with `POST /vault/api/v1/dpp/{dppId}/registry/handle`."
           },
           "attempts": {
             "type": "integer"
@@ -10240,7 +10359,7 @@
       },
       "RecordRegistryHandleRequest": {
         "type": "object",
-        "description": "The correlation identifier of a passport's registry submission, as the registry's own interface lists it.",
+        "description": "The task identifier of a passport's registry submission, as the registry's own interface lists it. This is the `taskId` of the registry's responses, not the `correlationId` they also carry.",
         "required": [
           "correlationId"
         ],
@@ -10251,13 +10370,13 @@
             "minLength": 1,
             "maxLength": 200,
             "pattern": "^\\S+$",
-            "description": "The registry's identifier for the submission. Not empty, at most 200 characters, and without whitespace or control characters. It is checked against the registry before it is recorded."
+            "description": "The registry's `taskId` for the submission. Not empty, at most 200 characters, and without whitespace or control characters. It is checked against the registry before it is recorded."
           }
         }
       },
       "RecordRegistryHandleResponse": {
         "type": "object",
-        "description": "The result of recording a registry submission's correlation identifier by hand.",
+        "description": "The result of recording a registry submission's task identifier by hand.",
         "required": [
           "passportId",
           "correlationId",
@@ -10270,7 +10389,7 @@
           },
           "correlationId": {
             "type": "string",
-            "description": "The correlation identifier the registration now holds."
+            "description": "The task identifier the registration now holds."
           },
           "recorded": {
             "type": "boolean",
@@ -10287,7 +10406,7 @@
       },
       "SubmissionReport": {
         "type": "object",
-        "description": "What the registry reported about a submission, read by its correlation identifier.",
+        "description": "What the registry reported about a submission, read by its task identifier.",
         "required": [
           "outcome"
         ],
@@ -12157,8 +12276,8 @@
           },
           "abiVersion": {
             "type": "string",
-            "description": "ABI version the plugin declared, formatted `major.minor`.",
-            "example": "1.0"
+            "description": "Version of the plugin contract the plugin was built for, formatted `major.minor`.",
+            "example": "2.0"
           }
         }
       },
@@ -13342,7 +13461,7 @@
       },
       "PublishReadiness": {
         "type": "object",
-        "description": "Whether the passport would clear the publish gates that can be answered\nwithout attempting the transition: the category **mandatory-content** gate and\nthe product-group data/schema gates.\n\nDeliberately not the whole of publish. The registry-identity requirement is\noperator state rather than passport state, and the binding-compliance gate\nneeds a determination this route does not run, so `ready: true` means \"these\ngates pass\", not \"publish will certainly succeed\".\n\nThe mandatory-content half is the reason this exists. It is the gate that most\noften refuses a battery (41 data points for an electric-vehicle one, 40 for\nan LMT battery, 33 for an industrial one, and one more for each placed from\n18 August 2027, when the due diligence report falls due unless Art. 47 exempts\nthe battery) and it could not previously be previewed anywhere: it is\nreachable only from a stored passport, and the only dry-run the API offered\ntakes an unsaved request body.\n",
+        "description": "Whether the passport would clear the publish gates that can be answered\nwithout attempting the transition: the category **mandatory-content** gate and\nthe product-group data/schema gates.\n\nDeliberately not the whole of publish. The registry-identity requirement is\noperator state rather than passport state, and the binding-compliance gate\nneeds a determination this route does not run, so `ready: true` means \"these\ngates pass\", not \"publish will certainly succeed\".\n\nThe mandatory-content half is the reason this exists. It is the gate that most\noften refuses a battery (53 data points for an electric-vehicle one, 52 for\nan LMT battery, 38 for an industrial one, and one more for each placed from\n18 August 2028, when the due diligence report falls due unless Art. 47 exempts\nthe battery) and it could not previously be previewed anywhere: it is\nreachable only from a stored passport, and the only dry-run the API offered\ntakes an unsaved request body.\n",
         "required": [
           "ready",
           "blockers",

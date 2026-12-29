@@ -118,6 +118,11 @@ async fn seed_with(dal: &PgDal, jws: Option<&str>, seal: Option<SealedEnvelope>)
             electronic_address: None,
             country: None,
             did_web_url: None,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: vec![],
         co2e_per_unit: None,
@@ -150,6 +155,8 @@ async fn seed_with(dal: &PgDal, jws: Option<&str>, seal: Option<SealedEnvelope>)
         facility: None,
         seal,
         carrier_serial: None,
+        content_specifications: Default::default(),
+        left_out: Default::default(),
     };
     let id = passport.id;
     PgPassportRepo::new(dal.clone())

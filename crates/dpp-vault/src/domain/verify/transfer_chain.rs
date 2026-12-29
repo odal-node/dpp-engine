@@ -303,6 +303,8 @@ mod tests {
             rejected_at: None,
             cancelled_at: None,
             notes: None,
+            effective_at: None,
+            evidence_refs: None,
         };
         record.from_signature = Some(sign(NODE_DID, node_key, &record.signing_payload()));
         record.node_acceptance_attestation =
@@ -528,6 +530,8 @@ mod tests {
             rejected_at: None,
             cancelled_at: None,
             notes: None,
+            effective_at: None,
+            evidence_refs: None,
         };
         // As above: dpp-core 0.24.0 refuses the chain before verification runs.
         assert_core_refuses(record);
@@ -551,6 +555,8 @@ mod tests {
             rejected_at: None,
             cancelled_at: None,
             notes: None,
+            effective_at: None,
+            evidence_refs: None,
         };
         let payload = record.signing_payload();
         record.from_signature = Some(sign(NODE_DID, &node_key, &payload));

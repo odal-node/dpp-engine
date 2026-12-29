@@ -34,6 +34,76 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
   **Migration:** remove the variable and set credentials you generate.
 
+- **Publishing asks for more and refuses more (#670).** The node moves to dpp-core 0.26.0. A
+  first publish holds the product data to the schema version the passport declares and refuses
+  a `productGroup` other than that of its data. A link in the product data has to be a web
+  address, a country an ISO 3166-1 code, and a battery's chemistry and a textile's fibre need a
+  name that is not blank. For a battery the content asked for follows version 4 of the
+  Commission's guidance: a field it marks not to be filled is refused, texts are stated by
+  language, and `separateCollectionSymbolApplied`, `detailedComposition` and
+  `sparePartsDocument` are asked for. Battery data is schema 2.12.0 and electronics 1.6.0.
+  Published passports are not judged again. **Migration:** `publish` names what a draft lacks
+  or may not state; correct it and publish. `disassemblyInstructionsUrl` and the other link
+  fields need the whole address, with `http://` or `https://`.
+
+- **The due diligence report enters the passport on 18 August 2028, a year later (#670).** A
+  battery placed on the market before that day is refused when it states `dueDiligenceUrl`, and
+  the obligation notices for it move to 2028. **Migration:** leave the field out of such a
+  battery.
+
+- **Registration follows the Commission's published registry API (#670).** The registry answers
+  a submission with a task, which the node follows until there is a record. A battery is
+  registered under its category, a passport of a product group the registry does not list ends
+  as `rejected` with the reason, and a submission the registry could not process is sent again.
+  **Migration:** a registration still open from before the upgrade holds a handle the published
+  API does not know, and is counted as stalled.
+
+- **A transfer chain that holds the same transfer twice no longer reads (#670).**
+  **Migration:** none, unless an old signed transfer record was appended again; keep such a chain
+  as evidence.
+
+- **A product group plugin is a WebAssembly component that may ask the node for nothing (#865).**
+  The node speaks version 2.0 of dpp-core's plugin contract. It refuses a plugin that imports
+  anything, was built for another contract or serves another product group than its file name says,
+  so `odal::log`, `odal::now_ms` and the WASI context are gone. Beside the data, a plugin is given
+  the day the product was placed on the market, from the passport. Until now it saw only a date
+  stated in the data, so a battery whose date stood on the passport alone was not checked against
+  the recycled-content minimums of Regulation (EU) 2023/1542. An answer that states a metric twice, a
+  metric that is no finite number, or a status its violations do not bear out is an error.
+  **Migration:** build every plugin again with the `dpp-plugin-sdk` of dpp-core 0.26.0, sign it, and
+  exchange the files in `PLUGINS_DIR` while the node is stopped. The node does not start with an
+  older one. `docs/ops/PRODUCTION-RUNBOOK.md` has the steps.
+
+- **The node no longer takes precompiled plugins (`.cwasm`) (#836, #865).** A precompiled
+  plugin was native code that ran outside the sandbox while it was loaded. It kept the code of
+  the Wasmtime that built it, so a security fix in Wasmtime did not reach it, and a new major
+  version of Wasmtime refused it. The node compiles every plugin itself now, which takes a few
+  seconds at start for all eleven product groups. `POST /vault/api/v1/plugins` refuses a `.cwasm`,
+  and a node that finds one in `PLUGINS_DIR` does not start and says which file it is. The
+  runtime moves to Wasmtime 48, its long-term line.
+  **Migration:** exchange each `.cwasm` for the signed `.wasm` of the same plugin, as the
+  production runbook describes under *Upgrading with plugins installed*. It also covers a node
+  that has already refused to start.
+
+- **`rulesetVersion` of a determination names the plugin that made it (#865)**, as in
+  `product-group-battery@0.26.0`. It was absent unless the built-in battery calculation ran. The
+  signature covers it. **Migration:** none, unless a client reads the field as a calculation
+  ruleset.
+
+- **A `PUT` that changes `placedOnMarketDate` is refused with `422` (#865).** The day a product was
+  placed on the market decides which law governs it, and is fixed when the passport is created. A
+  different day was left out and answered with `200`, so a caller believed in a passport that another
+  law judged. The stated day is still accepted, so a body read back can be sent again.
+  **Migration:** create a new passport for another day.
+
+- **The battery spreadsheets have a column for every point a battery owes, and other columns than
+  before (#865).** dpp-core 0.26.0 asks for texts by language, for documents with their media type, for the
+  ten waste texts of Art. 74(1) and for the separate collection symbol. The spreadsheets had no column
+  for them, so no EV, LMT or large industrial battery could be published from one. A text has a
+  column per language, `extinguishingAgent_en-IE`; a document has `testReportDocument_1_url` and
+  `testReportDocument_1_mediaType`. **Migration:** download the template again. A row from an earlier
+  one is still read and becomes a draft, and `publish` names what it lacks.
+
 ### Added
 
 - **A delivery document can state its figure (#646, #786).** `units` and `grams` can be
@@ -75,6 +145,21 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **A retention lock can no longer be lifted in the database (#670).** The database refuses a
+  change to the content of a locked passport, except to a few members, and `retentionLocked`
+  was one of them: an update that set it to `false` was accepted, and the next one could change
+  every other field. Migration `0060` takes it off the list.
+- **A public view no longer lets a reader test a guess about a hidden field (#670).** The
+  `inputHash` of a determination covers all the product data and was public, and a note in a
+  finding could name a hidden field. dpp-core 0.26.0 leaves the hash out, and shows a note only
+  to who may see that field. A passport published before keeps what its signature covers until
+  a new version replaces it.
+- **A passport from before an upgrade can be corrected and completed (#865).** dpp-core 0.26.0
+  refuses data that does not fit the schema version a passport declares. A draft, or the
+  successor of a published passport, kept the version it was created with, so a battery of an
+  earlier version could not be amended with the fields the law asks for now. An unsigned
+  passport whose data no longer fits its declared version declares the current one. One that
+  still fits keeps its own, and nothing that was signed is changed.
 - **The label of an amended product reports a recall of its replacement (#909).** When a passport
   was amended and the record that replaced it was then suspended, `GET /dpp/{dppId}` for
   the first passport answered `200` with that first passport, whose signed status still

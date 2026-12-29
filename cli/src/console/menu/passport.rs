@@ -406,7 +406,7 @@ async fn registry(id: &str) -> Result<()> {
                 .await;
             }
             "Record a handle" => {
-                if let Some(handle) = text("The registry's correlation id:", "")? {
+                if let Some(handle) = text("The registry's task id:", "")? {
                     run(
                         &format!("odal registry handle {id} {handle}"),
                         run_registry_handle(id, &handle, false),

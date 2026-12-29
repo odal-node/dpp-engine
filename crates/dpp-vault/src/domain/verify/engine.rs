@@ -1293,6 +1293,8 @@ mod tests {
             rejected_at: None,
             cancelled_at: None,
             notes: None,
+            effective_at: None,
+            evidence_refs: None,
         };
         // Both by the dossier's *issuer*, the hosting node, over two payloads:
         // the terms, and the acceptance of them.
@@ -1425,6 +1427,8 @@ mod tests {
             rejected_at: None,
             cancelled_at: None,
             notes: None,
+            effective_at: None,
+            evidence_refs: None,
         };
         let mut chain = TransferChain::new(record.passport_id, operator("did:web:from.example"));
         chain

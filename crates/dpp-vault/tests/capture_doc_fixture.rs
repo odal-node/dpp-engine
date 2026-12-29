@@ -46,9 +46,6 @@
 //! convention asks for.
 
 #![cfg(feature = "integration-tests")]
-// A complete industrial battery is 38 mandatory fields; `serde_json::json!`
-// recurses once per token and the default limit of 128 cannot expand it.
-#![recursion_limit = "256"]
 
 mod helpers;
 
@@ -137,85 +134,11 @@ async fn capture(product_group: &str, body: Value) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "writes a fixture into the source tree; run via `just capture-fixture`"]
 async fn capture_battery() {
-    // Carries the full set the Battery Regulation makes mandatory for an
-    // industrial battery, not the minimum that validates. A fixture is more
-    // useful the more fields it exercises — every field present is one a future
-    // non-additive change can be caught on — and a passport missing mandatory
-    // content is not a document this product group should be freezing as typical.
-    capture(
-        "battery",
-        json!({
-            // NMC rather than LFP: the four `recycledContent*` figures are all
-            // mandatory for an industrial battery, and core refuses a positive
-            // declaration for a metal the chemistry does not contain — LFP has
-            // no cobalt and no nickel, so an LFP passport cannot carry the full
-            // mandatory set at all. Lead stays 0.0, which is not a declaration.
-            "productName": "GridCell IND-48/100",
-            "manufacturer": {
-                "name": "Example Batteries GmbH",
-                "address": "Industriestrasse 4, 10115 Berlin, DE",
-                "didWebUrl": "https://batteries.example.com/.well-known/did.json"
-            },
-            "materials": [
-                {"name": "Lithium", "weightKg": 0.8, "recycledPct": 12.5, "countryOfOrigin": "CL"},
-                {"name": "Cobalt", "weightKg": 0.3, "recycledPct": 16.0, "countryOfOrigin": "CD"}
-            ],
-            "batchId": "LOT-2026-08",
-            "commodityCode": "85076000",
-            "productGroupData": {
-                "productGroup": "battery",
-                "productIdentifier": { "scheme": "gs1", "gtin": "09506000134352" },
-                "batteryType": "industrial",
-                "batteryChemistry": "NMC",
-                "batteryPassportNumber": "BP-2026-000123",
-                "batteryModelId": "IND-48/100-A",
-                "manufacturingPlace": "Berlin, DE",
-                "manufacturingDate": "2026-06-15T00:00:00Z",
-                "batteryWeightKg": 24.5,
-                "nominalVoltageV": 48.0,
-                "minimalVoltageV": 40.0,
-                "maximumVoltageV": 54.6,
-                "nominalCapacityAh": 100.0,
-                "co2ePerUnitKg": 39.1,
-                "originalPowerCapabilityW": 4800.0,
-                "powerLimitMinW": 200.0,
-                "powerLimitMaxW": 5200.0,
-                "expectedLifetimeCycles": 3500,
-                "expectedLifetimeReferenceTest": "IEC 61427-2:2015 cycle endurance",
-                "recycledContentCobaltPct": 16.0,
-                "recycledContentLithiumPct": 12.5,
-                "recycledContentNickelPct": 6.0,
-                "recycledContentLeadPct": 0.0,
-                "renewableContentPct": 8.0,
-                "usableExtinguishingAgent": "Water, CO2, ABC dry powder",
-                "hazardousSubstances": [
-                    {"name": "Lithium hexafluorophosphate", "casNumber": "21324-40-3", "concentrationPct": 1.2}
-                ],
-                "criticalRawMaterials": [
-                    {"name": "Cobalt", "casNumber": "7440-48-4", "weightGrams": 300.0},
-                    {"name": "Lithium", "casNumber": "7439-93-2", "weightGrams": 800.0}
-                ],
-                "batteryStatus": "original",
-                "internalCellResistanceMohm": 1.4,
-                "internalPackResistanceMohm": 12.0,
-                "notInUseTemperatureRange": {"minC": -20.0, "maxC": 60.0},
-                "notInUseTemperatureReferenceTest": "IEC 62660-1:2018 storage",
-                "cathodeMaterial": [{"name": "LiNiMnCoO2", "weightPct": 32.0}],
-                "anodeMaterial": [{"name": "Graphite", "weightPct": 18.0}],
-                "electrolyteMaterial": [{"name": "LiPF6 in EC/DMC", "weightPct": 11.0}],
-                "componentPartNumbers": ["CELL-21700-A", "BMS-4820"],
-                "sparePartsContacts": "parts@batteries.example.com",
-                "disassemblyInstructionsUrl": "https://batteries.example.com/disassembly/ind-48",
-                "safetyMeasures": "Isolate before servicing; do not puncture",
-                "testReportResults": "IEC 62619:2022 — pass",
-                "markingInformation": "CE, separate-collection symbol, capacity label",
-                "euDeclarationOfConformity": "https://batteries.example.com/doc/ind-48.pdf",
-                "wasteBatteryInformation": "Return to an authorised collection point",
-                "placedOnMarketDate": "2026-07-15"
-            }
-        }),
-    )
-    .await;
+    // The demo battery that states the most, and not one written here: a fixture is more
+    // useful the more fields it exercises, and every field present is one a future
+    // non-additive change can be caught on. The demo's own tests keep it publishable.
+    let battery = include_str!("../../../ops/demo/samples/battery-full.json");
+    capture("battery", serde_json::from_str(battery).expect("JSON")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

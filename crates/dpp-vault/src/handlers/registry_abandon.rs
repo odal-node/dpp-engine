@@ -87,7 +87,7 @@ fn refusal(why: AbandonError) -> Response {
             RegistrySyncStatus::Submitted => {
                 "The registry has accepted this passport's submission, so it holds a registration \
                  or is deciding one. That is not abandoned from here: wait for its ruling, or \
-                 record its correlation identifier if the row has none."
+                 record its task identifier if the row has none."
             }
             RegistrySyncStatus::Registered
             | RegistrySyncStatus::Rejected
@@ -129,14 +129,14 @@ fn refusal(why: AbandonError) -> Response {
 /// What the registry does hold, worded as the reason nothing was abandoned.
 fn held(lookup: &SubmissionLookup) -> String {
     let what = match lookup {
-        SubmissionLookup::Found { correlation_id, .. } => {
-            format!("under correlation identifier {correlation_id}")
+        SubmissionLookup::Found { task_id, .. } => {
+            format!("under task identifier {task_id}")
         }
-        SubmissionLookup::Ambiguous { candidates } => format!(
-            "under more than one correlation identifier ({})",
-            candidates.join(", ")
+        SubmissionLookup::Ambiguous { task_ids } => format!(
+            "under more than one task identifier ({})",
+            task_ids.join(", ")
         ),
-        _ => "under a correlation identifier this node does not know".to_owned(),
+        _ => "under a task identifier this node does not know".to_owned(),
     };
     format!(
         "The registry holds a submission for this passport's unique product identifier, {what}. \
@@ -151,8 +151,8 @@ fn held(lookup: &SubmissionLookup) -> String {
 fn not_shown(lookup: &SubmissionLookup) -> String {
     let why = match lookup {
         SubmissionLookup::NotFound { exhaustive: false } => {
-            "Part of the registry's task list was not read, or a task is still being checked and \
-             reports no passport yet, so a submission for this passport may be among what was not \
+            "Part of the registry's task list was not read, or a task is still being checked \
+             or names no passport, so a submission for this passport may be among what was not \
              seen."
         }
         _ => "This node's registry connection cannot look a submission up.",
@@ -237,7 +237,7 @@ mod tests {
         );
         assert_eq!(
             status(E::RegistryHoldsIt(SubmissionLookup::Ambiguous {
-                candidates: vec!["A".into(), "B".into()]
+                task_ids: vec!["A".into(), "B".into()]
             })),
             StatusCode::CONFLICT
         );
@@ -263,12 +263,12 @@ mod tests {
     #[test]
     fn a_submission_the_registry_holds_names_where_to_find_it() {
         let found = SubmissionLookup::Found {
-            correlation_id: "CORR-7".into(),
+            task_id: "CORR-7".into(),
             report: dpp_domain::ports::registry_sync::SubmissionReport::Processing,
         };
         assert!(held(&found).contains("CORR-7"));
         let several = SubmissionLookup::Ambiguous {
-            candidates: vec!["CORR-1".into(), "CORR-2".into()],
+            task_ids: vec!["CORR-1".into(), "CORR-2".into()],
         };
         let text = held(&several);
         assert!(text.contains("CORR-1") && text.contains("CORR-2"), "{text}");

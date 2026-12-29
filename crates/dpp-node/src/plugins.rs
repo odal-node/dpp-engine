@@ -311,6 +311,7 @@ fn ensure_signing_policy(
 mod tests {
     use super::*;
     use dpp_domain::ports::plugin_host::PluginHost;
+    use dpp_plugin_host::support::Fake;
 
     const PROFILES: [NodeProfile; 3] = [
         NodeProfile::Development,
@@ -478,26 +479,13 @@ mod tests {
         );
     }
 
-    /// A minimal, real (compilable) product group plugin: just enough to satisfy
-    /// `LoadedPlugin::from_file`'s `describe()` ABI-compatibility check.
-    fn minimal_plugin_wasm() -> Vec<u8> {
-        let describe_off = 4096u32;
-        let describe =
-            r#"{"abiVersion":{"major":1,"minor":0},"supportedSchemas":[],"capabilities":[]}"#;
-        let pack = |o: u32, l: u32| (((o as u64) << 32) | l as u64) as i64;
-        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-        let wat = format!(
-            r#"(module
-  (memory (export "memory") 2)
-  (data (i32.const {describe_off}) "{d}")
-  (func (export "alloc") (param i32) (result i32) i32.const 1024)
-  (func (export "dealloc") (param i32) (param i32))
-  (func (export "describe") (result i64) i64.const {dp})
-)"#,
-            d = esc(describe),
-            dp = pack(describe_off, describe.len() as u32),
-        );
-        wat::parse_str(&wat).expect("minimal plugin fixture WAT must parse")
+    /// A real plugin for `product_group` that a host accepts and can run.
+    fn minimal_plugin_wasm(product_group: &str) -> Vec<u8> {
+        Fake {
+            product_group,
+            ..Fake::battery(0.0)
+        }
+        .component()
     }
 
     /// Regression: `dpp-node`'s own startup gate reads `ALLOW_UNSIGNED_PLUGINS`,
@@ -520,7 +508,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         std::fs::write(
             tmp.join("product-group-battery.wasm"),
-            minimal_plugin_wasm(),
+            minimal_plugin_wasm("battery"),
         )
         .unwrap();
 
@@ -552,7 +540,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             tmp.path().join("product-group-battery.wasm"),
-            minimal_plugin_wasm(),
+            minimal_plugin_wasm("battery"),
         )
         .unwrap();
         let dir = tmp.path().to_str().expect("utf-8 path");
@@ -659,9 +647,9 @@ mod tests {
         );
 
         let signer = ed25519_dalek::SigningKey::from_bytes(&[42; 32]);
-        let wasm = minimal_plugin_wasm();
         let tmp = tempfile::tempdir().expect("tempdir");
         for group in groups {
+            let wasm = minimal_plugin_wasm(group);
             std::fs::write(
                 tmp.path().join(format!("product-group-{group}.wasm")),
                 &wasm,

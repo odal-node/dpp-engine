@@ -1,4 +1,4 @@
-//! Recording, by hand, the correlation identifier of a registry submission whose
+//! Recording, by hand, the task identifier of a registry submission whose
 //! handle this node lost.
 //!
 //! The registry drain recovers a lost handle by itself where it can: it looks the
@@ -38,7 +38,7 @@ pub const REGISTRY_HANDLE_RECORDED: &str = "registry_handle_recorded";
 /// A handle recorded, or found to be recorded already.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedHandle {
-    /// The correlation identifier the row now holds.
+    /// The task identifier the row now holds.
     pub correlation_id: String,
     /// What the registry reported about the submission when the handle was
     /// checked. `None` when the row already held this handle and nothing was
@@ -194,7 +194,7 @@ impl PassportService {
             passport_id = %id,
             correlation_id,
             actor = %auth.user_id,
-            "a registry submission's correlation identifier was recorded by hand — the drain \
+            "a registry submission's task identifier was recorded by hand — the drain \
              will poll it from now on"
         );
         Ok(recorded(Some(report)))

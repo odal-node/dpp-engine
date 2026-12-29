@@ -344,7 +344,11 @@ mod template_publishes {
                     category.as_str(),
                     facts,
                 )
-                .filter(|f| json.get(*f).is_none_or(serde_json::Value::is_null))
+                .filter(|f| {
+                    f.split('.')
+                        .try_fold(&json, |block, member| block.get(member))
+                        .is_none_or(serde_json::Value::is_null)
+                })
                 .collect();
                 assert!(
                     missing.is_empty(),
@@ -360,11 +364,11 @@ mod template_publishes {
 
     /// The example row is the one an operator copies, so it has to say when the
     /// two due diligence columns are filled: a battery placed on or after
-    /// 18 August 2027, declared under Art. 47. An example that left them blank
+    /// 18 August 2028, declared under Art. 47. An example that left them blank
     /// would teach the opposite.
     #[test]
     fn the_example_fills_the_due_diligence_columns_for_a_battery_placed_from_the_date() {
-        let from = chrono::NaiveDate::from_ymd_opt(2027, 8, 18).expect("a real date");
+        let from = chrono::NaiveDate::from_ymd_opt(2028, 8, 18).expect("a real date");
         for category in BatteryCategory::ALL {
             let csv = battery_template::render_csv(*category);
             let rows = crate::domain::csv_parser::parse_csv(csv.as_bytes()).expect("parses");
@@ -381,7 +385,7 @@ mod template_publishes {
                 });
             assert!(
                 placed >= from,
-                "the {} example places its battery before 18 August 2027",
+                "the {} example places its battery before 18 August 2028",
                 category.as_str()
             );
             for column in ["dueDiligenceUrl", "dueDiligenceOperatorScope"] {

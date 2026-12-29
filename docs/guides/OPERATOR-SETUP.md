@@ -128,10 +128,18 @@ odal --profile prod passport publish
 ```
 
 Battery templates are keyed by category: `battery-ev`, `battery-lmt` and
-`battery-industrial`. A CSV row carries the template's columns only, and an EV, LMT or
-industrial battery over 2 kWh owes the full Annex XIII content. Its row imports as a
-draft, and `publish` refuses it until that content is supplied, naming every missing
-field. Supply it as JSON, which `odal passport import` also accepts:
+`battery-industrial`. Each has a column for every point a battery of its category owes under
+Annex XIII, marked `[REQUIRED]`, so a filled row imports and publishes. A row that leaves one
+out imports as a draft, and `publish` refuses it, naming every missing field.
+
+- **A text is stated once per language.** `extinguishingAgent_en-IE` holds the text in
+  English. For another language add a column with its tag, `extinguishingAgent_de-DE`.
+- **A document is an address and its media type**, `testReportDocument_1_url` and
+  `testReportDocument_1_mediaType`, with its title, language and integrity where you have
+  them. A second document takes `_2_`.
+
+A spreadsheet cannot hold the usage history of one battery, its harmful events, or a link to
+the battery it was made from. Supply those as JSON, which `odal passport import` also accepts:
 [`ops/demo/passports/`](../../ops/demo/passports/) has publishable examples for each
 category.
 
@@ -142,7 +150,7 @@ due diligence report is owed and refuses the publish, so the importer refuses th
 first. A portable or starting-lighting-ignition battery, and an industrial battery of
 2 kWh or less, carry no passport and import without it. Declaring
 `belowTurnoverThreshold` does not excuse a missing date: the date decides whether the
-declaration is asked for at all. For a battery placed on or after 18 August 2027,
+declaration is asked for at all. For a battery placed on or after 18 August 2028,
 `dueDiligenceOperatorScope` states your Art. 47 declaration, `subject` or
 `belowTurnoverThreshold`, and `dueDiligenceUrl` gives the address of the report unless
 the battery is exempt. For a battery placed before that date, `dueDiligenceUrl` and

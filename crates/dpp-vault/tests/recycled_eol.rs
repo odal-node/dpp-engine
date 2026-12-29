@@ -132,6 +132,8 @@ async fn store_waste_handover(pg: &helpers::PgContainer, id: &str, complete: boo
             rejected_at: None,
             cancelled_at: None,
             notes: None,
+            effective_at: None,
+            evidence_refs: None,
         })
         .expect("append waste handover");
 

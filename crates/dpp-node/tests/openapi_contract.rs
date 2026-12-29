@@ -415,6 +415,12 @@ const UNCHECKED: &[(&str, &str)] = &[
          second copy to drift",
     ),
     (
+        "ActorIdentifier",
+        "a tagged union on `scheme`, open to schemes this build has no name for; the generic \
+        object checker cannot union its variants. `an_actor_identifier_serialises_as_documented` \
+        serialises both named variants and compares their members with the schema",
+    ),
+    (
         "DiscardReceiverIdentifier",
         "an externally-tagged `oneOf`; the generic object checker cannot union its \
         EUID and other-scheme variants. `discard_receiver_identifier_variants_are_\
@@ -493,8 +499,10 @@ fn object_cases() -> Vec<ObjectCase> {
     let record_id =
         uuid::Uuid::parse_str("0198f000-0000-7000-8000-000000000001").expect("a record id");
     let published_on = NaiveDate::from_ymd_opt(2027, 1, 2).expect("a publication date");
-    let line_description = dpp_vault::handlers::unsold_goods_disclosure::LineDescriptionInput {
-        cn_categories: vec!["42".to_owned()],
+    let line_description = dpp_domain::unsold_goods::LineDescription {
+        cn_categories: vec![
+            dpp_domain::unsold_goods::CnCategory::parse("42").expect("a CN chapter"),
+        ],
         description: "Clothing".to_owned(),
     };
     let excluded = dpp_vault::handlers::unsold_goods_disclosure::ExcludedRecordView {
@@ -641,6 +649,10 @@ fn object_cases() -> Vec<ObjectCase> {
     case!("SealedEnvelope", fixtures::sealed_envelope());
     case!("ResponsibleOperator", fixtures::responsible_operator());
     case!("TransferRecord", fixtures::transfer_record());
+    case!(
+        "TransferEvidenceRef",
+        fixtures::transfer_record().evidence_refs.unwrap()[0]
+    );
 
     // ── dpp-types: platform records ───────────────────────────────────────
     case!("ApiKey", fixtures::api_key());
@@ -1259,7 +1271,7 @@ fn deactivation_reason_kinds() -> Vec<String> {
 /// Bump only after re-checking the enums listed below against the released
 /// crate. Bumping it to make a red build green is the one thing that breaks
 /// this gate.
-const CORE_VERSION_VERIFIED: &str = "0.25.0";
+const CORE_VERSION_VERIFIED: &str = "0.26.0";
 
 /// Enums whose variants this test cannot enumerate, and so cannot gate.
 ///
@@ -2033,6 +2045,28 @@ fn every_schema_is_covered() {
         "these names are registered here but no longer exist in the spec: {}",
         joined(&stale)
     );
+}
+
+#[test]
+fn an_actor_identifier_serialises_as_documented() {
+    let spec = spec();
+    let documented: BTreeSet<String> = schemas(&spec)["ActorIdentifier"]["properties"]
+        .as_object()
+        .expect("the schema has properties")
+        .keys()
+        .cloned()
+        .collect();
+    let mut emitted = BTreeSet::new();
+    for value in [
+        json!({ "scheme": "icd", "icd": "0199", "value": "529900T8BM49AURSDO55" }),
+        json!({ "scheme": "gs1", "ai": "417", "gln": "9506000134352" }),
+    ] {
+        let identifier: dpp_domain::identifier::ActorIdentifier =
+            serde_json::from_value(value).expect("a named scheme deserialises");
+        let wire = serde_json::to_value(identifier).expect("it serialises");
+        emitted.extend(wire.as_object().expect("an object").keys().cloned());
+    }
+    assert_eq!(emitted, documented);
 }
 
 #[test]
@@ -2852,7 +2886,7 @@ fn publish_readiness_quotes_the_real_mandatory_field_counts() {
 
     use dpp_rules::batteries::battery_facts::BatteryFacts;
     use dpp_rules::batteries::due_diligence::{
-        DUE_DILIGENCE_REQUIRED_FROM, DueDiligenceSecondLife, OperatorScope,
+        DUE_DILIGENCE_PASSPORT_FROM, DueDiligenceSecondLife, OperatorScope,
     };
     use dpp_rules::common::date::CalendarDate;
 
@@ -2864,7 +2898,7 @@ fn publish_readiness_quotes_the_real_mandatory_field_counts() {
         ..BatteryFacts::default()
     };
     let owing = BatteryFacts {
-        placed_on_market: Some(DUE_DILIGENCE_REQUIRED_FROM),
+        placed_on_market: Some(DUE_DILIGENCE_PASSPORT_FROM),
         second_life: DueDiligenceSecondLife::None,
         operator_scope: Some(OperatorScope::Subject),
     };
@@ -2881,7 +2915,7 @@ fn publish_readiness_quotes_the_real_mandatory_field_counts() {
             dpp_rules::batteries::passport_content::mandatory_fields(category, owing).count(),
             count + 1,
             "PublishReadiness says a '{category}' battery owes one more data point from \
-             18 August 2027, and the gate no longer agrees"
+             18 August 2028, and the gate no longer agrees"
         );
     }
 }
@@ -3480,7 +3514,6 @@ mod fixtures {
         compliance::{ComplianceFinding, ComplianceResult, ComplianceStatus},
         eol::{DeactivationReason, Derogation},
         identifier::commodity_code::CommodityCode,
-        lint::{LintFinding, LintResult, LintSeverity},
         operator::{
             OperatorRole, ResponsibilityBasis, ResponsibleOperator, ResponsibleOperatorSnapshot,
         },
@@ -3489,6 +3522,7 @@ mod fixtures {
             MaterialEntry, Passport, PassportId, PassportRef, Quantity, SecondLifeOperation,
         },
         personal_data::PersonalDataStatement,
+        plausibility::{LintFinding, LintResult, LintSeverity},
         product_group::{
             CarbonFootprint, CarbonFootprintClass, LifecycleStage, ProductGroup, RepairCriterion,
             RepairabilityScore, SystemBoundary,
@@ -3571,7 +3605,19 @@ mod fixtures {
             electronic_address: Some("compliance@nordwerk.example".into()),
             country: Some("DE".into()),
             did_web_url: Some("did:web:nordwerk.example".into()),
+            registered_trade_mark: Some("NORDWERK".into()),
+            website: Some("https://nordwerk.example".into()),
+            email: Some("compliance@nordwerk.example".into()),
+            telephone: Some("+49 30 1234567".into()),
+            identifier: Some(actor_identifier()),
         }
+    }
+
+    fn actor_identifier() -> dpp_domain::identifier::actor::ActorIdentifier {
+        serde_json::from_value(serde_json::json!({
+            "scheme": "gs1", "ai": "417", "gln": "9506000134352"
+        }))
+        .expect("a GLN identifier")
     }
 
     pub fn material() -> MaterialEntry {
@@ -3630,7 +3676,9 @@ mod fixtures {
             name: "Werk Nord".into(),
             country: "DE".into(),
             address: Some("Werkstrasse 4, 21079 Hamburg, DE".into()),
-            identifier: None,
+            identifier: Some(actor_identifier()),
+            locality: Some("Hamburg".into()),
+            region: Some("HH".into()),
         }
     }
 
@@ -3695,6 +3743,13 @@ mod fixtures {
             rejected_at: Some(ts()),
             cancelled_at: Some(ts()),
             notes: Some("Sold to distributor".into()),
+            effective_at: Some(ts()),
+            evidence_refs: Some(vec![
+                serde_json::from_value(serde_json::json!({
+                    "documentType": "contract", "sha256": "a".repeat(64)
+                }))
+                .expect("an evidence reference"),
+            ]),
         }
     }
 
@@ -3926,6 +3981,8 @@ mod fixtures {
             facility: Some(facility_snapshot()),
             seal: Some(sealed_envelope()),
             carrier_serial: Some("SN-0001".into()),
+            content_specifications: Default::default(),
+            left_out: Default::default(),
         }
     }
 

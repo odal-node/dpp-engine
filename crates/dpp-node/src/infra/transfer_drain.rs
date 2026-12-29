@@ -124,7 +124,7 @@ pub async fn drain_once(
             // it again would be wrong. Already held does not say the handover was
             // applied, and no route that would say so has been seen, so the row
             // closes on the registry's word that it holds the notification.
-            Ok(TransferReport::Accepted | TransferReport::AlreadyHeld) => {
+            Ok(TransferReport::Accepted) => {
                 // A failed write leaves the row pending, and the next pass sends
                 // it again under the same key, which the registry answers as
                 // already held. That recovers; this says why it had to.
@@ -281,6 +281,8 @@ mod tests {
             rejected_at: None,
             cancelled_at: None,
             notes: None,
+            effective_at: None,
+            evidence_refs: None,
         }
     }
 
@@ -433,6 +435,15 @@ mod tests {
         ) -> Result<(), DppError> {
             unreachable!()
         }
+        async fn resubmit(
+            &self,
+            _passport_id: PassportId,
+            _failed: &str,
+            _payload: serde_json::Value,
+            _message: String,
+        ) -> Result<(), DppError> {
+            unreachable!()
+        }
         async fn mark_attempt_failed(
             &self,
             _passport_id: PassportId,
@@ -514,7 +525,7 @@ mod tests {
                 .push((record.clone(), registry_id.to_owned()));
             match self.outcome {
                 Outcome::Notified => Ok(TransferReport::Accepted),
-                Outcome::AlreadyHeld => Ok(TransferReport::AlreadyHeld),
+                Outcome::AlreadyHeld => Ok(TransferReport::Accepted),
                 Outcome::Processing => Ok(TransferReport::Processing),
                 Outcome::Rejected => Ok(TransferReport::Refused {
                     reason: "no such record".into(),

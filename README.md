@@ -248,7 +248,7 @@ Design points an integrator will meet:
   a `trust_mode` gauge on the private metrics listener; the public `/health` reports
   liveness only.
 - **Wasm plugin sandbox.** Product group plugins run under wasmtime with fuel
-  metering, a memory cap and no WASI capabilities. Plugins must be signed unless
+  metering, a memory cap and nothing granted. Plugins must be signed unless
   `ALLOW_UNSIGNED_PLUGINS=true` under a development profile. A plugin that declares
   the schema versions it supports never receives data outside that range.
 - **Errors** are RFC 9457 problem documents on every HTTP surface. IDs are UUID v7.

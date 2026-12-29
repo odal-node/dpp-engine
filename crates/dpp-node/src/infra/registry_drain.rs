@@ -2,7 +2,7 @@
 //!
 //! Fetches due rows and moves each one along the registry's two steps through
 //! the `RegistrySyncPort`: a pending row is submitted and, once the registry has
-//! accepted it, polled by the correlation identifier it was given until the
+//! accepted it, polled by the task identifier it was given until the
 //! registry rules on it. The ruling is recorded as the terminal
 //! (`registered`/`rejected`) outcome, and a transient failure as a backoff, on the
 //! row. Extracted from the node's background loop so the drain semantics are
@@ -12,7 +12,7 @@
 //! # What the row's `registry_id` holds
 //!
 //! One column holds the registry's handle on the row, and which handle depends
-//! on the step. While the row is `submitted` it is the **correlation
+//! on the step. While the row is `submitted` it is the **task
 //! identifier** the registry gave the submission, which is what is polled.
 //! Once the row is `registered` it is the **registration identifier** the
 //! registry generated (IR (EU) 2026/1778 Art. 8(8)), which every later call
@@ -32,10 +32,10 @@ use tokio_util::sync::CancellationToken;
 use super::drain::recorded;
 
 /// What a row's message says to do once a person has found the submission's
-/// correlation identifier by other means. The registry's own interface lists each
+/// task identifier by other means. The registry's own interface lists each
 /// submission with one.
-const RECONCILE_BY_HAND: &str = "Once the right correlation identifier is known, record it with \
-     `odal registry handle <passport-id> <correlation-id>` \
+const RECONCILE_BY_HAND: &str = "Once the right task identifier is known, record it with \
+     `odal registry handle <passport-id> <task-id>` \
      (POST /vault/api/v1/dpp/{dppId}/registry/handle).";
 
 /// Outcome tallies for one drain pass — surfaced to metrics and asserted in tests.
@@ -53,7 +53,7 @@ pub struct DrainStats {
     /// Rows dropped from draining because their payload was missing, corrupt, or
     /// refused by the adapter's own checks before it was sent.
     pub skipped: u32,
-    /// Rows whose correlation identifier was lost and has been found again, by
+    /// Rows whose task identifier was lost and has been found again, by
     /// the unique product identifier the passport was submitted under.
     pub recovered: u32,
 }
@@ -106,7 +106,7 @@ pub async fn drain_once(
         let pid = row.passport_id;
 
         // Already submitted: the registry has it and is validating. Poll for the
-        // verdict by the correlation identifier it gave — resubmitting would
+        // verdict by the task identifier it gave — resubmitting would
         // register the same product twice.
         if row.status == RegistrySyncStatus::Submitted {
             let Some(correlation_id) = row
@@ -130,7 +130,15 @@ pub async fn drain_once(
             let outcome = registry_sync.check_submission(correlation_id).await;
             metrics::histogram!("registry_outbox_drain_seconds")
                 .record(started.elapsed().as_secs_f64());
-            apply_report(outbox, pid, outcome, &mut stats).await;
+            apply_report(
+                outbox,
+                pid,
+                correlation_id,
+                row.payload,
+                outcome,
+                &mut stats,
+            )
+            .await;
             continue;
         }
 
@@ -177,7 +185,9 @@ async fn apply_acknowledgement(
     stats: &mut DrainStats,
 ) {
     match outcome {
-        Ok(SubmissionAcknowledgement::Accepted { correlation_id }) => {
+        Ok(SubmissionAcknowledgement::Accepted {
+            task_id: correlation_id,
+        }) => {
             // The registry has the submission and this is the only place its
             // handle exists. If it cannot be written down the next pass sends the
             // submission again under the same key, which is answered as already
@@ -189,7 +199,7 @@ async fn apply_acknowledgement(
                     correlation_id = %correlation_id,
                     error = %e,
                     "the registry accepted the submission and this node could not record its \
-                     correlation identifier — it will be recovered by the passport's unique \
+                     task identifier — it will be recovered by the passport's unique \
                      product identifier"
                 );
             }
@@ -200,7 +210,7 @@ async fn apply_acknowledgement(
         // drain posting it again; an empty handle tells the outbox to keep
         // whatever the row held and never to record `''`. Then the handle is
         // looked for straight away, rather than a pass later.
-        Ok(SubmissionAcknowledgement::AlreadyHeld) => {
+        Ok(SubmissionAcknowledgement::KeyReused) => {
             recorded(
                 pid,
                 "submitted",
@@ -259,6 +269,8 @@ async fn apply_acknowledgement(
 async fn apply_report(
     outbox: &Arc<dyn RegistrySyncOutbox>,
     pid: dpp_domain::passport::PassportId,
+    handle: &str,
+    payload: Option<serde_json::Value>,
     outcome: Result<SubmissionReport, dpp_domain::DppError>,
     stats: &mut DrainStats,
 ) {
@@ -284,6 +296,36 @@ async fn apply_report(
             } else {
                 stats.retried += 1;
             }
+        }
+        // The registry's own failure, not a ruling: nothing is wrong with the passport, so
+        // it is submitted again. Under a new key, because the old one is answered with
+        // the task that failed.
+        Ok(SubmissionReport::Failed { reason }) => {
+            tracing::warn!(
+                passport_id = %pid,
+                reason = %reason,
+                "the registry could not process the registration and ruled on nothing — \
+                 submitting it again"
+            );
+            let message = format!("the registry could not process the submission: {reason}");
+            let request = payload.map(serde_json::from_value::<RegistrationRequest>);
+            let again = match request {
+                Some(Ok(mut request)) => {
+                    request.request_id = uuid::Uuid::now_v7();
+                    serde_json::to_value(&request).ok()
+                }
+                _ => None,
+            };
+            match again {
+                Some(payload) => recorded(
+                    pid,
+                    "pending",
+                    outbox.resubmit(pid, handle, payload, message).await,
+                ),
+                // Nothing to submit it from, so a person has to publish it again.
+                None => recorded(pid, "rejected", outbox.mark_rejected(pid, message).await),
+            };
+            stats.retried += 1;
         }
         // A state this node has no name for is not a verdict. Reading it as a
         // refusal would discard a submission that may have succeeded, and as a
@@ -350,7 +392,7 @@ async fn recover_handle(
         Some(Err(_)) | None => {
             tracing::warn!(
                 passport_id = %pid,
-                "registry holds this submission under a correlation identifier this node does \
+                "registry holds this submission under a task identifier this node does \
                  not have, and the row's payload cannot say what was submitted — it needs \
                  reconciling by hand"
             );
@@ -358,7 +400,7 @@ async fn recover_handle(
                 .mark_submitted_noting(
                     pid,
                     format!(
-                        "the registry holds this submission under a correlation identifier this \
+                        "the registry holds this submission under a task identifier this \
                          node does not have, and the row's payload cannot say what was submitted, \
                          so it cannot be looked for. {RECONCILE_BY_HAND}"
                     ),
@@ -392,7 +434,7 @@ async fn recover_with_request(
 
     match lookup {
         Ok(SubmissionLookup::Found {
-            correlation_id,
+            task_id: correlation_id,
             report,
         }) => {
             // Not recovered until it is written down. A failed write is backed off
@@ -403,13 +445,13 @@ async fn recover_with_request(
                     passport_id = %pid,
                     correlation_id = %correlation_id,
                     error = %e,
-                    "found the correlation identifier of a submission the registry held and \
+                    "found the task identifier of a submission the registry held and \
                      could not record it — looking again on the next pass"
                 );
                 let write = outbox
                     .mark_attempt_failed(
                         pid,
-                        format!("could not record correlation identifier {correlation_id}: {e}"),
+                        format!("could not record task identifier {correlation_id}: {e}"),
                     )
                     .await;
                 recorded(pid, "failed attempt", write);
@@ -419,19 +461,22 @@ async fn recover_with_request(
             tracing::info!(
                 passport_id = %pid,
                 correlation_id = %correlation_id,
-                "recovered the correlation identifier of a submission the registry held"
+                "recovered the task identifier of a submission the registry held"
             );
             metrics::counter!("registry_outbox_recovered_total").increment(1);
             stats.recovered += 1;
             if report.is_terminal() {
-                apply_report(outbox, pid, Ok(report), stats).await;
+                let payload = serde_json::to_value(request).ok();
+                apply_report(outbox, pid, &correlation_id, payload, Ok(report), stats).await;
             } else {
                 stats.submitted += 1;
             }
         }
         // More than one submission reports this passport's identifier, and
         // choosing would give it another passport's registration.
-        Ok(SubmissionLookup::Ambiguous { candidates }) => {
+        Ok(SubmissionLookup::Ambiguous {
+            task_ids: candidates,
+        }) => {
             tracing::warn!(
                 passport_id = %pid,
                 candidates = ?candidates,
@@ -443,7 +488,7 @@ async fn recover_with_request(
                     pid,
                     format!(
                         "more than one registry submission reports this passport's unique \
-                         product identifier, so the correlation identifier was not chosen. \
+                         product identifier, so the task identifier was not chosen. \
                          Candidates: {}. {RECONCILE_BY_HAND}",
                         candidates.join(", ")
                     ),
@@ -456,20 +501,20 @@ async fn recover_with_request(
             tracing::warn!(
                 passport_id = %pid,
                 exhaustive,
-                "the registry holds this submission and its correlation identifier was not \
+                "the registry holds this submission and its task identifier was not \
                  found among the tasks read — looking again later"
             );
             let read = if exhaustive {
                 "every task the registry listed was read"
             } else {
                 "only part of the registry's task list was read, or a task is still being \
-                 checked, so absence proves nothing"
+                 checked or names no passport, so absence proves nothing"
             };
             let write = outbox
                 .mark_submitted_noting(
                     pid,
                     format!(
-                        "the registry holds this submission and its correlation identifier was \
+                        "the registry holds this submission and its task identifier was \
                          not found among its tasks ({read}). Looking again later. \
                          {RECONCILE_BY_HAND}"
                     ),
@@ -491,7 +536,7 @@ async fn recover_with_request(
                     pid,
                     format!(
                         "this registry adapter cannot look a submission up without its \
-                         correlation identifier. {RECONCILE_BY_HAND}"
+                         task identifier. {RECONCILE_BY_HAND}"
                     ),
                 )
                 .await;

@@ -45,6 +45,15 @@ rust-version = "1.100"
 [profile.dev]
 debug = "line-tables-only"
 
+# A node compiles its plugins when it starts. Unoptimised, the compiler takes seconds for
+# each, and a test that starts a node with all of them waits half a minute.
+[profile.dev.package]
+cranelift-codegen = { opt-level = 2 }
+cranelift-frontend = { opt-level = 2 }
+regalloc2 = { opt-level = 2 }
+wasmparser = { opt-level = 2 }
+wasmtime-internal-cranelift = { opt-level = 2 }
+
 # ---------------------------------------------------------------------------
 # Shared dependency versions — crates inherit these with `workspace = true`
 # ---------------------------------------------------------------------------
@@ -52,20 +61,20 @@ debug = "line-tables-only"
 # Core crates — consumed from crates.io (dpp-core is published independently;
 # see the pins below for the version actually in use, and README.md's sync
 # note for the other places that must agree on a bump).
-dpp-domain = { version = "0.25.0", features = ["bundle"] }
+dpp-domain = { version = "0.26.0", features = ["bundle"] }
 
 # Engine-wide types (tenant, auth, audit, API keys) — engine-internal crate.
 dpp-types = { path = "crates/dpp-types" }
-dpp-crypto        = "0.25.0"
-dpp-vc            = "0.25.0"
+dpp-crypto        = "0.26.0"
+dpp-vc            = "0.26.0"
 # KeyStore lives in dpp-core/dpp-crypto; the identity service crate is dpp-identity
 # (dir: crates/dpp-identity, pkg: dpp-identity).
-dpp-digital-link  = "0.25.0"
-dpp-aas           = "0.25.0"
-dpp-plugin-traits = "0.25.0"
-dpp-registry      = "0.25.0"
-dpp-calc          = "0.25.0"
-dpp-rules         = { version = "0.25.0", features = ["bundle"] }
+dpp-digital-link  = "0.26.0"
+dpp-aas           = "0.26.0"
+dpp-plugin-traits = "0.26.0"
+dpp-registry      = "0.26.0"
+dpp-calc          = "0.26.0"
+dpp-rules         = { version = "0.26.0", features = ["bundle"] }
 
 # Web framework
 axum         = { version = "0.8", features = ["macros", "multipart"] }
@@ -199,5 +208,4 @@ proptest              = "1"
 jsonschema            = { version = "0.63", features = ["idna"], default-features = false }
 
 # Wasm plugin runtime
-wasmtime       = { version = "51.0.1", default-features = false, features = ["cranelift", "async", "component-model"] }
-wasmtime-wasi  = "51.0.1"
+wasmtime       = { version = "48.0.12", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }

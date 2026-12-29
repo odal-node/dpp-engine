@@ -1,4 +1,4 @@
-//! `POST /api/v1/dpp/{dppId}/registry/handle` — record, by hand, the correlation
+//! `POST /api/v1/dpp/{dppId}/registry/handle` — record, by hand, the task
 //! identifier of a registry submission this node lost the handle of.
 //!
 //! The registry drain recovers a lost handle itself where it can. What it leaves
@@ -48,17 +48,18 @@ use super::error::{
     api_error, conflict_error, internal_error, not_found_error, parse_passport_id, validation_error,
 };
 
-/// The longest correlation identifier accepted.
+/// The longest task identifier accepted.
 ///
 /// The registry's identifiers are short; this only bounds what a caller can make
 /// this node hold in a row and echo in a message.
-const MAX_CORRELATION_ID_CHARS: usize = 200;
+const MAX_HANDLE_CHARS: usize = 200;
 
 /// `POST /api/v1/dpp/{dppId}/registry/handle` request.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordHandleRequest {
-    /// The submission's correlation identifier, as the registry lists it.
+    /// The submission's `taskId`, as the registry lists it. Not the `correlationId`
+    /// the registry also shows, whatever this field is named.
     pub correlation_id: String,
 }
 
@@ -67,7 +68,7 @@ pub struct RecordHandleRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RecordHandleResponse {
     pub passport_id: String,
-    /// The correlation identifier the row now holds.
+    /// The task identifier the row now holds.
     pub correlation_id: String,
     /// `true` when this request recorded the handle. `false` when the row already
     /// held it, in which case nothing was checked or written.
@@ -117,7 +118,7 @@ fn refusal(passport_id: &str, why: RecordHandleError) -> Response {
             }
         }),
         RecordHandleError::HoldsAnotherHandle => conflict_error(
-            "This registration already holds a correlation identifier. One the registry gave is \
+            "This registration already holds a task identifier. One the registry gave is \
              never overwritten.",
         ),
         RecordHandleError::CannotSayWhatWasSubmitted => validation_error(
@@ -167,11 +168,11 @@ fn why_unconfirmed(passport_id: &str, confirmation: &SubmissionConfirmation) -> 
              against. Try again once the registry has ruled on it."
             .to_owned(),
         SubmissionConfirmation::Unlisted { exhaustive: true } => "The registry lists no \
-             submission with that correlation identifier. Check it against the registry's own \
+             submission with that task identifier. Check it against the registry's own \
              interface."
             .to_owned(),
         SubmissionConfirmation::Unlisted { exhaustive: false } => "No submission with that \
-             correlation identifier was found in the part of the registry's task list this node \
+             task identifier was found in the part of the registry's task list this node \
              read, and the list is longer than that. It may be further on, so the handle could \
              not be checked."
             .to_owned(),
@@ -187,13 +188,13 @@ fn why_unconfirmed(passport_id: &str, confirmation: &SubmissionConfirmation) -> 
 /// given: not empty, bounded, and free of whitespace and control characters.
 fn well_formed(correlation_id: &str) -> bool {
     !correlation_id.is_empty()
-        && correlation_id.chars().count() <= MAX_CORRELATION_ID_CHARS
+        && correlation_id.chars().count() <= MAX_HANDLE_CHARS
         && !correlation_id
             .chars()
             .any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// `POST /api/v1/dpp/{dppId}/registry/handle` — record the correlation identifier
+/// `POST /api/v1/dpp/{dppId}/registry/handle` — record the task identifier
 /// of a submission whose handle this node lost, once the registry shows it to be
 /// the passport's.
 pub async fn record_registry_handle_handler(
@@ -211,8 +212,8 @@ pub async fn record_registry_handle_handler(
     let correlation_id = body.correlation_id.trim();
     if !well_formed(correlation_id) {
         return validation_error(&format!(
-            "correlationId must be the registry's identifier for the submission: not empty, at \
-             most {MAX_CORRELATION_ID_CHARS} characters, and without spaces or control \
+            "correlationId must be the registry's taskId for the submission: not empty, at \
+             most {MAX_HANDLE_CHARS} characters, and without spaces or control \
              characters."
         ));
     }
@@ -300,7 +301,7 @@ mod tests {
         assert!(!well_formed("tab\there"));
         assert!(!well_formed("line\nbreak"));
         assert!(!well_formed("nul\0byte"));
-        assert!(!well_formed(&"x".repeat(MAX_CORRELATION_ID_CHARS + 1)));
-        assert!(well_formed(&"x".repeat(MAX_CORRELATION_ID_CHARS)));
+        assert!(!well_formed(&"x".repeat(MAX_HANDLE_CHARS + 1)));
+        assert!(well_formed(&"x".repeat(MAX_HANDLE_CHARS)));
     }
 }

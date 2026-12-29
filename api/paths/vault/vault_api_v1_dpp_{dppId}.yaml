@@ -72,6 +72,13 @@ put:
             `/carrierSerial`, not ignored, because it is what the label carries.
             The same value is accepted.
 
+            `placedOnMarketDate` is fixed in the same way, because it decides
+            which law governs the product: another date is refused with `422`
+            naming `/placedOnMarketDate`. Any other field that is fixed when the
+            passport is created (`manufacturer`, `materials`, `batchId`,
+            `commodityCode`) is left as it is, so a whole create body can be sent
+            again.
+
             `productGroupData.batteryStatus: waste` is refused with `422`. This
             node release does not expose the versioned `lifeStatus` transition
             route. The transfer route accepts reason `wasteHandover` for the

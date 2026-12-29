@@ -102,6 +102,8 @@ fn sample_passport() -> serde_json::Value {
 /// passport without one has no carrier to print.
 fn sample_passport_with_gtin() -> serde_json::Value {
     let mut p = sample_passport();
+    // The first version of electronics that has a product identifier.
+    p["schemaVersion"] = json!("1.4.0");
     p["productGroupData"] = json!({
         "productGroup": "electronics",
         "productIdentifier": { "scheme": "gs1", "gtin": "09506000134352" }

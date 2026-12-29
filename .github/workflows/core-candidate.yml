@@ -93,8 +93,16 @@ jobs:
       - name: Plugin SDK ABI against the candidate
         working-directory: dpp-engine
         run: |
-          rustup target add wasm32-wasip1
-          cargo build --release --target wasm32-wasip1 \
-            --manifest-path crates/dpp-plugin-host/tests/fixtures/abi-echo/Cargo.toml
+          rustup target add wasm32-unknown-unknown
+          (cd crates/dpp-plugin-host/tests/fixtures/abi-echo && cargo build --release --target wasm32-unknown-unknown)
           cargo nextest run -p dpp-plugin-host --features integration-tests,wasm-fixture-tests \
             --test sdk_abi --no-tests=fail
+      # The plugins themselves, run by this host on a passport that states every field.
+      - name: The candidate's product group plugins
+        working-directory: dpp-engine
+        env:
+          DPP_CORE_DIR: ${{ github.workspace }}/dpp-core
+        run: |
+          (cd "$DPP_CORE_DIR" && just build-plugins)
+          cargo nextest run -p dpp-plugin-host --features core-plugin-tests \
+            --test core_plugins --no-tests=fail

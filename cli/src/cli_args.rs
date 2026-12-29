@@ -254,7 +254,7 @@ pub enum Commands {
     },
     // ── EU registry ──────────────────────────────────────────────────────────
     /// EU registry sync status — the rollup, or one passport's record
-    /// (`odal registry handle` records a submission's correlation identifier
+    /// (`odal registry handle` records a submission's task identifier
     /// for a registration waiting for a person)
     #[command(args_conflicts_with_subcommands = true)]
     Registry {
@@ -1215,7 +1215,7 @@ pub enum SnapshotCommands {
 
 #[derive(Subcommand)]
 pub enum RegistryCommands {
-    /// Record the registry's correlation identifier for a submission this node
+    /// Record the registry's task identifier for a submission this node
     /// lost the handle of — what a registration says it is waiting for a person
     /// to do. The node reads the submission back from the registry and refuses
     /// unless it reports this passport's identifier, so a typo is not recorded.
@@ -1223,8 +1223,9 @@ pub enum RegistryCommands {
     Handle {
         /// Passport ID
         id: String,
-        /// The submission's correlation identifier, as the registry's own
-        /// interface lists it
+        /// The submission's `taskId`, as the registry's own interface lists
+        /// it, not the `correlationId` it also shows
+        #[arg(value_name = "TASK_ID")]
         correlation_id: String,
         /// Output the raw route response instead of a summary
         #[arg(long)]

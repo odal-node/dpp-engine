@@ -1,7 +1,6 @@
 # Minimal `export_plugin!` fixture for the `wasm-fixture-tests` integration test.
-# It is NOT a product group plugin — it exists only to prove that a real SDK-generated
-# Wasm ABI round-trips through the wasmtime host (the other host tests hand-roll
-# WAT and never exercise the macro's linear-memory packing).
+# It is NOT a product group plugin — it exists only to prove that a component built with
+# the SDK runs in this host (the other host tests write their components by hand).
 #
 # Deliberately not a workspace member: the `sdk_abi` test builds it into its own
 # `target/` directory to avoid contention with the workspace target. The empty
@@ -24,7 +23,7 @@ path = "src/lib.rs"
 # the guest is built against the same contract the host links. Bump the two
 # together. A path into a sibling dpp-core checkout built whatever that working
 # tree held, and resolved only from a checkout sitting next to it.
-dpp-plugin-sdk = "0.25.0"
+dpp-plugin-sdk = "0.26.0"
 serde_json     = "1"
 
 [profile.release]

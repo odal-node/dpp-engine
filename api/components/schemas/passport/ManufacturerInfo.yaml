@@ -56,3 +56,35 @@ properties:
     format: uri
     description: did:web URL for the manufacturer
     example: https://ecotech.example.com/.well-known/did.json
+  registeredTradeMark:
+    type:
+      - string
+      - 'null'
+    description: >-
+      Registered trade mark, where the manufacturer identifies itself by one.
+    example: ECOTECH
+  website:
+    type:
+      - string
+      - 'null'
+    description: The manufacturer's web address.
+    example: https://ecotech.example.com
+  email:
+    type:
+      - string
+      - 'null'
+    description: The manufacturer's e-mail address.
+    example: compliance@ecotech.example.com
+  telephone:
+    type:
+      - string
+      - 'null'
+    description: The manufacturer's telephone number, in whatever form it is given.
+    example: +49 30 1234567
+  identifier:
+    description: >-
+      The manufacturer's own unique identifier, whoever the responsible
+      operator is.
+    oneOf:
+      - $ref: ./ActorIdentifier.yaml
+      - type: 'null'

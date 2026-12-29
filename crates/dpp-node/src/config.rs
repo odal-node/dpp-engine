@@ -325,14 +325,12 @@ fn snapshot_provider(
         value,
         country,
     };
-    crate::infra::registry::service_provider_reference(&provider)
-        .validate()
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "SNAPSHOT_PROVIDER_NAME / _SCHEME / _VALUE / _COUNTRY do not describe a service \
+    dpp_registry::validate_service_provider(&provider).map_err(|e| {
+        anyhow::anyhow!(
+            "SNAPSHOT_PROVIDER_NAME / _SCHEME / _VALUE / _COUNTRY do not describe a service \
                  provider the registry would accept: {e}"
-            )
-        })?;
+        )
+    })?;
     Ok(Some(provider))
 }
 

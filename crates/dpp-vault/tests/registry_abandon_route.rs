@@ -355,7 +355,7 @@ async fn a_registration_the_registry_may_hold_is_not_abandoned() {
     let cases: [(SubmissionLookup, u16, &str); 4] = [
         (
             SubmissionLookup::Found {
-                correlation_id: "CORR-7".into(),
+                task_id: "CORR-7".into(),
                 report: SubmissionReport::Processing,
             },
             409,
@@ -363,7 +363,7 @@ async fn a_registration_the_registry_may_hold_is_not_abandoned() {
         ),
         (
             SubmissionLookup::Ambiguous {
-                candidates: vec!["CORR-1".into(), "CORR-2".into()],
+                task_ids: vec!["CORR-1".into(), "CORR-2".into()],
             },
             409,
             "CORR-2",

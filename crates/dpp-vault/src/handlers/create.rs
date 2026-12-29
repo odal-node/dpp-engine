@@ -232,6 +232,8 @@ pub fn assemble_passport(
         // never again: it is protected from a patch, and an amendment carries
         // it forward (see `amend`).
         carrier_serial: body.carrier_serial,
+        content_specifications: Default::default(),
+        left_out: Default::default(),
     };
 
     Ok(passport)
@@ -430,6 +432,29 @@ mod schema_validation {
             voltage_temperature_range: None,
             waste_battery_information: None,
             due_diligence_operator_scope: None,
+            eu_declaration_of_conformity_document: None,
+            dismantling_information_document: None,
+            spare_parts_document: None,
+            safety_measures_document: None,
+            test_report_document: None,
+            waste_battery_management: None,
+            chemical_symbols: None,
+            detailed_composition: None,
+            extinguishing_agent: None,
+            cycle_life_reference_test: None,
+            not_in_use_temperature_range_test: None,
+            cycle_life_discharge_c_rate: None,
+            battery_product_number: None,
+            battery_other_identification_element: None,
+            certified_usable_energy_kwh: None,
+            power_to_energy_ratio_w_per_wh: None,
+            initial_self_discharge_rate: None,
+            due_diligence_assurances: None,
+            carbon_footprint_declaration: None,
+            minimal_voltage_temperature_range: None,
+            nominal_voltage_temperature_range: None,
+            maximum_voltage_temperature_range: None,
+            separate_collection_symbol_applied: None,
         }))
     }
 

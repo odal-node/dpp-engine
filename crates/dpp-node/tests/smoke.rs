@@ -2091,7 +2091,7 @@ fn template_with_blank_cell(csv: &str, column: &str) -> String {
     format!("{header}\n{}\n", cells.join(","))
 }
 
-/// A battery placed from 18 August 2027 goes through the whole due diligence
+/// A battery placed from 18 August 2028 goes through the whole due diligence
 /// path an operator takes: the served template, the importer, the vault's create,
 /// and core's publish gate. The template's example is that battery, so it
 /// publishes with its placing date and its declaration.
@@ -2138,7 +2138,7 @@ async fn a_battery_placed_from_the_due_diligence_date_imports_and_publishes_with
         .json()
         .await
         .expect("read response is JSON");
-    assert_eq!(stored["placedOnMarketDate"], "2027-09-01", "{stored}");
+    assert_eq!(stored["placedOnMarketDate"], "2028-09-01", "{stored}");
     assert_eq!(
         stored["productGroupData"]["dueDiligenceOperatorScope"], "subject",
         "{stored}"

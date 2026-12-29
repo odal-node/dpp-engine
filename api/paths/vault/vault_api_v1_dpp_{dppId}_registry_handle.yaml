@@ -2,7 +2,7 @@ post:
   operationId: recordDppRegistryHandle
   summary: Record the registry's handle for a submission this node lost it for
   description: |
-    Records the correlation identifier of a passport's registry submission, for a
+    Records the task identifier of a passport's registry submission, for a
     registration that is waiting for a person.
 
     The node's drain recovers a lost handle itself where it can, by the unique
@@ -12,7 +12,7 @@ post:
     placed, and an adapter that cannot look a submission up. A row in one of them
     stays `submitted` and says why in `message` on
     `GET /vault/api/v1/dpp/{dppId}/registry`. Someone who has read the right
-    correlation identifier off the registry's own interface gives it to the row
+    task identifier off the registry's own interface gives it to the row
     here.
 
     **The handle is checked, not taken on trust.** The submission it names is
@@ -85,7 +85,7 @@ post:
         The registration is not in a state that takes a handle. The detail says
         which: the registry has not accepted the submission yet, so there is no
         handle to record; it has already ruled, so none is needed; or the row
-        already holds a different correlation identifier, which is never
+        already holds a different task identifier, which is never
         overwritten.
       content:
         application/problem+json:

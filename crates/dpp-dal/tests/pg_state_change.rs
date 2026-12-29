@@ -51,6 +51,11 @@ fn passport(status: PassportStatus) -> Passport {
             electronic_address: None,
             country: None,
             did_web_url: None,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: vec![],
         co2e_per_unit: None,
@@ -83,6 +88,8 @@ fn passport(status: PassportStatus) -> Passport {
         facility: None,
         seal: None,
         carrier_serial: None,
+        content_specifications: Default::default(),
+        left_out: Default::default(),
     }
 }
 
@@ -696,6 +703,8 @@ fn handover(id: PassportId, to: &str) -> TransferRecord {
         rejected_at: None,
         cancelled_at: None,
         notes: None,
+        effective_at: None,
+        evidence_refs: None,
     }
 }
 
@@ -1135,6 +1144,7 @@ async fn a_patch_stores_the_determination_beside_the_delta_and_archives_the_old_
                 id: draft.id,
                 delta: serde_json::json!({ "productName": "Renamed" }),
                 determination: Some(determination(2.0, Some("ruleset@2"))),
+                schema_version: None,
             },
             draft.id,
         ))
@@ -1186,6 +1196,7 @@ async fn a_patch_with_no_determination_removes_the_stored_one() {
                 id: draft.id,
                 delta: serde_json::json!({ "productName": "Renamed" }),
                 determination: None,
+                schema_version: None,
             },
             draft.id,
         ))

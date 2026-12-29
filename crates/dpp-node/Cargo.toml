@@ -77,6 +77,8 @@ s3 = ["dep:aws-sdk-s3"]
 # Pulls in `s3` so the S3-backed integration tests (crates/dpp-node/tests/s3_backup.rs)
 # exercise the real adapter, not just NoOpBackup.
 integration-tests = ["s3"]
+# Runs the node with the plugins of the dpp-core checkout that `DPP_CORE_DIR` names.
+core-plugin-tests = []
 
 [dev-dependencies]
 # The shared Postgres harness the integration suites use. `test-harness` is a
@@ -88,8 +90,9 @@ dpp-dal        = { path = "../dpp-dal", features = ["test-harness"] }
 # coverage gets away with scanning `router.rs` as text; a struct's wire shape
 # cannot be read that way and must come from serde.
 dpp-resolver   = { path = "../dpp-resolver" }
+# A made-up plugin, for the tests that boot a node with plugins.
+dpp-plugin-host = { path = "../dpp-plugin-host", features = ["test-harness"] }
 serial_test    = "4"
-wat            = "1"
 futures        = "0.3"
 # To corrupt a real seal's signature in the seal-audit test. Garbage bytes are
 # classified `unknown` — correctly, since nothing could be checked — so a seal
@@ -128,6 +131,7 @@ hmac           = { workspace = true }
 # restrictive permissions and removes it on drop, which `std::env::temp_dir()`
 # does neither of.
 tempfile       = "3"
+jsonschema     = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 # The console opens only on a terminal, so its test gives it a pseudo-terminal.

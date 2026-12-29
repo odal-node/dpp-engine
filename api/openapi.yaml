@@ -101,6 +101,8 @@ components:
       $ref: components/schemas/passport/ManufacturerInfo.yaml
     FacilitySnapshot:
       $ref: components/schemas/passport/FacilitySnapshot.yaml
+    ActorIdentifier:
+      $ref: components/schemas/passport/ActorIdentifier.yaml
     MaterialEntry:
       $ref: components/schemas/passport/MaterialEntry.yaml
     ProductGroupData:
@@ -183,6 +185,8 @@ components:
       $ref: components/schemas/passport-reports/TreeNodeReport.yaml
     TransferRecord:
       $ref: components/schemas/transfer/TransferRecord.yaml
+    TransferEvidenceRef:
+      $ref: components/schemas/transfer/TransferEvidenceRef.yaml
     ResponsibleOperator:
       $ref: components/schemas/transfer/ResponsibleOperator.yaml
     OperatorRole:

@@ -28,3 +28,14 @@ properties:
       rather than merely what it hopes for.
   address:
     type: string
+  locality:
+    type: string
+    description: The town or city of the facility.
+    example: Hamburg
+  region:
+    type: string
+    description: The state, province or other area below the country.
+    example: HH
+  identifier:
+    description: The facility's identifier in a typed scheme, beside `scheme` and `value`.
+    $ref: ./ActorIdentifier.yaml

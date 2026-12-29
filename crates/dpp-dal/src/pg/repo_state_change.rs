@@ -101,9 +101,12 @@ impl PgStateChangeLog {
                 id,
                 delta,
                 determination,
+                schema_version,
             } => {
+                let determination = determination.as_ref();
+                let version = schema_version.as_deref();
                 self.passports
-                    .patch_with_determination_in_tx(tx, id, delta, determination.as_ref())
+                    .patch_with_determination_in_tx(tx, id, delta, determination, version)
                     .await
             }
         }

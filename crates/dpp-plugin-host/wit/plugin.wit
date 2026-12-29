@@ -1,0 +1,133 @@
+/// The contract between a product group plugin and the program that runs it.
+///
+/// A plugin is a WebAssembly component that exports `product-group` and imports
+/// nothing. It computes, and has no way to do anything else: no files, network,
+/// clock, random numbers or log. A host refuses a plugin that asks for any.
+///
+/// The version is part of the exported name, so a host knows which contract a
+/// plugin was built for before it runs any of the plugin's code.
+///
+/// Within a major version nothing declared here changes, because every type is
+/// compared field by field when a plugin is loaded. A minor version may add
+/// another interface beside this one.
+package odal:plugin@2.0.0;
+
+interface product-group {
+    /// What a plugin says about itself.
+    record descriptor {
+        /// The product group the plugin serves, for example `battery`.
+        product-group: string,
+        /// Human-readable name of the plugin.
+        name: string,
+        /// Semantic version of the plugin itself.
+        version: string,
+        /// What the plugin does, in a sentence.
+        description: string,
+        /// SPDX licence identifier.
+        license: string,
+        /// Who made the plugin.
+        author: string,
+        /// Where its documentation or source is.
+        homepage: option<string>,
+        /// The versions of the product group's schema the plugin accepts.
+        schemas: list<schema-range>,
+    }
+
+    /// An inclusive range of schema versions, each a semantic version.
+    record schema-range {
+        min-version: string,
+        max-version: string,
+    }
+
+    /// What the host knows about a product that its data does not state.
+    ///
+    /// It comes beside the data and never inside it, so the data a plugin is given is
+    /// the data a passport holds.
+    record context {
+        /// The date whose law governs the product, `YYYY-MM-DD`: the day it was
+        /// placed on the market. Absent when the host does not know it. Never
+        /// today's date in its place, because that would judge a product by a law
+        /// that does not apply to it.
+        law-in-force-on: option<string>,
+        /// The version of the product group's schema the data is written in.
+        schema-version: option<string>,
+    }
+
+    /// The outcome of an assessment.
+    enum compliance-status {
+        compliant,
+        non-compliant,
+        not-assessed,
+        passthrough-no-validation,
+        not-implemented,
+    }
+
+    /// One thing an assessment found.
+    record finding {
+        /// Stable machine-readable code.
+        code: string,
+        /// JSON pointer to the field, or empty when no single field is meant.
+        field: string,
+        /// What was found, for a person.
+        message: string,
+    }
+
+    /// A named number. The value is finite: a host refuses a result that holds
+    /// anything else.
+    record metric {
+        name: string,
+        value: f64,
+    }
+
+    /// What `calculate-metrics` returns.
+    record assessment {
+        /// `non-compliant` when there is a violation, and only then. A host refuses a
+        /// result where the two disagree, because nobody can say what was broken.
+        status: compliance-status,
+        /// Each name appears once. A host refuses a result that repeats one, because
+        /// nothing says which value was meant.
+        metrics: list<metric>,
+        /// What breaks a law that governs the product, one finding each.
+        violations: list<finding>,
+        /// What a person should know and no governing law forbids.
+        warnings: list<finding>,
+        /// Anything else the plugin reports, as JSON text.
+        extra: option<string>,
+    }
+
+    /// Why one field was refused.
+    record field-error {
+        /// JSON pointer to the field.
+        field: string,
+        /// Stable machine-readable code.
+        code: string,
+        /// What is wrong, for a person.
+        message: string,
+    }
+
+    /// Why a call failed.
+    variant plugin-error {
+        /// The input could not be read at all.
+        invalid-input(string),
+        /// The input was read, and these fields are wrong.
+        validation-errors(list<field-error>),
+        /// The input is valid and the calculation still failed.
+        calculation(string),
+        /// The plugin does not accept data in this schema version.
+        unsupported-schema-version(string),
+        /// A fault of the plugin itself.
+        internal(string),
+    }
+
+    describe: func() -> descriptor;
+
+    /// Checks product data, which is JSON text, and returns every failure at once.
+    validate: func(data: string, context: context) -> result<_, plugin-error>;
+
+    /// Assesses product data. Data that `validate` would refuse is refused here too.
+    calculate-metrics: func(data: string, context: context) -> result<assessment, plugin-error>;
+}
+
+world product-group-plugin {
+    export product-group;
+}

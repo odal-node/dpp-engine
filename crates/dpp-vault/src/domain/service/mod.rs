@@ -527,6 +527,7 @@ impl PassportService {
                 id,
                 delta,
                 determination,
+                schema_version,
             }) => {
                 let mut patched = self.repo.patch_fields(id, delta).await?;
                 // The port refuses `complianceResult` in a delta, so the
@@ -537,8 +538,16 @@ impl PassportService {
                 // built on in-memory ports.
                 let as_json =
                     |d: &Option<dpp_domain::ComplianceResult>| serde_json::to_value(d).ok();
+                let mut rewrite = false;
+                if let Some(version) = schema_version {
+                    patched.schema_version = version;
+                    rewrite = true;
+                }
                 if as_json(&patched.compliance_result) != as_json(&determination) {
                     patched.compliance_result = determination;
+                    rewrite = true;
+                }
+                if rewrite {
                     patched = self.repo.update(patched).await?;
                 }
                 Some(patched)
@@ -809,6 +818,16 @@ mod separate_commit_tests {
 
     #[async_trait]
     impl RegistrySyncOutbox for CaptureRegistryOutbox {
+        async fn resubmit(
+            &self,
+            _: PassportId,
+            _: &str,
+            _: serde_json::Value,
+            _: String,
+        ) -> Result<(), DppError> {
+            Ok(())
+        }
+
         async fn commit_publish(
             &self,
             passport: &Passport,
@@ -1092,6 +1111,11 @@ mod snapshot_render_tests {
                 electronic_address: None,
                 country: None,
                 did_web_url: None,
+                registered_trade_mark: None,
+                website: None,
+                email: None,
+                telephone: None,
+                identifier: None,
             },
             materials: vec![],
             co2e_per_unit: None,
@@ -1124,6 +1148,8 @@ mod snapshot_render_tests {
             facility: None,
             seal: None,
             carrier_serial: None,
+            content_specifications: Default::default(),
+            left_out: Default::default(),
         }
     }
 

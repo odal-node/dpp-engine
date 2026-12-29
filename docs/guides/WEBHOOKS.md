@@ -160,14 +160,14 @@ calendar's entry for the obligation:
 ```json
 {
   "version": 1,
-  "eventId": "0130b7e4-81bd-56c8-9598-1a9a287fa8e5",
+  "eventId": "3739e48f-35f9-51b9-84a6-9c9f857c6f76",
   "eventType": "dpp.obligation.upcoming",
-  "timestamp": "2027-07-19T00:00:00Z",
+  "timestamp": "2028-07-19T00:00:00Z",
   "operatorId": "self_hosted",
   "data": {
     "obligation": {
       "id": "battery.due-diligence-report",
-      "date": "2027-08-18",
+      "date": "2028-08-18",
       "kind": "contentRequirement",
       "citation": "Regulation (EU) 2023/1542 Art. 48(1), as replaced by Regulation (EU) 2025/1561, and Annex XIII point 1(d)",
       "summary": "The passport of a battery placed on the market from this date carries the address of its operator's due diligence report, unless Art. 47 takes the operator or the battery out of the due diligence chapter.",

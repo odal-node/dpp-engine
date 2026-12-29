@@ -54,20 +54,20 @@ async fn two_instances_over_one_database_announce_each_notice_once() {
         .await
         .expect("create subscription");
 
-    // The ledger began in May. On 20 July the battery due-diligence report,
-    // which takes effect on 18 August, has its 90-day notice (20 May, already
-    // due) and its 30-day notice (19 July) to announce.
+    // The ledger began in May. On 20 July the two battery obligations that take
+    // effect on 18 August each have a 90-day notice (20 May, already due) and a
+    // 30-day notice (19 July) to announce.
     let first = PgObligationNoticeRepo::new(pg.dal.clone());
     let second = PgObligationNoticeRepo::new(pg.dal.clone());
     first
-        .ensure_active_since(day(2027, 5, 1))
+        .ensure_active_since(day(2028, 5, 1))
         .await
         .expect("start the ledger");
 
     let calendar = ObligationCalendar::new();
     let bus_a = RecordingBus::default();
     let bus_b = RecordingBus::default();
-    let today = day(2027, 7, 20);
+    let today = day(2028, 7, 20);
     let (a, b) = tokio::join!(
         run_pass(&first, &bus_a, &calendar, today, &[90, 30, 7]),
         run_pass(&second, &bus_b, &calendar, today, &[90, 30, 7]),
@@ -75,26 +75,26 @@ async fn two_instances_over_one_database_announce_each_notice_once() {
 
     assert_eq!(
         a.unwrap() + b.unwrap(),
-        2,
-        "the two notices are recorded between the two instances, not twice"
+        4,
+        "the four notices are recorded between the two instances, not twice"
     );
     assert_eq!(
         bus_a.0.lock().unwrap().len() + bus_b.0.lock().unwrap().len(),
-        2,
+        4,
         "and each is published by the instance that recorded it"
     );
     assert_eq!(
         webhooks.due(10).await.unwrap().len(),
-        2,
+        4,
         "and each is queued for delivery once"
     );
 
-    // A pass later the same day finds both already recorded.
+    // A pass later the same day finds all of them already recorded.
     assert_eq!(
         run_pass(&first, &bus_a, &calendar, today, &[90, 30, 7])
             .await
             .unwrap(),
         0
     );
-    assert_eq!(webhooks.due(10).await.unwrap().len(), 2);
+    assert_eq!(webhooks.due(10).await.unwrap().len(), 4);
 }

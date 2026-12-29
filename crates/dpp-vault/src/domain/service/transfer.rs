@@ -75,6 +75,8 @@ impl PassportService {
             rejected_at: None,
             cancelled_at: None,
             notes,
+            effective_at: None,
+            evidence_refs: None,
         };
         // This node signs the canonical handover terms, for the outgoing operator.
         let payload = record.signing_payload();

@@ -41,7 +41,10 @@ properties:
       $ref: ./ComplianceFinding.yaml
   rulesetVersion:
     type: string
-    description: Version of the resolved calculation ruleset, when one ran.
+    description: >-
+      What made the determination, and its version: the calculation ruleset, or the
+      product group plugin.
+    example: product-group-battery@0.26.0
   assessedAt:
     type: string
     format: date-time

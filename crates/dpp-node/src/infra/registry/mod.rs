@@ -8,7 +8,10 @@ mod token;
 
 pub use client::EuRegistrySync;
 pub use config::EuRegistrySyncConfig;
-pub use mapping::service_provider_reference;
 
+#[cfg(all(test, feature = "integration-tests"))]
+mod drained;
+#[cfg(test)]
+mod published;
 #[cfg(test)]
 mod tests;

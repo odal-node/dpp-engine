@@ -114,9 +114,10 @@ export ODAL_TEST_S3_SECRET_KEY="$secret_key"
 # Built here, before any coverage flag is in the environment: the wasm guest cannot
 # be instrumented.
 step "wasm fixture"
-rustup target list --installed | grep -qx wasm32-wasip1 || rustup target add wasm32-wasip1
-cargo build --release --target wasm32-wasip1 \
-    --manifest-path crates/dpp-plugin-host/tests/fixtures/abi-echo/Cargo.toml
+rustup target list --installed | grep -qx wasm32-unknown-unknown || rustup target add wasm32-unknown-unknown
+# From its own directory, whose .cargo/config.toml selects the linker.
+(cd crates/dpp-plugin-host/tests/fixtures/abi-echo &&
+    cargo build --release --target wasm32-unknown-unknown)
 
 step "clean"
 cargo llvm-cov clean --workspace

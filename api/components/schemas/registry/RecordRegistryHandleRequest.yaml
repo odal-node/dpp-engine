@@ -1,7 +1,8 @@
 type: object
 description: >-
-  The correlation identifier of a passport's registry submission, as the
-  registry's own interface lists it.
+  The task identifier of a passport's registry submission, as the
+  registry's own interface lists it. This is the `taskId`
+  of the registry's responses, not the `correlationId` they also carry.
 required:
   - correlationId
 additionalProperties: false
@@ -12,6 +13,6 @@ properties:
     maxLength: 200
     pattern: '^\S+$'
     description: >-
-      The registry's identifier for the submission. Not empty, at most 200
+      The registry's `taskId` for the submission. Not empty, at most 200
       characters, and without whitespace or control characters. It is checked
       against the registry before it is recorded.

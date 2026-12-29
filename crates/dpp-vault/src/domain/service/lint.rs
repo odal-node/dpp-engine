@@ -28,7 +28,7 @@ pub(super) fn compute_lint(passport: &Passport) -> Option<LintResult> {
     let mut result = passport
         .product_group_data
         .as_ref()
-        .map(LintResult::compute);
+        .map(dpp_domain::lint::run_lint_pack);
 
     for finding in [
         life_status_finding(passport),
@@ -102,7 +102,7 @@ pub(super) fn drop_unstated_notice(passport: &mut Passport) {
 ///
 /// The check is envelope-level, so the product-group lint pack cannot see it:
 /// `life_status` and `derived_from` are fields every product group carries, and
-/// `LintResult::compute` is handed only `product_group_data`.
+/// `run_lint_pack` is handed only `product_group_data`.
 ///
 /// Advisory rather than a refusal at create, which is what `dpp-core` asks for —
 /// the status is stored and then checked, because Art. 77(7) permits several
@@ -367,7 +367,7 @@ mod tests {
 
     /// The check must not depend on the passport having product group data.
     ///
-    /// `LintResult::compute` is handed only `product_group_data`, so the obvious
+    /// `run_lint_pack` is handed only `product_group_data`, so the obvious
     /// wiring — append to whatever the pack produced — reports nothing at all
     /// for a passport that carries none. That is a fail-open: the envelope
     /// fields are there and contradict each other either way.
@@ -481,7 +481,7 @@ mod svhc_reaches_the_lint_result {
     //! ✅ COMPLIANCE-PIN: REACH (Reg. (EC) No 1907/2006) Art. 33, and Art. 33(1)'s
     //! 0.1% w/w threshold.
     //!
-    //! 🚨 These fire from **core**, inside `LintResult::compute`, without this
+    //! 🚨 These fire from **core**, inside `run_lint_pack`, without this
     //! repo asking. That is the whole reason to pin them: a check nobody here
     //! called can stop arriving without anything here changing, and the way it
     //! would show is a passport that looks cleaner than it is.

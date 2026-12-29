@@ -7,6 +7,9 @@
 // Each suite uses its own part of this.
 #![allow(dead_code)]
 
+#[cfg(feature = "core-plugin-tests")]
+pub mod core_plugins;
+
 use std::fs;
 use std::net::{TcpListener, UdpSocket};
 use std::path::PathBuf;
@@ -15,7 +18,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use reqwest::{Method, StatusCode};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The local admin every node here is started with. Its password is new each time.
 pub const ADMIN_USER: &str = "node-process-admin";
@@ -204,6 +207,42 @@ impl Node {
             .request(method.clone(), self.url(path))
             .basic_auth(ADMIN_USER, Some(&self.admin_password));
         self.send(request, &method, path, body).await
+    }
+
+    /// What a node must know about its operator before it publishes.
+    pub async fn state_the_operator(&self) {
+        for (method, path, body) in [
+            (
+                Method::PATCH,
+                "/vault/api/v1/operator",
+                json!({
+                    "legalName": "Example GmbH",
+                    "contactEmail": "dpp@example.com",
+                    "address": "Example Str. 1, Berlin",
+                    "country": "DE",
+                    "responsibility": { "role": "manufacturer", "basis": "marketSurveillanceArt4" },
+                }),
+            ),
+            (
+                Method::POST,
+                "/vault/api/v1/facilities",
+                json!({
+                    "name": "Default Plant",
+                    "identifierScheme": "gln",
+                    "identifierValue": "4012345000009",
+                    "country": "DE",
+                    "isDefault": true,
+                }),
+            ),
+            (
+                Method::POST,
+                "/vault/api/v1/operator-identifiers",
+                json!({ "scheme": "lei", "value": "529900T8BM49AURSDO55", "isPrimary": true }),
+            ),
+        ] {
+            let (status, answer) = self.admin(method, path, Some(body)).await;
+            assert!(status.is_success(), "{path}: {status} {answer}");
+        }
     }
 
     /// A request with an API key.

@@ -36,9 +36,20 @@
     "hazardousSubstances": [
       { "name": "Potassium hydroxide", "casNumber": "1310-58-3", "concentrationPct": 3.0 }
     ],
-    "usableExtinguishingAgent": "Water, CO2, or dry powder",
-    "markingInformation": "Separate-collection symbol per Art. 13(4); capacity 2000 mAh; rechargeable",
-    "wasteBatteryInformation": "Return spent cells to any retailer collection box. Do not incinerate. Producer registration DE-BATT-00457.",
+    "extinguishingAgent": { "en-IE": "Water, CO2, or dry powder" },
+    "separateCollectionSymbolApplied": true,
+    "wasteBatteryManagement": {
+      "endUserRoleInWastePrevention": { "en-IE": "Recharge the cells instead of replacing them. They last about 1000 cycles." },
+      "endUserRoleInSeparateCollection": { "en-IE": "Never put spent cells in household waste. Use the collection box of a retailer." },
+      "separateCollectionPoints": { "en-IE": "Every retailer that sells portable batteries, and municipal collection points." },
+      "takeBackCollectionPoints": { "en-IE": "Retailers take spent cells back free of charge." },
+      "preparationForReuseFacilities": { "en-IE": "None: portable cells are recycled." },
+      "preparationForRepurposingFacilities": { "en-IE": "None: portable cells are recycled." },
+      "wasteBatteryTreatmentFacilities": { "en-IE": "Treatment by a permitted recycler under contract with the producer." },
+      "wasteBatterySafetyInstructions": { "en-IE": "Do not burn or open. Cover the terminals of loose cells." },
+      "batteryLabelSymbolMeaning": { "en-IE": "The crossed-out wheeled bin means that the battery is collected separately from other waste." },
+      "batterySubstancesImpact": { "en-IE": "Nickel compounds can cause allergies and cancer and harm life in water. The electrolyte is corrosive." }
+    },
     "batteryStatus": "original"
   }
 }

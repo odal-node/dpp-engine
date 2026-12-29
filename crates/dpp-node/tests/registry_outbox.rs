@@ -77,6 +77,11 @@ fn draft_passport() -> Passport {
             electronic_address: None,
             country: None,
             did_web_url: None,
+            registered_trade_mark: None,
+            website: None,
+            email: None,
+            telephone: None,
+            identifier: None,
         },
         materials: vec![],
         co2e_per_unit: None,
@@ -126,9 +131,13 @@ fn draft_passport() -> Passport {
             country: "DE".into(),
             address: None,
             identifier: None,
+            locality: None,
+            region: None,
         }),
         seal: None,
         carrier_serial: None,
+        content_specifications: Default::default(),
+        left_out: Default::default(),
     }
 }
 
@@ -185,6 +194,8 @@ enum Outcome {
     Registered,
     /// Poll: the registry refused the submission.
     Rejected,
+    /// Poll: the registry failed to process the submission, and ruled on nothing.
+    Failed,
     /// Poll: the registry has not finished checking.
     Processing,
     /// Poll: the registry reported a state this node has no name for.
@@ -232,9 +243,9 @@ impl RegistrySyncPort for MockPort {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match self.outcome {
             Outcome::Accepted => Ok(SubmissionAcknowledgement::Accepted {
-                correlation_id: CORRELATION_ID.into(),
+                task_id: CORRELATION_ID.into(),
             }),
-            Outcome::Held => Ok(SubmissionAcknowledgement::AlreadyHeld),
+            Outcome::Held => Ok(SubmissionAcknowledgement::KeyReused),
             Outcome::Invalid => Err(DppError::Validation(
                 "EU registry payload failed validation: the operator identifier scheme 'vat' \
                  has no EN 18219 clause 6 route in this build"
@@ -256,6 +267,9 @@ impl RegistrySyncPort for MockPort {
             }),
             Outcome::Rejected => Ok(SubmissionReport::Refused {
                 reason: "the registry refused the submission: NOT_RESOLVABLE_UPI".into(),
+            }),
+            Outcome::Failed => Ok(SubmissionReport::Failed {
+                reason: "the validator was not available [TECHNICAL_ERROR]".into(),
             }),
             Outcome::Processing => Ok(SubmissionReport::Processing),
             Outcome::Unrecognised => Ok(SubmissionReport::Unrecognised {
@@ -518,6 +532,15 @@ struct RulingsAreNotRecorded(PgRegistrySyncRepo);
 
 #[async_trait]
 impl RegistrySyncOutbox for RulingsAreNotRecorded {
+    async fn resubmit(
+        &self,
+        id: PassportId,
+        failed: &str,
+        payload: serde_json::Value,
+        message: String,
+    ) -> Result<(), DppError> {
+        self.0.resubmit(id, failed, payload, message).await
+    }
     async fn commit_publish(
         &self,
         passport: &Passport,
@@ -1089,7 +1112,7 @@ async fn a_lost_handle_is_recovered_and_the_ruling_applied() {
         Outcome::Held,
         Outcome::Processing,
         SubmissionLookup::Found {
-            correlation_id: CORRELATION_ID.into(),
+            task_id: CORRELATION_ID.into(),
             report: SubmissionReport::Registered {
                 registration_id: REGISTRATION_ID.into(),
             },
@@ -1126,7 +1149,7 @@ async fn a_lost_handle_found_while_still_being_checked_is_polled_next() {
         Outcome::Held,
         Outcome::Registered,
         SubmissionLookup::Found {
-            correlation_id: CORRELATION_ID.into(),
+            task_id: CORRELATION_ID.into(),
             report: SubmissionReport::Processing,
         },
     );
@@ -1168,7 +1191,7 @@ async fn an_ambiguous_lost_handle_is_not_guessed() {
         Outcome::Held,
         Outcome::Registered,
         SubmissionLookup::Ambiguous {
-            candidates: vec!["CORR-OLD".into(), "CORR-NEW".into()],
+            task_ids: vec!["CORR-OLD".into(), "CORR-NEW".into()],
         },
     );
     let stats = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
@@ -1219,7 +1242,7 @@ async fn a_handle_recorded_by_hand_is_polled_and_ruled_on_by_the_drain() {
         Outcome::Held,
         Outcome::Registered,
         SubmissionLookup::Ambiguous {
-            candidates: vec!["CORR-OLD".into(), CORRELATION_ID.into()],
+            task_ids: vec!["CORR-OLD".into(), CORRELATION_ID.into()],
         },
     );
     drain_once(&outbox, &blind, None, 10, &CancellationToken::new()).await;
@@ -1645,7 +1668,7 @@ async fn a_handleless_row_from_an_earlier_pass_is_recovered_from_its_payload() {
         Outcome::Held,
         Outcome::Processing,
         SubmissionLookup::Found {
-            correlation_id: CORRELATION_ID.into(),
+            task_id: CORRELATION_ID.into(),
             report: SubmissionReport::Processing,
         },
     );
@@ -1723,6 +1746,50 @@ async fn a_registration_that_cannot_be_written_down_is_not_counted_and_is_asked_
     assert_eq!((stats.registered, stats.retried), (1, 0), "{stats:?}");
     assert_eq!(polls.load(Ordering::SeqCst), 2, "asked again");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "and submitted once");
+}
+
+/// A submission the registry could not process was not refused, so nobody has to correct
+/// anything: it is submitted again. Under a new key, because the old one is answered with the
+/// task that failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submission_the_registry_could_not_process_is_submitted_again() {
+    let _c = start_pg().await;
+    let dal = _c.dal.clone();
+    let outbox: Arc<dyn RegistrySyncOutbox> = Arc::new(PgRegistrySyncRepo::new(dal.clone()));
+    let id = create_and_publish(&dal, &outbox).await;
+    let key = |row: &dpp_types::RegistrySyncRow| row.payload.as_ref().unwrap()["requestId"].clone();
+    let first = outbox.pending_for(id).await.unwrap().unwrap();
+
+    let (port, calls, polls) = mock_with_poll(Outcome::Accepted, Outcome::Failed);
+    drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
+    make_due(&dal, id).await;
+    let stats = drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
+
+    assert_eq!((stats.retried, stats.rejected, stats.registered), (1, 0, 0));
+    let row = outbox.pending_for(id).await.unwrap().unwrap();
+    assert_eq!(row.status, RegistrySyncStatus::Pending);
+    assert_eq!(
+        row.registry_id, None,
+        "the task that failed is not asked again"
+    );
+    let message = row.message.as_deref().unwrap();
+    assert!(message.contains("TECHNICAL_ERROR"), "{message}");
+    assert_ne!(key(&row), key(&first));
+    let without_key = |row: &dpp_types::RegistrySyncRow| {
+        let mut payload = row.payload.clone().unwrap();
+        payload.as_object_mut().unwrap().remove("requestId");
+        payload
+    };
+    assert_eq!(
+        without_key(&row),
+        without_key(&first),
+        "only the key changes"
+    );
+
+    make_due(&dal, id).await;
+    drain_once(&outbox, &port, None, 10, &CancellationToken::new()).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "it was submitted again");
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
 }
 
 // ─── reconciliation: published passports nobody is tracking ──────────────────
@@ -1886,4 +1953,23 @@ async fn a_never_verified_operator_also_holds_the_drain() {
     drain_once(&outbox, &port, Some(&never), 50, &CancellationToken::new()).await;
 
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// Two passes over one row can both read the same failed task. The slower one must not take
+/// back the handle of the task that has replaced it.
+#[tokio::test]
+async fn a_failure_of_an_earlier_task_leaves_its_replacement_alone() {
+    let pg = start_pg().await;
+    let outbox: Arc<dyn RegistrySyncOutbox> = Arc::new(PgRegistrySyncRepo::new(pg.dal.clone()));
+    let id = create_and_publish(&pg.dal, &outbox).await;
+    outbox.mark_submitted(id, "TASK-2".into()).await.unwrap();
+
+    let late = outbox
+        .resubmit(id, "TASK-1", serde_json::json!({}), "TASK-1 failed".into())
+        .await;
+
+    assert!(late.is_err(), "there is no row waiting on TASK-1");
+    let row = outbox.pending_for(id).await.unwrap().unwrap();
+    assert_eq!(row.status, RegistrySyncStatus::Submitted);
+    assert_eq!(row.registry_id.as_deref(), Some("TASK-2"));
 }

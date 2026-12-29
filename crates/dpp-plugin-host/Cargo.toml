@@ -19,7 +19,6 @@ dpp-plugin-traits = { workspace = true }
 dpp-common        = { path = "../dpp-common" }
 
 wasmtime      = { workspace = true }
-wasmtime-wasi = { workspace = true }
 chrono        = { workspace = true }
 serde_json    = { workspace = true }
 anyhow        = { workspace = true }
@@ -29,16 +28,30 @@ ed25519-dalek = { workspace = true }
 base64        = { workspace = true }
 sha2          = { workspace = true }
 
+# The made-up plugin of `test-harness`. The two `wit-` crates are what `wasmtime` itself
+# reads the interface file with, at the version it uses.
+wat           = { version = "1", optional = true }
+wit-component = { version = "0.254", optional = true }
+wit-parser    = { version = "0.254", optional = true }
+
 [features]
+# `support`: a made-up plugin, for tests of a crate that loads plugins through this one.
+# Only ever enabled from a `[dev-dependencies]` entry.
+test-harness = ["dep:wat", "dep:wit-component", "dep:wit-parser"]
 integration-tests = []
-# Compiles the `tests/fixtures/abi-echo` crate to wasm32-wasip1 at test time and
-# drives the real SDK-generated ABI through the host. Off by default because it
-# requires the wasm32-wasip1 target and a nested cargo build.
+# Compiles the `tests/fixtures/abi-echo` crate to a component at test time and runs it
+# in the host. Off by default because it requires the wasm32-unknown-unknown target and a
+# nested cargo build.
 wasm-fixture-tests = []
+# Runs the plugins of the dpp-core checkout that `DPP_CORE_DIR` names. Off by default
+# because it requires that checkout with its plugins built.
+core-plugin-tests = []
 
 [dev-dependencies]
 uuid      = { workspace = true }
 wat       = "1"
+wit-component = "0.254"
+wit-parser    = "0.254"
 tempfile  = "3"
 tracing-subscriber = { workspace = true }
 criterion = { workspace = true }

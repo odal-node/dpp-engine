@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use dpp_domain::passport::PassportId;
-use dpp_registry::RegistryStatusCode;
 use uuid::Uuid;
 
 use dpp_domain::DppError;
@@ -21,8 +20,9 @@ use super::config::EuRegistrySyncConfig;
 use super::mapping::{
     facility_identifier_for, item_id_for, level_for, operator_identifier_for, product_id_for,
 };
+use super::published::{Published, Ruling};
 use super::token::CachedToken;
-use dpp_registry::StatusResponse;
+use dpp_registry::RegistrationDetails;
 
 #[test]
 fn sandbox_config_has_correct_defaults() {
@@ -37,58 +37,45 @@ fn sandbox_config_has_correct_defaults() {
     );
 }
 
-#[test]
-fn production_config_requires_mtls() {
-    let config = EuRegistrySyncConfig::production("id".into(), "secret".into());
-    assert!(config.endpoint.mtls_required);
+fn record_reply(status: &str) -> serde_json::Value {
+    serde_json::json!({
+        "uniqueProductIdentifier": "https://id.example.com/01/09506000134352/21/abc123",
+        "uniqueRegistrationIdentifier": "URI-JBSW-Y3DP-EHPK-3PXP-7K5A-7",
+        "productGroup": "BATTERIES",
+        "productSubGroup": "EVB",
+        "granularityLevel": "item",
+        "registrationDate": "2027-03-01T08:00:00Z",
+        "status": status,
+        "currentVersion": 1,
+        "registrationVersion": 1,
+        "lastUpdated": "2027-03-02T08:00:00Z",
+    })
 }
 
+/// `rejected` and `pending` are states of a submission, and the port reports those as a
+/// [`SubmissionReport`]. A *record* that answers with one, or with a word nobody has
+/// published, has a state the port has no name for, and carries it as the registry said it.
 #[test]
-fn a_status_reply_of_registered_is_a_registered_record() {
-    let resp = StatusResponse {
-        registry_id: "EU-REG-2026-00001".into(),
-        status: RegistryStatusCode::Registered,
-        updated_at: Utc::now(),
-        message: None,
-    };
-    let record = EuRegistrySync::status_to_record(&resp);
-    assert_eq!(record.status, RegistryStatus::Registered);
-    assert_eq!(record.registration_id, "EU-REG-2026-00001");
-}
-
-/// `rejected` and `pending` were states of a submission, and the port reports
-/// those as a [`SubmissionReport`]. A *record* that answers with one has a state
-/// the port has no name for, and carries it as the registry said it rather than
-/// reading it as one of the three it does name.
-#[test]
-fn a_status_reply_of_rejected_is_carried_as_the_registry_said_it() {
-    let resp = StatusResponse {
-        registry_id: "EU-REG-2026-00002".into(),
-        status: RegistryStatusCode::Rejected,
-        updated_at: Utc::now(),
-        message: Some("invalid data".into()),
-    };
-    let record = EuRegistrySync::status_to_record(&resp);
-    assert_eq!(
-        record.status,
-        RegistryStatus::Unrecognised("rejected".into())
-    );
-}
-
-#[test]
-fn a_status_reply_of_pending_is_carried_as_the_registry_said_it() {
-    let resp = StatusResponse {
-        registry_id: "EU-REG-2026-00003".into(),
-        status: RegistryStatusCode::Pending,
-        updated_at: Utc::now(),
-        message: None,
-    };
-    let record = EuRegistrySync::status_to_record(&resp);
-    assert_eq!(
-        record.status,
-        RegistryStatus::Unrecognised("pending".into())
-    );
-    assert_eq!(record.registration_id, "EU-REG-2026-00003");
+fn a_record_is_read_as_the_registry_states_it() {
+    for (status, read) in [
+        ("registered", RegistryStatus::Registered),
+        ("deactivated", RegistryStatus::Deactivated),
+        (
+            "suspended_by_authority",
+            RegistryStatus::SuspendedByAuthority,
+        ),
+        ("rejected", RegistryStatus::Unrecognised("rejected".into())),
+        ("ACTIVE", RegistryStatus::Unrecognised("ACTIVE".into())),
+    ] {
+        let reply: RegistrationDetails = serde_json::from_value(record_reply(status)).unwrap();
+        let record = EuRegistrySync::status_to_record(&reply);
+        assert_eq!(record.status, read);
+        assert_eq!(record.registration_id, "URI-JBSW-Y3DP-EHPK-3PXP-7K5A-7");
+        assert!(
+            record.registered_at < record.updated_at,
+            "two dates, not one twice"
+        );
+    }
 }
 
 /// A registration request with realistic non-facility fields. Pair it with a
@@ -110,6 +97,7 @@ fn request_with_facility(facility: Option<dpp_domain::FacilitySnapshot>) -> Regi
         facility_identifier: "LEGACY-FAC".into(),
         facility,
         product_category: "battery".into(),
+        category_in_group: Some("ev".into()),
         data_carrier_uri: "https://id.example.com/01/09506000134352/21/abc123".into(),
         schema_version: "2.0.0".into(),
         jws_signature: None,
@@ -137,6 +125,8 @@ fn valid_request() -> RegistrationRequest {
         country: "DE".into(),
         address: Some("1 Allee, Berlin".into()),
         identifier: None,
+        locality: None,
+        region: None,
     }))
 }
 
@@ -158,6 +148,8 @@ fn facility_identifier_prefers_full_snapshot() {
         country: "DE".into(),
         address: Some("1 Allee, Berlin".into()),
         identifier: None,
+        locality: None,
+        region: None,
     }));
     let fid = facility_identifier_for(&request);
     assert_eq!(fid.scheme, "gln");
@@ -257,8 +249,7 @@ mod mock_server {
         routing::{get, post},
     };
     use dpp_registry::{
-        IDEMPOTENCY_KEY_HEADER, REGISTRATION_PATH, STATUS_PATH_TEMPLATE, TASK_RESULT_PATH_TEMPLATE,
-        TASKS_PATH, TRANSFER_PATH_TEMPLATE,
+        IDEMPOTENCY_KEY_HEADER, RECORD_PATH_TEMPLATE, SUBMISSION_PATH, TRANSFER_PATH_TEMPLATE,
     };
     use serde_json::Value;
     use tokio::sync::Mutex;
@@ -278,23 +269,6 @@ mod mock_server {
         /// cannot see it.
         pub(super) register_keys: Mutex<VecDeque<Option<String>>>,
         pub(super) status_queue: Mutex<VecDeque<(StatusCode, Value)>>,
-        /// Pages of the dashboard's task list, one popped per request.
-        pub(super) tasks_queue: Mutex<VecDeque<(StatusCode, Value)>>,
-        /// Dashboard task results, one popped per request.
-        pub(super) task_result_queue: Mutex<VecDeque<(StatusCode, Value)>>,
-        /// The task identifier each result was read by, and the `page` each
-        /// task-list request asked for.
-        pub(super) task_results_read: Mutex<VecDeque<String>>,
-        pub(super) task_pages_asked: Mutex<VecDeque<String>>,
-        /// The `sort` each task-list request asked for, `""` when it asked for none.
-        pub(super) task_sorts_asked: Mutex<VecDeque<String>>,
-        /// Task-list pages by page number. A page named here is answered from
-        /// it, whatever order it is asked in; a page not named falls back to
-        /// `tasks_queue`. What a long list needs: which page is asked for, and in
-        /// what order, is the thing under test.
-        pub(super) tasks_by_page: Mutex<std::collections::HashMap<String, (StatusCode, Value)>>,
-        /// Task results by task identifier, answered the same way.
-        pub(super) results_by_task: Mutex<std::collections::HashMap<String, (StatusCode, Value)>>,
         pub(super) transfer_queue: Mutex<VecDeque<(StatusCode, Value)>>,
         /// The `Idempotency-Key` header of each transfer notification, `None`
         /// when the request carried none.
@@ -350,36 +324,6 @@ mod mock_server {
         pop_or_500(&state.status_queue).await
     }
 
-    async fn tasks_handler(
-        State(state): State<Arc<MockState>>,
-        axum::extract::Query(query): axum::extract::Query<
-            std::collections::HashMap<String, String>,
-        >,
-    ) -> Response {
-        let page = query.get("page").cloned().unwrap_or_default();
-        state.task_pages_asked.lock().await.push_back(page.clone());
-        state
-            .task_sorts_asked
-            .lock()
-            .await
-            .push_back(query.get("sort").cloned().unwrap_or_default());
-        if let Some((status, body)) = state.tasks_by_page.lock().await.get(&page).cloned() {
-            return (status, Json(body)).into_response();
-        }
-        pop_or_500(&state.tasks_queue).await
-    }
-
-    async fn task_result_handler(
-        State(state): State<Arc<MockState>>,
-        Path(id): Path<String>,
-    ) -> Response {
-        state.task_results_read.lock().await.push_back(id.clone());
-        if let Some((status, body)) = state.results_by_task.lock().await.get(&id).cloned() {
-            return (status, Json(body)).into_response();
-        }
-        pop_or_500(&state.task_result_queue).await
-    }
-
     async fn transfer_handler(
         State(state): State<Arc<MockState>>,
         Path(_id): Path<String>,
@@ -404,17 +348,9 @@ mod mock_server {
             // spells them itself agrees with the adapter whatever core says, and
             // that agreement is what let the invented registration path pass.
             // The two templates use `{id}`, which is also axum's capture syntax.
-            .route(REGISTRATION_PATH, post(register_handler))
-            .route(STATUS_PATH_TEMPLATE, get(status_handler))
+            .route(SUBMISSION_PATH, post(register_handler))
+            .route(RECORD_PATH_TEMPLATE, get(status_handler))
             .route(TRANSFER_PATH_TEMPLATE, post(transfer_handler))
-            // The dashboard is a separate service of the registry, on its own
-            // base URL, and a submission's outcome is read from it.
-            .nest(
-                "/dashboard",
-                Router::new()
-                    .route(TASKS_PATH, get(tasks_handler))
-                    .route(TASK_RESULT_PATH_TEMPLATE, get(task_result_handler)),
-            )
             .with_state(state);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -434,7 +370,6 @@ fn mock_config(base_url: &str) -> EuRegistrySyncConfig {
             authority: dpp_registry::RegistryAuthority::EuSandbox,
             base_url: base_url.to_string(),
             api_version: "1.0".into(),
-            mtls_required: false,
             token_endpoint: Some(format!("{base_url}/token")),
             dashboard_base_url: format!("{base_url}/dashboard"),
         },
@@ -458,17 +393,19 @@ fn registered_response(registry_id: &str) -> serde_json::Value {
 
 /// What the registry answers a submission with: a handle on the check it will
 /// make, never a registration.
-fn accepted_response(correlation_id: &str) -> serde_json::Value {
+fn accepted_response(task_id: &str) -> serde_json::Value {
     serde_json::json!({
-        "correlationId": correlation_id,
-        "outcome": "PROCESSING",
+        "taskId": task_id,
+        "taskType": "DPP_REGISTRATION",
+        "submittedAt": Utc::now().to_rfc3339(),
+        "correlationId": "corr-1",
     })
 }
 
-/// The acknowledgement a submission under `correlation_id` produces.
-fn accepted(correlation_id: &str) -> SubmissionAcknowledgement {
+/// The acknowledgement a submission processed by `task_id` gets.
+fn accepted(task_id: &str) -> SubmissionAcknowledgement {
     SubmissionAcknowledgement::Accepted {
-        correlation_id: correlation_id.to_owned(),
+        task_id: task_id.to_owned(),
     }
 }
 
@@ -602,26 +539,23 @@ async fn register_unreachable_registration_endpoint_is_not_retried() {
 #[tokio::test]
 async fn check_status_success() {
     let state = Arc::new(MockState::default());
-    state.status_queue.lock().await.push_back((
-        axum::http::StatusCode::OK,
-        serde_json::json!({
-            "registryId": "EU-REG-3",
-            "status": "registered",
-            "updatedAt": Utc::now().to_rfc3339(),
-        }),
-    ));
+    state
+        .status_queue
+        .lock()
+        .await
+        .push_back((axum::http::StatusCode::OK, record_reply("registered")));
     let base_url = mock_server::spawn(state.clone()).await;
     let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
 
     // Asked by the registration identifier, which the registry generated: it
     // never received this node's passport id.
     let record = sync
-        .check_status("EU-REG-3")
+        .check_status("URI-JBSW-Y3DP-EHPK-3PXP-7K5A-7")
         .await
         .expect("check_status should succeed");
 
     assert_eq!(record.status, RegistryStatus::Registered);
-    assert_eq!(record.registration_id, "EU-REG-3");
+    assert_eq!(record.registration_id, "URI-JBSW-Y3DP-EHPK-3PXP-7K5A-7");
 }
 
 /// A registration identifier is a URI in the registry's own guide. It is one
@@ -629,23 +563,17 @@ async fn check_status_success() {
 #[tokio::test]
 async fn a_registration_id_is_escaped_into_one_path_segment() {
     let state = Arc::new(MockState::default());
-    state.status_queue.lock().await.push_back((
-        axum::http::StatusCode::OK,
-        serde_json::json!({
-            "registryId": "https://reg.example/dpp/1",
-            "status": "registered",
-            "updatedAt": Utc::now().to_rfc3339(),
-        }),
-    ));
+    state
+        .status_queue
+        .lock()
+        .await
+        .push_back((axum::http::StatusCode::OK, record_reply("registered")));
     let base_url = mock_server::spawn(state.clone()).await;
     let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
 
-    let record = sync
-        .check_status("https://reg.example/dpp/1")
+    sync.check_status("https://reg.example/dpp/1")
         .await
         .expect("the route matches only if the id stayed one segment");
-
-    assert_eq!(record.registration_id, "https://reg.example/dpp/1");
 }
 
 #[tokio::test]
@@ -665,1049 +593,329 @@ async fn check_status_404_is_fatal_not_found() {
         .expect_err("404 should surface as not-found");
 
     assert!(
-        err.to_string().contains("status check failed 404"),
+        err.to_string().contains("registration record failed 404"),
         "got: {err}"
     );
 }
 
-// ── Reading a submission back ────────────────────────────────────────────────
+// ── Following a submission on the published API ─────────────────────────────
+//
+// These run against `published`, which keeps state and is held to the documents the
+// Commission publishes when the environment names them.
 
-fn task_page(tasks: serde_json::Value) -> (axum::http::StatusCode, serde_json::Value) {
-    (
-        axum::http::StatusCode::OK,
-        serde_json::json!({ "content": tasks }),
-    )
+/// A stand-in registry, and the adapter pointed at it as at the real one.
+async fn published_registry() -> (Published, EuRegistrySync) {
+    let registry = Published::default();
+    let origin = registry.start().await;
+    let config = EuRegistrySyncConfig {
+        endpoint: dpp_registry::RegistryEndpoint::stand_in(&origin),
+        ..mock_config(&origin)
+    };
+    (registry, EuRegistrySync::new(config).unwrap())
 }
 
-fn registration_task(correlation_id: &str, task_id: u64, status: &str) -> serde_json::Value {
-    serde_json::json!({
-        "taskId": task_id,
-        "type": "DPP_REGISTRATION",
-        "correlationId": correlation_id,
-        "status": status,
-    })
+async fn submit(sync: &EuRegistrySync, request: &RegistrationRequest) -> String {
+    match sync.register(request.clone()).await.expect("accepted") {
+        SubmissionAcknowledgement::Accepted { task_id } => task_id,
+        other => panic!("expected a task, got {other:?}"),
+    }
 }
 
 #[tokio::test]
-async fn a_submission_still_being_checked_is_processing_and_reads_no_result() {
-    let state = Arc::new(MockState::default());
-    state
-        .tasks_queue
-        .lock()
-        .await
-        .push_back(task_page(serde_json::json!([registration_task(
-            "CORR-1",
-            7,
-            "PROCESSING"
-        )])));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
+async fn a_battery_of_each_category_is_registered_under_its_sub_group() {
+    for (category, sub_group) in [("ev", "EVB"), ("lmt", "LMT"), ("industrial", "IND")] {
+        let (registry, sync) = published_registry().await;
+        let request = RegistrationRequest {
+            category_in_group: Some(category.into()),
+            ..valid_request()
+        };
 
-    let report = sync.check_submission("CORR-1").await.expect("a report");
+        let task_id = submit(&sync, &request).await;
+        assert_eq!(
+            sync.check_submission(&task_id).await.unwrap(),
+            SubmissionReport::Processing
+        );
+        registry.rule(&task_id, Ruling::Registered);
+        let report = sync.check_submission(&task_id).await.unwrap();
+        let SubmissionReport::Registered { registration_id } = report else {
+            panic!("{category}: {report:?}");
+        };
+        let record = sync.check_status(&registration_id).await.unwrap();
 
-    assert_eq!(report, SubmissionReport::Processing);
-    assert!(
-        state.task_results_read.lock().await.is_empty(),
-        "an unfinished task has no result worth reading"
-    );
+        assert_eq!(record.status, RegistryStatus::Registered);
+        assert_eq!(record.registration_id, registration_id);
+        assert_eq!(
+            registry.submissions(),
+            [serde_json::json!({
+                "productGroup": "BATTERIES",
+                "productSubGroup": sub_group,
+                "submissionItems": [{
+                    "uniqueProductIdentifier": request.data_carrier_uri,
+                    "granularity": "item",
+                }],
+            })]
+        );
+        registry.assert_published();
+    }
 }
 
-/// 🚨 The registry's status words come from its interface, not from a published
-/// schema, so the next one it sends is a word this node has never seen. Reading
-/// it as a refusal would discard a submission that may have succeeded; reading
-/// it as a failure to parse would stall every row polled behind it. It is
-/// reported as it came, and it is not a verdict: the task's own state is
-/// unfinished, so no result is read for it.
+/// The registry refuses a battery with no sub-group, and a portable battery is in none. A
+/// request queued before the category was recorded has none either.
 #[tokio::test]
-async fn a_task_in_a_state_the_node_has_no_name_for_is_unresolved_and_reads_no_result() {
-    let state = Arc::new(MockState::default());
-    state
-        .tasks_queue
-        .lock()
-        .await
-        .push_back(task_page(serde_json::json!([registration_task(
-            "CORR-1", 7, "ON_HOLD"
-        )])));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
+async fn a_battery_in_no_sub_group_is_refused_before_it_is_sent() {
+    let (registry, sync) = published_registry().await;
+    for category in [Some("portable".to_owned()), None] {
+        let request = RegistrationRequest {
+            category_in_group: category.clone(),
+            ..valid_request()
+        };
+        let error = sync.register(request).await.expect_err("no sub-group");
+        assert!(matches!(error, DppError::Validation(_)), "{error:?}");
+        assert!(error.to_string().contains("productSubGroup"), "{error}");
+    }
+    assert!(registry.submissions().is_empty());
+}
 
-    let report = sync
-        .check_submission("CORR-1")
-        .await
-        .expect("an unfamiliar state is a report, not an error");
+#[tokio::test]
+async fn a_group_the_registry_has_no_code_for_is_refused_before_it_is_sent() {
+    let (registry, sync) = published_registry().await;
+    let request = RegistrationRequest {
+        product_category: "textile".into(),
+        ..valid_request()
+    };
+    let error = sync.register(request).await.expect_err("no code");
+    assert!(matches!(error, DppError::Validation(_)), "{error:?}");
+    assert!(error.to_string().contains("textile"), "{error}");
+    assert!(registry.submissions().is_empty());
+}
 
+#[tokio::test]
+async fn a_refusal_carries_what_the_registry_said_of_the_passport() {
+    let (registry, sync) = published_registry().await;
+    let task_id = submit(&sync, &valid_request()).await;
+    let verdict = Ruling::Refused("NOT_RESOLVABLE_UPI", "The address did not answer");
+    registry.rule(&task_id, verdict);
+
+    let report = sync.check_submission(&task_id).await.unwrap();
     assert_eq!(
         report,
-        SubmissionReport::Unrecognised {
-            state: "ON_HOLD".into()
+        SubmissionReport::Refused {
+            reason: "The address did not answer [NOT_RESOLVABLE_UPI]".into()
         }
     );
-    assert!(!report.is_terminal(), "an unfamiliar state is not final");
-    assert!(
-        state.task_results_read.lock().await.is_empty(),
-        "a task the registry has not finished has no result worth reading"
-    );
+    registry.assert_published();
 }
 
-/// The same rule at the second place a status is read. A task that says it
-/// finished and a result that says something else is not a registration, and
-/// the result's own word is the one the registry's interface shows.
+/// A task that failed technically says `FAILED` too. Only its status tells that nothing was
+/// ruled on, and an operator told "refused" would correct data nobody found fault with.
 #[tokio::test]
-async fn a_result_in_a_state_the_node_has_no_name_for_is_unresolved() {
-    let state = Arc::new(MockState::default());
-    state
-        .tasks_queue
-        .lock()
-        .await
-        .push_back(task_page(serde_json::json!([registration_task(
-            "CORR-1", 7, "SUCCESS"
-        )])));
-    state.task_result_queue.lock().await.push_back((
-        axum::http::StatusCode::OK,
-        serde_json::json!({
-            "status": "SUCCESS",
-            "resultPayload": {
-                "outcomeResult": "SOMETHING_NEW",
-                "report": { "itemDetails": [{
-                    "uniqueProductIdentifier": "https://id.example.com/01/09506000134352/21/abc123",
-                    "outcome": "ACCEPTED",
-                    "registrationIdentifier": "EU-REG-7",
-                }] },
-            },
-        }),
-    ));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
+async fn a_technical_failure_is_not_a_refusal() {
+    let (registry, sync) = published_registry().await;
+    let task_id = submit(&sync, &valid_request()).await;
+    registry.rule(&task_id, Ruling::Error("The validator was not available"));
 
-    let report = sync
-        .check_submission("CORR-1")
-        .await
-        .expect("an unfamiliar state is a report, not an error");
-
+    let report = sync.check_submission(&task_id).await.unwrap();
     assert_eq!(
         report,
-        SubmissionReport::Unrecognised {
-            state: "SOMETHING_NEW".into()
-        },
-        "a registration identifier beside a state this node cannot name is not a registration"
-    );
-    assert!(!report.is_terminal());
-}
-
-#[tokio::test]
-async fn a_successful_submission_reports_the_registration_identifier_from_its_result() {
-    let state = Arc::new(MockState::default());
-    state
-        .tasks_queue
-        .lock()
-        .await
-        .push_back(task_page(serde_json::json!([
-            registration_task("CORR-OTHER", 6, "SUCCESS"),
-            registration_task("CORR-1", 7, "SUCCESS"),
-        ])));
-    state.task_result_queue.lock().await.push_back((
-        axum::http::StatusCode::OK,
-        serde_json::json!({
-            "status": "SUCCESS",
-            "resultPayload": { "report": { "itemDetails": [{
-                "uniqueProductIdentifier": "https://id.example.com/01/09506000134352/21/abc123",
-                "outcome": "ACCEPTED",
-                "registrationIdentifier": "EU-REG-7",
-            }] } },
-        }),
-    ));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    let report = sync.check_submission("CORR-1").await.expect("a report");
-
-    assert_eq!(
-        report,
-        SubmissionReport::Registered {
-            registration_id: "EU-REG-7".into()
+        SubmissionReport::Failed {
+            reason: "The validator was not available [TECHNICAL_ERROR]".into()
         }
     );
-    assert_eq!(
-        state
-            .task_results_read
-            .lock()
-            .await
-            .iter()
-            .collect::<Vec<_>>(),
-        ["7"],
-        "the result is read by the task's own identifier, not the correlation id"
-    );
+    registry.assert_published();
+}
+
+/// A state nobody has published is not a verdict, wherever it stands.
+#[tokio::test]
+async fn words_this_node_has_no_name_for_are_reported_as_given() {
+    for (status, result, state) in [
+        ("ON_HOLD", None, "ON_HOLD"),
+        ("COMPLETED", Some("PARTLY"), "PARTLY"),
+        ("COMPLETED", None, "COMPLETED, with no result"),
+        (
+            "COMPLETED",
+            Some("SUCCEEDED"),
+            "SUCCEEDED, with 0 items for a submission of one",
+        ),
+    ] {
+        let (registry, sync) = published_registry().await;
+        let task_id = submit(&sync, &valid_request()).await;
+        registry.rule(&task_id, Ruling::Words { status, result });
+        let report = sync.check_submission(&task_id).await.unwrap();
+        assert!(!report.is_terminal(), "{status}: {report:?}");
+        let expected = SubmissionReport::Unrecognised {
+            state: state.into(),
+        };
+        assert_eq!(report, expected);
+    }
 }
 
 #[tokio::test]
-async fn a_failed_submission_is_refused_with_the_registrys_error_code() {
-    let state = Arc::new(MockState::default());
-    state
-        .tasks_queue
-        .lock()
-        .await
-        .push_back(task_page(serde_json::json!([registration_task(
-            "CORR-1", 7, "FAILURE"
-        )])));
-    state.task_result_queue.lock().await.push_back((
-        axum::http::StatusCode::OK,
-        serde_json::json!({
-            "status": "FAILURE",
-            "resultPayload": { "report": { "itemDetails": [{
-                "uniqueProductIdentifier": "https://id.example.com/01/09506000134352/21/abc123",
-                "outcome": "REJECTED",
-                "errorCode": "NOT_RESOLVABLE_UPI",
-            }] } },
-        }),
-    ));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
+async fn a_task_the_registry_does_not_know_is_no_verdict() {
+    let (_registry, sync) = published_registry().await;
+    let report = sync.check_submission("task_9999").await.unwrap();
+    assert!(matches!(report, SubmissionReport::Unrecognised { .. }));
+}
 
-    let SubmissionReport::Refused { reason } =
-        sync.check_submission("CORR-1").await.expect("a report")
+/// The answer to a submission can be lost after the registry took it. The retry carries the
+/// same key and the same body, and gets the task it opened the first time.
+#[tokio::test]
+async fn a_submission_sent_again_gets_its_first_task() {
+    let (registry, sync) = published_registry().await;
+    let request = valid_request();
+    let first = submit(&sync, &request).await;
+    assert_eq!(submit(&sync, &request).await, first);
+    assert_eq!(registry.submissions().len(), 1);
+}
+
+/// A reused key does not say which task the key belongs to, so it is found by the passport's
+/// unique product identifier.
+#[tokio::test]
+async fn a_reused_key_leads_to_the_submission_it_was_used_for() {
+    let (registry, sync) = published_registry().await;
+    let request = valid_request();
+    let task_id = submit(&sync, &request).await;
+    registry.rule(&task_id, Ruling::Registered);
+    let changed = RegistrationRequest {
+        batch_id: Some("LOT-2".into()),
+        ..request.clone()
+    };
+
+    let acknowledgement = sync.register(changed).await.unwrap();
+    assert_eq!(acknowledgement, SubmissionAcknowledgement::KeyReused);
+    let found = sync.find_submission(&request).await.unwrap();
+    let SubmissionLookup::Found {
+        task_id: at,
+        report,
+    } = found
     else {
-        panic!("a failed submission is refused");
+        panic!("{found:?}");
     };
-    assert!(reason.contains("NOT_RESOLVABLE_UPI"), "{reason}");
+    assert_eq!(at, task_id);
+    assert!(matches!(report, SubmissionReport::Registered { .. }));
+    registry.assert_published();
 }
 
-/// A submission the list does not show (yet) is not a verdict either way.
 #[tokio::test]
-async fn a_submission_the_dashboard_does_not_list_is_still_processing() {
-    let state = Arc::new(MockState::default());
-    state
-        .tasks_queue
-        .lock()
-        .await
-        .push_back(task_page(serde_json::json!([registration_task(
-            "CORR-ELSE",
-            1,
-            "SUCCESS"
-        )])));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
+async fn two_submissions_of_one_identifier_are_not_chosen_between() {
+    let (registry, sync) = published_registry().await;
+    let request = valid_request();
+    let upi = &request.data_carrier_uri;
+    let first = registry.other_submission(upi, Some(Ruling::Registered));
+    let second = registry.other_submission(upi, Some(Ruling::Registered));
 
-    assert_eq!(
-        sync.check_submission("CORR-1").await.expect("a report"),
-        SubmissionReport::Processing
-    );
-}
-
-/// The task is found by paging the list, since no route takes a correlation
-/// identifier: a full page that does not hold it means asking for the next.
-#[tokio::test]
-async fn the_task_list_is_paged_until_the_submission_is_found() {
-    let state = Arc::new(MockState::default());
-    let full_page: Vec<_> = (0..50)
-        .map(|n| registration_task(&format!("CORR-FILL-{n}"), n, "SUCCESS"))
-        .collect();
-    {
-        let mut q = state.tasks_queue.lock().await;
-        q.push_back(task_page(serde_json::Value::Array(full_page)));
-        q.push_back(task_page(serde_json::json!([registration_task(
-            "CORR-1",
-            99,
-            "PROCESSING"
-        )])));
-    }
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    let report = sync.check_submission("CORR-1").await.expect("a report");
-
-    assert_eq!(report, SubmissionReport::Processing);
-    assert_eq!(
-        state
-            .task_pages_asked
-            .lock()
-            .await
-            .iter()
-            .collect::<Vec<_>>(),
-        ["0", "1"]
-    );
-}
-
-/// The walk is capped, and a task past the cap is not a task that is not listed:
-/// the search ran out. It is reported as a state the node cannot rule on, which
-/// keeps the poll going and says why, rather than as `Processing`, which would
-/// read as the registry still working on it.
-#[tokio::test]
-async fn a_search_that_runs_out_of_pages_says_so() {
-    use super::mapping::MAX_TASK_PAGES;
-
-    let state = Arc::new(MockState::default());
-    let full_page = || {
-        serde_json::Value::Array(
-            (0..50)
-                .map(|n| registration_task(&format!("CORR-FILL-{n}"), n, "SUCCESS"))
-                .collect(),
-        )
+    let SubmissionLookup::Ambiguous { mut task_ids } =
+        sync.find_submission(&request).await.unwrap()
+    else {
+        panic!("one of two was chosen");
     };
-    {
-        let mut q = state.tasks_queue.lock().await;
-        for _ in 0..MAX_TASK_PAGES {
-            q.push_back(task_page(full_page()));
-        }
-    }
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    let report = sync.check_submission("CORR-1").await.expect("a report");
-
-    assert!(
-        matches!(&report, SubmissionReport::Unrecognised { state } if state.contains("not found within")),
-        "a search that ran out is not `Processing`: {report:?}"
-    );
-    assert!(!report.is_terminal(), "and it keeps the poll going");
-    assert_eq!(
-        state.task_pages_asked.lock().await.len(),
-        MAX_TASK_PAGES as usize,
-        "the walk stops at the cap"
-    );
+    task_ids.sort();
+    assert_eq!(task_ids, [first, second]);
 }
 
-/// A page of the task list that also says how long the list is.
-fn task_page_of(
-    total: u64,
-    tasks: serde_json::Value,
-) -> (axum::http::StatusCode, serde_json::Value) {
-    (
-        axum::http::StatusCode::OK,
-        serde_json::json!({ "content": tasks, "totalElements": total }),
-    )
-}
-
-/// Fifty tasks that are not the one being looked for.
-fn filler_page(total: u64, prefix: &str) -> (axum::http::StatusCode, serde_json::Value) {
-    task_page_of(
-        total,
-        serde_json::Value::Array(
-            (0..50)
-                .map(|n| registration_task(&format!("{prefix}-{n}"), 1_000 + n, "SUCCESS"))
-                .collect(),
-        ),
-    )
-}
-
-/// 🚨 A list longer than the cap is read from both ends. The order is not known,
-/// and a task just submitted is at the front of a newest-first list and at the
-/// back of an oldest-first one; reading only the front never finds it in the
-/// second kind once the list outgrows the cap.
+/// An unfinished task has no items yet, so it may be the one looked for.
 #[tokio::test]
-async fn a_task_at_the_back_of_a_long_list_is_found() {
-    let state = Arc::new(MockState::default());
-    {
-        let mut pages = state.tasks_by_page.lock().await;
-        pages.insert("0".into(), filler_page(5_000, "OLD"));
-        // The last of 100 pages: where an oldest-first list puts a new task.
-        pages.insert(
-            "99".into(),
-            task_page_of(
-                5_000,
-                serde_json::json!([registration_task("CORR-NEW", 4_999, "PROCESSING")]),
-            ),
-        );
-    }
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
+async fn not_finding_an_identifier_proves_nothing_while_a_task_is_open() {
+    let (registry, sync) = published_registry().await;
+    let request = valid_request();
+    registry.other_submission("https://id.example.com/other", Some(Ruling::Registered));
+    registry.organisation_task();
+    let found = |exhaustive| SubmissionLookup::NotFound { exhaustive };
+    assert_eq!(sync.find_submission(&request).await.unwrap(), found(true));
 
-    let report = sync.check_submission("CORR-NEW").await.expect("a report");
+    registry.other_submission("https://id.example.com/another", None);
+    assert_eq!(sync.find_submission(&request).await.unwrap(), found(false));
+    // One match with a task still open is not known to be the only one.
+    let upi = &request.data_carrier_uri;
+    registry.other_submission(upi, Some(Ruling::Registered));
+    assert_eq!(sync.find_submission(&request).await.unwrap(), found(false));
+}
 
-    assert_eq!(report, SubmissionReport::Processing);
-    assert_eq!(
-        state
-            .task_pages_asked
-            .lock()
-            .await
+/// A lookup reads the items of every finished task, each pass. They do not change, so each
+/// is read once.
+#[tokio::test]
+async fn a_finished_task_is_read_once() {
+    let (registry, sync) = published_registry().await;
+    let request = valid_request();
+    let task_id = registry.other_submission("https://id.example.com/1", Some(Ruling::Registered));
+    sync.find_submission(&request).await.unwrap();
+    let list = "list page=0 size=50 sort=submittedAt,desc taskType=DPP_REGISTRATION";
+    let read = [
+        list.to_owned(),
+        format!("task {task_id}"),
+        format!("items {task_id}"),
+    ];
+    assert_eq!(registry.asked(), read);
+    sync.find_submission(&request).await.unwrap();
+    assert_eq!(registry.asked(), [list]);
+    sync.check_submission(&task_id).await.unwrap();
+    assert!(registry.asked().is_empty());
+}
+
+/// A list too long to read in full is read from the front when it came newest first, and
+/// from both ends when it did not.
+#[tokio::test]
+async fn a_long_list_is_read_where_a_new_submission_is() {
+    for ignores_sort in [false, true] {
+        let (registry, sync) = published_registry().await;
+        if ignores_sort {
+            registry.ignore_sort();
+        }
+        // More than the search reads, all still open, so that no items are asked for.
+        for at in 0..1_100 {
+            registry.other_submission(&format!("https://id.example.com/{at}"), None);
+        }
+        sync.find_submission(&valid_request()).await.unwrap();
+        let mut pages: Vec<u32> = registry
+            .asked()
             .iter()
-            .collect::<Vec<_>>(),
-        ["0", "99"],
-        "the first page says how long the list is, and the next read is its far end"
-    );
-}
-
-/// A search that read only the ends of a long list has not shown the task to be
-/// unlisted, and says so instead of reporting the registry as still working.
-#[tokio::test]
-async fn a_long_list_that_does_not_hold_the_task_at_either_end_says_the_search_ran_out() {
-    let state = Arc::new(MockState::default());
-    {
-        let mut pages = state.tasks_by_page.lock().await;
-        for page in (0..10).chain(90..100) {
-            pages.insert(page.to_string(), filler_page(5_000, &format!("P{page}")));
-        }
-    }
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    let report = sync
-        .check_submission("CORR-MIDDLE")
-        .await
-        .expect("a report");
-
-    assert!(
-        matches!(&report, SubmissionReport::Unrecognised { state } if state.contains("not found within")),
-        "got {report:?}"
-    );
-    let mut asked: Vec<u32> = state
-        .task_pages_asked
-        .lock()
-        .await
-        .iter()
-        .map(|p| p.parse().unwrap())
-        .collect();
-    asked.sort_unstable();
-    assert_eq!(
-        asked,
-        (0..10).chain(90..100).collect::<Vec<u32>>(),
-        "ten pages from each end, and none from the middle"
-    );
-}
-
-// ── Asking for the list newest first, and checking what came back ────────────
-
-/// Fifty tasks that are not the one being looked for, submitted at one-minute
-/// intervals, newest first when `newest_first` and oldest first when not. The
-/// first page of a list is the one whose times decide how the rest is read.
-fn dated_filler_page(
-    total: u64,
-    prefix: &str,
-    newest_first: bool,
-) -> (axum::http::StatusCode, serde_json::Value) {
-    let base = chrono::DateTime::parse_from_rfc3339("2026-10-20T12:00:00Z").unwrap();
-    task_page_of(
-        total,
-        serde_json::Value::Array(
-            (0..50)
-                .map(|n| {
-                    let minutes = if newest_first { -(n as i64) } else { n as i64 };
-                    let mut task =
-                        registration_task(&format!("{prefix}-{n}"), 1_000 + n, "SUCCESS");
-                    task["submittedAt"] =
-                        serde_json::json!((base + chrono::Duration::minutes(minutes)).to_rfc3339());
-                    task
-                })
-                .collect(),
-        ),
-    )
-}
-
-/// 🚨 The list is asked for newest first on every page, in the registry's own
-/// syntax. Asking for no order is what left the order unknown in the first place.
-#[tokio::test]
-async fn every_page_of_the_list_is_asked_for_newest_first() {
-    let state = Arc::new(MockState::default());
-    {
-        let mut pages = state.tasks_by_page.lock().await;
-        pages.insert("0".into(), dated_filler_page(120, "A", true));
-        pages.insert("1".into(), dated_filler_page(120, "B", true));
-        pages.insert("2".into(), dated_filler_page(120, "C", true));
-    }
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    sync.check_submission("CORR-NOT-THERE")
-        .await
-        .expect("a report");
-
-    let sorts: Vec<String> = state
-        .task_sorts_asked
-        .lock()
-        .await
-        .iter()
-        .cloned()
-        .collect();
-    assert_eq!(sorts.len(), 3, "three pages were read");
-    assert!(
-        sorts
-            .iter()
-            .all(|s| s == dpp_registry::TASKS_SORT_NEWEST_FIRST),
-        "{sorts:?}"
-    );
-    assert_eq!(dpp_registry::TASKS_SORT_NEWEST_FIRST, "submittedAt,desc");
-}
-
-/// 🚨 When the first page shows the list came back newest first, a long one is read
-/// from the front: the budget goes where a new submission is. A task on page 15,
-/// which a both-ends read never reaches, is found, and the back is never asked for.
-#[tokio::test]
-async fn a_long_list_that_came_back_newest_first_is_read_from_the_front() {
-    let state = Arc::new(MockState::default());
-    {
-        let mut pages = state.tasks_by_page.lock().await;
-        pages.insert("0".into(), dated_filler_page(5_000, "NEW", true));
-        for page in 1..15 {
-            pages.insert(
-                page.to_string(),
-                dated_filler_page(5_000, &format!("P{page}"), true),
-            );
-        }
-        pages.insert(
-            "15".into(),
-            task_page_of(
-                5_000,
-                serde_json::json!([registration_task("CORR-FOUND", 15_000, "PROCESSING")]),
-            ),
-        );
-    }
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    let report = sync.check_submission("CORR-FOUND").await.expect("a report");
-
-    assert_eq!(report, SubmissionReport::Processing, "found on page 15");
-    let asked: Vec<String> = state
-        .task_pages_asked
-        .lock()
-        .await
-        .iter()
-        .cloned()
-        .collect();
-    assert_eq!(
-        asked,
-        (0..=15).map(|n| n.to_string()).collect::<Vec<_>>(),
-        "the front, in order, and the back never"
-    );
-}
-
-/// 🚨 A registry that ignored the sort is not believed. If the first page runs oldest
-/// first, a new task is at the back, and the plan falls back to both ends and finds
-/// it there, as it did before the list was asked for in any order.
-#[tokio::test]
-async fn a_list_that_ignored_the_sort_is_still_read_from_both_ends() {
-    let state = Arc::new(MockState::default());
-    {
-        let mut pages = state.tasks_by_page.lock().await;
-        pages.insert("0".into(), dated_filler_page(5_000, "OLD", false));
-        pages.insert(
-            "99".into(),
-            task_page_of(
-                5_000,
-                serde_json::json!([registration_task("CORR-NEW", 4_999, "PROCESSING")]),
-            ),
-        );
-    }
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    let report = sync.check_submission("CORR-NEW").await.expect("a report");
-
-    assert_eq!(report, SubmissionReport::Processing);
-    let asked: Vec<String> = state
-        .task_pages_asked
-        .lock()
-        .await
-        .iter()
-        .cloned()
-        .collect();
-    assert_eq!(asked, ["0", "99"], "the far end is read next, as before");
-}
-
-// ── Finding a submission whose handle was lost ───────────────────────────────
-
-/// A finished task's result, listing the passports it was about.
-fn result_naming(
-    upis: &[&str],
-    registration: Option<&str>,
-) -> (axum::http::StatusCode, serde_json::Value) {
-    let items: Vec<_> = upis
-        .iter()
-        .map(|upi| {
-            serde_json::json!({
-                "uniqueProductIdentifier": upi,
-                "outcome": "ACCEPTED",
-                "registrationIdentifier": registration,
+            .map(|asked| {
+                let page = asked.split("page=").nth(1).unwrap();
+                page.split(' ').next().unwrap().parse().unwrap()
             })
-        })
-        .collect();
-    (
-        axum::http::StatusCode::OK,
-        serde_json::json!({
-            "status": "SUCCESS",
-            "resultPayload": { "report": { "itemDetails": items } },
-        }),
-    )
-}
-
-const SOMEONE_ELSES: &str = "https://id.example.com/01/09506000134369";
-
-/// 🚨 The handle a replayed key left us without is found again, by the one thing
-/// the registry reports each passport against: the identifier it was submitted
-/// under.
-#[tokio::test]
-async fn a_lost_handle_is_found_by_the_identifier_the_passport_was_submitted_under() {
-    let request = valid_request();
-    let upi = request.data_carrier_uri.clone();
-
-    let state = Arc::new(MockState::default());
-    state.tasks_by_page.lock().await.insert(
-        "0".into(),
-        task_page(serde_json::json!([
-            registration_task("CORR-A", 1, "SUCCESS"),
-            registration_task("CORR-B", 2, "SUCCESS"),
-            registration_task("CORR-C", 3, "SUCCESS"),
-        ])),
-    );
-    {
-        let mut results = state.results_by_task.lock().await;
-        results.insert("1".into(), result_naming(&[SOMEONE_ELSES], Some("REG-A")));
-        results.insert(
-            "2".into(),
-            result_naming(&[upi.as_str()], Some("REG-FOUND")),
-        );
-        results.insert("3".into(), result_naming(&[SOMEONE_ELSES], Some("REG-C")));
+            .collect();
+        pages.sort_unstable();
+        let expected: Vec<u32> = if ignores_sort {
+            (0..10).chain(12..22).collect()
+        } else {
+            (0..20).collect()
+        };
+        assert_eq!(pages, expected, "ignores the sort: {ignores_sort}");
+        registry.assert_published();
     }
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    let lookup = sync.find_submission(&request).await.expect("a lookup");
-
-    assert_eq!(
-        lookup,
-        SubmissionLookup::Found {
-            correlation_id: "CORR-B".into(),
-            report: SubmissionReport::Registered {
-                registration_id: "REG-FOUND".into()
-            },
-        },
-        "the handle and the ruling, from the task that reports this identifier"
-    );
-}
-
-/// 🚨 An identifier is not unique to a passport: a successor can be submitted
-/// under its predecessor's. Choosing between two submissions that report it would
-/// give a passport another passport's registration, so the lookup does not.
-#[tokio::test]
-async fn two_submissions_reporting_one_identifier_are_not_chosen_between() {
-    let request = valid_request();
-    let upi = request.data_carrier_uri.clone();
-
-    let state = Arc::new(MockState::default());
-    state.tasks_by_page.lock().await.insert(
-        "0".into(),
-        task_page(serde_json::json!([
-            registration_task("CORR-PREDECESSOR", 1, "SUCCESS"),
-            registration_task("CORR-SUCCESSOR", 2, "SUCCESS"),
-        ])),
-    );
-    {
-        let mut results = state.results_by_task.lock().await;
-        results.insert("1".into(), result_naming(&[upi.as_str()], Some("REG-OLD")));
-        results.insert("2".into(), result_naming(&[upi.as_str()], Some("REG-NEW")));
-    }
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    let lookup = sync.find_submission(&request).await.expect("a lookup");
-
-    assert_eq!(
-        lookup,
-        SubmissionLookup::Ambiguous {
-            candidates: vec!["CORR-PREDECESSOR".into(), "CORR-SUCCESSOR".into()]
-        }
-    );
-}
-
-/// The list is read a page at a time while the registry may add to it, so one
-/// task can be listed twice. One submission listed twice is still one
-/// submission: found, not left for a person as two.
-#[tokio::test]
-async fn a_submission_listed_twice_is_one_candidate() {
-    let request = valid_request();
-    let upi = request.data_carrier_uri.clone();
-
-    let state = Arc::new(MockState::default());
-    state.tasks_by_page.lock().await.insert(
-        "0".into(),
-        task_page(serde_json::json!([
-            registration_task("CORR-B", 2, "SUCCESS"),
-            registration_task("CORR-B", 2, "SUCCESS"),
-        ])),
-    );
-    state.results_by_task.lock().await.insert(
-        "2".into(),
-        result_naming(&[upi.as_str()], Some("REG-FOUND")),
-    );
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    assert_eq!(
-        sync.find_submission(&request).await.expect("a lookup"),
-        SubmissionLookup::Found {
-            correlation_id: "CORR-B".into(),
-            report: SubmissionReport::Registered {
-                registration_id: "REG-FOUND".into()
-            },
-        }
-    );
-}
-
-/// A task still being checked reports no passport, so it may be the one and
-/// cannot be told from one that is not. Not finding the identifier while one is
-/// on the list does not say the registry holds none.
-#[tokio::test]
-async fn an_unfinished_task_means_not_finding_the_identifier_proves_nothing() {
-    let request = valid_request();
-
-    let state = Arc::new(MockState::default());
-    state.tasks_by_page.lock().await.insert(
-        "0".into(),
-        task_page(serde_json::json!([
-            registration_task("CORR-A", 1, "SUCCESS"),
-            registration_task("CORR-B", 2, "PROCESSING"),
-        ])),
-    );
-    state
-        .results_by_task
-        .lock()
-        .await
-        .insert("1".into(), result_naming(&[SOMEONE_ELSES], Some("REG-A")));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    assert_eq!(
-        sync.find_submission(&request).await.expect("a lookup"),
-        SubmissionLookup::NotFound { exhaustive: false }
-    );
-}
-
-/// With every task finished, read, and none naming the identifier, the lookup can
-/// say it looked at all of it.
-#[tokio::test]
-async fn a_complete_list_without_the_identifier_says_it_was_all_read() {
-    let request = valid_request();
-
-    let state = Arc::new(MockState::default());
-    state.tasks_by_page.lock().await.insert(
-        "0".into(),
-        task_page(serde_json::json!([registration_task(
-            "CORR-A", 1, "SUCCESS"
-        )])),
-    );
-    state
-        .results_by_task
-        .lock()
-        .await
-        .insert("1".into(), result_naming(&[SOMEONE_ELSES], Some("REG-A")));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    assert_eq!(
-        sync.find_submission(&request).await.expect("a lookup"),
-        SubmissionLookup::NotFound { exhaustive: true }
-    );
-}
-
-/// Only registrations are read. A task of another kind has no passport result to
-/// look at, and reading it is a request wasted on every pass.
-#[tokio::test]
-async fn a_task_of_another_kind_is_not_read_looking_for_a_registration() {
-    let request = valid_request();
-
-    let state = Arc::new(MockState::default());
-    state.tasks_by_page.lock().await.insert(
-        "0".into(),
-        task_page(serde_json::json!([{
-            "taskId": 9,
-            "type": "OPERATOR_ENROLMENT",
-            "correlationId": "CORR-X",
-            "status": "SUCCESS",
-        }])),
-    );
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    sync.find_submission(&request).await.expect("a lookup");
-
-    assert!(state.task_results_read.lock().await.is_empty());
-}
-
-/// A finished task's result does not change, so it is read once. Looking for a
-/// lost handle repeats every pass until it is found; without this each pass
-/// would read every result in the list again.
-#[tokio::test]
-async fn a_finished_result_is_read_once_however_often_the_lookup_runs() {
-    let request = valid_request();
-
-    let state = Arc::new(MockState::default());
-    state.tasks_by_page.lock().await.insert(
-        "0".into(),
-        task_page(serde_json::json!([
-            registration_task("CORR-A", 1, "SUCCESS"),
-            registration_task("CORR-B", 2, "SUCCESS"),
-        ])),
-    );
-    {
-        let mut results = state.results_by_task.lock().await;
-        results.insert("1".into(), result_naming(&[SOMEONE_ELSES], Some("REG-A")));
-        results.insert("2".into(), result_naming(&[SOMEONE_ELSES], Some("REG-B")));
-    }
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    for _ in 0..3 {
-        sync.find_submission(&request).await.expect("a lookup");
-    }
-
-    assert_eq!(
-        state.task_results_read.lock().await.len(),
-        2,
-        "two tasks, three lookups, two reads"
-    );
-}
-
-// ── Confirming a handle a person supplied ────────────────────────────────────
-
-/// A registry with one finished submission, `CORR-1`, reporting `upis`.
-async fn registry_holding(upis: &[&str]) -> (Arc<MockState>, EuRegistrySync) {
-    let state = Arc::new(MockState::default());
-    state.tasks_by_page.lock().await.insert(
-        "0".into(),
-        task_page(serde_json::json!([registration_task(
-            "CORR-1", 1, "SUCCESS"
-        )])),
-    );
-    state
-        .results_by_task
-        .lock()
-        .await
-        .insert("1".into(), result_naming(upis, Some("REG-1")));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-    (state, sync)
-}
-
-/// 🚨 A handle is confirmed by what the submission it names reports, never by the
-/// person's say-so: this is the check that stops a typo giving a passport another
-/// passport's registration.
-#[tokio::test]
-async fn a_handle_whose_submission_reports_this_identifier_is_confirmed() {
-    let request = valid_request();
-    let (_, sync) = registry_holding(&[request.data_carrier_uri.as_str()]).await;
-
-    assert_eq!(
-        sync.confirm_submission(&request, "CORR-1")
-            .await
-            .expect("a confirmation"),
-        SubmissionConfirmation::Confirmed {
-            report: SubmissionReport::Registered {
-                registration_id: "REG-1".into()
-            }
-        },
-        "the handle is right, and what it leads to is read in the same step"
-    );
 }
 
 #[tokio::test]
-async fn a_handle_whose_submission_reports_other_identifiers_is_a_mismatch() {
+async fn a_handle_somebody_supplies_is_checked_against_what_was_submitted() {
+    let (registry, sync) = published_registry().await;
     let request = valid_request();
-    let (_, sync) = registry_holding(&[SOMEONE_ELSES]).await;
+    let ours = registry.other_submission(&request.data_carrier_uri, None);
+    let theirs = registry.other_submission("https://id.example.com/2", Some(Ruling::Registered));
 
+    let confirm = async |task_id: &str| sync.confirm_submission(&request, task_id).await.unwrap();
+    assert_eq!(confirm(&ours).await, SubmissionConfirmation::StillChecking);
+    registry.rule(&ours, Ruling::Registered);
+    assert!(confirm(&ours).await.is_confirmed());
     assert_eq!(
-        sync.confirm_submission(&request, "CORR-1")
-            .await
-            .expect("a confirmation"),
+        confirm(&theirs).await,
         SubmissionConfirmation::Mismatch {
-            reported: vec![SOMEONE_ELSES.into()]
-        },
-        "the handle names a real submission, and not this passport's"
+            reported: vec!["https://id.example.com/2".into()]
+        }
     );
-}
-
-/// A submission refused before any passport was read reports none. It cannot be
-/// shown to be this passport's, which is a mismatch and not a confirmation.
-#[tokio::test]
-async fn a_submission_that_reports_no_passport_is_a_mismatch_with_none() {
-    let request = valid_request();
-    let (_, sync) = registry_holding(&[]).await;
-
     assert_eq!(
-        sync.confirm_submission(&request, "CORR-1")
-            .await
-            .expect("a confirmation"),
-        SubmissionConfirmation::Mismatch { reported: vec![] }
-    );
-}
-
-/// A match is by the identifier and nothing nearer. One that differs only by a
-/// trailing slash is another identifier.
-#[tokio::test]
-async fn an_identifier_that_merely_resembles_this_one_is_not_this_one() {
-    let request = valid_request();
-    let near = format!("{}/", request.data_carrier_uri);
-    let (_, sync) = registry_holding(&[near.as_str()]).await;
-
-    assert!(
-        !sync
-            .confirm_submission(&request, "CORR-1")
-            .await
-            .expect("a confirmation")
-            .is_confirmed()
-    );
-}
-
-/// A submission still being checked reports no passport yet. That is not a
-/// mismatch, and no result is read for it: there is nothing in it to match.
-#[tokio::test]
-async fn a_submission_still_being_checked_is_neither_confirmed_nor_a_mismatch() {
-    let request = valid_request();
-    let state = Arc::new(MockState::default());
-    state.tasks_by_page.lock().await.insert(
-        "0".into(),
-        task_page(serde_json::json!([registration_task(
-            "CORR-1",
-            1,
-            "PROCESSING"
-        )])),
-    );
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    assert_eq!(
-        sync.confirm_submission(&request, "CORR-1")
-            .await
-            .expect("a confirmation"),
-        SubmissionConfirmation::StillChecking
-    );
-    assert!(state.task_results_read.lock().await.is_empty());
-}
-
-/// A handle no task carries names nothing, and with every task read that is
-/// certain.
-#[tokio::test]
-async fn a_handle_no_task_carries_names_nothing_when_all_were_read() {
-    let request = valid_request();
-    let (_, sync) = registry_holding(&[request.data_carrier_uri.as_str()]).await;
-
-    assert_eq!(
-        sync.confirm_submission(&request, "CORR-TYPO")
-            .await
-            .expect("a confirmation"),
+        confirm("task_9999").await,
         SubmissionConfirmation::Unlisted { exhaustive: true }
     );
+    registry.assert_published();
 }
 
-/// With a list too long to read in full, the same answer is not certain, and says
-/// so: the handle may be further on.
+/// An outage is an error, so that nothing is settled on it.
 #[tokio::test]
-async fn a_handle_missing_from_a_long_list_says_not_all_of_it_was_read() {
-    let request = valid_request();
-    let state = Arc::new(MockState::default());
-    {
-        let mut pages = state.tasks_by_page.lock().await;
-        for page in (0..10).chain(90..100) {
-            pages.insert(page.to_string(), filler_page(5_000, &format!("P{page}")));
-        }
-    }
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    assert_eq!(
-        sync.confirm_submission(&request, "CORR-MIDDLE")
-            .await
-            .expect("a confirmation"),
-        SubmissionConfirmation::Unlisted { exhaustive: false }
-    );
-}
-
-/// Confirming reads the one task the handle names, not every result in the list
-/// as a lookup does.
-#[tokio::test]
-async fn confirming_reads_only_the_submission_the_handle_names() {
-    let request = valid_request();
-    let state = Arc::new(MockState::default());
-    state.tasks_by_page.lock().await.insert(
-        "0".into(),
-        task_page(serde_json::json!([
-            registration_task("CORR-A", 1, "SUCCESS"),
-            registration_task("CORR-1", 2, "SUCCESS"),
-            registration_task("CORR-B", 3, "SUCCESS"),
-        ])),
-    );
-    state.results_by_task.lock().await.insert(
-        "2".into(),
-        result_naming(&[request.data_carrier_uri.as_str()], Some("REG-1")),
-    );
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    sync.confirm_submission(&request, "CORR-1")
-        .await
-        .expect("a confirmation");
-
-    assert_eq!(
-        state
-            .task_results_read
-            .lock()
-            .await
-            .iter()
-            .collect::<Vec<_>>(),
-        ["2"]
-    );
-}
-
-#[tokio::test]
-async fn an_unreachable_dashboard_cannot_confirm_a_handle() {
-    let state = Arc::new(MockState::default());
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    sync.confirm_submission(&valid_request(), "CORR-1")
-        .await
-        .expect_err("a registry that cannot be read confirms nothing");
-}
-
-/// A finished task whose result names no registration yet is the case the poll
-/// keeps going on, so it is not kept: the next poll reads it again and takes the
-/// registration once the registry has written it. Kept, it would answer the
-/// first read until the node restarted.
-#[tokio::test]
-async fn a_result_that_names_no_registration_yet_is_read_again() {
-    let state = Arc::new(MockState::default());
-    state.tasks_by_page.lock().await.insert(
-        "0".into(),
-        task_page(serde_json::json!([registration_task(
-            "CORR-1", 7, "SUCCESS"
-        )])),
-    );
-    state
-        .results_by_task
-        .lock()
-        .await
-        .insert("7".into(), result_naming(&[SOMEONE_ELSES], None));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    let first = sync.check_submission("CORR-1").await.expect("a poll");
-    assert!(
-        matches!(first, SubmissionReport::Unrecognised { .. }),
-        "no registration yet: {first:?}"
-    );
-
-    state.results_by_task.lock().await.insert(
-        "7".into(),
-        result_naming(&[SOMEONE_ELSES], Some("REG-LATE")),
-    );
-    assert_eq!(
-        sync.check_submission("CORR-1").await.expect("a poll"),
-        SubmissionReport::Registered {
-            registration_id: "REG-LATE".into()
-        }
-    );
-}
-
-#[tokio::test]
-async fn an_unreachable_dashboard_is_an_error_not_a_verdict() {
-    let state = Arc::new(MockState::default());
-    // Nothing queued: the mock answers 500 on every attempt.
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    let err = sync
-        .check_submission("CORR-1")
-        .await
-        .expect_err("a registry that cannot be read says nothing about the submission");
-    assert!(err.to_string().contains("failed after 3 attempts"), "{err}");
+async fn an_unreachable_dashboard_settles_nothing() {
+    let sync = EuRegistrySync::new(mock_config("http://127.0.0.1:1")).unwrap();
+    assert!(sync.check_submission("task_1").await.is_err());
+    assert!(sync.find_submission(&valid_request()).await.is_err());
+    let confirmed = sync.confirm_submission(&valid_request(), "task_1").await;
+    assert!(confirmed.is_err());
 }
 
 #[tokio::test]
@@ -1881,11 +1089,10 @@ async fn the_registrys_answer_to_a_notification_is_read_as_one() {
     }
 }
 
-/// A replayed key is the registry saying it already holds the notification: an
-/// earlier attempt got through and its answer was lost, or was one this node
-/// could not settle on. Neither a failure nor grounds to send it a third time.
+/// The key was used for a notification with other content, and nothing was created now.
+/// Closing it as taken would record a handover the registry never took.
 #[tokio::test]
-async fn a_replayed_transfer_key_means_the_registry_already_holds_it() {
+async fn a_transfer_key_used_for_other_content_is_refused() {
     let state = Arc::new(MockState::default());
     state
         .transfer_queue
@@ -1898,13 +1105,16 @@ async fn a_replayed_transfer_key_means_the_registry_already_holds_it() {
     let report = sync
         .notify_transfer(&completed_transfer(), "EU-REG-K")
         .await
-        .expect("a replayed key is not a failure");
+        .expect("the registry answered");
 
-    assert_eq!(report, TransferReport::AlreadyHeld);
+    assert!(
+        matches!(report, TransferReport::Refused { .. }),
+        "{report:?}"
+    );
     assert_eq!(
         state.transfer_bodies.lock().await.len(),
         1,
-        "a replayed key is not retried"
+        "it is not retried"
     );
 }
 
@@ -2154,6 +1364,8 @@ fn completed_transfer() -> TransferRecord {
         rejected_at: None,
         cancelled_at: None,
         notes: None,
+        effective_at: None,
+        evidence_refs: None,
     }
 }
 
@@ -2258,40 +1470,6 @@ async fn a_pending_transfer_reports_its_initiation_time() {
 
 // ── Operator identifier mapping ─────────────────────────────────────────────
 
-/// The scheme reaches the registry as the operator stated it. This used to be
-/// hardcoded `"did"`, so a VAT/LEI/EORI/DUNS identifier was submitted as a DID —
-/// a false statement `validate` cannot catch, because `did` is the one scheme
-/// accepted without structural verification.
-#[tokio::test]
-async fn an_lei_operator_is_not_submitted_as_a_did() {
-    let state = Arc::new(MockState::default());
-    state
-        .register_queue
-        .lock()
-        .await
-        .push_back((axum::http::StatusCode::OK, accepted_response("CORR-L")));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
-    sync.register(valid_request())
-        .await
-        .expect("an LEI-scheme operator must register");
-
-    let sent = state
-        .register_bodies
-        .lock()
-        .await
-        .pop_front()
-        .expect("the registry must have received a payload");
-    let operator = &sent["submission"][0]["operatorId"];
-    assert_eq!(operator["scheme"], "lei");
-    assert_eq!(operator["value"], "529900T8BM49AURSDO55");
-    assert!(
-        operator.get("did").is_none(),
-        "an LEI is not a DID and must not be sent as one: {operator}"
-    );
-}
-
 /// 🚨 A VAT number and a DID are well formed and have no EN 18219 clause 6 route:
 /// an EU-wide VAT number has no ICD, and a DID is scheme 8 only with a credential
 /// a register has issued. dpp-core 0.23.0 refuses such a registration, and the
@@ -2318,39 +1496,6 @@ async fn an_operator_scheme_with_no_clause_6_route_is_refused_before_it_is_sent(
         );
     }
     assert_eq!(state.register_hits.load(Ordering::SeqCst), 0);
-}
-
-/// A genuine DID still travels in the `did` field, where an operator has chosen
-/// to submit a payload that fails validation (`allow_invalid_payloads`), which is
-/// now the only way a DID reaches the registry.
-#[tokio::test]
-async fn a_did_operator_keeps_its_did_field() {
-    let state = Arc::new(MockState::default());
-    state
-        .register_queue
-        .lock()
-        .await
-        .push_back((axum::http::StatusCode::OK, accepted_response("CORR-D")));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(EuRegistrySyncConfig {
-        allow_invalid_payloads: true,
-        ..mock_config(&base_url)
-    })
-    .unwrap();
-
-    let request = RegistrationRequest {
-        operator_identifier: "did:web:test.example".into(),
-        operator_identifier_scheme: "did".into(),
-        ..valid_request()
-    };
-    sync.register(request)
-        .await
-        .expect("a did-scheme operator is submitted when the operator allows it");
-
-    let sent = state.register_bodies.lock().await.pop_front().unwrap();
-    let operator = &sent["submission"][0]["operatorId"];
-    assert_eq!(operator["scheme"], "did");
-    assert_eq!(operator["did"], "did:web:test.example");
 }
 
 /// An identifier whose scheme could not be established is refused rather than
@@ -2416,23 +1561,6 @@ fn a_counterparty_without_an_eu_identifier_falls_back_to_its_did() {
 
 // ── Status fidelity and idempotency ─────────────────────────────────────────
 
-/// A deactivated record is not a rejected one. Rejection means the submission
-/// was defective and can be corrected; deactivation means the record is out of
-/// service, which resubmitting does not fix.
-#[test]
-fn a_deactivated_record_is_not_reported_as_rejected() {
-    let status = StatusResponse {
-        registry_id: "EU-REG-D".into(),
-        status: RegistryStatusCode::Deactivated,
-        updated_at: Utc::now(),
-        message: None,
-    };
-    assert_eq!(
-        EuRegistrySync::status_to_record(&status).status,
-        RegistryStatus::Deactivated
-    );
-}
-
 /// The idempotency key is the request's own, carried on the queued payload, so
 /// every retry of the same registration presents the same key. Minting one per
 /// attempt made a submission the registry had already committed look like a
@@ -2460,19 +1588,9 @@ async fn retrying_a_registration_reuses_its_request_id() {
         .await
         .expect("should succeed after retries");
 
-    let bodies = state.register_bodies.lock().await;
-    assert_eq!(
-        bodies.len(),
-        3,
-        "the mock should have seen three submissions"
-    );
-    for body in bodies.iter() {
-        assert_eq!(
-            body["requestId"].as_str().unwrap(),
-            expected.to_string(),
-            "every retry must present the same idempotency key"
-        );
-    }
+    let keys = state.register_keys.lock().await;
+    let expected = Some(expected.to_string());
+    assert_eq!(*keys, [expected.clone(), expected.clone(), expected]);
 }
 
 /// The key is frozen into the queued payload, so it survives a restart: the
@@ -2549,7 +1667,7 @@ async fn a_replayed_key_means_the_registry_already_has_the_submission() {
     // The registry's reply to a replayed key names the conflict, not the
     // submission, so there is no correlation identifier to report and none may
     // be invented.
-    assert_eq!(acknowledgement, SubmissionAcknowledgement::AlreadyHeld);
+    assert_eq!(acknowledgement, SubmissionAcknowledgement::KeyReused);
     assert_eq!(
         state.register_hits.load(Ordering::SeqCst),
         1,
@@ -2624,7 +1742,7 @@ async fn a_success_body_this_node_cannot_read_resolves_when_the_key_is_replayed(
         .register(attempt())
         .await
         .expect("the replay is recognised, not refused");
-    assert_eq!(second, SubmissionAcknowledgement::AlreadyHeld);
+    assert_eq!(second, SubmissionAcknowledgement::KeyReused);
 
     let keys = state.register_keys.lock().await;
     assert_eq!(
@@ -2721,37 +1839,36 @@ async fn a_backup_link_with_no_provider_is_refused_before_it_is_sent() {
     assert_eq!(state.register_hits.load(Ordering::SeqCst), 0);
 }
 
-/// The same link with its provider is submitted, and both arrive.
+/// The published request names the passport and says nothing of the operator, the back-up or
+/// the signature: the registry reads those from the passport it fetches. They are checked
+/// here all the same, and a member the document does not describe is not sent.
 #[tokio::test]
-async fn a_backup_link_with_its_provider_is_sent_with_both() {
-    let state = Arc::new(MockState::default());
-    state
-        .register_queue
-        .lock()
-        .await
-        .push_back((axum::http::StatusCode::OK, accepted_response("CORR-B")));
-    let base_url = mock_server::spawn(state.clone()).await;
-    let sync = EuRegistrySync::new(mock_config(&base_url)).unwrap();
-
+async fn only_what_the_published_request_describes_is_sent() {
+    let (registry, sync) = published_registry().await;
     let request = RegistrationRequest {
         backup_url: Some("https://backup.example.com/dpp/x/public.json".into()),
         service_provider: Some(dpp_domain::ports::registry_sync::ServiceProviderRef::named(
             "Example Backup Provider",
         )),
+        model_id: Some("M-1".into()),
+        batch_id: Some("LOT-1".into()),
         ..valid_request()
     };
-    sync.register(request).await.expect("registers");
-
-    let bodies = state.register_bodies.lock().await;
-    let passport = &bodies[0]["submission"][0];
+    submit(&sync, &request).await;
     assert_eq!(
-        passport["backupUrl"],
-        "https://backup.example.com/dpp/x/public.json"
+        registry.submissions(),
+        [serde_json::json!({
+            "productGroup": "BATTERIES",
+            "productSubGroup": "EVB",
+            "submissionItems": [{
+                "uniqueProductIdentifier": request.data_carrier_uri,
+                "granularity": "item",
+                "batchIdentifier": "LOT-1",
+                "modelIdentifier": "M-1",
+            }],
+        })]
     );
-    assert_eq!(
-        passport["serviceProvider"]["name"],
-        "Example Backup Provider"
-    );
+    registry.assert_published();
 }
 
 /// The registry caps the unique product identifier, and the identifier it
@@ -2781,5 +1898,52 @@ async fn a_product_identifier_over_the_registry_cap_is_refused_before_it_is_sent
         state.register_hits.load(Ordering::SeqCst),
         0,
         "the registry was contacted for an identifier it would refuse"
+    );
+}
+
+/// A request made at `minute` past eight on the day the published registry's tasks start.
+/// The task opened first is stamped eight o'clock, the next one a minute later.
+fn request_made_at(minute: i64) -> RegistrationRequest {
+    let at = chrono::DateTime::parse_from_rfc3339("2027-03-01T08:00:00Z").unwrap()
+        + chrono::TimeDelta::minutes(minute);
+    let seconds = u64::try_from(at.timestamp()).unwrap();
+    let mut request = valid_request();
+    request.request_id = Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, seconds, 0));
+    request
+}
+
+/// A task that failed names no passport, so it may be this request's, and the one task that
+/// does name the identifier another passport's: the record this one replaces.
+#[tokio::test]
+async fn a_match_is_not_taken_while_a_task_of_this_request_names_no_passport() {
+    let (registry, sync) = published_registry().await;
+    let request = request_made_at(0);
+    let upi = &request.data_carrier_uri;
+    registry.other_submission(upi, Some(Ruling::Registered));
+    registry.other_submission(upi, Some(Ruling::Error("try again")));
+
+    let lookup = sync.find_submission(&request).await.unwrap();
+
+    assert!(
+        matches!(lookup, SubmissionLookup::NotFound { exhaustive: false }),
+        "{lookup:?}"
+    );
+}
+
+/// One opened before the request was made cannot be its task, or every failure the registry
+/// ever had would leave a lost handle to a person.
+#[tokio::test]
+async fn an_older_task_that_names_no_passport_does_not_hold_the_match_back() {
+    let (registry, sync) = published_registry().await;
+    let request = request_made_at(6);
+    let upi = &request.data_carrier_uri;
+    registry.other_submission(upi, Some(Ruling::Error("try again")));
+    let this = registry.other_submission(upi, Some(Ruling::Registered));
+
+    let lookup = sync.find_submission(&request).await.unwrap();
+
+    assert!(
+        matches!(&lookup, SubmissionLookup::Found { task_id, .. } if *task_id == this),
+        "{lookup:?}"
     );
 }
