@@ -19,8 +19,8 @@
 //! not reach:
 //!
 //! - **Art. 32(1)(a)–(b)** — the certificate was a qualified certificate issued
-//!   by a QTSP. A Trusted List question (Art. 22), answered here by
-//!   [`IssuerStanding`].
+//!   by a QTSP. A Trusted List question (Art. 22), answered here in part by
+//!   [`IssuerStanding`]; what it leaves out is listed below.
 //! - **Art. 32(1)(f)** — the seal was created by a qualified electronic seal
 //!   creation device, which **Annex III(j)** requires the certificate to declare
 //!   in machine-processable form. Answered here by
@@ -68,9 +68,8 @@
 //!
 //! Art. 32(1)(b), reached for seals by Art. 40, has two limbs: the certificate
 //! must have been **issued by a qualified trust service provider**, and it must
-//! have been **valid at the time of signing**. This module answers the first —
-//! it is the trusted list question, and the list is the only thing that can
-//! answer it.
+//! have been **valid at the time of signing**. This module answers the first
+//! as far as the trusted list does: who issued it, and their standing.
 //!
 //! The second is answerable from the seal alone, so it lives with the rest of
 //! the certificate reading in [`crate::cades::certificate_standing`]: the
@@ -83,6 +82,10 @@
 //!
 //! Conditions of Art. 32(1) remain unchecked, and none is a matter of degree:
 //!
+//! - **(a)–(b), the kind of certificate.** Neither the certificate's own statement
+//!   that it is a qualified certificate for electronic seals is read, nor what the
+//!   list says the service may issue certificates for (seals, signatures or
+//!   websites). [`IssuerStanding::QualifiedAtSealing`] is answered without them.
 //! - **(f), the creation device.** [`CreationDevice`] reports what Annex III(j)
 //!   *declares*, which is the certificate's word for it. Nothing confirms it,
 //!   and nothing could from bytes alone.
