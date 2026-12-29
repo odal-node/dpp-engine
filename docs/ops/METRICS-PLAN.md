@@ -55,6 +55,9 @@ fails when a name is in the code and not in these tables, or the other way round
 
 ### HTTP (every service, `dpp_common::metrics`)
 
+Each request is counted and timed once, on the node too, where the router of each
+service sits inside the node's own.
+
 | Metric | Type | Labels |
 |---|---|---|
 | `http_requests_total` | counter | `route`, `method`, `status` |

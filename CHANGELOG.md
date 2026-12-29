@@ -166,6 +166,12 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   finding for a missing responsible operator, the answers of `registry/abandon` and the
   `404` for an unknown product group had the same mistake, and so did descriptions
   throughout the API description. A test now fails for a route that nothing serves.
+- **The node counts each HTTP request once (#923).** A request to a route under `/vault`,
+  `/identity` or `/integrator` was recorded twice in `http_requests_total` and in
+  `http_request_duration_seconds`, while `/health` and a path the node does not serve were
+  recorded once. After upgrading, expect the counts and request rates of the mounted
+  routes to halve, and a ratio taken over all routes, such as the share of `5xx` answers,
+  to shift. The standalone services counted once already.
 - **The API description says what `qualifiedAtSealing` does not check (#881).** It called
   the answer the whole of Art. 32(1)(a) and (b). The node establishes that a listed and
   granted service issued the seal's certificate. It does not read the certificate's own
