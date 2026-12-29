@@ -11781,7 +11781,7 @@ components:
 
             `revokedNoPoe`: with `indeterminate`. The certificate is revoked, and nothing shows that the seal was made before that. A revocation later than a time stamp this node believes does not count, because the seal existed before it; `certificate.revocation` still shows it.
 
-            `outOfBoundsNoPoe`: with `indeterminate`. The certificate had expired at the judged time (see `certificate.judgedAt`), and nothing shows whether the seal was made before or after that. The ordinary state of an old seal without a time stamp this node believes.
+            `outOfBoundsNoPoe`: with `indeterminate`. The certificate is outside its validity window at the judged time (see `certificate.judgedAt`), and nothing shows that the seal was made inside it. The ordinary state of an old seal without a time stamp this node believes.
 
             `tryLater`: with `indeterminate`. The seal carries no usable revocation information, so the question could not be asked. **The ordinary answer for a sound seal** below `B-LT`, and not a defect.
 

@@ -334,7 +334,10 @@ pub struct SealAuditProgress {
     /// Certificate-failed so far.
     pub certificate_failed: u64,
     /// Certificate unconfirmed so far.
-    #[serde(default)]
+    ///
+    /// No default, unlike the counts below: a walk begun by a release without
+    /// this count put these seals under `sound` or `certificate_failed`, so its
+    /// totals cannot be continued. It does not read, and the walk starts over.
     pub certificate_unconfirmed: u64,
     /// Unreadable so far.
     pub unreadable: u64,

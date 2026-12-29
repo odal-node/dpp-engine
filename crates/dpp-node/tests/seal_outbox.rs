@@ -1439,6 +1439,42 @@ async fn an_audit_walk_and_its_last_report_outlive_the_process() {
     );
 }
 
+/// A walk begun by a release that did not count unconfirmed certificates put
+/// those seals under other counts, so it starts over. The finished report beside
+/// it is still read.
+#[tokio::test]
+async fn a_walk_begun_without_the_unconfirmed_count_starts_over() {
+    use dpp_types::SealAuditStore as _;
+
+    let _pg = start_pg().await;
+    let store = dpp_dal::pg::PgSealAuditRepo::new(_pg.dal.clone());
+    let progress: dpp_types::SealAuditProgress = serde_json::from_value(serde_json::json!({
+        "startedAt": "2026-12-29T00:00:00Z", "cursor": PassportId::new(), "checked": 600,
+        "sound": 600, "superseded": 0, "broken": 0, "certificateFailed": 0,
+        "certificateUnconfirmed": 0, "unreadable": 0, "brokenPassports": [],
+    }))
+    .expect("a walk in flight");
+    let report: dpp_types::SealAuditReport = serde_json::from_value(serde_json::json!({
+        "completedAt": "2026-12-28T00:00:00Z", "checked": 1200, "sound": 1200,
+        "superseded": 0, "broken": 0, "certificateFailed": 0, "unreadable": 0,
+        "brokenPassports": [], "truncated": false,
+    }))
+    .expect("a report of an earlier release");
+    store.complete(&report).await.expect("complete");
+    store.save_progress(&progress).await.expect("save progress");
+    let (walk, _) = store.load().await.expect("load");
+    assert!(walk.is_some(), "a walk of this release resumes");
+
+    sqlx::query("UPDATE odal.seal_audit_state SET progress = progress - 'certificateUnconfirmed'")
+        .execute(_pg.dal.pool())
+        .await
+        .expect("as the earlier release wrote it");
+
+    let (walk, kept) = store.load().await.expect("load");
+    assert!(walk.is_none(), "{walk:?}");
+    assert_eq!(kept.expect("the report stays").checked, 1200);
+}
+
 /// **A pass describes the seals that existed when it started.**
 ///
 /// Seals land while a walk runs, and which of them a pass happens to see would

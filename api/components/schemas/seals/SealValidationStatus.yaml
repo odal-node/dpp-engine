@@ -92,10 +92,10 @@ properties:
       before it; `certificate.revocation` still shows it.
 
 
-      `outOfBoundsNoPoe`: with `indeterminate`. The certificate had expired at
-      the judged time (see `certificate.judgedAt`), and nothing shows whether the
-      seal was made before or after that. The ordinary state of an old seal
-      without a time stamp this node believes.
+      `outOfBoundsNoPoe`: with `indeterminate`. The certificate is outside its
+      validity window at the judged time (see `certificate.judgedAt`), and
+      nothing shows that the seal was made inside it. The ordinary state of an
+      old seal without a time stamp this node believes.
 
 
       `tryLater`: with `indeterminate`. The seal carries no usable revocation
