@@ -185,7 +185,13 @@ impl StateChangeLog for PgStateChangeLog {
         }
         append_in_tx(&mut tx, audit).await?;
         if let Some(event) = &webhook {
-            fan_out(&mut *tx, &event.event_type, &event.body).await?;
+            fan_out(
+                &mut *tx,
+                &event.event_type,
+                &event.body,
+                event.request_id.as_deref(),
+            )
+            .await?;
         }
 
         tx.commit().await.map_err(db_err)?;

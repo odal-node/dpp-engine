@@ -31,7 +31,7 @@ use crate::{
     middleware::scope::RequireAdmin,
     state::AppState,
 };
-use dpp_common::extract::Query;
+use dpp_common::{extract::Query, request_id::carry_blocking};
 
 /// One piece of the archive as it is sent.
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -99,7 +99,7 @@ pub async fn discard_record_export_handler(
     let (sender, mut receiver) = mpsc::channel(CHUNKS_AHEAD);
     let documents = state.evidence_store.clone();
     let runtime = Handle::current();
-    tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(carry_blocking(move || {
         let out = BufWriter::with_capacity(CHUNK_BYTES, ToReader(sender.clone()));
         let read = |sha256: &str| runtime.block_on(documents.get(sha256));
         if let Err(error) = write_archive(out, manifest, read) {
@@ -109,7 +109,7 @@ pub async fn discard_record_export_handler(
                 tracing::debug!("the client had left before the export broke off");
             }
         }
-    });
+    }));
     let archive = Body::from_stream(futures::stream::poll_fn(move |cx| receiver.poll_recv(cx)));
     (
         [

@@ -115,14 +115,16 @@ pub async fn fan_out<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     event_type: &str,
     body: &str,
+    request_id: Option<&str>,
 ) -> Result<u64, DppError> {
     let res = sqlx::query(
-        r#"INSERT INTO odal.webhook_delivery (subscription_id, event_type, body)
-           SELECT id, $1, $2 FROM odal.webhook_subscription
+        r#"INSERT INTO odal.webhook_delivery (subscription_id, event_type, body, request_id)
+           SELECT id, $1, $2, $3 FROM odal.webhook_subscription
            WHERE active AND ($1 = ANY(events) OR '*' = ANY(events))"#,
     )
     .bind(event_type)
     .bind(body)
+    .bind(request_id)
     .execute(executor)
     .await
     .map_err(db_err)?;
@@ -131,8 +133,13 @@ pub async fn fan_out<'e>(
 
 #[async_trait]
 impl WebhookOutbox for PgWebhookRepo {
-    async fn enqueue(&self, event_type: &str, body: &str) -> Result<u64, DppError> {
-        fan_out(self.dal.pool(), event_type, body).await
+    async fn enqueue(
+        &self,
+        event_type: &str,
+        body: &str,
+        request_id: Option<&str>,
+    ) -> Result<u64, DppError> {
+        fan_out(self.dal.pool(), event_type, body, request_id).await
     }
 
     async fn enqueue_for(
@@ -140,16 +147,18 @@ impl WebhookOutbox for PgWebhookRepo {
         subscription_id: Uuid,
         event_type: &str,
         body: &str,
+        request_id: Option<&str>,
     ) -> Result<u64, DppError> {
         // Deliberately ignores the subscription's filter — the `test` endpoint
         // proves a specific receiver end-to-end. Still keyed on the row existing.
         let res = sqlx::query(
-            r#"INSERT INTO odal.webhook_delivery (subscription_id, event_type, body)
-               SELECT id, $2, $3 FROM odal.webhook_subscription WHERE id = $1"#,
+            r#"INSERT INTO odal.webhook_delivery (subscription_id, event_type, body, request_id)
+               SELECT id, $2, $3, $4 FROM odal.webhook_subscription WHERE id = $1"#,
         )
         .bind(subscription_id)
         .bind(event_type)
         .bind(body)
+        .bind(request_id)
         .execute(self.dal.pool())
         .await
         .map_err(db_err)?;
@@ -159,7 +168,7 @@ impl WebhookOutbox for PgWebhookRepo {
     async fn due(&self, limit: i64) -> Result<Vec<WebhookDeliveryRow>, DppError> {
         let rows = sqlx::query(
             r#"SELECT d.id AS delivery_id, d.subscription_id, s.url, s.secret,
-                      d.event_type, d.body, d.attempts
+                      d.event_type, d.body, d.request_id, d.attempts
                FROM odal.webhook_delivery d
                JOIN odal.webhook_subscription s ON s.id = d.subscription_id
                WHERE d.status = 'pending' AND d.next_attempt_at <= now()
@@ -179,6 +188,7 @@ impl WebhookOutbox for PgWebhookRepo {
                 secret: row.get::<String, _>("secret"),
                 event_type: row.get::<String, _>("event_type"),
                 body: row.get::<String, _>("body"),
+                request_id: row.get::<Option<String>, _>("request_id"),
                 attempts: row.get::<i32, _>("attempts"),
             })
             .collect())
