@@ -79,8 +79,8 @@
 //! `placedOnMarketDate` is the envelope column every product group carries. For
 //! a battery it also decides whether the due diligence report is owed, so core
 //! refuses a battery that states no placing date at publish, a second-life one
-//! excepted. The battery templates mark it `[REQUIRED]`, and the importer refuses
-//! a row without it wherever core's answer would turn on it (see
+//! excepted. The battery templates mark it `[REQUIRED unless second-life]`, and the
+//! importer refuses a row without it wherever core's answer would turn on it (see
 //! `validate_battery_row`).
 //!
 //! `dueDiligenceUrl` and `dueDiligenceOperatorScope` are filled for a battery
@@ -195,9 +195,14 @@ pub struct Column {
     pub name: &'static str,
     /// The value the example row carries for this column.
     pub example: &'static str,
-    /// Whether the header is annotated `[REQUIRED]`.
-    pub required: bool,
+    /// What the header is annotated with, in square brackets: `REQUIRED`,
+    /// `OPTIONAL` or `REQUIRED unless second-life`.
+    pub mark: &'static str,
 }
+
+/// The mark of a column a second-life battery may leave empty and any other may
+/// not.
+pub(crate) const UNLESS_SECOND_LIFE: &str = "REQUIRED unless second-life";
 
 /// `field` for a column that feeds the passport envelope rather than a battery
 /// data point.
@@ -208,7 +213,7 @@ const fn req(field: &'static str, name: &'static str, example: &'static str) -> 
         field,
         name,
         example,
-        required: true,
+        mark: "REQUIRED",
     }
 }
 
@@ -217,7 +222,7 @@ const fn opt(field: &'static str, name: &'static str, example: &'static str) -> 
         field,
         name,
         example,
-        required: false,
+        mark: "OPTIONAL",
     }
 }
 
@@ -234,7 +239,12 @@ const ENVELOPE_COLUMNS: &[Column] = &[
     // its due diligence report turns on this date, so the importer refuses a row
     // without it, as publish would, even from an operator declaring the Art. 47
     // exemption. A second-life battery is the exception: publish asks it for no date.
-    req(ENVELOPE, "placedOnMarketDate", "2027-09-01"),
+    Column {
+        field: ENVELOPE,
+        name: "placedOnMarketDate",
+        example: "2027-09-01",
+        mark: UNLESS_SECOND_LIFE,
+    },
     opt(ENVELOPE, "commodityCode", "85076000"),
     opt(ENVELOPE, "carrierSerial", "SN-2026-0001"),
 ];
@@ -622,10 +632,7 @@ pub fn render_csv(category: BatteryCategory) -> String {
     let columns = columns_for(category);
     let header = columns
         .iter()
-        .map(|c| {
-            let tag = if c.required { "REQUIRED" } else { "OPTIONAL" };
-            format!("{} [{tag}]", c.name)
-        })
+        .map(|c| format!("{} [{}]", c.name, c.mark))
         .collect::<Vec<_>>()
         .join(",");
     let example = columns
@@ -803,7 +810,8 @@ mod tests {
 
     /// `placedOnMarketDate` is the fact every battery's due diligence answer
     /// turns on. Without it core answers `Undetermined` and refuses the publish,
-    /// so every battery template carries the column, marked `[REQUIRED]`.
+    /// so every battery template carries the column. A second-life battery is asked for
+    /// no date, and the mark says so to an operator who has only the template.
     #[test]
     fn every_battery_template_carries_the_placing_date() {
         for category in BatteryCategory::ALL {
@@ -811,8 +819,8 @@ mod tests {
                 .into_iter()
                 .find(|c| c.name == "placedOnMarketDate");
             assert!(
-                placed.is_some_and(|c| c.required),
-                "the {} template must carry placedOnMarketDate and mark it [REQUIRED]",
+                placed.is_some_and(|c| c.mark == UNLESS_SECOND_LIFE),
+                "the {} template must carry placedOnMarketDate and say who may leave it empty",
                 category.as_str()
             );
         }

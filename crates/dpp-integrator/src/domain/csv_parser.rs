@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
+use super::battery_template::UNLESS_SECOND_LIFE;
+
 /// Hard cap on the number of data rows produced from a single upload. Bounds the
 /// memory a caller can force the parser/validator to allocate (shared by the CSV
 /// and XLSX paths).
@@ -26,8 +28,8 @@ pub enum ParseError {
 
 /// Parse CSV bytes into a list of rows.
 ///
-/// Column headers are normalised: the `[REQUIRED]` and `[OPTIONAL]` suffixes
-/// used in Odal's downloadable templates are stripped and values are trimmed.
+/// Column headers are normalised: the suffixes in square brackets that Odal's
+/// downloadable templates use are stripped and values are trimmed.
 ///
 /// Empty rows (all cells blank) are silently skipped.
 pub fn parse_csv(bytes: &[u8]) -> Result<Vec<HashMap<String, String>>, ParseError> {
@@ -95,11 +97,13 @@ fn detect_delimiter(bytes: &[u8]) -> u8 {
     }
 }
 
-/// Strip `[REQUIRED]` / `[OPTIONAL]` annotation suffixes and trim whitespace.
+/// Strip the annotation suffix of a template's header (`[REQUIRED]`, `[OPTIONAL]` or
+/// [`UNLESS_SECOND_LIFE`]) and trim whitespace.
 pub(crate) fn normalize_header(header: &str) -> String {
     header
         .replace(" [REQUIRED]", "")
         .replace(" [OPTIONAL]", "")
+        .replace(&format!(" [{UNLESS_SECOND_LIFE}]"), "")
         .trim()
         .to_owned()
 }
@@ -116,6 +120,10 @@ mod tests {
         assert_eq!(
             normalize_header("recycledContentPct [OPTIONAL]"),
             "recycledContentPct"
+        );
+        assert_eq!(
+            normalize_header("placedOnMarketDate [REQUIRED unless second-life]"),
+            "placedOnMarketDate"
         );
         assert_eq!(normalize_header("plain"), "plain");
     }

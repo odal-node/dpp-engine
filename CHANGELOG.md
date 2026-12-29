@@ -98,7 +98,8 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 - **A second-life battery imports from CSV without a placing date (#633).** A row whose
   `batteryStatus` is `re-used`, `repurposed` or `remanufactured` was refused without
   `placedOnMarketDate`, although publish accepts such a battery. The importer now reads the
-  status through dpp-core, as publish does.
+  status through dpp-core, as publish does, and the battery templates mark the column
+  `[REQUIRED unless second-life]`.
 - **The label of an amended product reports a recall of its replacement (#909).** When a passport
   was amended and the record that replaced it was then suspended, `GET /dpp/{dppId}` for
   the first passport answered `200` with that first passport, whose signed status still
