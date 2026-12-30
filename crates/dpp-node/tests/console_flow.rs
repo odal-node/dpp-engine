@@ -299,8 +299,11 @@ async fn set_up() -> Person {
     c.answer("Registered address:", "Musterstrasse 1, 10115 Berlin");
     c.answer("Contact email:", "ops@example.com");
     c.enter("did:web URL:");
+    // It says where the key is, and does not show the key.
+    c.said("API key minted and saved to");
     c.said("Setup complete");
     let key = odal.saved_key();
+    assert!(!c.showed(&key), "the set-up showed the key it saved");
     Person {
         console: c,
         node,
