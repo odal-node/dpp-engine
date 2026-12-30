@@ -190,8 +190,11 @@ published before the repin could no longer change their status.
    `Cargo.toml`, `fuzz/Cargo.toml` and the plugin SDK ABI guest
    (`crates/dpp-plugin-host/tests/fixtures/abi-echo/Cargo.toml`), adapts to every break
    core's CHANGELOG lists, and is developed with `just core-local`.
-3. **The candidate run is green.** Dispatch `.github/workflows/core-candidate.yml` on the
-   repin branch with `core_ref` set to the core release commit. It runs `just lint`,
+3. **The candidate run is green.** Push the repin branch to
+   `core-candidate/<commit>`, where `<commit>` is the full hash of the core release
+   commit: `git push origin HEAD:core-candidate/<commit>`. That starts
+   `.github/workflows/core-candidate.yml`, and the branch is deleted afterwards. It
+   refuses a commit that is on no branch of core. It runs `just lint`,
    `just test` and `just test-integration` against that commit, including
    `operator_paths.rs`, which upgrades every captured release's database, and the plugin
    SDK ABI test against a guest built with the candidate's SDK. A red run
