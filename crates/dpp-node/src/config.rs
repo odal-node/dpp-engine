@@ -170,6 +170,16 @@ impl NodeConfig {
         let key_store_passphrase = secret::required("KEY_STORE_PASSPHRASE")?;
         let did_web_base_url = dpp_common::config::did_web_base_url()?;
         let resolver_base_url = dpp_common::config::resolver_base_url()?;
+        // Read again where they are used. Here, so that one that cannot be used stops every
+        // node, and not only one whose build and settings make use of it.
+        for name in [
+            "BACKUP_S3_SECRET_ACCESS_KEY",
+            "SNAPSHOT_S3_SECRET_ACCESS_KEY",
+            "SEAL_EIDEASY_HMAC_KEY",
+            "EU_REGISTRY_CLIENT_SECRET",
+        ] {
+            secret::optional(name)?;
+        }
         let admin_username = std::env::var("ADMIN_USERNAME")
             .ok()
             .filter(|s| !s.is_empty());

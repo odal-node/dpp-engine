@@ -9,25 +9,28 @@
 # core suite passed, and a node upgraded over passports published before the
 # repin could no longer change their status.
 #
-# Dispatch it on the repin branch, the one that moves the dpp-core pins and adapts
-# to any break, naming the core release commit as `core_ref`. It applies
-# `just core-local`, the `[patch]` onto a sibling `dpp-core` checkout, and runs
-# the same recipes a developer does: `lint`, `test` and `test-integration`. The
-# last includes `operator_paths.rs`, which upgrades every captured release's
-# database to this build. Then the plugin SDK ABI test, which no recipe runs.
+# Push the repin branch, the one that moves the dpp-core pins and adapts to any
+# break, to `core-candidate/<commit>`, naming the full hash of the core release
+# commit. It applies `just core-local`, the `[patch]` onto a sibling `dpp-core`
+# checkout, and runs the same recipes a developer does: `lint`, `test` and
+# `test-integration`. The last includes `operator_paths.rs`, which upgrades every
+# captured release's database to this build. Then the plugin SDK ABI test, which no
+# recipe runs.
 # docs/governance/RELEASE.md says when it is required.
 #
 # Not a pull-request check: the patch is the point of this run, and a pull
 # request must build against what is published.
+#
+# It is started by a branch and not by hand. A run started by hand can be on `main`,
+# where the code of the commit it names could write to the build cache that every
+# other run reads. A `core-candidate/` branch has a cache of its own. This job uses
+# none, and refuses a commit that is on no branch of dpp-core: GitHub serves the
+# commits of a stranger's fork under that repository's name too.
 name: Core candidate
 
 on:
-  workflow_dispatch:
-    inputs:
-      core_ref:
-        description: The dpp-core commit, tag or branch to build against, usually its release commit
-        required: true
-        type: string
+  push:
+    branches: ["core-candidate/*"]
 
 permissions:
   contents: read
@@ -35,11 +38,23 @@ permissions:
 jobs:
   candidate:
     name: This branch against an unpublished dpp-core
+    if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       ODAL_TEST_S3_ENDPOINT: http://127.0.0.1:9000
     steps:
+      - name: Read the candidate commit from the branch name
+        id: candidate
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          commit="${BRANCH#core-candidate/}"
+          if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::'$commit' is not a full commit hash. Push to core-candidate/<the 40-digit hash of the dpp-core commit>."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       # Side by side, as `just core-local` expects: its `[patch]` points at
       # ../dpp-core.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,16 +64,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: odal-node/dpp-core
-          ref: ${{ inputs.core_ref }}
+          ref: ${{ steps.candidate.outputs.commit }}
           path: dpp-core
+          fetch-depth: 0 # every branch, for the check below
           persist-credentials: false
+      - name: The candidate is on a branch of dpp-core
+        working-directory: dpp-core
+        run: |
+          if [ -z "$(git branch --remotes --contains HEAD)" ]; then
+            echo "::error::$(git rev-parse HEAD) is on no branch of dpp-core, so nobody here has accepted it. Nothing was built from it."
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: dpp-engine
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest and just
         uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:

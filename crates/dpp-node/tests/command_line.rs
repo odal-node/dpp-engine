@@ -65,3 +65,33 @@ fn a_secret_given_both_ways_is_refused_and_both_settings_are_named() {
         "both KEY_STORE_PASSPHRASE and KEY_STORE_PASSPHRASE_FILE are set",
     );
 }
+
+/// A secret file that cannot be used stops the start, also where nothing would use the
+/// secret: in a build without S3, and on a node without a seal provider.
+#[test]
+fn a_secret_file_that_is_missing_stops_the_start_even_if_nothing_needs_it() {
+    let passphrase = uuid::Uuid::new_v4().to_string();
+    for setting in [
+        "BACKUP_S3_SECRET_ACCESS_KEY_FILE",
+        "SNAPSHOT_S3_SECRET_ACCESS_KEY_FILE",
+        "SEAL_EIDEASY_HMAC_KEY_FILE",
+        "EU_REGISTRY_CLIENT_SECRET_FILE",
+    ] {
+        let program = Program::start(
+            BINARY,
+            &[],
+            &[
+                ("DATABASE_URL", "postgres://odal_app@127.0.0.1:1/odal"),
+                ("KEY_STORE_PATH", "keystore.enc"),
+                ("KEY_STORE_PASSPHRASE", &passphrase),
+                ("DID_WEB_BASE_URL", "http://127.0.0.1:1"),
+                ("RESOLVER_BASE_URL", "http://127.0.0.1:1"),
+                (setting, "no-such-file"),
+            ],
+        );
+        assert_refused(
+            program.ended(),
+            &format!("{setting}: cannot read the file it names"),
+        );
+    }
+}
