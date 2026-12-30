@@ -1,6 +1,7 @@
 //! Runtime configuration for the vault service, loaded from environment variables.
 
 use anyhow::{Context, Result};
+use dpp_common::secret;
 
 /// Runtime configuration loaded from environment variables.
 ///
@@ -62,6 +63,7 @@ impl Config {
     /// **Required**: `DATABASE_URL`, `IDENTITY_SERVICE_URL`, `RESOLVER_BASE_URL`.
     /// **Optional**: `PORT` (default 8001),
     /// `CORS_ALLOWED_ORIGINS` (default empty), `ADMIN_USERNAME`, `ADMIN_PASSWORD`.
+    /// `DATABASE_URL` and `ADMIN_PASSWORD` may instead be given as `NAME_FILE`.
     ///
     /// # Errors
     ///
@@ -69,7 +71,7 @@ impl Config {
     /// be parsed as a valid port number.
     pub fn from_env() -> Result<Self> {
         Ok(Self {
-            database_url: var("DATABASE_URL")?,
+            database_url: secret::required("DATABASE_URL")?,
             identity_service_url: var("IDENTITY_SERVICE_URL")?,
             port: std::env::var("PORT")
                 .unwrap_or_else(|_| "8001".into())
@@ -85,9 +87,7 @@ impl Config {
             admin_username: std::env::var("ADMIN_USERNAME")
                 .ok()
                 .filter(|s| !s.is_empty()),
-            admin_password: std::env::var("ADMIN_PASSWORD")
-                .ok()
-                .filter(|s| !s.is_empty()),
+            admin_password: secret::optional("ADMIN_PASSWORD")?,
             resolver_base_url: dpp_common::config::resolver_base_url()?,
         })
     }

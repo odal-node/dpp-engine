@@ -34,7 +34,8 @@ TLS is terminated by a proxy (Caddy, Nginx, Envoy or a cloud load balancer), whi
 verifies the client certificate and forwards its subject and issuer in
 `X-Client-Cert-Subject` and `X-Client-Cert-Issuer`. The service checks the subject
 `CN`, the issuer `CN` (`MTLS_REQUIRED_ISSUER_CN`, default `Odal Internal CA`) and a
-shared secret the proxy adds (`MTLS_PROXY_SHARED_SECRET`), so a client cannot forge
+shared secret the proxy adds (`MTLS_PROXY_SHARED_SECRET`, or the file that
+`MTLS_PROXY_SHARED_SECRET_FILE` names; read once, at start), so a client cannot forge
 the headers. It fails closed unless `MTLS_ALLOW_INSECURE=true`, which is for local
 development and CI only. The shared implementation is `dpp_common::mtls`.
 
@@ -43,7 +44,7 @@ development and CI only. The shared implementation is `dpp_common::mtls`.
 | Variable | Purpose |
 |---|---|
 | `KEY_STORE_PATH` | Encrypted key store file |
-| `KEY_STORE_PASSPHRASE` | Key store passphrase. Generate it; never reuse a template value |
+| `KEY_STORE_PASSPHRASE` | Key store passphrase. Generate it; never reuse a template value. In production give `KEY_STORE_PASSPHRASE_FILE` instead, the path of a file that holds it |
 | `SIGNING_KEY_ALGORITHM` | Algorithm of a key generated into an empty store (above) |
 | `DID_WEB_BASE_URL` | The origin the `did:web` identifier is derived from, without a path |
 | `PORT` | Listening port of the standalone binary |

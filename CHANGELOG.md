@@ -61,6 +61,16 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Added
 
+- **Every secret can come from a file, so that a separate secret store supplies it
+  (#665).** The key-store passphrase, the admin password, the database, NATS and Redis
+  addresses, the proxy secret and the registry and S3 secrets were read from the
+  environment only, where `docker inspect` shows them and a copy of `.env` holds them. Each
+  can now be given as `NAME_FILE`, the path of a file: `KEY_STORE_PASSPHRASE_FILE` for
+  `KEY_STORE_PASSPHRASE`. In the Compose file, `SECRETS_DIR` names the folder that a secret
+  store fills, and the node sees it as `/run/secrets`, read-only. A program does not start
+  when both forms are set or the file is missing or empty, and names the setting. `odal up`
+  checks the files first on a `prod` profile, and `odal` never writes a secret. Values in
+  `.env` work as before.
 - **One request id on every log line (#666).** A caller's W3C `traceparent` is accepted:
   when it is valid, its trace id is the request's id. Every log line of a request in the
   node and the resolver carries the id, and so do the webhook deliveries the request
@@ -143,6 +153,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **The node logs in to NATS with the user and password in `NATS_URL` (#665).** They were
+  not passed on, so a server that asks for them refused the node. A user without a password
+  is sent as a token. The node now connects to the address without them, and no log line
+  holds them. It warns at the start when the address has a login and is not `tls://`.
 - **One passport has one cache entry in the resolver, however its id is typed (#940).** An
   id in upper case, without hyphens or in braces was accepted, then cached, and asked of
   the node, as it was typed. The resolver now uses the id's usual form from there on.

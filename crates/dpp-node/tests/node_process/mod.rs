@@ -72,6 +72,8 @@ pub struct Settings<'a> {
     pub identity: Option<&'a FixtureIdentity>,
     /// Further variables. One named here replaces the default.
     pub env: Vec<(&'static str, String)>,
+    /// Defaults the node is started without.
+    pub unset: Vec<&'static str>,
 }
 
 /// A `dpp-node` process started the way a deployment starts one.
@@ -123,7 +125,8 @@ impl Node {
             }
             None => (uuid::Uuid::new_v4().to_string(), base.clone()),
         };
-        let child = Command::new(env!("CARGO_BIN_EXE_dpp-node"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dpp-node"));
+        command
             .current_dir(dir.path())
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -141,9 +144,11 @@ impl Node {
             .envs(settings.env)
             .stdin(Stdio::null())
             .stdout(log.try_clone().expect("node log"))
-            .stderr(log)
-            .spawn()
-            .expect("spawn dpp-node");
+            .stderr(log);
+        for name in settings.unset {
+            command.env_remove(name);
+        }
+        let child = command.spawn().expect("spawn dpp-node");
         Node {
             child,
             base,

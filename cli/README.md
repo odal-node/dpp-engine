@@ -26,7 +26,9 @@ There are no prebuilt binaries yet; build from a clone of this repository. The
 | `~/.config/odal/credentials.toml` | One API key per profile. Written with mode `0600` on Unix |
 
 The node's own runtime configuration is the deployment's `.env` file. `odal` never
-writes it, and it does not read it either: export the variables you need (for
+writes it, nor any secret. It reads it to check a `prod` set-up before `odal up`, for the
+guided set-up, and for `ADMIN_PASSWORD_FILE` and `SECRETS_DIR`, which say where the admin
+password is when a secret store supplies it. Export the other variables you need (for
 example `ADMIN_USERNAME` and `ADMIN_PASSWORD` before `odal bootstrap`).
 
 Environment variables override the files, so a CI runner needs nothing on disk:

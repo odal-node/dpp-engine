@@ -1,11 +1,12 @@
 //! Runtime configuration loaded from environment variables.
 
 use anyhow::{Context, Result};
+use dpp_common::secret;
 
 /// Configuration for the `dpp-resolver` binary.
 ///
 /// All fields are populated by `from_env`; there is no config-file format.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     /// Redis URL, e.g. `redis://localhost:6379`
     pub redis_url: String,
@@ -38,19 +39,36 @@ pub struct Config {
     pub rate_limit_rpm: u32,
 }
 
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field(
+                "redis_url",
+                &dpp_common::config::redact_url_credentials(&self.redis_url),
+            )
+            .field("cache_ttl_secs", &self.cache_ttl_secs)
+            .field("port", &self.port)
+            .field("metrics_addr", &self.metrics_addr)
+            .field("resolver_base_url", &self.resolver_base_url)
+            .field("rate_limit_rpm", &self.rate_limit_rpm)
+            .finish()
+    }
+}
+
 impl Config {
     /// Load configuration from environment variables.
     ///
     /// Required: `REDIS_URL`, `RESOLVER_BASE_URL`.
     /// Optional with defaults: `CACHE_TTL_SECS` (30), `RESOLVER_PORT`/`PORT` (8003),
     /// `METRICS_ADDR` (127.0.0.1:9101), `RATE_LIMIT_RPM` (120).
+    /// `REDIS_URL` may instead be given as `REDIS_URL_FILE`.
     ///
     /// # Errors
     /// Returns an error if any required variable is absent or an optional
     /// variable contains an unparseable value.
     pub fn from_env() -> Result<Self> {
         Ok(Self {
-            redis_url: var("REDIS_URL")?,
+            redis_url: secret::required("REDIS_URL")?,
             resolver_base_url: dpp_common::config::resolver_base_url()?,
             cache_ttl_secs: std::env::var("CACHE_TTL_SECS")
                 .unwrap_or_else(|_| "30".into())
@@ -103,13 +121,25 @@ fn rate_limit_rpm_from(read: Result<String, std::env::VarError>) -> Result<u32> 
     }
 }
 
-fn var(name: &str) -> Result<String> {
-    std::env::var(name).with_context(|| format!("missing required env var: {name}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_does_not_print_the_redis_password() {
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        let cfg = Config {
+            redis_url: format!("redis://odal:{password}@redis:6379"),
+            cache_ttl_secs: 30,
+            port: 8003,
+            metrics_addr: None,
+            resolver_base_url: "https://dpp.example.com".into(),
+            rate_limit_rpm: 120,
+        };
+        let printed = format!("{cfg:?}");
+        assert!(!printed.contains(&password), "the password is printed");
+        assert!(printed.contains("redis:6379"), "{printed}");
+    }
 
     #[test]
     fn unset_is_120_a_minute() {

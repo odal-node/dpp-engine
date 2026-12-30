@@ -16,6 +16,8 @@ async fn main() -> ExitCode {
 
 async fn serve() -> anyhow::Result<()> {
     let cfg = Config::from_env().context("Failed to load configuration")?;
+    // The internal routes are mounted here.
+    dpp_common::mtls::load_proxy_secret().context("Failed to load configuration")?;
 
     tracing::info!(path = %cfg.key_store_path, "opening key store");
 

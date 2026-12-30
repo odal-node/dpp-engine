@@ -96,7 +96,7 @@ mod tests {
         // Skips silently rather than announcing it: the debug-print tripwire
         // bans stdout/stderr macros anywhere under a service crate's src/, and
         // this test lives inline rather than in tests/.
-        let Ok(url) = std::env::var("REDIS_URL") else {
+        let Ok(Some(url)) = dpp_common::secret::optional("REDIS_URL") else {
             return;
         };
         let cache = Cache::new(&url, 60).expect("pool");

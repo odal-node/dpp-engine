@@ -1,6 +1,7 @@
 //! Unified runtime configuration for the `dpp-node` single binary.
 
 use anyhow::{Context, Result};
+use dpp_common::secret;
 use dpp_domain::ports::registry_sync::ServiceProviderRef;
 use dpp_types::trust::NodeProfile;
 
@@ -151,26 +152,38 @@ impl NodeConfig {
     /// `ADMIN_PASSWORD`, `BATCH_CONCURRENCY` (default 20), `NATS_URL`,
     /// `PLUGINS_DIR` (default "./plugins"), `METRICS_ADDR` (default "127.0.0.1:9100").
     ///
+    /// Each secret among them may instead be given as `NAME_FILE`, the path of a
+    /// file that holds it: see [`dpp_common::secret`].
+    ///
     /// # Errors
     ///
-    /// Returns error if any required variable is absent or if `NODE_PORT` /
+    /// Returns error if any required variable is absent, if a secret is given both
+    /// ways or in a file that cannot be used, or if `NODE_PORT` /
     /// `BATCH_CONCURRENCY` cannot be parsed.
     pub fn from_env() -> Result<Self> {
         // Read the required vars in declaration order so an empty environment
         // still reports `DATABASE_URL` first — `missing_required_var_errors`
         // pins that, and "which variable is missing" is the whole value of the
         // message. The credential guard runs after, on values already read.
-        let database_url = var("DATABASE_URL")?;
+        let database_url = secret::required("DATABASE_URL")?;
         let key_store_path = var("KEY_STORE_PATH")?;
-        let key_store_passphrase = var("KEY_STORE_PASSPHRASE")?;
+        let key_store_passphrase = secret::required("KEY_STORE_PASSPHRASE")?;
         let did_web_base_url = dpp_common::config::did_web_base_url()?;
         let resolver_base_url = dpp_common::config::resolver_base_url()?;
+        // Read again where they are used. Here, so that one that cannot be used stops every
+        // node, and not only one whose build and settings make use of it.
+        for name in [
+            "BACKUP_S3_SECRET_ACCESS_KEY",
+            "SNAPSHOT_S3_SECRET_ACCESS_KEY",
+            "SEAL_EIDEASY_HMAC_KEY",
+            "EU_REGISTRY_CLIENT_SECRET",
+        ] {
+            secret::optional(name)?;
+        }
         let admin_username = std::env::var("ADMIN_USERNAME")
             .ok()
             .filter(|s| !s.is_empty());
-        let admin_password = std::env::var("ADMIN_PASSWORD")
-            .ok()
-            .filter(|s| !s.is_empty());
+        let admin_password = secret::optional("ADMIN_PASSWORD")?;
         // Read here, beside the other two credentials, rather than inside the
         // check — see `ensure_bootstrap_credentials` for what reading it in
         // there cost.
@@ -192,9 +205,7 @@ impl NodeConfig {
 
         Ok(Self {
             database_url,
-            database_migrate_url: std::env::var("DATABASE_MIGRATE_URL")
-                .ok()
-                .filter(|s| !s.is_empty()),
+            database_migrate_url: secret::optional("DATABASE_MIGRATE_URL")?,
             key_store_path,
             key_store_passphrase,
             did_web_base_url,
@@ -212,7 +223,7 @@ impl NodeConfig {
                 .parse()
                 .context("BATCH_CONCURRENCY must be a positive integer")?,
             import_max_concurrent: dpp_integrator::config::import_max_concurrent_from_env()?,
-            nats_url: std::env::var("NATS_URL").ok().filter(|s| !s.is_empty()),
+            nats_url: secret::optional("NATS_URL")?,
             port: std::env::var("NODE_PORT")
                 .or_else(|_| std::env::var("PORT"))
                 .unwrap_or_else(|_| "8001".into())

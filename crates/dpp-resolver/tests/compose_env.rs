@@ -52,8 +52,10 @@ fn is_env_name(s: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// The names passed to a call of `var("NAME")` or `env::var("NAME")`, skipping
-/// comment lines and identifiers that merely end in `var` (`set_var`, `remove_var`).
+/// The names passed to a call of `var("NAME")` or `env::var("NAME")`, or to the
+/// secret reader's `secret::required("NAME")` or `secret::optional("NAME")`,
+/// skipping comment lines and identifiers that merely end in `var` (`set_var`,
+/// `remove_var`).
 ///
 /// The source is scanned as one text, not line by line, so a call that rustfmt has
 /// split across lines, or one with a space before the parenthesis, is still read.
@@ -64,11 +66,12 @@ fn env_reads(source: &str) -> BTreeSet<String> {
         .collect::<Vec<_>>()
         .join("\n");
     let mut names = BTreeSet::new();
-    let mut from = 0;
-    while let Some(at) = code[from..].find("var") {
-        let start = from + at;
-        let after = start + "var".len();
-        from = after;
+    let calls = ["var", "secret::required", "secret::optional"];
+    for (call, start) in calls
+        .iter()
+        .flat_map(|call| code.match_indices(call).map(move |(at, _)| (call, at)))
+    {
+        let after = start + call.len();
         let preceded_by_identifier = code[..start]
             .chars()
             .next_back()
@@ -283,10 +286,18 @@ fn the_scan_reads_names_through_a_local_helper_and_ignores_look_alikes() {
         let c = std::env::var("lower_case");
         let d = std::env::var(name);
         let e = std::env::var("A").and_then(|_| std::env::var("TWO_ON_ONE_LINE"));
+        let f = secret::required("A_SECRET")?;
+        let g = dpp_common::secret::optional("ANOTHER_SECRET")?;
     "#;
     assert_eq!(
         env_reads(source),
-        set(&["PORT", "REDIS_URL", "TWO_ON_ONE_LINE"])
+        set(&[
+            "ANOTHER_SECRET",
+            "A_SECRET",
+            "PORT",
+            "REDIS_URL",
+            "TWO_ON_ONE_LINE"
+        ])
     );
 }
 

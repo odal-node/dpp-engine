@@ -19,6 +19,8 @@
 //! rather than at a proxy) is a future option; the forwarded-header model is
 //! what ships.
 
+use std::sync::OnceLock;
+
 use axum::{
     extract::Request,
     http::StatusCode,
@@ -26,7 +28,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use crate::http_problem::Problem;
+use crate::{
+    http_problem::Problem,
+    secret::{self, SecretError},
+};
 
 /// Header the TLS-terminating proxy populates with the verified client
 /// certificate subject DN.
@@ -44,6 +49,36 @@ pub const PROXY_AUTH_HEADER: &str = "X-Proxy-Auth";
 /// `"Odal Internal CA"` when unset.
 fn required_issuer_cn() -> String {
     std::env::var("MTLS_REQUIRED_ISSUER_CN").unwrap_or_else(|_| "Odal Internal CA".to_owned())
+}
+
+const PROXY_SECRET_NAME: &str = "MTLS_PROXY_SHARED_SECRET";
+
+/// The proxy's shared secret, once [`load_proxy_secret`] has read it.
+static PROXY_SECRET: OnceLock<Option<String>> = OnceLock::new();
+
+/// Read `MTLS_PROXY_SHARED_SECRET`, or the file `MTLS_PROXY_SHARED_SECRET_FILE`
+/// names, and keep it for [`enforce`].
+///
+/// A program that mounts an internal route calls this as it starts, so that a
+/// file that cannot be used stops it there. With neither set this succeeds, and
+/// every request to such a route is refused.
+///
+/// # Errors
+/// Both forms set, or a file that cannot be used.
+pub fn load_proxy_secret() -> Result<(), SecretError> {
+    load_proxy_secret_with(secret::env_lookup)
+}
+
+/// [`load_proxy_secret`] over an arbitrary lookup, for a test that does not
+/// change the environment of its process.
+///
+/// # Errors
+/// As [`load_proxy_secret`].
+#[doc(hidden)]
+pub fn load_proxy_secret_with(lookup: impl Fn(&str) -> Option<String>) -> Result<(), SecretError> {
+    let loaded = secret::resolve(PROXY_SECRET_NAME, lookup)?;
+    PROXY_SECRET.get_or_init(|| loaded);
+    Ok(())
 }
 
 /// Constant-time byte comparison, so a wrong secret can't be recovered by timing.
@@ -64,15 +99,20 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 /// fails closed, since a caller reaching the listener directly could otherwise
 /// forge the cert headers outright.
 fn proxy_binding_ok(request: &Request) -> bool {
-    let secret = match std::env::var("MTLS_PROXY_SHARED_SECRET") {
-        Ok(s) if !s.is_empty() => s,
-        _ => {
-            tracing::warn!(
-                "mTLS: MTLS_PROXY_SHARED_SECRET is not set — rejecting (set it, or set \
-                 MTLS_ALLOW_INSECURE=true for local dev/CI)"
-            );
-            return false;
-        }
+    let configured = match PROXY_SECRET.get() {
+        Some(loaded) => loaded.clone(),
+        // A program that did not call `load_proxy_secret` reads it here.
+        None => secret::optional(PROXY_SECRET_NAME).unwrap_or_else(|e| {
+            tracing::warn!("mTLS: {e}");
+            None
+        }),
+    };
+    let Some(secret) = configured else {
+        tracing::warn!(
+            "mTLS: MTLS_PROXY_SHARED_SECRET is not set — rejecting (set it, or set \
+             MTLS_ALLOW_INSECURE=true for local dev/CI)"
+        );
+        return false;
     };
     request
         .headers()

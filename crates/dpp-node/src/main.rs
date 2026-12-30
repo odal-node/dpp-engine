@@ -67,6 +67,8 @@ async fn command() -> anyhow::Result<()> {
     }
 
     let cfg = NodeConfig::from_env().context("Failed to load node configuration")?;
+    // The internal scan-ingest route is mounted here.
+    dpp_common::mtls::load_proxy_secret().context("Failed to load node configuration")?;
 
     let prometheus_handle = Arc::new(
         PrometheusBuilder::new()
@@ -133,13 +135,12 @@ async fn command() -> anyhow::Result<()> {
     // deployment that has not yet onboarded to the registry. (The registry became
     // operational on 20 Jul 2026; registration obligations still follow each
     // product's own delegated act.)
+    let registry_secret = dpp_common::secret::optional("EU_REGISTRY_CLIENT_SECRET")?;
     let (registry_sync, registry_trust): (Arc<dyn RegistrySyncPort>, TrustMode) = match (
         std::env::var("EU_REGISTRY_CLIENT_ID")
             .ok()
             .filter(|s| !s.is_empty()),
-        std::env::var("EU_REGISTRY_CLIENT_SECRET")
-            .ok()
-            .filter(|s| !s.is_empty()),
+        registry_secret,
     ) {
         (Some(id), Some(secret)) => {
             use dpp_node::infra::registry::{EuRegistrySync, EuRegistrySyncConfig};
@@ -172,7 +173,7 @@ async fn command() -> anyhow::Result<()> {
 
     // ── ESPR Art. 10(4) back-up copy (S3 or NoOp) ───────────────────────────
     let (backup, backup_trust): (Arc<dyn BackupCopyPort>, TrustMode) =
-        dpp_node::infra::s3_backup::from_env();
+        dpp_node::infra::s3_backup::from_env()?;
 
     // Credential issuers: who may attest which audience. Ghost when unconfigured,
     // so a node that cannot grant credentialed access says so rather than
@@ -289,7 +290,7 @@ async fn command() -> anyhow::Result<()> {
     // Continuity snapshots: mirror published public views to a public bucket when
     // SNAPSHOT_S3_BUCKET is configured; otherwise the tier is disabled (no-op).
     let snapshot_store: Option<Arc<dyn dpp_types::snapshot::SnapshotStore>> =
-        dpp_node::infra::snapshot_store::from_env();
+        dpp_node::infra::snapshot_store::from_env()?;
 
     let mut passport_service = PassportService::new(
         db.passport_repo.clone(),
@@ -639,13 +640,11 @@ async fn command() -> anyhow::Result<()> {
 /// Apply the schema migrations and exit, so that the node itself need not hold the
 /// login that may change the schema.
 ///
-/// Reads `DATABASE_MIGRATE_URL` and nothing else a node needs: no key store, no
-/// event bus, no application login.
+/// Reads `DATABASE_MIGRATE_URL`, or its file form, and nothing else a node needs:
+/// no key store, no event bus, no application login.
 async fn migrate() -> anyhow::Result<()> {
-    let url = std::env::var("DATABASE_MIGRATE_URL")
-        .ok()
-        .filter(|url| !url.is_empty())
-        .context("DATABASE_MIGRATE_URL must be set, to a role that may change the schema")?;
+    let url = dpp_common::secret::required("DATABASE_MIGRATE_URL")
+        .context("`dpp-node migrate` needs a login that may change the schema")?;
     let applied = PgDal::migrate(&url)
         .await
         .context("Failed to apply PostgreSQL migrations")?;

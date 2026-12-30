@@ -349,7 +349,7 @@ Anything not covered by a recipe is plain cargo — e.g. `cargo run -p dpp-node`
 to run the node, and `cargo run -p dpp-cli -- bootstrap` to seed operator config
 and the first API key.
 
-**Environment**: Copy `.env.example` to `.env` before running. Required vars: `DATABASE_URL`, `KEY_STORE_PATH`, `KEY_STORE_PASSPHRASE`, `DID_WEB_BASE_URL`, `RESOLVER_BASE_URL` (the resolver and a standalone vault require it too — no binary has a default).
+**Environment**: Copy `.env.example` to `.env` before running. Required vars: `DATABASE_URL`, `KEY_STORE_PATH`, `KEY_STORE_PASSPHRASE`, `DID_WEB_BASE_URL`, `RESOLVER_BASE_URL` (the resolver and a standalone vault require it too — no binary has a default). Every secret setting can also be given as `NAME_FILE`, a file that holds it: `dpp_common::secret` is the one reader and `secret::NAMES` the list. A new secret goes into that list and is read there, never with `std::env::var`.
 
 ## Architecture
 

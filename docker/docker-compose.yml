@@ -114,6 +114,7 @@ services:
       # login that may change the schema belongs to `migrate` above, and not to the
       # process that answers requests.
       DATABASE_MIGRATE_URL: ""
+      DATABASE_MIGRATE_URL_FILE: ""
       DATABASE_POSTGRES_PASS: ""
       # The node listens on a FIXED internal port 8000 (what the port mapping and
       # healthcheck target). `.env`'s NODE_PORT is the operator's HOST port and is
@@ -136,6 +137,11 @@ services:
     volumes:
       - node-data:/data
       - node-plugins:/plugins
+      # Secrets given as files, for a `NAME_FILE=/run/secrets/...` in `.env`. With
+      # SECRETS_DIR unset this is an empty volume; set, it is the folder on the
+      # host that a secret store fills. A folder and not single files, so that a
+      # replaced file is seen at the next start.
+      - ${SECRETS_DIR:-node-secrets}:/run/secrets:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -195,3 +201,4 @@ volumes:
   nats-data:
   node-data:
   node-plugins:
+  node-secrets:

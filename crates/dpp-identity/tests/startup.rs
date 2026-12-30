@@ -52,3 +52,33 @@ fn a_blank_log_level_is_info_and_every_line_of_a_start_is_json() {
         "{lines:?}"
     );
 }
+
+/// A file that cannot be used stops the start: it is never read as "no secret".
+#[test]
+fn an_empty_secret_file_stops_the_start_and_names_the_setting() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let file = dir.path().join("secret");
+    std::fs::write(&file, "").expect("write the empty file");
+    let file = file.to_str().expect("a UTF-8 path");
+    let store = dir.path().join("keystore.enc");
+    let store = store.to_str().expect("a UTF-8 path");
+    // The directory's own random name, not a literal in the source.
+    let passphrase = dir.path().display().to_string();
+    let others = [
+        ("KEY_STORE_PATH", store),
+        ("DID_WEB_BASE_URL", "http://127.0.0.1:1"),
+        ("PORT", "0"),
+    ];
+
+    for (setting, passphrase) in [
+        ("KEY_STORE_PASSPHRASE_FILE", None),
+        // Read by the middleware of the internal routes, so at the start.
+        ("MTLS_PROXY_SHARED_SECRET_FILE", Some(passphrase.as_str())),
+    ] {
+        let mut env = others.to_vec();
+        env.push((setting, file));
+        env.extend(passphrase.map(|p| ("KEY_STORE_PASSPHRASE", p)));
+        let refusal = format!("{setting}: the file it names is empty or only white space");
+        assert_refused(Program::start(BINARY, &[], &env).ended(), &refusal);
+    }
+}

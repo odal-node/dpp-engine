@@ -11,8 +11,8 @@ use crate::{
     config::{Config, EnvKind, list_profiles},
     core::{
         infra::{
-            COMPOSE_FILE, action_up, deployment_env_var, find_install_root, infra_container_status,
-            preflight_start, scaffold_install, source_tree_present,
+            COMPOSE_FILE, action_up, admin_password_file, deployment_env_var, find_install_root,
+            infra_container_status, preflight_start, scaffold_install, source_tree_present,
         },
         onboarding::{action_bootstrap, action_node_state, bootstrap_key_name},
     },
@@ -184,6 +184,14 @@ async fn step_infrastructure(cfg: &Config) -> Result<()> {
             println!("    {}", style(var).dim());
         }
         println!(
+            "    {}",
+            style(
+                "For the passphrase and the admin password, NAME_FILE=/run/secrets/<file> \
+                 and SECRETS_DIR=<the folder a secret store fills> work instead"
+            )
+            .dim()
+        );
+        println!(
             "    {}  (e.g. https://your-domain.example)",
             style("DID_WEB_BASE_URL").dim()
         );
@@ -277,7 +285,13 @@ async fn step_onboard(cfg: &mut Config) -> Result<()> {
     // to retype them. Prompt only as a fallback — e.g. a remote node with no
     // local `.env`.
     let env_user = admin_cred("ADMIN_USERNAME");
-    let env_pass = admin_cred("ADMIN_PASSWORD");
+    let env_pass = admin_cred("ADMIN_PASSWORD").or_else(|| {
+        admin_password_file().unwrap_or_else(|e| {
+            // Said, and then asked for below.
+            println!("  {} {e:#}\n", style("⚠").yellow());
+            None
+        })
+    });
     if env_user.is_some() && env_pass.is_some() {
         println!(
             "  {} Using admin credentials from .env.\n",

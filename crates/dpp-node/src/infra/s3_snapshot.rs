@@ -17,6 +17,9 @@
 //! | `SNAPSHOT_S3_ENDPOINT`          | No       | real AWS    |
 //! | `SNAPSHOT_S3_REGION`            | No       | `us-east-1` |
 //!
+//! The secret access key may instead be given as
+//! `SNAPSHOT_S3_SECRET_ACCESS_KEY_FILE`, the path of a file that holds it.
+//!
 //! The bucket must be configured for public read (bucket policy / website / CDN);
 //! objects are written without a per-object ACL, so the bucket policy alone
 //! decides who may read them, on AWS and S3-compatible stores alike.
@@ -27,6 +30,7 @@ use aws_sdk_s3::{
     config::{BehaviorVersion, Builder as ConfigBuilder, Credentials, Region},
     primitives::ByteStream,
 };
+use dpp_common::secret::{self, SecretError};
 use dpp_domain::error::DppError;
 use dpp_types::snapshot::{SnapshotMeta, SnapshotStore, snapshot_html_key, snapshot_json_key};
 
@@ -39,29 +43,33 @@ pub struct S3SnapshotConfig {
 }
 
 impl S3SnapshotConfig {
-    /// Load from env. Returns `None` if `SNAPSHOT_S3_BUCKET` is absent or empty
-    /// (the continuity tier is then disabled).
-    pub fn from_env() -> Option<Self> {
-        let bucket = std::env::var("SNAPSHOT_S3_BUCKET")
-            .ok()
-            .filter(|s| !s.is_empty())?;
-        let access_key_id = std::env::var("SNAPSHOT_S3_ACCESS_KEY_ID")
-            .ok()
-            .filter(|s| !s.is_empty())?;
-        let secret_access_key = std::env::var("SNAPSHOT_S3_SECRET_ACCESS_KEY")
-            .ok()
-            .filter(|s| !s.is_empty())?;
+    /// Load from env. `None` if `SNAPSHOT_S3_BUCKET` is absent or empty (the
+    /// continuity tier is then disabled).
+    ///
+    /// # Errors
+    /// The secret access key is given both ways, or in a file that cannot be used.
+    pub fn from_env() -> Result<Option<Self>, SecretError> {
+        // First, so that a file that cannot be used is an error whatever else is set.
+        let secret_access_key = secret::optional("SNAPSHOT_S3_SECRET_ACCESS_KEY")?;
+        let set = |name: &str| std::env::var(name).ok().filter(|s| !s.is_empty());
+        let (Some(bucket), Some(access_key_id), Some(secret_access_key)) = (
+            set("SNAPSHOT_S3_BUCKET"),
+            set("SNAPSHOT_S3_ACCESS_KEY_ID"),
+            secret_access_key,
+        ) else {
+            return Ok(None);
+        };
         let endpoint = std::env::var("SNAPSHOT_S3_ENDPOINT")
             .ok()
             .filter(|s| !s.is_empty());
         let region = std::env::var("SNAPSHOT_S3_REGION").unwrap_or_else(|_| "us-east-1".into());
-        Some(Self {
+        Ok(Some(Self {
             endpoint,
             bucket,
             access_key_id,
             secret_access_key,
             region,
-        })
+        }))
     }
 }
 
