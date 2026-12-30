@@ -403,9 +403,11 @@ pub fn rename_profile(old: &str, new: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::new_api_key;
 
     #[test]
     fn config_file_round_trip_toml() {
+        let key = new_api_key();
         let mut profiles = BTreeMap::new();
         profiles.insert(
             "prod".to_owned(),
@@ -414,7 +416,7 @@ mod tests {
                 vault_url: "https://node.example/vault".into(),
                 identity_url: "https://node.example/identity".into(),
                 resolver_url: "https://node.example:8003".into(),
-                api_key: "odal_sk_test123".into(),
+                api_key: key.clone(),
             },
         );
         let file = ConfigFile {
@@ -426,20 +428,23 @@ mod tests {
         assert_eq!(back.current_profile.as_deref(), Some("prod"));
         let p = back.profiles.get("prod").unwrap();
         assert_eq!(p.kind, EnvKind::Prod);
-        assert_eq!(p.api_key, "odal_sk_test123");
+        assert_eq!(p.api_key, key);
     }
 
     #[test]
     fn legacy_flat_config_migrates_to_default_profile() {
-        let legacy = r#"
+        let key = new_api_key();
+        let legacy = format!(
+            r#"
             vault_url = "https://old.example/vault"
-            api_key = "odal_sk_legacy"
-        "#;
-        let parsed: LegacyConfig = toml::from_str(legacy).unwrap();
+            api_key = "{key}"
+        "#
+        );
+        let parsed: LegacyConfig = toml::from_str(&legacy).unwrap();
         assert!(parsed.has_content());
         let p = parsed.into_profile();
         assert_eq!(p.vault_url, "https://old.example/vault");
-        assert_eq!(p.api_key, "odal_sk_legacy");
+        assert_eq!(p.api_key, key);
         // Non-localhost vault → inferred prod.
         assert_eq!(p.kind, EnvKind::Prod);
     }
@@ -476,17 +481,17 @@ mod tests {
     /// cut the fallback off.
     #[test]
     fn a_legacy_flat_config_still_migrates_through_parse() {
-        let legacy = "vault_url = \"https://old.example/vault\"\n\
-                      api_key = \"odal_sk_legacy\"\n";
+        let key = new_api_key();
+        let legacy = format!("vault_url = \"https://old.example/vault\"\napi_key = \"{key}\"\n");
         let path = Path::new("/home/op/.config/odal/config.toml");
-        let file = ConfigFile::parse(legacy, path).expect("a legacy flat config must still load");
+        let file = ConfigFile::parse(&legacy, path).expect("a legacy flat config must still load");
         assert_eq!(file.current_profile.as_deref(), Some(DEFAULT_PROFILE));
         let p = file
             .profiles
             .get(DEFAULT_PROFILE)
             .expect("migrated into the default profile");
         assert_eq!(p.vault_url, "https://old.example/vault");
-        assert_eq!(p.api_key, "odal_sk_legacy");
+        assert_eq!(p.api_key, key);
     }
 
     /// The legacy branch must not swallow its own parse error.
@@ -500,7 +505,7 @@ mod tests {
     #[test]
     fn a_malformed_legacy_config_is_an_error_not_an_empty_default() {
         // A legacy flat file with an integer where a URL belongs.
-        let malformed = "vault_url = 8001\napi_key = \"odal_sk_legacy\"\n";
+        let malformed = &format!("vault_url = 8001\napi_key = \"{}\"\n", new_api_key());
         let path = Path::new("/home/op/.config/odal/config.toml");
         // It must reach the legacy branch at all — i.e. the new-format parse has
         // to accept it, which is what makes the swallow reachable.

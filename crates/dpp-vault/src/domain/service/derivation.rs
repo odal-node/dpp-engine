@@ -222,7 +222,7 @@ impl PassportService {
             }
             None => Vec::new(),
         };
-        let mut edges = Vec::with_capacity(passport.derived_from.len());
+        let mut edges = Vec::new();
         for edge in &passport.derived_from {
             let mut found = FoundForEdge {
                 documents: documents

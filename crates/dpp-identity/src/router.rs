@@ -196,7 +196,8 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn mtls_rejects_wrong_cn() {
-        unsafe { std::env::set_var("MTLS_PROXY_SHARED_SECRET", "s3cr3t") };
+        let (_secret_dir, proxy_secret) = temp_keystore_passphrase();
+        unsafe { std::env::set_var("MTLS_PROXY_SHARED_SECRET", &proxy_secret) };
         let (store, _dir) = temp_store();
         let state = crate::state::AppState {
             store: Arc::new(store),
@@ -208,7 +209,7 @@ mod tests {
             .method("POST")
             .uri("/internal/sign")
             .header("content-type", "application/json")
-            .header(dpp_common::mtls::PROXY_AUTH_HEADER, "s3cr3t")
+            .header(dpp_common::mtls::PROXY_AUTH_HEADER, &proxy_secret)
             .header(
                 crate::middleware::mtls::CLIENT_CERT_SUBJECT_HEADER,
                 "CN=some-other-service,O=Odal",

@@ -851,7 +851,7 @@ mod tests {
             )
         };
         unsafe { std::env::set_var("KEY_STORE_PATH", "/tmp/keys.json") };
-        unsafe { std::env::set_var("KEY_STORE_PASSPHRASE", "test-passphrase") };
+        unsafe { std::env::set_var("KEY_STORE_PASSPHRASE", uuid::Uuid::now_v7().to_string()) };
         unsafe { std::env::set_var("DID_WEB_BASE_URL", "http://localhost") };
         unsafe { std::env::set_var("RESOLVER_BASE_URL", "http://localhost:8003") };
     }
@@ -1051,16 +1051,13 @@ mod tests {
         let rendered = format!("{cfg:?}");
         clear_env();
 
-        for secret in [
-            "passphrase-must-not-leak",
-            "admin-pass-must-not-leak",
-            "pg-pass-must-not-leak",
-            "migrate-pass-must-not-leak",
+        for (name, secret) in [
+            ("the key store passphrase", "passphrase-must-not-leak"),
+            ("the admin password", "admin-pass-must-not-leak"),
+            ("the database password", "pg-pass-must-not-leak"),
+            ("the migration password", "migrate-pass-must-not-leak"),
         ] {
-            assert!(
-                !rendered.contains(secret),
-                "Debug leaked {secret}: {rendered}"
-            );
+            assert!(!rendered.contains(secret), "Debug leaked {name}");
         }
 
         // Non-secret context must survive, or the redaction has cost the

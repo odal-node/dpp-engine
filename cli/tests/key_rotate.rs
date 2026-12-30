@@ -6,7 +6,7 @@
 //! then does it is pinned in `dpp-node`'s `smoke` suite.
 
 mod helpers;
-use helpers::{home_with_node, odal, odal_env, recording_server};
+use helpers::{API_KEY, home_with_node, odal, odal_env, recording_server};
 
 use std::time::Duration;
 
@@ -29,7 +29,7 @@ fn rotate(
     let home = home_with_node(&origin);
     let mut args = vec!["key", "rotate"];
     args.extend_from_slice(extra);
-    let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", "odal_sk_test")]);
+    let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", API_KEY.as_str())]);
     let sent = received
         .recv_timeout(Duration::from_secs(5))
         .unwrap_or_else(|_| panic!("the node was never asked: {}", run.output()));
@@ -46,7 +46,10 @@ fn a_rotation_without_a_flag_names_no_algorithm_so_the_node_keeps_the_current_on
     assert_eq!(run.code, 0, "{}", run.output());
     assert_eq!(sent.method, "POST");
     assert_eq!(sent.path, "/vault/api/v1/signing-key/rotate");
-    assert_eq!(sent.authorization.as_deref(), Some("Bearer odal_sk_test"));
+    assert_eq!(
+        sent.authorization.as_deref(),
+        Some(format!("Bearer {}", *API_KEY).as_str())
+    );
     let body: serde_json::Value = serde_json::from_slice(&sent.body).expect("a JSON body");
     assert_eq!(body, serde_json::json!({}), "{body}");
 }
@@ -216,7 +219,7 @@ fn a_lost_answer_says_the_key_may_have_been_rotated_and_how_to_retry() {
         let home = home_with_node(&origin);
         let mut args = extra.to_vec();
         args.extend_from_slice(&["key", "rotate", "--algorithm", "es256"]);
-        let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", "odal_sk_test")]);
+        let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", API_KEY.as_str())]);
         received
             .recv_timeout(Duration::from_secs(5))
             .unwrap_or_else(|_| panic!("the node was never asked: {}", run.output()));
@@ -246,7 +249,7 @@ fn a_node_that_cannot_be_reached_has_rotated_nothing_and_does_not_say_otherwise(
     let run = odal_env(
         home.path(),
         &["key", "rotate"],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_ne!(run.code, 0, "{}", run.output());

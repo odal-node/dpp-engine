@@ -7,7 +7,7 @@
 //! exited 2 on a file this same CLI had just written.
 
 mod helpers;
-use helpers::{home_with_node, odal_env, recording_server};
+use helpers::{API_KEY, home_with_node, odal_env, recording_server};
 
 use std::time::Duration;
 
@@ -30,7 +30,7 @@ fn verify_file(contents: &str) -> (helpers::Run, helpers::Recorded) {
     let run = odal_env(
         home.path(),
         &["verify", "d.json"],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
     let sent = received
         .recv_timeout(Duration::from_secs(5))
@@ -62,7 +62,7 @@ fn a_bare_name_is_found_where_an_export_put_it() {
     let exports = home.path().join(".config/odal/exports");
     std::fs::create_dir_all(&exports).unwrap();
     std::fs::write(exports.join("d.json"), DOSSIER).unwrap();
-    let key = [("ODAL_API_KEY", "odal_sk_test")];
+    let key = [("ODAL_API_KEY", API_KEY.as_str())];
 
     let run = odal_env(home.path(), &["verify", "d.json"], &key);
     assert_eq!(run.code, 0, "{}", run.output());
@@ -83,7 +83,7 @@ fn an_id_is_not_answered_with_an_exported_file_of_that_name() {
     std::fs::create_dir_all(&exports).unwrap();
     std::fs::write(exports.join(ID), DOSSIER).unwrap();
 
-    let key = [("ODAL_API_KEY", "odal_sk_test")];
+    let key = [("ODAL_API_KEY", API_KEY.as_str())];
     let run = odal_env(home.path(), &["verify", ID], &key);
     assert_eq!(run.code, 0, "{}", run.output());
     let sent = received.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -111,7 +111,7 @@ fn a_node_that_does_not_check_the_signer_does_not_make_a_dossier_verified() {
     let run = odal_env(
         home.path(),
         &["verify", "d.json"],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_eq!(run.code, 3, "{}", run.output());

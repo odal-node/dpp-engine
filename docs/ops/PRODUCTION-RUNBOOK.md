@@ -663,8 +663,14 @@ TTL of both names the day before. The commands run in the install folder.
    docker compose --env-file .env -f docker/docker-compose.yml create node
    ```
 
-2. **Old machine:** save the DID document, to compare with later. Then stop the node and the
-   resolver, and leave PostgreSQL running.
+2. **Old machine:** while the node still runs, replace every `.cwasm` plugin with its
+   `.wasm`, as in steps 1 to 3 of
+   [Upgrading with plugins installed](#upgrading-with-plugins-installed), and see that none
+   is left. A `.cwasm` is machine code made for one kind of processor, and a node that
+   cannot load one does not start.
+
+   Save the DID document, to compare with later. Then stop the node and the resolver, and
+   leave PostgreSQL running.
 
    ```bash
    curl -fsS https://api.operator.example/.well-known/did.json > did-before.json

@@ -7,15 +7,17 @@
 //! replaced it: a key is kept only while the profile's vault URL is unchanged.
 
 mod helpers;
-use helpers::{Recorded, config_path, odal, odal_env, recording_server};
+use helpers::{Recorded, config_path, new_api_key, odal, odal_env, recording_server};
 
 use std::path::Path;
+use std::sync::LazyLock;
 use std::sync::mpsc::Receiver;
 
 use tempfile::TempDir;
 
 const WHOAMI: &str = r#"{"userId":"key:1","scope":"admin","keyId":"1"}"#;
-const FIRST_NODES_KEY: &str = "odal_sk_issued_by_the_first_node";
+/// The key the first node issued.
+static FIRST_NODES_KEY: LazyLock<String> = LazyLock::new(new_api_key);
 
 /// A home whose profile `site` points at `origin`, holding a key that node
 /// accepted through `odal key use`.
@@ -29,7 +31,7 @@ fn home_with_key_from(origin: &str) -> TempDir {
     let run = odal_env(
         home.path(),
         &["--profile", "site", "key", "use"],
-        &[("ODAL_API_SECRET", FIRST_NODES_KEY)],
+        &[("ODAL_API_SECRET", FIRST_NODES_KEY.as_str())],
     );
     assert_eq!(run.code, 0, "{}", run.output());
     home
@@ -79,16 +81,17 @@ fn a_key_the_node_did_not_confirm_does_not_replace_the_saved_one() {
     let config = std::fs::read_to_string(config_path(home.path())).expect("a config");
     std::fs::write(config_path(home.path()), config.replace(&node, &down)).expect("written");
 
+    let mistyped = new_api_key();
     let run = odal_env(
         home.path(),
         &["--profile", "site", "key", "use"],
-        &[("ODAL_API_SECRET", "odal_sk_mistyped")],
+        &[("ODAL_API_SECRET", mistyped.as_str())],
     );
     assert_ne!(run.code, 0, "{}", run.output());
     assert!(run.output().contains("did not confirm"), "{}", run.output());
     let saved = credentials(home.path());
-    assert!(saved.contains(FIRST_NODES_KEY), "{saved}");
-    assert!(!saved.contains("odal_sk_mistyped"), "{saved}");
+    assert!(saved.contains(FIRST_NODES_KEY.as_str()), "{saved}");
+    assert!(!saved.contains(&mistyped), "{saved}");
 }
 
 #[test]
@@ -103,7 +106,7 @@ fn a_key_to_use_is_not_sent_over_plain_http_to_another_machine() {
     let run = odal_env(
         home.path(),
         &["--profile", "site", "key", "use"],
-        &[("ODAL_API_SECRET", FIRST_NODES_KEY)],
+        &[("ODAL_API_SECRET", FIRST_NODES_KEY.as_str())],
     );
     assert_ne!(run.code, 0, "{}", run.output());
     assert!(
@@ -138,10 +141,10 @@ fn a_profile_pointed_at_another_node_does_not_send_it_the_previous_nodes_key() {
         run.output()
     );
     assert!(
-        !credentials(home.path()).contains(FIRST_NODES_KEY),
+        !credentials(home.path()).contains(FIRST_NODES_KEY.as_str()),
         "the first node's key is still stored under the re-pointed profile"
     );
-    whoami_reaches_without(home.path(), &second_node, FIRST_NODES_KEY);
+    whoami_reaches_without(home.path(), &second_node, &FIRST_NODES_KEY);
 }
 
 #[test]
@@ -167,7 +170,7 @@ fn overwriting_a_profile_with_the_same_vault_url_keeps_its_key() {
     assert_eq!(run.code, 0, "{}", run.output());
     assert!(!run.output().contains("was removed"), "{}", run.output());
     let _ = odal(home.path(), &["--profile", "site", "whoami"]);
-    let expected = format!("Bearer {FIRST_NODES_KEY}");
+    let expected = format!("Bearer {}", *FIRST_NODES_KEY);
     assert!(
         received(&requests)
             .iter()
@@ -181,9 +184,10 @@ fn a_key_stored_under_a_name_no_profile_holds_is_not_sent_to_a_new_profiles_node
     let home = TempDir::new().expect("temp dir");
     let store = home.path().join(".config").join("odal");
     std::fs::create_dir_all(&store).expect("make the config dir");
+    let left_behind = new_api_key();
     std::fs::write(
         store.join("credentials.toml"),
-        "[keys]\nsite = \"odal_sk_left_behind\"\n",
+        format!("[keys]\nsite = \"{left_behind}\"\n"),
     )
     .expect("seed the credentials store");
     let (node, requests) = recording_server("200 OK", WHOAMI);
@@ -195,7 +199,7 @@ fn a_key_stored_under_a_name_no_profile_holds_is_not_sent_to_a_new_profiles_node
 
     assert_eq!(run.code, 0, "{}", run.output());
     assert!(run.output().contains("was removed"), "{}", run.output());
-    whoami_reaches_without(home.path(), &requests, "odal_sk_left_behind");
+    whoami_reaches_without(home.path(), &requests, &left_behind);
 }
 
 /// The key goes before the profile is written, so a failed write never leaves
@@ -240,7 +244,7 @@ fn a_key_removed_before_the_profile_write_fails_is_still_reported() {
         run.output()
     );
     assert!(
-        !credentials(home.path()).contains(FIRST_NODES_KEY),
+        !credentials(home.path()).contains(FIRST_NODES_KEY.as_str()),
         "the key was expected to be removed before the write"
     );
 }

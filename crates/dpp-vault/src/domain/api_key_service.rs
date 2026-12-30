@@ -110,7 +110,7 @@ impl ApiKeyService {
     }
 }
 
-fn generate_secret() -> String {
+pub(crate) fn generate_secret() -> String {
     let mut buf = [0u8; KEY_ENTROPY_BYTES];
     rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut buf);
     let random = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf);
@@ -172,7 +172,7 @@ mod tests {
         ApiKey {
             id,
             name: "CI pipeline".into(),
-            key_prefix: "odal_sk_abcd".into(),
+            key_prefix: lookup_prefix(&generate_secret()),
             is_active: true,
             scope: ApiKeyScope::Read,
             created_at: Utc::now(),
@@ -187,7 +187,8 @@ mod tests {
 
     #[test]
     fn lookup_prefix_takes_the_configured_leading_characters() {
-        assert_eq!(lookup_prefix("odal_sk_abcdefghijklmnop"), "odal_sk_abcd");
+        let secret = generate_secret();
+        assert_eq!(lookup_prefix(&secret), secret[.."odal_sk_".len() + 4]);
     }
 
     #[test]

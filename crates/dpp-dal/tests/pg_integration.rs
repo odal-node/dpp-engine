@@ -304,7 +304,7 @@ async fn t3_retention_trigger_blocks_content_tamper() {
     let mut p = make_passport();
     p.status = PassportStatus::Published;
     p.retention_locked = true;
-    p.jws_signature = Some("eyJhbGciOiJFZERTQSJ9..sig".into());
+    p.jws_signature = Some("a signature".into());
     let id = p.id;
     repo.create(p.clone()).await.expect("create published");
 
@@ -458,11 +458,12 @@ async fn an_unhashable_audit_entry_is_refused_not_panicked_and_not_written() {
 async fn t5_api_key_prefix_unique() {
     let pg = start_pg().await;
     let repo = PgApiKeyRepo::new(pg.dal.clone());
+    let shared_prefix = format!("odal_sk_{}", &Uuid::now_v7().simple().to_string()[..4]);
     let key = |id: Uuid| ApiKeyRecord {
         key: ApiKey {
             id,
             name: format!("k-{id}"),
-            key_prefix: "odal_sk_same".into(),
+            key_prefix: shared_prefix.clone(),
             is_active: true,
             scope: dpp_types::api_key::ApiKeyScope::Admin,
             created_at: chrono::Utc::now(),

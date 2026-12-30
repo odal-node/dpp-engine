@@ -325,6 +325,8 @@ fn pg_repo(c: &mut Criterion) {
         rt.block_on(keys.create(api_key(n))).expect("seed a key");
     }
     let present = format!("odal_sk_{:08}", API_KEYS / 2);
+    // One past the last seeded key.
+    let absent = format!("odal_sk_{API_KEYS:08}");
     assert!(
         rt.block_on(keys.find_active_by_prefix(&present))
             .expect("look up")
@@ -332,7 +334,7 @@ fn pg_repo(c: &mut Criterion) {
         "a seeded key is found"
     );
     assert!(
-        rt.block_on(keys.find_active_by_prefix("odal_sk_unknown0"))
+        rt.block_on(keys.find_active_by_prefix(&absent))
             .expect("look up")
             .is_none(),
         "an unknown prefix is not found"
@@ -346,7 +348,7 @@ fn pg_repo(c: &mut Criterion) {
     });
     lookup.bench_function("find_active_by_prefix_miss", |b| {
         b.iter(|| {
-            rt.block_on(keys.find_active_by_prefix("odal_sk_unknown0"))
+            rt.block_on(keys.find_active_by_prefix(&absent))
                 .expect("look up")
         });
     });

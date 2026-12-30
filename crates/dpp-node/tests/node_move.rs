@@ -1111,7 +1111,10 @@ async fn a_node_moved_to_other_machines_serves_the_same_public_reads() {
     }
 
     let mut before = read(&node_a, &a, &s3, &asks).await;
-    let again = read(&node_a, &a, &s3, &asks).await;
+    let mut again = read(&node_a, &a, &s3, &asks).await;
+    // A writes these in the background, so they are read once it is stopped.
+    before.snapshots.clear();
+    again.snapshots.clear();
     assert_eq!(differences(&before, &again, &signed), Vec::<String>::new());
 
     // ── Stop A, and write its snapshots ──

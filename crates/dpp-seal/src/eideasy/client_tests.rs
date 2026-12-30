@@ -37,6 +37,10 @@ fn hmac_message_matches_documented_example() {
     assert!(msg.ends_with(body));
 }
 
+fn new_hmac_key() -> String {
+    hex::encode(rand::random::<[u8; 32]>())
+}
+
 fn example_request() -> EsealRequest {
     EsealRequest::single(
         "client-id",
@@ -50,10 +54,11 @@ fn example_request() -> EsealRequest {
 /// is what catches it.
 #[test]
 fn the_signature_verifies_against_the_body_it_carries() {
-    let signed = SignedBody::new(&example_request(), "test-key", 1710000000).unwrap();
+    let key = new_hmac_key();
+    let signed = SignedBody::new(&example_request(), &key, 1710000000).unwrap();
 
     let message = hmac_message(METHOD, ESEAL_PATH, signed.timestamp, &signed.body);
-    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(b"test-key").unwrap();
+    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key.as_bytes()).unwrap();
     mac.update(message.as_bytes());
     let expected = BASE64.encode(mac.finalize().into_bytes());
 
@@ -62,8 +67,8 @@ fn the_signature_verifies_against_the_body_it_carries() {
 
 #[test]
 fn a_different_key_produces_a_different_signature() {
-    let a = SignedBody::new(&example_request(), "key-a", 1710000000).unwrap();
-    let b = SignedBody::new(&example_request(), "key-b", 1710000000).unwrap();
+    let a = SignedBody::new(&example_request(), &new_hmac_key(), 1710000000).unwrap();
+    let b = SignedBody::new(&example_request(), &new_hmac_key(), 1710000000).unwrap();
     assert_eq!(a.body, b.body);
     assert_ne!(a.signature, b.signature);
 }
@@ -128,8 +133,9 @@ fn the_date_header_is_parsed_as_the_provider_clock() {
 
 #[test]
 fn the_timestamp_is_bound_into_the_signature() {
-    let a = SignedBody::new(&example_request(), "test-key", 1710000000).unwrap();
-    let b = SignedBody::new(&example_request(), "test-key", 1710000001).unwrap();
+    let key = new_hmac_key();
+    let a = SignedBody::new(&example_request(), &key, 1710000000).unwrap();
+    let b = SignedBody::new(&example_request(), &key, 1710000001).unwrap();
     assert_ne!(
         a.signature, b.signature,
         "a replayed signature would verify"

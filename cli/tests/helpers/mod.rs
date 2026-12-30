@@ -13,7 +13,25 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 use std::thread;
+
+/// An API key in the shape a node mints, new at each call.
+///
+/// No suite spells a key out. A written key looks the same whether it was made up or
+/// leaked, to a reader and to a secret scanner, so none is written:
+/// `scripts/no-written-secrets.sh` refuses one.
+pub fn new_api_key() -> String {
+    format!("odal_sk_{}", uuid::Uuid::now_v7().simple())
+}
+
+/// The key a suite presents when any key will do. One for the whole process, so a
+/// test can compare what the node received with it.
+pub static API_KEY: LazyLock<String> = LazyLock::new(new_api_key);
+
+/// The local admin's password, for the commands that sign in with one.
+pub static ADMIN_PASSWORD: LazyLock<String> =
+    LazyLock::new(|| uuid::Uuid::now_v7().simple().to_string());
 
 /// What one `odal` invocation produced.
 pub struct Run {
@@ -267,9 +285,10 @@ pub struct Recorded {
 /// test process exits.
 pub fn recording_server(
     status_line: &'static str,
-    body: &'static str,
+    body: impl Into<String>,
 ) -> (String, std::sync::mpsc::Receiver<Recorded>) {
-    answering_server(move |_| Some((status_line, body.to_owned())))
+    let body = body.into();
+    answering_server(move |_| Some((status_line, body.clone())))
 }
 
 /// Start a server that reads each request whole and closes the connection without

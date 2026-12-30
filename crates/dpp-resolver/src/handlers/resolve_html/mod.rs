@@ -21,14 +21,14 @@ pub async fn resolve_html_handler(
     // Validate the id at the resolver's own edge before it touches a cache
     // key, a server-to-server URL, or the rendered SVG/HTML — do not rely on the
     // vault for this surface's output safety.
-    if !crate::domain::is_valid_dpp_id(&dpp_id) {
+    let Some(dpp_id) = crate::domain::canonical_dpp_id(&dpp_id) else {
         return (
             StatusCode::NOT_FOUND,
             [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
             error_page("Digital Product Passport not found"),
         )
             .into_response();
-    }
+    };
 
     let cache_key = format!("resolver:html:{dpp_id}");
 

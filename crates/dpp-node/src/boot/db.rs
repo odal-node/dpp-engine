@@ -275,8 +275,11 @@ mod tests {
         let logged = String::from_utf8(logs.0.lock().unwrap().clone()).expect("log is utf-8");
         assert!(logged.contains("connecting to PostgreSQL"), "{logged}");
         assert!(logged.contains("db.internal:5432/odal"), "{logged}");
-        for secret in ["pg-pass-must-not-leak", "migrate-pass-must-not-leak"] {
-            assert!(!logged.contains(secret), "boot logged {secret}: {logged}");
+        for (name, secret) in [
+            ("the database password", "pg-pass-must-not-leak"),
+            ("the migration password", "migrate-pass-must-not-leak"),
+        ] {
+            assert!(!logged.contains(secret), "boot logged {name}");
         }
     }
 }
