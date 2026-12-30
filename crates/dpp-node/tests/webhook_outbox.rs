@@ -17,8 +17,8 @@
 
 #![cfg(feature = "integration-tests")]
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use axum::{Router, extract::State, http::HeaderMap, http::StatusCode, routing::post};
 use hmac::{Hmac, KeyInit, Mac};
@@ -130,6 +130,10 @@ fn signature_valid(secret: &str, header: &str, body: &str) -> bool {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
+/// The secret every subscription here is created with.
+static SIGNING_SECRET: LazyLock<String> =
+    LazyLock::new(|| format!("whsec_{}", uuid::Uuid::now_v7().simple()));
+
 async fn subscribe(store: &PgWebhookRepo, url: &str, events: &[&str]) -> String {
     let sub = store
         .create(
@@ -138,7 +142,7 @@ async fn subscribe(store: &PgWebhookRepo, url: &str, events: &[&str]) -> String 
                 events: events.iter().map(|s| s.to_string()).collect(),
                 description: None,
             },
-            "whsec_test_secret_value",
+            &SIGNING_SECRET,
         )
         .await
         .expect("create subscription");
@@ -161,7 +165,6 @@ async fn delivers_signed_and_honours_subject_filter() {
     let outbox: Arc<dyn WebhookOutbox> = Arc::new(PgWebhookRepo::new(dal.clone()));
     let (url, receiver) = start_receiver().await;
     let client = reqwest::Client::new();
-    let secret = "whsec_test_secret_value";
 
     // Two subscriptions: one wildcard, one filtered to a *different* subject.
     let wildcard_id = subscribe(&store, &url, &["*"]).await;
@@ -201,12 +204,12 @@ async fn delivers_signed_and_honours_subject_filter() {
 
     // …and a signature valid for the exact body it received…
     assert!(
-        signature_valid(secret, &d.signature, &d.body),
+        signature_valid(&SIGNING_SECRET, &d.signature, &d.body),
         "signature must verify against the delivered body"
     );
     // …that a tampered body would NOT satisfy (e).
     assert!(
-        !signature_valid(secret, &d.signature, r#"{"tampered":true}"#),
+        !signature_valid(&SIGNING_SECRET, &d.signature, r#"{"tampered":true}"#),
         "signature must not verify against a modified body"
     );
 

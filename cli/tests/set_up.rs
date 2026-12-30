@@ -4,11 +4,15 @@
 //! with the only copy of that node's API key beside it.
 
 mod helpers;
-use helpers::{config_path, config_toml, odal, odal_env, static_server};
+use helpers::{API_KEY, config_path, config_toml, new_api_key, odal, odal_env, static_server};
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use tempfile::TempDir;
+
+/// The key already stored for the remote node.
+static REMOTE_KEY: LazyLock<String> = LazyLock::new(new_api_key);
 
 /// A home whose profile `name` is for a node elsewhere, with a key.
 fn home_of_a_remote_node(name: &str) -> TempDir {
@@ -21,7 +25,7 @@ fn home_of_a_remote_node(name: &str) -> TempDir {
     assert_eq!(run.code, 0, "{}", run.output());
     std::fs::write(
         credentials(home.path()),
-        format!("[keys]\n{name} = \"odal_sk_remote\"\n"),
+        format!("[keys]\n{name} = \"{}\"\n", *REMOTE_KEY),
     )
     .unwrap();
     home
@@ -38,7 +42,7 @@ fn assert_untouched(home: &TempDir, said: &str) {
         config.contains("node.example.com") && !config.contains("localhost:8001/vault"),
         "{config}\n{said}"
     );
-    assert!(keys.contains("odal_sk_remote"), "{keys}\n{said}");
+    assert!(keys.contains(REMOTE_KEY.as_str()), "{keys}\n{said}");
 }
 
 /// There is no terminal here to answer the question, so nothing may have changed.
@@ -106,7 +110,7 @@ fn a_product_name_does_not_steer_the_terminal() {
         let run = odal_env(
             home.path(),
             &["passport", command],
-            &[("ODAL_API_KEY", "odal_sk_test")],
+            &[("ODAL_API_KEY", API_KEY.as_str())],
         );
         assert!(
             run.output().contains("forged"),

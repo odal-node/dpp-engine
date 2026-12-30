@@ -6,7 +6,7 @@
 //! Easy would. That is what makes these a real check of the sign-the-exact-bytes
 //! rule, rather than a check that we call `.send()`.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -28,7 +28,12 @@ use crate::eideasy::config::{SANDBOX_BASE_URL, test_config};
 /// Base64 standing in for a real detached CAdES `.p7s`.
 const MOCK_P7S: &str = "TU9DSy1DQWRFUy1QN1M=";
 
-const MOCK_KEY: &str = "mock-eseal-hmac-key";
+/// The HMAC key the adapter signs with and the mock server checks against.
+static MOCK_KEY: LazyLock<String> = LazyLock::new(new_hmac_key);
+
+fn new_hmac_key() -> String {
+    hex::encode(rand::random::<[u8; 32]>())
+}
 
 /// A digest of the right shape: 32 bytes, hex.
 fn fixture_digest() -> String {
@@ -166,7 +171,7 @@ async fn a_real_seal_round_trips_into_a_non_placeholder_envelope() {
     let state = Arc::new(MockState::default());
     let base_url = mock_server::spawn(state.clone()).await;
 
-    let env = adapter_for(&base_url, MOCK_KEY)
+    let env = adapter_for(&base_url, &MOCK_KEY)
         .seal(seal_request(fixture_digest()))
         .await
         .expect("the mock accepted the HMAC and returned a signature");
@@ -193,7 +198,7 @@ async fn the_hmac_covers_the_exact_bytes_that_arrive() {
     let state = Arc::new(MockState::default());
     let base_url = mock_server::spawn(state.clone()).await;
 
-    adapter_for(&base_url, MOCK_KEY)
+    adapter_for(&base_url, &MOCK_KEY)
         .seal(seal_request(fixture_digest()))
         .await
         .expect("mock recomputed the HMAC over the received body and it matched");
@@ -251,7 +256,7 @@ async fn the_signing_certificate_is_read_out_of_the_returned_seal() {
     ));
     let base_url = mock_server::spawn(state.clone()).await;
 
-    let env = adapter_for(&base_url, MOCK_KEY)
+    let env = adapter_for(&base_url, &MOCK_KEY)
         .seal(seal_request(fixture_digest()))
         .await
         .expect("seal");
@@ -273,7 +278,7 @@ async fn an_unparseable_seal_still_stores_without_a_certificate_reference() {
     let state = Arc::new(MockState::default());
     let base_url = mock_server::spawn(state.clone()).await;
 
-    let env = adapter_for(&base_url, MOCK_KEY)
+    let env = adapter_for(&base_url, &MOCK_KEY)
         .seal(seal_request(fixture_digest()))
         .await
         .expect("an unreadable seal is still a seal");
@@ -292,7 +297,7 @@ async fn a_non_ok_status_body_does_not_become_a_seal() {
     let base_url = mock_server::spawn(state.clone()).await;
 
     assert!(
-        adapter_for(&base_url, MOCK_KEY)
+        adapter_for(&base_url, &MOCK_KEY)
             .seal(seal_request(fixture_digest()))
             .await
             .is_err(),
@@ -307,7 +312,7 @@ async fn a_malformed_digest_never_reaches_the_network() {
 
     // The second is cut for its label inside a character of two bytes.
     for digest in ["not-a-sha256", "0123456789abcdeé"] {
-        let result = adapter_for(&base_url, MOCK_KEY)
+        let result = adapter_for(&base_url, &MOCK_KEY)
             .seal(seal_request(digest.into()))
             .await;
         assert!(result.is_err(), "{digest}");
@@ -333,7 +338,7 @@ async fn verify_refuses_rather_than_guessing() {
         placeholder: false,
     };
 
-    let err = adapter_for(&base_url, MOCK_KEY)
+    let err = adapter_for(&base_url, &MOCK_KEY)
         .verify(&env)
         .await
         .expect_err("verify must not claim a CAdES check it cannot perform");

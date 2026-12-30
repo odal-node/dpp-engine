@@ -123,6 +123,7 @@ impl AuthProvider for ApiKeyAuthProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::api_key_service::generate_secret;
     use chrono::Utc;
     use dpp_domain::error::DppError;
     use dpp_types::api_key::{ApiKey, ApiKeyRecord};
@@ -194,14 +195,14 @@ mod tests {
 
     #[tokio::test]
     async fn valid_key_authenticates() {
-        let secret = "odal_sk_testkey000000000000";
-        let (key, hash) = record_for(secret);
+        let secret = generate_secret();
+        let (key, hash) = record_for(&secret);
         let repo = Arc::new(MockRepo {
             record: Some((key, hash)),
             ..Default::default()
         });
         let ctx = ApiKeyAuthProvider::new(repo)
-            .authenticate(secret)
+            .authenticate(&secret)
             .await
             .unwrap();
         assert_eq!(ctx.user_id, "api-key");
@@ -209,15 +210,15 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_hash_rejected() {
-        let secret = "odal_sk_testkey000000000000";
-        let (key, _) = record_for(secret);
+        let secret = generate_secret();
+        let (key, _) = record_for(&secret);
         let wrong = hex::encode([0u8; 32]);
         let repo = Arc::new(MockRepo {
             record: Some((key, wrong)),
             ..Default::default()
         });
         assert!(matches!(
-            ApiKeyAuthProvider::new(repo).authenticate(secret).await,
+            ApiKeyAuthProvider::new(repo).authenticate(&secret).await,
             Err(AuthError::Invalid(_))
         ));
     }
@@ -230,7 +231,7 @@ mod tests {
         });
         assert!(matches!(
             ApiKeyAuthProvider::new(repo)
-                .authenticate("odal_sk_unknown000000000000")
+                .authenticate(&generate_secret())
                 .await,
             Err(AuthError::Invalid(_))
         ));
@@ -241,8 +242,8 @@ mod tests {
     /// credentials had the field they would revoke on permanently `null`.
     #[tokio::test]
     async fn a_successful_authentication_records_the_key_as_used() {
-        let secret = "odal_sk_testkey000000000000";
-        let (key, hash) = record_for(secret);
+        let secret = generate_secret();
+        let (key, hash) = record_for(&secret);
         let id = key.id;
         let repo = Arc::new(MockRepo {
             record: Some((key, hash)),
@@ -250,7 +251,7 @@ mod tests {
         });
         let provider = ApiKeyAuthProvider::new(repo.clone());
 
-        provider.authenticate(secret).await.expect("valid key");
+        provider.authenticate(&secret).await.expect("valid key");
 
         assert_eq!(
             repo.touched.lock().unwrap().as_slice(),
@@ -265,8 +266,8 @@ mod tests {
     /// read it as "someone is still using this".
     #[tokio::test]
     async fn a_failed_authentication_records_nothing() {
-        let secret = "odal_sk_testkey000000000000";
-        let (key, _) = record_for(secret);
+        let secret = generate_secret();
+        let (key, _) = record_for(&secret);
         let repo = Arc::new(MockRepo {
             record: Some((key, hex::encode([0u8; 32]))),
             ..Default::default()
@@ -274,7 +275,7 @@ mod tests {
         let provider = ApiKeyAuthProvider::new(repo.clone());
 
         provider
-            .authenticate(secret)
+            .authenticate(&secret)
             .await
             .expect_err("the hash must not match");
 

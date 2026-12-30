@@ -509,10 +509,15 @@ mod tests {
             schema_versions: Default::default(),
             content_sha256: content_hash(&content).unwrap(),
         };
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(serde_json::to_vec(&manifest).unwrap());
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let payload = b64.encode(serde_json::to_vec(&manifest).unwrap());
         let bundle = SignedBundle {
-            manifest_jws: format!("eyJhbGciOiJFZERTQSJ9.{payload}.sig"),
+            // Unsigned: the verifier above accepts anything.
+            manifest_jws: format!(
+                "{}.{payload}.{}",
+                b64.encode(r#"{"alg":"EdDSA"}"#),
+                b64.encode("not a signature")
+            ),
             content,
         };
         let now: DateTime<Utc> = "2026-11-17T00:00:00Z".parse().unwrap();

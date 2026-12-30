@@ -2,7 +2,7 @@
 
 mod helpers;
 
-use helpers::{home_with_node, odal_env, recording_server, recording_server_bytes};
+use helpers::{API_KEY, home_with_node, odal_env, recording_server, recording_server_bytes};
 use std::time::Duration;
 
 const ATTACHMENT: &str = r#"{"discardRecordId":"0198f000-0000-7000-8000-000000000001","kind":"deliveryDocumentation","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sizeBytes":13,"figure":{"units":12,"grams":8600}}"#;
@@ -53,7 +53,7 @@ fn attach_sends_delivery_figure_multipart_fields() {
             "--grams",
             "8600",
         ],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_eq!(run.code, 0, "{}", run.output());
@@ -97,7 +97,7 @@ fn list_shows_lint_counts_and_json_keeps_the_findings() {
         "--end",
         "2026-12-31",
     ];
-    let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", "odal_sk_test")]);
+    let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", API_KEY.as_str())]);
     assert_eq!(run.code, 0, "{}", run.output());
     assert!(run.stdout.contains("LINT"));
     assert!(run.stdout.lines().any(|line| {
@@ -127,7 +127,7 @@ fn list_shows_lint_counts_and_json_keeps_the_findings() {
             "2026-12-31",
             "--json",
         ],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
     assert_eq!(json_run.code, 0, "{}", json_run.output());
     let json: serde_json::Value = serde_json::from_str(&json_run.stdout).expect("raw list JSON");
@@ -152,7 +152,7 @@ fn export_saves_binary_zip_bytes_unchanged() {
             "--out",
             output.to_str().expect("a UTF-8 test path"),
         ],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_eq!(run.code, 0, "{}", run.output());
@@ -168,7 +168,7 @@ fn export_saves_binary_zip_bytes_unchanged() {
     );
     assert_eq!(
         request.authorization.as_deref(),
-        Some("Bearer odal_sk_test")
+        Some(format!("Bearer {}", *API_KEY).as_str())
     );
 }
 
@@ -192,7 +192,7 @@ fn export_does_not_create_the_output_file_when_the_node_refuses_the_range() {
             "--out",
             output.to_str().expect("a UTF-8 test path"),
         ],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_ne!(run.code, 0);
@@ -212,7 +212,7 @@ fn erasable_lists_candidates_as_json() {
     let run = odal_env(
         home.path(),
         &["unsold-goods", "erasable"],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_eq!(run.code, 0, "{}", run.output());
@@ -231,7 +231,7 @@ fn erase_refuses_without_yes_before_making_a_request() {
     let run = odal_env(
         home.path(),
         &["unsold-goods", "erase", "aa"],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_ne!(run.code, 0);
@@ -252,7 +252,7 @@ fn erase_names_the_files_and_says_what_became_of_each() {
     let run = odal_env(
         home.path(),
         &["unsold-goods", "erase", "aa", "bb", "--yes"],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_eq!(run.code, 0, "{}", run.output());
@@ -290,7 +290,7 @@ fn disclosure_draft_sends_the_year_and_prints_core_results() {
             "--input",
             path.to_str().expect("a UTF-8 test path"),
         ],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_eq!(run.code, 0, "{}", run.output());
@@ -345,7 +345,7 @@ fn disclosure_draft_json_prints_the_response_body() {
             path.to_str().expect("a UTF-8 test path"),
             "--json",
         ],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_eq!(run.code, 0, "{}", run.output());
@@ -387,7 +387,7 @@ fn disclosure_publish_sends_the_report_and_global_idempotency_key() {
             "--idempotency-key",
             "publish-2026-v2",
         ],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_eq!(run.code, 0, "{}", run.output());
@@ -430,7 +430,7 @@ fn disclosure_publish_accepts_a_sustainability_report_link() {
             "--published-on",
             "2026-03-04",
         ],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_eq!(run.code, 0, "{}", run.output());
@@ -452,7 +452,7 @@ fn disclosure_list_renders_versions_and_json_keeps_the_body() {
     let run = odal_env(
         home.path(),
         &["unsold-goods", "disclosure", "list"],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
     assert_eq!(run.code, 0, "{}", run.output());
     assert!(run.stdout.contains("FINANCIAL YEAR"));
@@ -468,7 +468,7 @@ fn disclosure_list_renders_versions_and_json_keeps_the_body() {
     let json_run = odal_env(
         home.path(),
         &["unsold-goods", "disclosure", "list", "--json"],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
     assert_eq!(json_run.code, 0, "{}", json_run.output());
     let json: serde_json::Value = serde_json::from_str(&json_run.stdout).expect("raw list JSON");

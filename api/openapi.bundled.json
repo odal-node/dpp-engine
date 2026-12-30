@@ -11418,8 +11418,8 @@
           },
           "keyPrefix": {
             "type": "string",
-            "description": "First 12 characters of the key (e.g. 'odal_sk_abc1')",
-            "example": "odal_sk_abc1"
+            "description": "First 12 characters of the key ('odal_sk_' and four more)",
+            "example": "odal_sk_****"
           },
           "isActive": {
             "type": "boolean"
@@ -12288,7 +12288,7 @@
           "secret": {
             "type": "string",
             "description": "The full plain-text API key. Shown ONCE at creation time.\nStore securely: it cannot be retrieved again.\n",
-            "example": "odal_sk_abc123def456ghi789jkl012mno345pqr678"
+            "example": "odal_sk_********************************"
           }
         }
       },

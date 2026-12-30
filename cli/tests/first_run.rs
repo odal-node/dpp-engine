@@ -105,7 +105,7 @@ fn bootstrap_refuses_plain_http_to_a_remote_node_before_sending_the_password() {
         &[
             ("ODAL_VAULT_URL", "http://node.example/vault"),
             ("ADMIN_USERNAME", "admin"),
-            ("ADMIN_PASSWORD", "not-a-real-password"),
+            ("ADMIN_PASSWORD", helpers::ADMIN_PASSWORD.as_str()),
         ],
     );
     assert_ne!(run.code, 0, "bootstrap must fail:\n{}", run.output());

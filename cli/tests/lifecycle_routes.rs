@@ -11,7 +11,7 @@
 //! router separately, by the node's OpenAPI contract test.
 
 mod helpers;
-use helpers::{odal, odal_env, recording_server, static_server};
+use helpers::{API_KEY, odal, odal_env, recording_server, static_server};
 
 use std::time::Duration;
 use tempfile::TempDir;
@@ -84,7 +84,7 @@ fn amend_sends_the_idempotency_key_to_the_described_route() {
             "--patch",
             patch_file,
         ],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
     let sent = received
         .recv_timeout(Duration::from_secs(5))

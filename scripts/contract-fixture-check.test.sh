@@ -72,7 +72,7 @@ mod fixtures {
     pub fn passport() -> Passport {
         Passport {
             id: PassportId::new(),
-            jws_signature: Some("eyJhbGciOiJFZERTQSJ9..aaa".into()),
+            jws_signature: Some("header..signature".into()),
         }
     }
 }

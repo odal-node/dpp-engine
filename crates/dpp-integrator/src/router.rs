@@ -438,7 +438,10 @@ mod tests {
         let req = Request::builder()
             .method("POST")
             .uri("/api/v1/import/battery")
-            .header("authorization", "Bearer odal_sk_test")
+            .header(
+                "authorization",
+                format!("Bearer odal_sk_{}", uuid::Uuid::now_v7().simple()),
+            )
             .header("content-type", "multipart/form-data; boundary=x")
             .body(Body::from(oversized))
             .unwrap();

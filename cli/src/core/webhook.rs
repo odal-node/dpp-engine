@@ -141,9 +141,10 @@ mod tests {
 
     #[test]
     fn webhook_secret_is_parsed() {
+        let secret = crate::test_support::new_webhook_secret();
         assert_eq!(
-            parse_webhook_secret(&json!({"secret": "whsec_once"})).unwrap(),
-            "whsec_once"
+            parse_webhook_secret(&json!({ "secret": secret })).unwrap(),
+            secret
         );
     }
 

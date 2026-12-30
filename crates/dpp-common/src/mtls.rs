@@ -287,6 +287,13 @@ mod http_tests {
         StatusCode::OK
     }
 
+    /// Configure a proxy secret, new at each call, and return it.
+    fn set_proxy_secret() -> String {
+        let secret = uuid::Uuid::now_v7().simple().to_string();
+        unsafe { std::env::set_var("MTLS_PROXY_SHARED_SECRET", &secret) };
+        secret
+    }
+
     fn build_test_router() -> Router {
         Router::new().route(
             "/test",
@@ -331,7 +338,7 @@ mod http_tests {
     #[tokio::test]
     #[serial]
     async fn proxy_secret_configured_rejects_unbound_request() {
-        unsafe { std::env::set_var("MTLS_PROXY_SHARED_SECRET", "s3cr3t") };
+        set_proxy_secret();
         let response = build_test_router()
             .oneshot(
                 Request::builder()
@@ -372,12 +379,12 @@ mod http_tests {
     #[tokio::test]
     #[serial]
     async fn a_request_through_the_proxy_without_a_certificate_returns_401() {
-        unsafe { std::env::set_var("MTLS_PROXY_SHARED_SECRET", "s3cr3t") };
+        let secret = set_proxy_secret();
         let response = build_test_router()
             .oneshot(
                 Request::builder()
                     .uri("/test")
-                    .header(PROXY_AUTH_HEADER, "s3cr3t")
+                    .header(PROXY_AUTH_HEADER, &secret)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -392,12 +399,12 @@ mod http_tests {
     #[tokio::test]
     #[serial]
     async fn valid_request_passes_when_enforced() {
-        unsafe { std::env::set_var("MTLS_PROXY_SHARED_SECRET", "s3cr3t") };
+        let secret = set_proxy_secret();
         let response = build_test_router()
             .oneshot(
                 Request::builder()
                     .uri("/test")
-                    .header(PROXY_AUTH_HEADER, "s3cr3t")
+                    .header(PROXY_AUTH_HEADER, &secret)
                     .header(CLIENT_CERT_SUBJECT_HEADER, "CN=odal-vault, O=Odal")
                     .header(CLIENT_CERT_ISSUER_HEADER, "CN=Odal Internal CA, O=Odal")
                     .body(Body::empty())
@@ -413,12 +420,12 @@ mod http_tests {
     #[tokio::test]
     #[serial]
     async fn wrong_cn_returns_403_when_enforced() {
-        unsafe { std::env::set_var("MTLS_PROXY_SHARED_SECRET", "s3cr3t") };
+        let secret = set_proxy_secret();
         let response = build_test_router()
             .oneshot(
                 Request::builder()
                     .uri("/test")
-                    .header(PROXY_AUTH_HEADER, "s3cr3t")
+                    .header(PROXY_AUTH_HEADER, &secret)
                     .header(CLIENT_CERT_SUBJECT_HEADER, "CN=evil-service, O=Attacker")
                     .header(CLIENT_CERT_ISSUER_HEADER, "CN=Odal Internal CA, O=Odal")
                     .body(Body::empty())
@@ -434,12 +441,12 @@ mod http_tests {
     #[tokio::test]
     #[serial]
     async fn wrong_issuer_returns_403_when_enforced() {
-        unsafe { std::env::set_var("MTLS_PROXY_SHARED_SECRET", "s3cr3t") };
+        let secret = set_proxy_secret();
         let response = build_test_router()
             .oneshot(
                 Request::builder()
                     .uri("/test")
-                    .header(PROXY_AUTH_HEADER, "s3cr3t")
+                    .header(PROXY_AUTH_HEADER, &secret)
                     .header(CLIENT_CERT_SUBJECT_HEADER, "CN=odal-vault, O=Odal")
                     .header(CLIENT_CERT_ISSUER_HEADER, "CN=Unknown CA, O=Evil")
                     .body(Body::empty())

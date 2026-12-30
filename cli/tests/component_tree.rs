@@ -2,7 +2,7 @@
 //! signature came to.
 
 mod helpers;
-use helpers::{Run, home_with_node, odal_env, recording_server};
+use helpers::{API_KEY, Run, home_with_node, odal_env, recording_server};
 
 /// A walk whose second component is broken, and whose first is signed as given.
 const UNCONFIRMED: &str = r#"{"verified":false,"signatures":"unconfirmed","nodes":[
@@ -24,7 +24,7 @@ fn tree(body: &'static str, extra: &[&str]) -> Run {
     let home = home_with_node(&origin);
     let mut args = vec!["passport", "tree", "0198f000-0000-7000-8000-0000000000aa"];
     args.extend_from_slice(extra);
-    odal_env(home.path(), &args, &[("ODAL_API_KEY", "odal_sk_test")])
+    odal_env(home.path(), &args, &[("ODAL_API_KEY", API_KEY.as_str())])
 }
 
 #[test]

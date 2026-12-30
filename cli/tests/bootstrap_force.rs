@@ -3,16 +3,28 @@
 //! bootstrap took. A keyed retry must send the same bytes, or the node refuses it.
 
 mod helpers;
-use helpers::{Recorded, home_with_node, odal_env, recording_server};
+use helpers::{ADMIN_PASSWORD, Recorded, home_with_node, new_api_key, odal_env, recording_server};
 
 use std::time::Duration;
 
-const ADMIN_ENV: &[(&str, &str)] = &[("ADMIN_USERNAME", "admin"), ("ADMIN_PASSWORD", "pw")];
+fn admin_env() -> [(&'static str, &'static str); 2] {
+    [
+        ("ADMIN_USERNAME", "admin"),
+        ("ADMIN_PASSWORD", ADMIN_PASSWORD.as_str()),
+    ]
+}
 
 /// One body answers both calls the command makes: the node state read (which
 /// reads `bootstrapped`) and the key creation (which reads `secret`).
-const NOT_BOOTSTRAPPED: &str = r#"{"bootstrapped":false,"operatorComplete":true,"id":"0198f000-0000-7000-8000-0000000000cc","secret":"odal_sk_minted"}"#;
-const BOOTSTRAPPED: &str = r#"{"bootstrapped":true,"operatorComplete":true,"id":"0198f000-0000-7000-8000-0000000000cc","secret":"odal_sk_minted"}"#;
+fn node_answer(bootstrapped: bool) -> String {
+    serde_json::json!({
+        "bootstrapped": bootstrapped,
+        "operatorComplete": true,
+        "id": "0198f000-0000-7000-8000-0000000000cc",
+        "secret": new_api_key(),
+    })
+    .to_string()
+}
 
 /// Run `odal [--idempotency-key K] bootstrap [--force]` against a node that
 /// reports `bootstrapped`, and return every request it sent, in order.
@@ -21,12 +33,7 @@ fn bootstrap(
     force: bool,
     idempotency_key: Option<&str>,
 ) -> (helpers::Run, Vec<Recorded>) {
-    let body = if bootstrapped {
-        BOOTSTRAPPED
-    } else {
-        NOT_BOOTSTRAPPED
-    };
-    let (origin, received) = recording_server("201 Created", body);
+    let (origin, received) = recording_server("201 Created", node_answer(bootstrapped));
     let home = home_with_node(&origin);
     let mut args: Vec<&str> = Vec::new();
     if let Some(key) = idempotency_key {
@@ -36,7 +43,7 @@ fn bootstrap(
     if force {
         args.push("--force");
     }
-    let run = odal_env(home.path(), &args, ADMIN_ENV);
+    let run = odal_env(home.path(), &args, &admin_env());
     // The run is synchronous, so every request it made is already queued.
     let sent: Vec<Recorded> = received.try_iter().collect();
     assert!(
