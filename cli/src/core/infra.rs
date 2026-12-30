@@ -980,15 +980,18 @@ mod tests {
 
     #[test]
     fn parse_env_handles_comments_quotes_and_blanks() {
-        let content = "\
+        let password = crate::test_support::new_password();
+        let content = format!(
+            "\
             # a comment\n\
             \n\
-            DATABASE_APP_PASS=secret123\n\
+            DATABASE_APP_PASS={password}\n\
             DID_WEB_BASE_URL=\"https://acme.example\"\n\
             ADMIN_USERNAME='admin'\n\
-            EMPTY=\n";
-        let vars = parse_env(content);
-        assert_eq!(vars.get("DATABASE_APP_PASS").unwrap(), "secret123");
+            EMPTY=\n"
+        );
+        let vars = parse_env(&content);
+        assert_eq!(vars.get("DATABASE_APP_PASS"), Some(&password));
         assert_eq!(
             vars.get("DID_WEB_BASE_URL").unwrap(),
             "https://acme.example"

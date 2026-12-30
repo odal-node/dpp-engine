@@ -211,6 +211,7 @@ pub(crate) fn write_private(path: &Path, content: &[u8]) -> std::io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::new_api_key;
 
     /// The secret must never sit in a file another account can open, not even
     /// between the create and a later chmod.
@@ -233,14 +234,14 @@ mod tests {
 
     #[test]
     fn credentials_round_trip_toml() {
-        let mut keys = BTreeMap::new();
-        keys.insert("dev".to_owned(), "odal_sk_dev".to_owned());
-        keys.insert("prod".to_owned(), "odal_sk_prod".to_owned());
-        let file = CredentialsFile { keys };
+        let keys = BTreeMap::from([
+            ("dev".to_owned(), new_api_key()),
+            ("prod".to_owned(), new_api_key()),
+        ]);
+        let file = CredentialsFile { keys: keys.clone() };
         let s = toml::to_string_pretty(&file).unwrap();
         let back: CredentialsFile = toml::from_str(&s).unwrap();
-        assert_eq!(back.keys.get("dev").unwrap(), "odal_sk_dev");
-        assert_eq!(back.keys.get("prod").unwrap(), "odal_sk_prod");
+        assert_eq!(back.keys, keys);
     }
 
     /// A store that does not parse must be an error, never `Self::default()`.
@@ -255,7 +256,7 @@ mod tests {
     fn a_malformed_store_is_an_error_not_an_empty_default() {
         // An unterminated string: what a fat-fingered hand-edit leaves behind,
         // with the real key still plainly in the file.
-        let malformed = "[keys]\nnew_dev = \"odal_sk_real_key\n";
+        let malformed = &format!("[keys]\nnew_dev = \"{}\n", new_api_key());
         let path = Path::new("/home/op/.config/odal/credentials.toml");
         let err = CredentialsFile::parse(malformed, path)
             .expect_err("a malformed credentials file must not parse as an empty store");
@@ -291,9 +292,10 @@ mod tests {
     /// but the caller gets it back unchanged, warning notwithstanding.
     #[test]
     fn literal_argument_is_passed_through() {
+        let key = new_api_key();
         assert_eq!(
-            resolve_secret_arg(Some("odal_sk_literal".to_owned()), "set $X").unwrap(),
-            Some("odal_sk_literal".to_owned())
+            resolve_secret_arg(Some(key.clone()), "set $X").unwrap(),
+            Some(key)
         );
     }
 
@@ -308,12 +310,10 @@ mod tests {
     /// way nobody could diagnose from the error.
     #[test]
     fn stdin_secret_trims_the_trailing_line_ending() {
-        assert_eq!(parse_stdin_secret("odal_sk_abc\n").unwrap(), "odal_sk_abc");
-        assert_eq!(
-            parse_stdin_secret("odal_sk_abc\r\n").unwrap(),
-            "odal_sk_abc"
-        );
-        assert_eq!(parse_stdin_secret("odal_sk_abc").unwrap(), "odal_sk_abc");
+        let key = new_api_key();
+        for ending in ["\n", "\r\n", ""] {
+            assert_eq!(parse_stdin_secret(&format!("{key}{ending}")).unwrap(), key);
+        }
     }
 
     /// Only the trailing line ending goes — a passphrase may legitimately

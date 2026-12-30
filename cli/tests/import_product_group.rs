@@ -7,7 +7,7 @@
 //! needs to be told which one.
 
 mod helpers;
-use helpers::{home_with_node, odal_env, recording_server};
+use helpers::{API_KEY, home_with_node, odal_env, recording_server};
 
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ fn import(csv: &str, extra: &[&str]) -> (helpers::Run, Option<helpers::Recorded>
     std::fs::write(home.path().join("t.csv"), csv).unwrap();
     let mut args = vec!["passport", "import", "t.csv"];
     args.extend_from_slice(extra);
-    let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", "odal_sk_test")]);
+    let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", API_KEY.as_str())]);
     (run, received.recv_timeout(Duration::from_millis(500)).ok())
 }
 
@@ -72,7 +72,7 @@ fn a_json_file_refuses_the_flag_instead_of_ignoring_it() {
     let run = odal_env(
         home.path(),
         &["passport", "import", "p.json", "--product-group", "textile"],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_ne!(run.code, 0, "{}", run.output());

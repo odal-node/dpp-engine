@@ -333,7 +333,7 @@ mod tests {
             vault_url: "https://node.example.com/vault".into(),
             identity_url: default_identity_url(),
             resolver_url: default_resolver_url(),
-            api_key: "odal_sk_example".into(),
+            api_key: crate::test_support::new_api_key(),
         }
         .to_profile();
 

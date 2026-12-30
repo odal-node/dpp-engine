@@ -11,6 +11,8 @@ mod credentials;
 mod dispatch;
 mod http;
 mod stateless;
+#[cfg(test)]
+mod test_support;
 
 use cli_args::Cli;
 use console::setup::run_setup;

@@ -14,7 +14,7 @@
 //! empty file anyway.
 
 mod helpers;
-use helpers::{config_path, odal, odal_env};
+use helpers::{API_KEY, config_path, new_api_key, odal, odal_env};
 
 use std::path::{Path, PathBuf};
 
@@ -30,8 +30,11 @@ const MALFORMED_CONFIG: &str = "current_profile = \"new_dev\"\n\
                                 vault_url = \"https://node.example.com/vault\n\
                                 identity_url = \"https://node.example.com/identity\"\n";
 
-const MALFORMED_CREDENTIALS: &str = "[keys]\n\
-                                     new_dev = \"odal_sk_a_real_key\n";
+/// A credentials file whose key has lost its closing quote. The key is new at each
+/// call, so a test keeps the text it seeded to compare with.
+fn malformed_credentials() -> String {
+    format!("[keys]\nnew_dev = \"{}\n", new_api_key())
+}
 
 fn credentials_path(home: &Path) -> PathBuf {
     home.join(".config").join("odal").join("credentials.toml")
@@ -126,7 +129,8 @@ fn a_corrupt_credentials_store_is_not_read_as_no_key() {
          vault_url = \"https://node.example.com/vault\"\n",
     );
     let creds = credentials_path(home.path());
-    seed(&creds, MALFORMED_CREDENTIALS);
+    let malformed = malformed_credentials();
+    seed(&creds, &malformed);
 
     let run = odal(home.path(), &["profile", "show", "new_dev"]);
 
@@ -143,7 +147,7 @@ fn a_corrupt_credentials_store_is_not_read_as_no_key() {
     );
     assert_eq!(
         std::fs::read_to_string(&creds).unwrap(),
-        MALFORMED_CREDENTIALS,
+        malformed,
         "the operator's key file was rewritten — this is the data loss under test"
     );
 }
@@ -167,7 +171,8 @@ fn a_corrupt_credentials_store_is_not_overwritten_by_init() {
          vault_url = \"https://node.example.com/vault\"\n",
     );
     let creds = credentials_path(home.path());
-    seed(&creds, MALFORMED_CREDENTIALS);
+    let malformed = malformed_credentials();
+    seed(&creds, &malformed);
 
     let run = odal(
         home.path(),
@@ -176,7 +181,7 @@ fn a_corrupt_credentials_store_is_not_overwritten_by_init() {
             "--node-url",
             "http://localhost:8001",
             "--api-key",
-            "odal_sk_brand_new",
+            API_KEY.as_str(),
         ],
     );
 
@@ -188,7 +193,7 @@ fn a_corrupt_credentials_store_is_not_overwritten_by_init() {
     );
     assert_eq!(
         std::fs::read_to_string(&creds).unwrap(),
-        MALFORMED_CREDENTIALS,
+        malformed,
         "the operator's key file was rewritten — this is the data loss under test"
     );
     assert!(
@@ -218,7 +223,8 @@ fn a_corrupt_store_survives_a_save_the_env_key_let_through() {
          vault_url = \"https://node.example.com/vault\"\n",
     );
     let creds = credentials_path(home.path());
-    seed(&creds, MALFORMED_CREDENTIALS);
+    let malformed = malformed_credentials();
+    seed(&creds, &malformed);
 
     let run = odal_env(
         home.path(),
@@ -227,9 +233,9 @@ fn a_corrupt_store_survives_a_save_the_env_key_let_through() {
             "--node-url",
             "http://localhost:8001",
             "--api-key",
-            "odal_sk_brand_new",
+            API_KEY.as_str(),
         ],
-        &[("ODAL_API_KEY", "odal_sk_from_the_environment")],
+        &[("ODAL_API_KEY", new_api_key().as_str())],
     );
 
     assert_ne!(
@@ -241,7 +247,7 @@ fn a_corrupt_store_survives_a_save_the_env_key_let_through() {
     );
     assert_eq!(
         std::fs::read_to_string(&creds).unwrap(),
-        MALFORMED_CREDENTIALS,
+        malformed,
         "the operator's key file was rewritten — this is the data loss under test"
     );
 }
@@ -290,8 +296,8 @@ fn a_broken_legacy_config_is_not_overwritten_by_profile_create() {
     let home = TempDir::new().unwrap();
     let path = config_path(home.path());
     // An integer where a URL belongs: valid TOML, invalid `LegacyConfig`.
-    let broken = "vault_url = 8001\napi_key = \"odal_sk_legacy\"\n";
-    seed(&path, broken);
+    let broken = format!("vault_url = 8001\napi_key = \"{}\"\n", *API_KEY);
+    seed(&path, &broken);
 
     let run = odal(
         home.path(),
@@ -333,8 +339,10 @@ fn a_legacy_flat_config_still_migrates() {
     let home = TempDir::new().unwrap();
     seed(
         &config_path(home.path()),
-        "vault_url = \"https://old.example/vault\"\n\
-         api_key = \"odal_sk_legacy\"\n",
+        &format!(
+            "vault_url = \"https://old.example/vault\"\napi_key = \"{}\"\n",
+            *API_KEY
+        ),
     );
 
     let run = odal(home.path(), &["profile", "list"]);

@@ -431,9 +431,10 @@ mod tests {
 
     #[test]
     fn api_key_secret_is_parsed() {
+        let key = crate::test_support::new_api_key();
         assert_eq!(
-            parse_api_key_secret(&json!({"secret": "odal_sk_once"}), KEY_CREATE_REPLAYED).unwrap(),
-            "odal_sk_once"
+            parse_api_key_secret(&json!({ "secret": key }), KEY_CREATE_REPLAYED).unwrap(),
+            key
         );
     }
 

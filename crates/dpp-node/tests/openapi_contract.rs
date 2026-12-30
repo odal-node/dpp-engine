@@ -3480,6 +3480,10 @@ fn documented_error_codes_are_the_ones_handlers_return() {
 mod fixtures {
     use super::*;
 
+    use base64::{
+        Engine,
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    };
     use dpp_common::{
         http_problem::{Problem, ProblemFieldError},
         plugin_admin::InstalledPlugin,
@@ -3699,8 +3703,8 @@ mod fixtures {
             from_operator: responsible_operator(),
             to_operator: responsible_operator(),
             reason: TransferReason::Sale,
-            from_signature: Some("eyJhbGciOiJFZERTQSJ9..aaa".into()),
-            node_acceptance_attestation: Some("eyJhbGciOiJFZERTQSJ9..bbb".into()),
+            from_signature: Some(unsigned_jws()),
+            node_acceptance_attestation: Some(unsigned_jws()),
             initiated_at: ts(),
             completed_at: Some(ts()),
             rejected_at: Some(ts()),
@@ -3881,10 +3885,7 @@ mod fixtures {
     /// carries every key the type is capable of emitting.
     pub fn passport() -> Passport {
         let mut disclosure_signatures = BTreeMap::new();
-        disclosure_signatures.insert(
-            "public+restricted".to_owned(),
-            "eyJhbGciOiJFZERTQSJ9..ccc".to_owned(),
-        );
+        disclosure_signatures.insert("public+restricted".to_owned(), unsigned_jws());
 
         Passport {
             id: PassportId::new(),
@@ -3908,8 +3909,8 @@ mod fixtures {
             product_group_data: None,
             status: PassportStatus::Published,
             qr_code_url: Some("https://id.example/01/09506000134352/21/ABC".into()),
-            jws_signature: Some("eyJhbGciOiJFZERTQSJ9..ddd".into()),
-            public_jws_signature: Some("eyJhbGciOiJFZERTQSJ9..eee".into()),
+            jws_signature: Some(unsigned_jws()),
+            public_jws_signature: Some(unsigned_jws()),
             disclosure_signatures,
             created_at: ts(),
             updated_at: ts(),
@@ -3942,11 +3943,26 @@ mod fixtures {
 
     // ── dpp-types ─────────────────────────────────────────────────────────
 
+    /// A detached JWS in shape only: the header a node writes, no payload, and a
+    /// signature that says it is none. Signing for real is tested where it is done.
+    fn unsigned_jws() -> String {
+        format!(
+            "{}..{}",
+            URL_SAFE_NO_PAD.encode(r#"{"alg":"EdDSA"}"#),
+            URL_SAFE_NO_PAD.encode("not a signature")
+        )
+    }
+
+    /// An API key in the shape the node mints, new at each call.
+    fn api_key_secret() -> String {
+        format!("odal_sk_{}", Uuid::now_v7().simple())
+    }
+
     pub fn api_key() -> ApiKey {
         ApiKey {
             id: uuid(),
             name: "CI pipeline".into(),
-            key_prefix: "odal_sk_abc1".into(),
+            key_prefix: api_key_secret()[..12].to_owned(),
             is_active: true,
             scope: ApiKeyScope::Admin,
             created_at: ts(),
@@ -3958,7 +3974,7 @@ mod fixtures {
     pub fn new_api_key() -> CreatedApiKeyResponse {
         CreatedApiKeyResponse {
             key: api_key(),
-            secret: "odal_sk_abc123def456".into(),
+            secret: api_key_secret(),
         }
     }
 
@@ -4122,7 +4138,7 @@ mod fixtures {
         .expires_in_days(30)
         .build();
         dpp_vault::handlers::credentials::IssuedCredential {
-            credential_jws: "eyJhbGciOiJFZERTQSJ9.eyJ9.c2ln".into(),
+            credential_jws: unsigned_jws(),
             credential,
         }
     }
@@ -4262,7 +4278,7 @@ mod fixtures {
     pub fn signed_layer() -> SignedLayer {
         SignedLayer {
             payload: json!({ "id": "019723f4-1a2b-7c3d-8e4f-5a6b7c8d9e0f" }),
-            jws: "eyJhbGciOiJFZERTQSJ9..fff".into(),
+            jws: unsigned_jws(),
         }
     }
 
@@ -4300,7 +4316,7 @@ mod fixtures {
         );
         DossierV1 {
             manifest: dossier_manifest(),
-            manifest_jws: "eyJhbGciOiJFZERTQSJ9..ggg".into(),
+            manifest_jws: unsigned_jws(),
             full_view: signed_layer(),
             public_view: signed_layer(),
             did_documents,
@@ -4626,21 +4642,21 @@ mod fixtures {
         InternalSignRequest {
             operator_id: "standalone".into(),
             passport_id: "019723f4-1a2b-7c3d-8e4f-5a6b7c8d9e0f".into(),
-            payload: "eyJpZCI6IngifQ==".into(),
+            payload: STANDARD.encode(r#"{"id":"x"}"#),
             algorithm: Some("ES256".to_owned()),
         }
     }
 
     pub fn sign_response() -> InternalSignResponse {
         InternalSignResponse {
-            jws_signature: "eyJhbGciOiJFZERTQSJ9..hhh".into(),
+            jws_signature: unsigned_jws(),
         }
     }
 
     pub fn verify_request() -> InternalVerifyRequest {
         InternalVerifyRequest {
             operator_id: "standalone".into(),
-            jws: "eyJhbGciOiJFZERTQSJ9..hhh".into(),
+            jws: unsigned_jws(),
             payload: json!({ "id": "x" }),
         }
     }
@@ -4871,7 +4887,7 @@ mod fixtures {
             // the fixture is the one where they disagree.
             evidenced_level: Some(SealConformanceLevel::BaselineT),
             placeholder: false,
-            current_jws: "eyJhbGciOiJFZERTQSJ9..iii".into(),
+            current_jws: unsigned_jws(),
             current_payload_hash: "6".repeat(64),
             sealed_payload_hash: Some("6".repeat(64)),
             coverage: SealCoverage::Current,
@@ -5374,7 +5390,7 @@ mod fixtures {
     pub fn created_webhook_response() -> CreatedWebhookResponse {
         CreatedWebhookResponse {
             subscription: webhook_subscription(),
-            secret: "whsec_abc123".into(),
+            secret: format!("whsec_{}", Uuid::now_v7().simple()),
         }
     }
 

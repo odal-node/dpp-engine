@@ -5,7 +5,7 @@
 //! the draft names.
 
 mod helpers;
-use helpers::{Recorded, Run, answering_server, home_with_node, odal_env};
+use helpers::{API_KEY, Recorded, Run, answering_server, home_with_node, odal_env};
 
 const ID: &str = "0198f000-0000-7000-8000-000000000001";
 const RECORD: &str = "0198f000-0000-7000-8000-0000000000bb";
@@ -30,7 +30,7 @@ fn add_on(answer: impl FnMut(&Recorded) -> Option<(&'static str, String)> + Send
     odal_env(
         home.path(),
         &[&add[..], &field].concat(),
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     )
 }
 

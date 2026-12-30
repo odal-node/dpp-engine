@@ -324,11 +324,12 @@ mod tests {
     async fn basic_reaches_local_admin_bearer_with_the_same_payload_does_not() {
         use base64::Engine;
 
+        let password = hex::encode(rand::random::<[u8; 16]>());
         let local = crate::infra::auth::local_provider::LocalAuthProvider::new(
             "alice".to_owned(),
-            "secret123".to_owned(),
+            password.clone(),
         );
-        let payload = base64::engine::general_purpose::STANDARD.encode("alice:secret123");
+        let payload = base64::engine::general_purpose::STANDARD.encode(format!("alice:{password}"));
 
         let ok = route(
             Credential::Basic(payload.clone()),

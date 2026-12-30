@@ -471,9 +471,10 @@ mod tests {
 
     #[test]
     fn a_secret_is_never_stored_and_its_absence_is_stated() {
+        let secret = format!("odal_sk_{}", uuid::Uuid::now_v7().simple());
         let body = serde_json::to_vec(&json!({
-            "key": { "id": "k1", "keyPrefix": "odal_ab" },
-            "secret": "odal_ab_thisisthesecret",
+            "key": { "id": "k1", "keyPrefix": &secret[..12] },
+            "secret": secret,
         }))
         .unwrap();
 
@@ -481,7 +482,7 @@ mod tests {
         let back: serde_json::Value = serde_json::from_slice(&stored).unwrap();
 
         assert!(
-            !String::from_utf8_lossy(&stored).contains("thisisthesecret"),
+            !String::from_utf8_lossy(&stored).contains(&secret[12..]),
             "the plaintext secret must not reach the store"
         );
         assert_eq!(back["secretAlreadyDelivered"], json!(true));
@@ -494,7 +495,8 @@ mod tests {
     /// nothing rather than storing bytes it cannot inspect.
     #[test]
     fn an_unparseable_secret_bearing_body_stores_nothing() {
-        assert!(redact(b"odal_ab_rawsecret", secret_policy()).is_empty());
+        let raw = format!("odal_sk_{}", uuid::Uuid::now_v7().simple());
+        assert!(redact(raw.as_bytes(), secret_policy()).is_empty());
     }
 
     #[test]
