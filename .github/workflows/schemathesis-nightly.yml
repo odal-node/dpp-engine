@@ -74,10 +74,11 @@ jobs:
           set -a
           . ./.env
           set +a
-          output="$(cargo run --quiet -p dpp-cli -- bootstrap --legal-name 'Schemathesis CI' --country DE --address 'CI-only address' --contact-email 'ci@example.invalid')"
-          api_key="$(printf '%s\n' "$output" | awk '/API key minted and saved to .*credentials.toml:/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')"
+          cargo run --quiet -p dpp-cli -- bootstrap --legal-name 'Schemathesis CI' --country DE --address 'CI-only address' --contact-email 'ci@example.invalid'
+          # It saves the key and does not print it.
+          api_key="$(grep -m1 -oE 'odal_sk_[A-Za-z0-9._-]+' "$HOME/.config/odal/credentials.toml" || true)"
           if [[ ! "$api_key" =~ ^odal_sk_[A-Za-z0-9._-]+$ ]]; then
-            printf '%s\n' 'Bootstrap did not return an API key.' >&2
+            printf '%s\n' 'Bootstrap saved no API key.' >&2
             exit 1
           fi
           printf '::add-mask::%s\n' "$api_key"

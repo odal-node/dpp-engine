@@ -65,14 +65,14 @@ pub async fn resolve_qr_handler(
     Path(dpp_id): Path<String>,
 ) -> impl IntoResponse {
     // Validate the id at the edge before it reaches a cache key or URL.
-    if !crate::domain::is_valid_dpp_id(&dpp_id) {
+    let Some(dpp_id) = crate::domain::canonical_dpp_id(&dpp_id) else {
         return (
             StatusCode::NOT_FOUND,
             [(header::CONTENT_TYPE, "image/png")],
             Vec::new(),
         )
             .into_response();
-    }
+    };
 
     let cache_key = format!("resolver:qr:{dpp_id}");
 

@@ -25,7 +25,8 @@
 //! - **[`url_guard::assert_public_target`] before the request** — requires
 //!   `https` and re-resolves the host now, so a name that resolves to loopback,
 //!   RFC1918, link-local or a cloud metadata address is refused. The IP-literal
-//!   checks cannot do this; only the resolving one holds for a hostname.
+//!   checks cannot do this; only the resolving one holds for a hostname. The client
+//!   refuses plain HTTP as well, so that rule does not rest on the guard alone.
 //! - **Redirects are not followed.** The guard checks the host it was given, so
 //!   a followed redirect escapes it. A public host answering `302` to
 //!   `https://169.254.169.254/…` is otherwise a complete bypass of the point
@@ -112,6 +113,18 @@ impl std::fmt::Display for FetchError {
 
 impl std::error::Error for FetchError {}
 
+/// What every client here has, except that it may still use plain HTTP. Each function
+/// that hands a client out adds `https_only`. The tests below do not, since the servers
+/// they start speak HTTP.
+fn guarded_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        // A system or environment proxy would connect to a host the guard never
+        // approved, so it is never used for these requests.
+        .no_proxy()
+        .timeout(DEFAULT_TIMEOUT)
+}
+
 /// Build the client every guarded fetch uses.
 ///
 /// Constructed here rather than accepted from a caller so the redirect and
@@ -122,25 +135,12 @@ impl std::error::Error for FetchError {}
 /// Prefer [`guarded_client`], which builds this once per process.
 #[must_use]
 pub fn build_guarded_client() -> Client {
-    Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        // A system or environment proxy would connect to a host the guard never
-        // approved, so it is never used for these requests.
-        .no_proxy()
-        .timeout(DEFAULT_TIMEOUT)
+    // A builder failure here means no TLS backend, which is a broken build rather than
+    // a runtime condition. `Client::new()` panics on the same condition.
+    guarded_builder()
+        .https_only(true)
         .build()
-        // A builder failure here means no TLS backend, which is a broken build
-        // rather than a runtime condition. `Client::new()` panics on the same
-        // condition, so falling back to it changes nothing except that the
-        // fallback has no redirect policy — hence the explicit rebuild with the
-        // policy still set rather than a bare `Client::new()`.
-        .unwrap_or_else(|_| {
-            Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .build()
-                .expect("reqwest client cannot be constructed")
-        })
+        .expect("reqwest client cannot be constructed")
 }
 
 /// The process-wide guarded client. Cloning a `reqwest::Client` shares one
@@ -232,16 +232,19 @@ pub async fn pinned_client_for(shared: &Client, url: &str) -> Result<Client, Fet
 /// where a fresh connection is not the expensive part. IP-literal targets skip
 /// this entirely and keep the shared pool, since there is no name to rebind.
 fn pinned_client(target: &url_guard::CheckedTarget) -> Result<Client, FetchError> {
-    Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(DEFAULT_TIMEOUT)
+    pinned_builder(target)
+        .https_only(true)
+        .build()
+        .map_err(|e| FetchError::Unreachable(format!("could not build a pinned client: {e}")))
+}
+
+/// [`guarded_builder`], pinned to the addresses of `target`.
+fn pinned_builder(target: &url_guard::CheckedTarget) -> reqwest::ClientBuilder {
+    guarded_builder()
         // All of them in one call: `resolve` replaces the entry for the host, so
         // calling it per address would keep the last one only. That one is IPv6 for
         // a host with both kinds, and unreachable where there is no IPv6 route.
         .resolve_to_addrs(&target.host, &target.addrs)
-        .build()
-        .map_err(|e| FetchError::Unreachable(format!("could not build a pinned client: {e}")))
 }
 
 /// Read at most `max_bytes`, then parse.
@@ -425,6 +428,35 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// The guarded client without its HTTPS rule, for the servers [`spawn`] starts.
+    fn http_client() -> Client {
+        guarded_builder().build().expect("a client")
+    }
+
+    /// The guard refuses plain HTTP, and so does every client handed out: a request that
+    /// reached one without the guard would still not leave in the clear. The server is
+    /// there and answers, so what refuses is the client.
+    #[tokio::test]
+    async fn no_client_handed_out_speaks_plain_http() {
+        let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+        let base = spawn(app).await;
+        assert!(http_client().get(&base).send().await.is_ok());
+
+        let pinned = pinned_client(&url_guard::CheckedTarget {
+            host: "pinned.example".into(),
+            port: 443,
+            addrs: vec!["127.0.0.1:443".parse().expect("addr")],
+        })
+        .expect("a client");
+        for client in [build_guarded_client(), guarded_client(), pinned] {
+            let refused = client.get(&base).send().await.expect_err("plain HTTP");
+            assert!(
+                refused.is_builder(),
+                "refused before it connected: {refused:?}"
+            );
+        }
+    }
+
     /// **The caller's deadline is the one that counts, up to the last byte.**
     ///
     /// Both directions, on a body that arrives after 300 ms: a client whose own
@@ -497,7 +529,7 @@ mod tests {
     /// The control a redirect defeats. Without it the guard is a first-hop
     /// check, and a public host answering `302` walks the node into its own
     /// network — which is why this asserts the client surfaces the 302 rather
-    /// than resolving it. Every client this module hands out is one of these three.
+    /// than resolving it. Every client this module hands out is built from one of these two.
     #[tokio::test]
     async fn a_redirect_is_not_followed() {
         use axum::response::IntoResponse as _;
@@ -520,14 +552,15 @@ mod tests {
         // The guard is bypassed deliberately here: the target is loopback, which
         // `fetch_json` would (correctly) refuse, and the behaviour under test is
         // the client policy that applies *after* a target has been approved.
-        let pinned = pinned_client(&url_guard::CheckedTarget {
+        let pinned = pinned_builder(&url_guard::CheckedTarget {
             host: "pinned.example".into(),
             port: 443,
             addrs: vec!["127.0.0.1:443".parse().expect("addr")],
-        })
-        .expect("a client");
-        for client in [build_guarded_client(), guarded_client(), pinned] {
+        });
+        for client in [guarded_builder(), pinned] {
             let resp = client
+                .build()
+                .expect("a client")
                 .get(&base)
                 .send()
                 .await
@@ -555,7 +588,7 @@ mod tests {
 
         // Past the guard, as above: the target is loopback.
         for media_type in [ANY_MEDIA_TYPE, "application/ld+json"] {
-            let resp = get_within(&build_guarded_client(), &base, media_type, DEFAULT_TIMEOUT)
+            let resp = get_within(&http_client(), &base, media_type, DEFAULT_TIMEOUT)
                 .await
                 .expect("response");
             let doc = read_capped_json(resp, DEFAULT_MAX_BODY)
@@ -582,7 +615,7 @@ mod tests {
             .route("/full", axum::routing::get(|| async { "a".repeat(512) }));
         let base = spawn(app).await;
         let read = async |path: &str| {
-            let resp = build_guarded_client()
+            let resp = http_client()
                 .get(format!("{base}{path}"))
                 .send()
                 .await
@@ -624,11 +657,7 @@ mod tests {
         );
         let base = spawn(app).await;
 
-        let resp = build_guarded_client()
-            .get(&base)
-            .send()
-            .await
-            .expect("response");
+        let resp = http_client().get(&base).send().await.expect("response");
         let doc = read_capped_json(resp, DEFAULT_MAX_BODY)
             .await
             .expect("a body under the cap parses");
@@ -711,7 +740,8 @@ mod tests {
                 port: live.port(),
                 addrs: addrs.clone(),
             };
-            let answer = pinned_client(&target)
+            let answer = pinned_builder(&target)
+                .build()
                 .expect("a client")
                 .get(format!("http://pinned.example:{}/", live.port()))
                 .send()

@@ -68,7 +68,7 @@ pub async fn run_bootstrap(
     let key_name = bootstrap_key_name(force);
     let result = action_bootstrap(&params, &admin, &cfg, &key_name).await?;
 
-    cfg.api_key = result.api_key.clone();
+    cfg.api_key = result.api_key;
     cfg.save()?;
 
     // Re-read state so the completeness warning reflects any identity we just set.
@@ -77,7 +77,6 @@ pub async fn run_bootstrap(
         .map(|s| s.operator_complete)
         .unwrap_or(false);
     render_bootstrap_result(
-        &result,
         params.legal_name.as_deref(),
         params.country.as_deref(),
         operator_complete,

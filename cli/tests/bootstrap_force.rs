@@ -130,3 +130,27 @@ fn a_different_idempotency_key_mints_under_a_different_name() {
         key_name(key_creation(&sent_b)),
     );
 }
+
+/// The key is saved and not printed: a terminal keeps what it shows, and so does the
+/// log of a script that ran the command.
+#[test]
+fn the_minted_key_is_saved_and_never_printed() {
+    let key = new_api_key();
+    let answer = serde_json::json!({
+        "bootstrapped": false,
+        "operatorComplete": true,
+        "id": "0198f000-0000-7000-8000-0000000000cc",
+        "secret": key,
+    });
+    let (origin, _received) = recording_server("201 Created", answer.to_string());
+    let home = home_with_node(&origin);
+
+    let run = odal_env(home.path(), &["bootstrap"], &admin_env());
+
+    assert_eq!(run.code, 0, "{}", run.output());
+    let saved = std::fs::read_to_string(home.path().join(".config/odal/credentials.toml"))
+        .expect("the credentials file");
+    assert!(saved.contains(&key), "the key was not saved");
+    assert!(!run.output().contains(&key), "the key was printed");
+    assert!(run.stdout.contains("credentials.toml"), "{}", run.stdout);
+}
