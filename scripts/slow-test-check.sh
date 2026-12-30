@@ -92,7 +92,7 @@ allowlist=(
     "dpp-node::operator_paths::v0_16_0_upgrades_to_this_build|as above — the same upgrade path from the v0.16.0 fixture; it was 10.037s on the run that put it 37ms over the budget, on a shared runner"
     "dpp-node::operator_paths::v0_17_0_upgrades_to_this_build|as above — the same upgrade path from the v0.17.0 fixture; it was 10.707s on the run that put it 707ms over the budget, and 8.508s on the main run it was checked against, on a shared runner"
     "dpp-node::operator_paths::v0_18_0_upgrades_to_this_build|as above — the same upgrade path from the v0.18.0 fixture; each of the three before it went over the budget once on a shared runner"
-    "dpp-node::node_move::a_node_moved_to_other_machines_serves_the_same_public_reads|moves a node between two PostgreSQL servers of its own, starts five nodes and two that must not start; the move is the test. It took 20.9s to 22.1s against a running S3 server and 27.1s to 33.2s with an S3 container of its own, on 3 cores at low priority; the two servers and that container alone took 3.9s"
+    "dpp-node::node_move::a_node_moved_to_other_machines_serves_the_same_public_reads|moves a node between two PostgreSQL servers of its own, starts six nodes and two that must not start; the move is the test. It took 20.9s to 22.1s against a running S3 server and 27.1s to 33.2s with an S3 container of its own, on 3 cores at low priority; the two servers and that container alone took 3.9s"
     "dpp-node::obligations_through_the_node::a_node_with_the_switch_off_announces_nothing|starts two real nodes and waits for the first notice pass, 5s after boot; that wait is the test, since it is how long a node that must stay silent is given"
 )
 

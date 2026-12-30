@@ -5,8 +5,8 @@ use dpp_common::event_codes;
 use dpp_crypto::jws::{extract_kid_from_jws, verify_jws};
 use dpp_crypto::keystore::KeyStore;
 
-/// Refuse to start where the key that signed `newest`, the newest published
-/// passport's public signature, is not in `store`.
+/// Refuse to start where the key that made `newest`, the public signature of the last
+/// publish, is not in `store`.
 ///
 /// Without that key the node would come up healthy with another signing identity:
 /// every passport published before stops verifying, and every one published after
@@ -14,9 +14,9 @@ use dpp_crypto::keystore::KeyStore;
 /// database restored without its key store, another node's store, and a copy from
 /// before a rotation all look like this, and none of them shows in a health check.
 ///
-/// The newest passport is enough to tell all four, and an index finds it at once. It
-/// says nothing about a key that was lost earlier and has been replaced since, nor
-/// about a rotation that no passport was published after.
+/// The last publish is enough to tell all four, without reading every passport. It says
+/// nothing about a key that was lost earlier and has been replaced since, nor about a
+/// rotation that nothing was published after.
 ///
 /// A rotated key is in the store as an archived one, and a compromised key as a
 /// revoked one, so neither rotation is refused here.
@@ -36,7 +36,7 @@ pub fn require_signer_of(
     };
     let Some(name) = key_name(jws) else {
         tracing::warn!(
-            "the newest published passport's signature names no key, so whether the key store \
+            "the signature of the last published passport names no key, so whether the key store \
              holds the key that made it was not checked"
         );
         return Ok(());
@@ -47,18 +47,18 @@ pub fn require_signer_of(
     if lost == Some(name.as_str()) {
         tracing::warn!(
             key = %name,
-            "LOST_SIGNING_KEY names the key that signed the newest published passport: \
-             starting without it. Nothing it signed can be verified any more"
+            "LOST_SIGNING_KEY names the key that signed the last published passport: starting \
+             without it. Nothing it signed can be verified any more"
         );
         return Ok(());
     }
     tracing::error!(
         code = event_codes::SIGNING_KEY_MISSING,
         key = %name,
-        "the key that signed the newest published passport is not in the key store"
+        "the key that signed the last published passport is not in the key store"
     );
     anyhow::bail!(
-        "the key that signed this node's newest published passport is not in its key store. Put \
+        "the key that signed this node's last published passport is not in its key store. Put \
          back the key store that belongs to this database: a volume that is not mounted, another \
          node's key store and a copy from before a key rotation all look like this. If the key is \
          lost for good, set LOST_SIGNING_KEY={name} and the node starts with another key, but \

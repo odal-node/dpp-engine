@@ -217,21 +217,26 @@ impl PgPassportRepo {
             .collect()
     }
 
-    /// The public signature of the passport published last, or `None` where nothing has
-    /// been published. Read from `idx_passport_published`, so it costs the same however
-    /// many passports there are.
+    /// The public signature this node made last, or `None` where it has published nothing.
+    ///
+    /// Found by the audit trail and not by `published_at`, which is the first publish: a
+    /// suspended passport that is published again is signed again and keeps that date.
+    /// Every publish appends its entry in its own transaction. The entries' ids are UUIDs
+    /// of version 7, so the primary key leads from the newest one back to the last publish.
     ///
     /// # Errors
     ///
     /// The query failed.
     pub async fn newest_public_signature(&self) -> Result<Option<String>, DppError> {
         sqlx::query_scalar(
-            "SELECT doc->>'publicJwsSignature' FROM odal.passport \
-             WHERE published_at IS NOT NULL AND doc->>'publicJwsSignature' IS NOT NULL \
-             ORDER BY published_at DESC LIMIT 1",
+            "SELECT p.doc->>'publicJwsSignature' \
+             FROM (SELECT passport_id FROM odal.passport_audit \
+                   WHERE action = 'published' ORDER BY id DESC LIMIT 1) AS last \
+             JOIN odal.passport p ON p.id = last.passport_id::uuid",
         )
         .fetch_optional(self.dal.pool())
         .await
+        .map(Option::flatten)
         .map_err(db_err)
     }
 

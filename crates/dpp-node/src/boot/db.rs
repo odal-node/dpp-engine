@@ -25,8 +25,7 @@ use dpp_types::{
 use dpp_vault::{infra::request_stamped_audit::RequestStampedAudit, state::DbPing};
 
 pub struct DbComponents {
-    /// The public signature of the newest published passport, as the database held it
-    /// at start: what [`super::signing_key`] checks the key store against.
+    /// The public signature of the last publish, as the database held it at start: what [`super::signing_key`] checks the key store against.
     pub newest_public_signature: Option<String>,
     /// Already wrapped in the archiving decorator — see the constructor.
     pub passport_repo: Arc<dyn PassportRepository>,
@@ -133,7 +132,7 @@ pub async fn init_db(cfg: &NodeConfig) -> anyhow::Result<DbComponents> {
         .newest_public_signature()
         .await
         .map_err(|e: DppError| anyhow::anyhow!("{e}"))
-        .context("Failed to read the newest published passport")?;
+        .context("Failed to read the last published passport")?;
 
     let version_store: Arc<dyn dpp_types::audit::PassportVersionStore> =
         Arc::new(dpp_dal::pg::PgPassportVersionRepo::new(dal.clone()));

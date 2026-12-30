@@ -55,7 +55,7 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   key store missing, another node's, or a copy from before a key rotation, it started with
   a new key and one line of warning: every passport published before stopped verifying, and
   every one published after would have done so once the right store was back. It now
-  compares the key store with its newest published passport before it makes anything, logs
+  compares the key store with the last passport it published before it makes anything, logs
   `SIGNING_KEY_MISSING` and names the key.
 
   **Migration:** none for a node that has its key store. Where the key is lost for good, set

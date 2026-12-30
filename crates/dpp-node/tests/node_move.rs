@@ -422,6 +422,8 @@ async fn read_passport(node: &Node, id: &str) -> Value {
 struct Seeded {
     /// Every passport, in whatever state.
     ids: Vec<String>,
+    /// The one published before all others.
+    first: String,
     draft: String,
     disclosure: String,
     /// The paths the printed labels carry, without the domain.
@@ -469,7 +471,8 @@ async fn seed(node: &Node) -> Seeded {
     let by_serial = create(node, "One unit", &gtins[0], json!({})).await;
     let by_batch = create(node, "One lot", &gtins[0], json!({ "batchId": batch })).await;
     let component = create(node, "A cell", &gtins[1], json!({})).await;
-    publish(node, &by_serial).await;
+    let first = by_serial.clone();
+    publish(node, &first).await;
     publish(node, &by_batch).await;
     let cell = publish(node, &component).await;
 
@@ -595,6 +598,7 @@ async fn seed(node: &Node) -> Seeded {
         .collect();
     Seeded {
         ids,
+        first,
         draft,
         disclosure,
         labels,
@@ -1194,7 +1198,7 @@ async fn a_node_moved_to_other_machines_serves_the_same_public_reads() {
         let reading = read(&node, machine, &s3, &asks).await;
         (node, reading)
     };
-    let ((node_b, after), (_, key_store), (_, plugins), (_, database), ()) = tokio::join!(
+    let ((node_b, after), (keyless, key_store), (_, plugins), (_, database), ()) = tokio::join!(
         case(&b),
         case(&without_key_store),
         case(&without_plugins),
@@ -1229,6 +1233,21 @@ async fn a_node_moved_to_other_machines_serves_the_same_public_reads() {
     };
     assert_eq!(after.snapshots.len(), before.snapshots.len());
     assert_names_only(SNAPSHOTS, &differences(&before, &after, &signed));
+
+    // ── The key given up as lost: a passport is signed again by publishing it again ──
+    let path = format!("/vault/api/v1/dpp/{}/suspend", seeded.first);
+    let reason = Some(json!({ "reason": "its signing key is lost" }));
+    call(&keyless, Method::POST, &path, reason, StatusCode::OK).await;
+    publish(&keyless, &seeded.first).await;
+    let http = reqwest::Client::new();
+    let url = format!("{}/dpp/{}", resolver(&keyless).await, seeded.first);
+    let reply = get(&http, url, Some("application/json")).await;
+    assert_eq!(reply.status, 200, "signed again, and still refused");
+    // That is the last thing it signed, although other passports were first published
+    // later, so it starts without being told of the loss once more.
+    drop(keyless);
+    without_key_store.lost_key = None;
+    without_key_store.start(&s3).await;
 
     // ── B works ──
     let published = publish(&node_b, &seeded.draft).await;

@@ -731,7 +731,7 @@ every public answer, and checks that a piece left behind is noticed.
 
 ### When the signing key is missing
 
-The node does not start when the key that signed its newest published passport is not in its
+The node does not start when the key that signed its last published passport is not in its
 key store, and logs `SIGNING_KEY_MISSING` with the key's name. It would otherwise start with
 another key: every passport published before would answer `409`, and every one published
 after would do so once the right store is back.
@@ -753,14 +753,22 @@ The refused start changes nothing. Find the store that belongs to the database:
 | The key is lost for good | Set `LOST_SIGNING_KEY` to the name in the log, and start |
 
 The last one gives up everything the lost key signed. The node starts and signs with the key
-it has, or makes one, and each earlier passport answers `409` until it is issued again with
-`odal passport amend`. A printed label then leads to the new passport, so nothing has to be
-printed again. The setting names one key, so it does not accept the next loss. Remove it
-once a passport has been published with the other key.
+it has, or makes one, and each earlier passport answers `409` until it is signed again. To
+sign one again, suspend it and publish it again:
 
-The node compares its newest published passport and no other. A copy from before a rotation
-that no passport was published after is not noticed: if that was a rotation after a
-compromise, the copy brings the compromised key back into use, so rotate again.
+```bash
+odal --profile prod passport suspend "$ID"
+odal --profile prod passport publish "$ID"
+```
+
+Its content, its id and its printed label stay the same. A passport that is superseded,
+retired or deactivated cannot be published again, and nobody can verify it any more. The
+setting names one key, so it does not accept the next loss. Remove it once a passport has
+been published with the other key.
+
+The node compares the last passport it published and no other. A copy from before a rotation
+that nothing was published after is not noticed: if that was a rotation after a compromise,
+the copy brings the compromised key back into use, so rotate again.
 
 ### Signing key rotation
 
