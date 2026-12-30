@@ -66,7 +66,17 @@ static PROXY_SECRET: OnceLock<Option<String>> = OnceLock::new();
 /// # Errors
 /// Both forms set, or a file that cannot be used.
 pub fn load_proxy_secret() -> Result<(), SecretError> {
-    let loaded = secret::optional(PROXY_SECRET_NAME)?;
+    load_proxy_secret_with(secret::env_lookup)
+}
+
+/// [`load_proxy_secret`] over an arbitrary lookup, for a test that does not
+/// change the environment of its process.
+///
+/// # Errors
+/// As [`load_proxy_secret`].
+#[doc(hidden)]
+pub fn load_proxy_secret_with(lookup: impl Fn(&str) -> Option<String>) -> Result<(), SecretError> {
+    let loaded = secret::resolve(PROXY_SECRET_NAME, lookup)?;
     PROXY_SECRET.get_or_init(|| loaded);
     Ok(())
 }

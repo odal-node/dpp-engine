@@ -49,6 +49,15 @@ impl NatsEventBus {
     /// * `max_age`  — retention period for events (default: 7 days)
     pub async fn connect(nats_url: &str, max_age: Duration) -> Result<Self, EventBusError> {
         let (login, address) = split_login(nats_url)?;
+        if can_be_read_on_the_way(&login, &address) {
+            // Not refused: a private network, such as the Compose file's own,
+            // cannot be told from the outside by its server's name.
+            tracing::warn!(
+                "NATS_URL holds a login and is not tls://, so the login may be sent \
+                 unencrypted: use tls:// unless the server is on this machine or a \
+                 private network"
+            );
+        }
         let options = async_nats::ConnectOptions::new()
             .retry_on_initial_connect()
             .event_callback(|event| async move {
@@ -184,6 +193,12 @@ enum Login {
     UserAndPassword(String, String),
 }
 
+/// Whether somebody between this node and the server at `address` may see
+/// `login`. A server can still ask for TLS on `nats://`, which is not known here.
+fn can_be_read_on_the_way(login: &Login, address: &str) -> bool {
+    *login != Login::Anonymous && !address.starts_with("tls://")
+}
+
 /// What `address` logs in with, and the address without it.
 ///
 /// The library does not log in with what an address carries, and it writes the
@@ -269,6 +284,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_login_without_tls_can_be_read_on_the_way() {
+        let token = || Login::Token(generated());
+        let password = || Login::UserAndPassword("odal".into(), generated());
+        assert!(can_be_read_on_the_way(&token(), "nats://nats:4222"));
+        assert!(can_be_read_on_the_way(&password(), "nats://nats:4222"));
+        assert!(!can_be_read_on_the_way(&token(), "tls://nats:4222"));
+        assert!(!can_be_read_on_the_way(&password(), "tls://nats:4222"));
+        assert!(!can_be_read_on_the_way(
+            &Login::Anonymous,
+            "nats://nats:4222"
+        ));
+    }
+
+    #[test]
     fn an_address_without_a_user_is_left_as_written() {
         for address in ["nats://nats:4222", "localhost:4222", "nats"] {
             let (login, left) = split(address);
@@ -292,11 +321,12 @@ mod tests {
             format!("nats://[{secret}"),
         ] {
             let message = match split_login(&address) {
-                Ok((_, left)) => panic!("an address was read, leaving {left}"),
+                Ok(_) => panic!("an address was read"),
                 Err(e) => e.to_string(),
             };
-            assert!(!message.contains(&secret), "{message}");
-            assert!(!message.contains("nats://"), "{message}");
+            // Without the message: with the secret in it, this would log it.
+            assert!(!message.contains(&secret), "the refusal holds the secret");
+            assert!(!message.contains("nats://"), "it repeats the address");
         }
     }
 }

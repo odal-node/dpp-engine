@@ -134,6 +134,27 @@ fn a_key_file_that_cannot_be_used_is_an_error_and_names_the_setting() {
     );
 }
 
+/// The file's content is the key, but for one line ending. A value given
+/// directly loses the white space around it, as this group's others do.
+#[test]
+fn white_space_in_a_key_file_is_part_of_the_key() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let file = dir.path().join("hmac_key");
+    let key = format!(" {} ", dir.path().display());
+    std::fs::write(&file, format!("{key}\n")).expect("write the key file");
+    let from_file = resolve(&[
+        FULL[0],
+        FULL[1],
+        ("SEAL_EIDEASY_HMAC_KEY_FILE", file.to_str().expect("UTF-8")),
+    ])
+    .expect("configured");
+    assert!(from_file.hmac_key.as_str() == key, "the key was changed");
+
+    let direct =
+        resolve(&[FULL[0], FULL[1], ("SEAL_EIDEASY_HMAC_KEY", key.as_str())]).expect("configured");
+    assert!(direct.hmac_key.as_str() == key.trim(), "it was not trimmed");
+}
+
 /// Otherwise the file form alone, with no provider selected, would start a
 /// node on the ghost.
 #[test]

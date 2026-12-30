@@ -149,7 +149,7 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 - **The node logs in to NATS with the user and password in `NATS_URL` (#665).** They were
   not passed on, so a server that asks for them refused the node. A user without a password
   is sent as a token. The node now connects to the address without them, and no log line
-  holds them.
+  holds them. It warns at the start when the address has a login and is not `tls://`.
 - **A seal that was time-stamped late is no longer reported as failed (#882).** When a
   seal's signature time stamp showed its certificate already expired or revoked, the
   node answered `totalFailed`. A time stamp only shows that the seal existed before that

@@ -245,7 +245,13 @@ read-only. No other container gets it. What the folder needs:
 
   Until the store has filled it, the node stops with a message and Docker starts it again.
 - **The node's user can read it, and nobody else.** In the container the node runs as user
-  1000, so each file belongs to user 1000 and has mode `0400`.
+  and group 1000, so each file belongs to user 1000 and has mode `0400`. A store that runs
+  as a user of its own can keep the files its own, with group 1000 and mode `0440`; the
+  folder then belongs to that user with mode `0750`.
+
+  On the host, user 1000 is often the first account that was made, and that account can
+  read these files too. See who it is with `getent passwd 1000`: it has to be the account
+  that runs `odal`, or one that nobody uses.
 - **It is outside the install directory**, so that a copy of the install holds no secret.
 
 What can fill it: the agent of a secret store such as OpenBao or HashiCorp Vault, which
@@ -258,15 +264,25 @@ starts anything: that they exist, are not empty, are closed to other users and h
 sample value. What the user who runs `odal` may not read is left for the node to refuse.
 The node reads the files once, as it starts. After changing one, restart the node.
 
+`odal bootstrap` reads the admin password from the same folder. An account that may not
+read it hands the password over on standard input:
+
+```bash
+sudo cat /run/odal-secrets/admin_password | odal --profile prod bootstrap --admin-pass -
+```
+
 A node does not start when a setting is given both ways or its file cannot be used, and
 the message names the setting. It never runs on without the secret.
 
 **A database, NATS or Redis outside this Compose file:** the file sets `DATABASE_URL`,
 `NATS_URL` and `REDIS_URL` itself, so the file form in `.env` would be the second one and
 stop the start. Replace the line in the Compose file instead, for example by
-`DATABASE_URL_FILE: /run/secrets/database_url`. Give the `migrate` service its own login,
-which the node must not have. The resolver needs its own secrets folder for
-`REDIS_URL_FILE`, mounted as the node's is.
+`DATABASE_URL_FILE: /run/secrets/database_url`, and remove `DATABASE_URL` and `NATS_URL`
+from `.env`: the sample file sets both, and the node is given all of `.env`. Give the
+`migrate` service its own login, which the node must not have. The resolver needs its own
+secrets folder for `REDIS_URL_FILE`, mounted as the node's is. Between two machines use
+`tls://` for NATS: with `nats://` the login may cross the network unencrypted, and the node
+warns about it at each start.
 
 **What this does not solve:** once the node runs, the unlocked signing key is in its
 memory. See [Key custody](#key-custody).

@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use dpp_dal::test_harness::{TestPg, empty_database, start_pg};
-use node_process::{ADMIN_USER, Node, Settings, migrate, printed};
+use dpp_node::infra::s3_snapshot::{S3SnapshotConfig, S3SnapshotStore};
+use dpp_types::snapshot::SnapshotStore as _;
+use node_process::{ADMIN_USER, Node, Settings, printed};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -169,12 +171,9 @@ async fn login(pg: &TestPg, url: &str, options: &str) -> (String, String) {
 
 fn assert_holds_none_of(log: &str, secrets: &[(&str, String)]) {
     for (setting, value) in secrets {
-        if let Some(line) = log.lines().find(|line| line.contains(value)) {
-            panic!(
-                "the value of {setting} is in a line the node wrote: {}",
-                line.replace(value, "<the value>")
-            );
-        }
+        // Neither the value nor its line: this message is itself a log.
+        let line = log.lines().position(|line| line.contains(value));
+        assert_eq!(line, None, "the value of {setting} is in the log");
     }
 }
 
@@ -307,12 +306,9 @@ async fn no_line_a_node_writes_at_trace_holds_a_secret() {
     assert_eq!(answer.status(), StatusCode::NO_CONTENT);
     // Each client that holds a secret has to have used it, or its lines were
     // never there to search. The S3 library names a key id where it takes the
-    // key to sign with, and the snapshot is written after the publish answers.
-    let used = [
-        "event published to JetStream",
-        "backup-key-id",
-        "snapshot-key-id",
-    ];
+    // key to sign with. The snapshot store has a test of its own: the node waits
+    // half a minute before it writes the first one.
+    let used = ["event published to JetStream", "backup-key-id"];
     let deadline = Instant::now() + Duration::from_secs(60);
     while !used.iter().all(|line| node.whole_log().contains(line)) {
         assert!(
@@ -326,10 +322,9 @@ async fn no_line_a_node_writes_at_trace_holds_a_secret() {
     let log = node.whole_log();
     assert!(log.contains(r#""level":"TRACE""#), "not a trace log");
     assert_holds_none_of(&log, &forbidden);
+    assert!(log.contains("NATS_URL holds a login and is not tls://"));
 
-    let other = empty_database(&pg).await;
-    let migrated = migrate(&other.admin_url);
-    assert!(migrated.status.success(), "{}", printed(&migrated));
+    let other = start_pg().await;
     let mut env = in_files;
     env.retain(|(setting, _)| *setting != "DATABASE_URL_FILE");
     env.push((
@@ -363,6 +358,49 @@ async fn no_line_a_node_writes_at_trace_holds_a_secret() {
     node.wait_ready().await;
     terminate(&mut node);
     assert_holds_none_of(&node.whole_log(), &forbidden);
+}
+
+/// All that is written to it, for a subscriber of this test's own.
+#[derive(Clone, Default)]
+struct Written(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Written {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("the log").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn no_line_the_snapshot_store_writes_at_trace_holds_its_key() {
+    let written = Written::default();
+    let writer = written.clone();
+    let _log = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let key = unique("snapshot");
+    let store = S3SnapshotStore::new(S3SnapshotConfig {
+        endpoint: Some("http://127.0.0.1:1".into()),
+        bucket: "snapshot".into(),
+        access_key_id: "snapshot-key-id".into(),
+        secret_access_key: key.clone(),
+        region: "us-east-1".into(),
+    });
+    store
+        .remove("a-passport")
+        .await
+        .expect_err("nothing answers there");
+
+    let log = String::from_utf8(written.0.lock().expect("the log").clone()).expect("UTF-8");
+    assert!(log.contains("snapshot-key-id"), "the key was never taken");
+    assert_holds_none_of(&log, &[("SNAPSHOT_S3_SECRET_ACCESS_KEY", key)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -428,6 +466,7 @@ async fn an_empty_secret_file_stops_the_node_and_nothing_takes_its_place() {
         );
         let status = ended(&mut node);
         assert!(!status.success(), "{setting}: {}", node.log());
-        assert!(node.log().contains(setting), "{setting}: {}", node.log());
+        let refusal = format!("{setting}: the file it names is empty");
+        assert!(node.log().contains(&refusal), "{setting}: {}", node.log());
     }
 }

@@ -131,10 +131,13 @@ impl EideasyConfig {
 
         let base_url = read(ENV_BASE_URL);
         let client_id = read(ENV_CLIENT_ID);
-        // The value of the variable, or of the file its `_FILE` form names.
-        let hmac_key = secret::resolve(ENV_HMAC_KEY, &get)
-            .map_err(|e| SealError::Config(e.to_string()))?
-            .map(|v| v.trim().to_owned());
+        // A file's content is the key as it is; a direct value is trimmed like the
+        // others here.
+        let hmac_key = if read(ENV_HMAC_KEY_FILE).is_some() {
+            secret::resolve(ENV_HMAC_KEY, &get).map_err(|e| SealError::Config(e.to_string()))?
+        } else {
+            read(ENV_HMAC_KEY)
+        };
         let missing: Vec<&str> = [
             (ENV_BASE_URL, &base_url),
             (ENV_CLIENT_ID, &client_id),

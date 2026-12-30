@@ -47,7 +47,10 @@ fn an_empty_secret_file_stops_the_start_and_names_the_setting() {
         &[],
         &[("REDIS_URL_FILE", file.to_str().expect("a UTF-8 path"))],
     );
-    assert_refused(program.ended(), "REDIS_URL_FILE");
+    assert_refused(
+        program.ended(),
+        "REDIS_URL_FILE: the file it names is empty or only white space",
+    );
 }
 
 #[test]

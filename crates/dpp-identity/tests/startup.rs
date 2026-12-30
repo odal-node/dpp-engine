@@ -78,6 +78,7 @@ fn an_empty_secret_file_stops_the_start_and_names_the_setting() {
         let mut env = others.to_vec();
         env.push((setting, file));
         env.extend(passphrase.map(|p| ("KEY_STORE_PASSPHRASE", p)));
-        assert_refused(Program::start(BINARY, &[], &env).ended(), setting);
+        let refusal = format!("{setting}: the file it names is empty or only white space");
+        assert_refused(Program::start(BINARY, &[], &env).ended(), &refusal);
     }
 }

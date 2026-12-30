@@ -361,6 +361,17 @@ fn read_host_secret(name: &str, host: &Path) -> Result<String, secret::SecretErr
     })
 }
 
+/// The group the node runs as in its container.
+#[cfg(unix)]
+const NODE_GROUP: u32 = 1000;
+
+/// Whether a file of this `mode` and `group` can be read by somebody besides its
+/// owner and the node, or changed by somebody besides its owner.
+#[cfg(unix)]
+fn open_to_others(mode: u32, group: u32) -> bool {
+    mode & 0o027 != 0 || (mode & 0o050 != 0 && group != NODE_GROUP)
+}
+
 /// Why the node's secret file for `name` is not fit to start on.
 ///
 /// The files belong to the user the container runs as, so what `odal` is not
@@ -403,10 +414,11 @@ fn check_secret_file(
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if found.permissions().mode() & 0o007 != 0 {
+        use std::os::unix::fs::MetadataExt;
+        if open_to_others(found.mode(), found.gid()) {
             return Err(format!(
-                "other users have access to {shown}: take it away with `chmod o-rwx`"
+                "others have access to {shown}: leave it to its owner with \
+                 `chmod go-rwx`, or let group {NODE_GROUP}, the node's, read it"
             ));
         }
     }
@@ -1200,11 +1212,30 @@ mod tests {
     fn a_secret_file_other_users_can_read_is_a_problem() {
         use std::os::unix::fs::PermissionsExt;
 
-        for mode in [0o604, 0o602, 0o601] {
+        for mode in [0o604, 0o602, 0o601, 0o620] {
             let setup = FromFiles::new();
             let path = setup.write("admin_password", &generated());
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-            setup.refused_for(&["ADMIN_PASSWORD_FILE", "other users"]);
+            setup.refused_for(&["ADMIN_PASSWORD_FILE", "others have access"]);
+        }
+    }
+
+    /// A store that runs as a user of its own can hand a file to the node through
+    /// the group, and only through the one the node runs as.
+    #[cfg(unix)]
+    #[test]
+    fn a_group_may_read_a_secret_file_only_if_it_is_the_nodes() {
+        for (mode, group, open) in [
+            (0o400, 1234, false),
+            (0o600, 1234, false),
+            (0o440, NODE_GROUP, false),
+            (0o440, 1234, true),
+            (0o410, 1234, true),
+            (0o460, NODE_GROUP, true),
+            (0o420, NODE_GROUP, true),
+            (0o404, NODE_GROUP, true),
+        ] {
+            assert_eq!(open_to_others(mode, group), open, "{mode:o} {group}");
         }
     }
 
