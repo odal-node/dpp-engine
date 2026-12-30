@@ -10,6 +10,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ## [Unreleased]
 
+### Documentation
+
+- Add a guide for importing plant data through an existing gateway (#691).
+
 ### Breaking
 
 - **The resolver logs as the node does: JSON, unless `LOG_FORMAT=pretty` (#666).** It
