@@ -847,11 +847,14 @@ mod tests {
     // API key yet to fall back on.
     #[test]
     fn credentials_carry_the_scheme_the_node_routes_on() {
-        let api_key = OdalClient::new("odal_sk_example");
-        assert_eq!(api_key.authorization, "Bearer odal_sk_example");
+        let key = crate::test_support::new_api_key();
+        let api_key = OdalClient::new(&key);
+        assert_eq!(api_key.authorization, format!("Bearer {key}"));
 
-        let admin = OdalClient::with_local_admin("alice", "secret123");
-        let expected = base64::engine::general_purpose::STANDARD.encode("alice:secret123");
+        let password = crate::test_support::new_password();
+        let admin = OdalClient::with_local_admin("alice", &password);
+        let expected =
+            base64::engine::general_purpose::STANDARD.encode(format!("alice:{password}"));
         assert_eq!(admin.authorization, format!("Basic {expected}"));
     }
 

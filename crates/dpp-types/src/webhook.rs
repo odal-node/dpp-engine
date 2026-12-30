@@ -269,11 +269,12 @@ mod tests {
     /// row is most likely to be `{:?}`-formatted.
     #[test]
     fn delivery_row_debug_does_not_print_the_signing_secret() {
+        let secret = format!("whsec_{}", Uuid::now_v7().simple());
         let row = WebhookDeliveryRow {
             delivery_id: Uuid::now_v7(),
             subscription_id: Uuid::now_v7(),
             url: "https://receiver.example.com/hook".into(),
-            secret: "hmac-secret-must-not-leak".into(),
+            secret: secret.clone(),
             event_type: "dpp.passport.published".into(),
             body: r#"{"passportId":"x"}"#.into(),
             request_id: None,
@@ -281,7 +282,7 @@ mod tests {
         };
         let rendered = format!("{row:?}");
         assert!(
-            !rendered.contains("hmac-secret-must-not-leak"),
+            !rendered.contains(&secret),
             "Debug leaked the signing secret: {rendered}"
         );
         // Everything needed to diagnose a delivery failure survives.

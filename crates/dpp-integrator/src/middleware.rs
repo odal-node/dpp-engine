@@ -105,11 +105,11 @@ mod tests {
 
     #[test]
     fn the_token_never_appears_in_the_principal() {
-        let token = "odal_ab_averysecrettokenvalue";
-        let principal = bearer_principal(token);
+        let token = format!("odal_sk_{}", uuid::Uuid::now_v7().simple());
+        let principal = bearer_principal(&token);
         assert!(principal.starts_with("bearer:"));
         assert!(
-            !principal.contains("averysecrettoken"),
+            !principal.contains(&token["odal_sk_".len()..]),
             "the principal is stored as a primary key; it must not carry the credential"
         );
         assert_eq!(principal.len(), "bearer:".len() + 32);
@@ -123,13 +123,14 @@ mod tests {
 
     #[test]
     fn a_bearer_token_resolves_and_anything_else_does_not() {
+        let token = format!("odal_sk_{}", uuid::Uuid::now_v7().simple());
         let with = Request::post("/")
-            .header("authorization", "Bearer odal_ab_token")
+            .header("authorization", format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();
         assert_eq!(
             principal_of(&with).as_deref(),
-            Some(bearer_principal("odal_ab_token").as_str())
+            Some(bearer_principal(&token).as_str())
         );
 
         let without = Request::post("/").body(Body::empty()).unwrap();

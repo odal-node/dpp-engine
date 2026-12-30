@@ -30,8 +30,7 @@
 
 #![cfg(feature = "integration-tests")]
 
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::{
     Router,
@@ -69,7 +68,7 @@ use dpp_vault::domain::service::{OperatorIdentity, PassportService};
 type HmacSha256 = Hmac<Sha256>;
 
 /// The sandbox HMAC key stands in for `SEAL_EIDEASY_HMAC_KEY`.
-const MOCK_KEY: &str = "simulated-eseal-hmac-key";
+static MOCK_KEY: LazyLock<String> = LazyLock::new(|| uuid::Uuid::now_v7().simple().to_string());
 const MOCK_CLIENT_ID: &str = "Zn1SIMULATEDclientIDforlocalloop";
 
 // ─── Mock eID Easy ────────────────────────────────────────────────────────────
@@ -281,7 +280,7 @@ fn eideasy_config(base_url: &str) -> dpp_seal::eideasy::EideasyConfig {
         base_url: base_url.to_owned(),
         environment: dpp_seal::eideasy::EideasyEnvironment::Sandbox,
         client_id: MOCK_CLIENT_ID.to_owned(),
-        hmac_key: zeroize::Zeroizing::new(MOCK_KEY.to_owned()),
+        hmac_key: zeroize::Zeroizing::new(MOCK_KEY.clone()),
         signature_profile: "CAdES_BASELINE_T".to_owned(),
         request_timeout: std::time::Duration::from_secs(10),
     }

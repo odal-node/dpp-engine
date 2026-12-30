@@ -66,43 +66,56 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(s)
     }
 
+    fn new_password() -> String {
+        hex::encode(rand::random::<[u8; 16]>())
+    }
+
     #[tokio::test]
     async fn valid_credentials_succeed() {
-        let p = LocalAuthProvider::new("alice".into(), "secret123".into());
-        let ctx = p.authenticate(&encode("alice:secret123")).await.unwrap();
+        let password = new_password();
+        let p = LocalAuthProvider::new("alice".into(), password.clone());
+        let ctx = p
+            .authenticate(&encode(&format!("alice:{password}")))
+            .await
+            .unwrap();
         assert_eq!(ctx.user_id, "admin");
     }
 
     #[tokio::test]
     async fn wrong_password_rejected() {
-        let p = LocalAuthProvider::new("alice".into(), "secret123".into());
+        let password = new_password();
+        let p = LocalAuthProvider::new("alice".into(), password.clone());
         assert!(matches!(
-            p.authenticate(&encode("alice:wrongpass")).await,
+            p.authenticate(&encode(&format!("alice:{}", new_password())))
+                .await,
             Err(AuthError::Invalid(_))
         ));
     }
 
     #[tokio::test]
     async fn wrong_username_rejected() {
-        let p = LocalAuthProvider::new("alice".into(), "secret123".into());
+        let password = new_password();
+        let p = LocalAuthProvider::new("alice".into(), password.clone());
         assert!(matches!(
-            p.authenticate(&encode("bob:secret123")).await,
+            p.authenticate(&encode(&format!("bob:{password}"))).await,
             Err(AuthError::Invalid(_))
         ));
     }
 
     #[tokio::test]
     async fn no_colon_separator_rejected() {
-        let p = LocalAuthProvider::new("alice".into(), "secret123".into());
+        let password = new_password();
+        let p = LocalAuthProvider::new("alice".into(), password.clone());
         assert!(matches!(
-            p.authenticate(&encode("alicesecret123")).await,
+            p.authenticate(&encode(&format!("alice{password}"))).await,
             Err(AuthError::Invalid(_))
         ));
     }
 
     #[tokio::test]
     async fn non_base64_token_rejected() {
-        let p = LocalAuthProvider::new("alice".into(), "secret123".into());
+        let password = new_password();
+        let p = LocalAuthProvider::new("alice".into(), password.clone());
         assert!(matches!(
             p.authenticate("not valid base64!!!").await,
             Err(AuthError::Invalid(_))

@@ -15,7 +15,8 @@ mod tests {
 
     #[test]
     fn mask_secret_shows_prefix_only() {
-        assert_eq!(mask_secret("odal_sk_abcdefghijklmnop"), "odal_sk_abc…");
+        let key = crate::test_support::new_api_key();
+        assert_eq!(mask_secret(&key), format!("{}…", &key[..11]));
         assert_eq!(mask_secret(""), "(none)");
     }
 }

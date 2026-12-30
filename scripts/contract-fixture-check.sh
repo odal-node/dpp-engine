@@ -26,8 +26,8 @@
 # Any line in the `fixtures` module whose first non-whitespace characters are
 # `..` — that is Rust struct-update syntax (`..Default::default()`,
 # `..some_other_fixture()`). The anchor is deliberate: `..` also appears inside
-# the JWS compact literals the fixtures use ("eyJhbGciOiJFZERTQSJ9..aaa"), and
-# an unanchored match would flag those. `cargo fmt` runs in the same gate, so
+# strings such as a detached JWS ("header..signature"), and an unanchored match
+# would flag those. `cargo fmt` runs in the same gate, so
 # struct-update syntax is always at the start of a line.
 #
 # Only the `fixtures` module is scanned — the harness above it uses ordinary

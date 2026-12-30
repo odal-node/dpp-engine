@@ -4,18 +4,20 @@
 //! write key could be made only through the HTTP API.
 
 mod helpers;
-use helpers::{home_with_node, odal, odal_env, recording_server};
+use helpers::{API_KEY, home_with_node, new_api_key, odal, odal_env, recording_server};
 
 use std::time::Duration;
 
-const CREATED: &str = r#"{"id":"0198f000-0000-7000-8000-0000000000bb","secret":"odal_sk_created"}"#;
-
 fn create_key(extra: &[&str]) -> (helpers::Run, serde_json::Value) {
-    let (origin, received) = recording_server("201 Created", CREATED);
+    let created = serde_json::json!({
+        "id": "0198f000-0000-7000-8000-0000000000bb",
+        "secret": new_api_key(),
+    });
+    let (origin, received) = recording_server("201 Created", created.to_string());
     let home = home_with_node(&origin);
     let mut args = vec!["key", "create", "ci"];
     args.extend_from_slice(extra);
-    let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", "odal_sk_test")]);
+    let run = odal_env(home.path(), &args, &[("ODAL_API_KEY", API_KEY.as_str())]);
     let sent = received
         .recv_timeout(Duration::from_secs(5))
         .unwrap_or_else(|_| panic!("the node was never asked: {}", run.output()));

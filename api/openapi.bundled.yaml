@@ -9923,8 +9923,8 @@ components:
           example: CI pipeline
         keyPrefix:
           type: string
-          description: First 12 characters of the key (e.g. 'odal_sk_abc1')
-          example: odal_sk_abc1
+          description: First 12 characters of the key ('odal_sk_' and four more)
+          example: odal_sk_****
         isActive:
           type: boolean
         createdAt:
@@ -10636,7 +10636,7 @@ components:
           description: |
             The full plain-text API key. Shown ONCE at creation time.
             Store securely: it cannot be retrieved again.
-          example: odal_sk_abc123def456ghi789jkl012mno345pqr678
+          example: odal_sk_********************************
     WebhookSubscription:
       type: object
       description: 'A receiver subscription, redacted. The signing secret is never carried here: it is returned exactly once from the create call and otherwise stays server-side.'
