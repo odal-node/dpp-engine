@@ -29,7 +29,7 @@
 use crate::pg::{PgDal, sqlx};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
-    core::{WaitFor, ports::ContainerPort},
+    core::{Mount, WaitFor, ports::ContainerPort},
     runners::AsyncRunner,
 };
 
@@ -130,6 +130,20 @@ pub struct TestPg {
 /// The role is created exactly as `ops/bootstrap/pg-init.sh` does, so a suite
 /// meets the same privilege boundary a deployed node does.
 pub async fn start_pg_raw() -> RawPg {
+    start_raw(None).await
+}
+
+/// Where [`start_pg_raw_mounting`] puts its folder inside the container.
+pub const MOUNTED_FOLDER: &str = "/mounted";
+
+/// As [`start_pg_raw`], with `folder` of this machine at [`MOUNTED_FOLDER`], for
+/// a test that hands a file from one server to another.
+pub async fn start_pg_raw_mounting(folder: &std::path::Path) -> RawPg {
+    let folder = folder.to_str().expect("a UTF-8 path");
+    start_raw(Some(Mount::bind_mount(folder, MOUNTED_FOLDER))).await
+}
+
+async fn start_raw(mount: Option<Mount>) -> RawPg {
     let image = GenericImage::new(POSTGRES_IMAGE.0, POSTGRES_IMAGE.1)
         .with_exposed_port(ContainerPort::Tcp(5432))
         .with_wait_for(WaitFor::message_on_stderr(
@@ -141,6 +155,10 @@ pub async fn start_pg_raw() -> RawPg {
         .with_env_var("POSTGRES_USER", "postgres")
         .with_env_var("POSTGRES_PASSWORD", "test")
         .with_env_var("POSTGRES_DB", "odal");
+    let image = match mount {
+        Some(mount) => image.with_mount(mount),
+        None => image,
+    };
 
     let container = image.start().await.expect("start postgres container");
     let port = container

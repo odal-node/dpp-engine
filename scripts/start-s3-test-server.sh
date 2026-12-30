@@ -18,9 +18,9 @@
 # RustFS, not MinIO: `docker.io/minio/minio` was removed, and on 2026-09-24
 # `quay.io/minio/minio` stopped granting anonymous pulls. RustFS takes the same
 # shape (port 9000, an access key pair, `/data`) and enforces bucket policies,
-# which the snapshot suite depends on. The tag is the one `s3_backup.rs` and
-# `snapshot_static_tier.rs` pin for their own containers; the three move
-# together.
+# which the snapshot suite depends on. The tag is the one the suites pin for
+# their own containers, in `crates/dpp-node/tests/s3_server/mod.rs`; the two
+# move together.
 #
 # RustFS fetches `version.rustfs.com` at every start, and
 # `RUSTFS_CHECK_UPDATES=false` does not stop that in 1.0.0, so the host resolves

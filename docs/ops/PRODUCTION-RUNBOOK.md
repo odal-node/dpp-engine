@@ -355,6 +355,13 @@ Back up these together, and off the VM:
   A node restored without them still starts, and those product groups then run with no
   compliance check. The command is under
   [Upgrading with plugins installed](#upgrading-with-plugins-installed).
+- The bucket of the back-up copies, if `BACKUP_S3_BUCKET` is set. The node writes a copy
+  once, when it publishes, and never again. Versioning on the bucket, or a copy with
+  another provider, does this.
+
+The snapshot bucket can be rebuilt: a running node writes each snapshot again once it is a
+day old, for up to 48,000 passports a day. Snapshots are what a reader gets when the node is
+down, so back the bucket up if they must survive losing the node and the bucket together.
 
 Send them to versioned object storage with a retention period. Never store
 the key-store passphrase, or anything from `SECRETS_DIR`, beside them: the secret store has
@@ -604,6 +611,136 @@ docker compose --env-file .env -f docker/docker-compose.yml up -d node
 The node ignores the renamed file, and checks the signature of the new one at start. Do
 not only move the `.cwasm` away: the node would start, and that product group would run
 with no compliance check.
+
+### Moving a node to another machine
+
+The new machine serves the same passports under the same names, and nobody who scans a
+label notices. Move at the same version, and upgrade before or after, not during.
+
+What moves:
+
+| Piece | Where it is | Left behind |
+|---|---|---|
+| Database | `odal` in PostgreSQL | No passports. API keys, webhooks and the audit trail are in it too |
+| Key store | `/data/keystore.enc`, on `node-data` | The node makes a **new signing key**, and no earlier signature verifies |
+| Secrets | The secret store, or `.env` | Without the key-store passphrase the node does not start |
+| Plugins | `node-plugins` | Those product groups run with no compliance check |
+| Back-up copies | The `BACKUP_S3_BUCKET` bucket | Gone: the node writes each one only once |
+| Snapshots | The `SNAPSHOT_S3_BUCKET` bucket | Missing until the node has written them again: about a day, up to 48,000 passports |
+| Settings | `.env` and `docker/docker-compose.yml` | `DID_WEB_BASE_URL` and `RESOLVER_BASE_URL` are inside every signature, so they stay as they are. So does `PLUGIN_SIGNING_KEY` |
+
+Redis and NATS stay behind. A consumer of the event stream has to have read it to the end
+before the old node goes.
+
+From step 2 until the DNS names have changed in step 7, no passport can be read. Lower the
+TTL of both names the day before. The commands run in the install folder.
+
+1. **New machine:** prepare it as in [Bring-up](#bring-up), with the proxy and its
+   certificates. Copy `.env`, `docker/` and `ops/` from the old one. Let the secret store
+   fill `SECRETS_DIR`. The two database passwords may be new ones.
+
+   `docker compose` starts without the checks that `odal up` makes first, so make them
+   yourself:
+
+   - `ops/bootstrap/` is beside `docker/`. Without it PostgreSQL never gets the node's role.
+   - `.env` holds no value from a template, and `RESOLVER_BASE_URL` is the public address.
+   - Your shell exports none of the settings in `.env`: Compose would take the shell's value.
+   - The secret files have the owner and the mode that
+     [Where the secrets come from](#where-the-secrets-come-from) asks for. None is empty or
+     holds a value from a template.
+   - `docker compose ls` shows no other install of the node. Both would use the same volumes.
+
+   Then start PostgreSQL and nothing else: a node started now would fill the empty database
+   before the old one is in it.
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml up -d --wait postgres
+   docker compose --env-file .env -f docker/docker-compose.yml create node
+   ```
+
+2. **Old machine:** while the node still runs, replace every `.cwasm` plugin with its
+   `.wasm`, as in steps 1 to 3 of
+   [Upgrading with plugins installed](#upgrading-with-plugins-installed), and see that none
+   is left. A `.cwasm` is machine code made for one kind of processor, and a node that
+   cannot load one does not start.
+
+   Save the DID document, to compare with later. Then stop the node and the resolver, and
+   leave PostgreSQL running.
+
+   ```bash
+   curl -fsS https://api.operator.example/.well-known/did.json > did-before.json
+   docker compose --env-file .env -f docker/docker-compose.yml stop node resolver
+   ```
+
+   From here on the old node must not start again. Two nodes with one key would write two
+   histories for the same passports, and both would report to the registry.
+3. **Database.** On the old machine, then on the new one:
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres \
+     pg_dump -U postgres -Fc odal > odal.dump
+   ```
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml exec -T postgres \
+     pg_restore -U postgres -d odal --exit-on-error < odal.dump
+   ```
+
+4. **Key store and plugins.** The archive keeps the files' owner, which is the node's user.
+   On the old machine, then on the new one:
+
+   ```bash
+   docker run --rm -v odal-node_node-data:/data:ro -v odal-node_node-plugins:/plugins:ro \
+     -v "$PWD":/move alpine tar czf /move/node-files.tar.gz -C / data plugins
+   ```
+
+   ```bash
+   docker run --rm -v odal-node_node-data:/data -v odal-node_node-plugins:/plugins \
+     -v "$PWD":/move:ro alpine tar xzf /move/node-files.tar.gz -C /
+   ```
+
+   Delete both archives from both machines when the move is done: together with the
+   passphrase, `node-files.tar.gz` is the signing identity.
+5. **Object stores.** If the buckets stay where they are, there is nothing to do. If they
+   move, copy every object under the same name, with its `Content-Type` and
+   `Cache-Control`, and make the new snapshot bucket readable for everybody. If the
+   snapshots' public address changes, set `SNAPSHOT_PUBLIC_BASE_URL`, and keep the old
+   address answering, with a redirect for example: it is in the registration of every
+   passport published before, and that is not written again.
+6. **Start the new node**, and compare before you change the DNS names. Until then the
+   names lead to the old machine, so ask the new one by its address:
+
+   ```bash
+   docker compose --env-file .env -f docker/docker-compose.yml up -d
+   docker compose --env-file .env -f docker/docker-compose.yml logs migrate node
+   curl -fsS --resolve api.operator.example:443:NEW_ADDRESS \
+     https://api.operator.example/.well-known/did.json | cmp - did-before.json
+   ```
+
+   - `migrate` says that the schema is current. If it applied a migration, the versions
+     differ.
+   - The node's log has **no** line that begins `no key store at the configured path`. If it
+     has, stop the node at once: the key store is not where it belongs.
+   - There is a `plugin loaded` line for each plugin.
+   - `cmp` prints nothing: the DID document is the old node's, byte for byte.
+   - A passport published before the move opens through the new resolver, asked in the same
+     way with `--resolve dpp.operator.example:443:NEW_ADDRESS`.
+
+7. **Change the DNS names** to the new machine, and run [go-live checks](#6-go-live-checks)
+   1, 3 and 4 with a passport that exists. The API keys moved with the database, but `odal`
+   keeps its profile and its key in the home of the user who runs it, so give it both once
+   more on the new machine:
+
+   ```bash
+   odal profile create prod --node-url https://api.operator.example \
+     --resolver-url https://dpp.operator.example --kind prod
+   odal --profile prod key use
+   ```
+8. **Old machine:** keep it stopped until the new one has a backup of its own, then delete
+   its volumes and its secrets.
+
+The test `crates/dpp-node/tests/node_move.rs` makes this move in the same order. It compares
+every public answer, and checks that a piece left behind is noticed.
 
 ### Signing key rotation
 

@@ -26,123 +26,24 @@
 
 #![cfg(feature = "integration-tests")]
 
-use testcontainers::{
-    GenericImage, ImageExt,
-    core::{Host, ports::ContainerPort},
-    runners::AsyncRunner,
-};
+mod s3_server;
 
 use chrono::{Duration, SubsecRound as _, Utc};
 use dpp_dal::test_harness::temp_keystore_passphrase;
 use dpp_node::infra::s3_snapshot::{S3SnapshotConfig, S3SnapshotStore};
 use dpp_types::snapshot::{SnapshotMeta, SnapshotStore, snapshot_html_key, snapshot_json_key};
+use s3_server::{S3Server, allow_anonymous_reads};
 
-/// The S3 server build this file tests against.
-///
-/// 🚨 RustFS, not MinIO — neither `docker.io/minio/minio` nor
-/// `quay.io/minio/minio` can be pulled any more; `s3_backup.rs` says how that
-/// was established. Pinned to the same pair `s3_backup.rs` and the CI workflow
-/// use; the three must move together.
-const S3_IMAGE: (&str, &str) = ("rustfs/rustfs", "1.0.0");
-
-/// Point this at a running S3 server and the suite uses it instead of starting a
-/// container. Same arrangement `s3_backup.rs` uses, for the same reason:
-/// nextest gives each test its own process, so an in-process shared container
-/// is one container per test again.
-const SHARED_ENDPOINT_ENV: &str = "ODAL_TEST_S3_ENDPOINT";
-
-/// The shared server's key pair — same variables `s3_backup.rs` reads.
-const SHARED_ACCESS_KEY_ENV: &str = "ODAL_TEST_S3_ACCESS_KEY";
-const SHARED_SECRET_KEY_ENV: &str = "ODAL_TEST_S3_SECRET_KEY";
-
-struct S3Server {
-    _container: Option<testcontainers::ContainerAsync<GenericImage>>,
-    endpoint: String,
-    bucket: String,
-    access_key: String,
-    secret_key: String,
-}
-
-fn shared_key(name: &str) -> String {
-    std::env::var(name)
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| panic!("{SHARED_ENDPOINT_ENV} is set, so {name} must be too"))
-}
-
-async fn start_s3() -> S3Server {
+/// A server, and the name of a bucket this test owns on it.
+async fn start_s3() -> (S3Server, String) {
     let bucket = format!("test-snapshot-{}", uuid::Uuid::new_v4().simple());
-
-    if let Some(endpoint) = std::env::var(SHARED_ENDPOINT_ENV)
-        .ok()
-        .filter(|s| !s.is_empty())
-    {
-        return S3Server {
-            _container: None,
-            endpoint,
-            bucket,
-            access_key: shared_key(SHARED_ACCESS_KEY_ENV),
-            secret_key: shared_key(SHARED_SECRET_KEY_ENV),
-        };
-    }
-
-    // A fresh pair per container, so no reusable credential is written down.
-    let access_key = uuid::Uuid::new_v4().simple().to_string();
-    let secret_key = uuid::Uuid::new_v4().simple().to_string();
-
-    let image = GenericImage::new(S3_IMAGE.0, S3_IMAGE.1)
-        .with_exposed_port(ContainerPort::Tcp(9000))
-        .with_env_var("RUSTFS_ACCESS_KEY", access_key.clone())
-        .with_env_var("RUSTFS_SECRET_KEY", secret_key.clone())
-        // No update check reaches the network; `s3_backup.rs` says why this
-        // is a host pin and not an environment variable.
-        .with_host(
-            "version.rustfs.com",
-            Host::Addr(std::net::Ipv4Addr::LOCALHOST.into()),
-        );
-
-    let container = image.start().await.expect("start the S3 server container");
-    let port = container
-        .get_host_port_ipv4(9000)
-        .await
-        .expect("S3 server mapped port");
-    let endpoint = format!("http://127.0.0.1:{port}");
-    wait_until_ready(&endpoint).await;
-
-    S3Server {
-        _container: Some(container),
-        endpoint,
-        bucket,
-        access_key,
-        secret_key,
-    }
+    (S3Server::start().await, bucket)
 }
 
-/// Poll the server's readiness route for at most 30 seconds, each probe under
-/// its own timeout. `s3_backup.rs` says why readiness and why the per-probe
-/// bound.
-async fn wait_until_ready(endpoint: &str) {
-    let url = format!("{endpoint}/health/ready");
-    let probe = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-        .expect("probe client");
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-    while tokio::time::Instant::now() < deadline {
-        if let Ok(r) = probe.get(&url).send().await
-            && r.status().is_success()
-        {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-    panic!("the S3 server at {endpoint} was not ready within 30s");
-}
-
-fn config(s3: &S3Server) -> S3SnapshotConfig {
+fn config(s3: &S3Server, bucket: &str) -> S3SnapshotConfig {
     S3SnapshotConfig {
         endpoint: Some(s3.endpoint.clone()),
-        bucket: s3.bucket.clone(),
+        bucket: bucket.to_owned(),
         access_key_id: s3.access_key.clone(),
         secret_access_key: s3.secret_key.clone(),
         region: "us-east-1".into(),
@@ -155,55 +56,19 @@ fn config(s3: &S3Server) -> S3SnapshotConfig {
 /// by infrastructure, public by policy, because the tier's readers are
 /// anonymous. The test has to reproduce both halves or it would be checking a
 /// private bucket and proving nothing about the reader that matters.
-async fn ensure_public_bucket(s3: &S3Server) {
-    let client = admin_client(s3);
-    create_bucket(&client, s3).await;
-    allow_anonymous_reads(&client, s3).await;
+async fn ensure_public_bucket(s3: &S3Server, bucket: &str) {
+    let client = s3.client();
+    create_bucket(&client, bucket).await;
+    allow_anonymous_reads(&client, bucket).await;
 }
 
-/// An SDK client holding the server's credentials.
-fn admin_client(s3: &S3Server) -> aws_sdk_s3::Client {
-    let credentials = aws_sdk_s3::config::Credentials::new(
-        s3.access_key.clone(),
-        s3.secret_key.clone(),
-        None,
-        None,
-        "static",
-    );
-    let conf = aws_sdk_s3::config::Builder::new()
-        .credentials_provider(credentials)
-        .region(aws_sdk_s3::config::Region::new("us-east-1"))
-        .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
-        .endpoint_url(s3.endpoint.clone())
-        .force_path_style(true)
-        .build();
-    aws_sdk_s3::Client::from_conf(conf)
-}
-
-async fn create_bucket(client: &aws_sdk_s3::Client, s3: &S3Server) {
+async fn create_bucket(client: &aws_sdk_s3::Client, bucket: &str) {
     client
         .create_bucket()
-        .bucket(&s3.bucket)
+        .bucket(bucket)
         .send()
         .await
         .expect("create bucket");
-}
-
-/// The production bucket's policy: anyone may `GetObject`, nothing else.
-async fn allow_anonymous_reads(client: &aws_sdk_s3::Client, s3: &S3Server) {
-    let policy = format!(
-        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow",
-            "Principal":{{"AWS":["*"]}},"Action":["s3:GetObject"],
-            "Resource":["arn:aws:s3:::{}/*"]}}]}}"#,
-        s3.bucket
-    );
-    client
-        .put_bucket_policy()
-        .bucket(&s3.bucket)
-        .policy(policy)
-        .send()
-        .await
-        .expect("make the bucket publicly readable");
 }
 
 /// A signed snapshot document and the key that checks it, in the shape
@@ -255,9 +120,9 @@ fn signed_snapshot(
 /// verifies.
 #[tokio::test]
 async fn a_stored_snapshot_verifies_when_fetched_anonymously() {
-    let s3 = start_s3().await;
-    ensure_public_bucket(&s3).await;
-    let store = S3SnapshotStore::new(config(&s3));
+    let (s3, bucket) = start_s3().await;
+    ensure_public_bucket(&s3, &bucket).await;
+    let store = S3SnapshotStore::new(config(&s3, &bucket));
 
     let as_of = Utc::now().trunc_subsecs(0);
     let valid_until = as_of + Duration::days(7);
@@ -278,12 +143,7 @@ async fn a_stored_snapshot_verifies_when_fetched_anonymously() {
         .expect("store the snapshot");
 
     // No credential, no SDK — exactly what a holder with no node has.
-    let url = format!(
-        "{}/{}/{}",
-        s3.endpoint,
-        s3.bucket,
-        snapshot_json_key(dpp_id)
-    );
+    let url = format!("{}/{}/{}", s3.endpoint, bucket, snapshot_json_key(dpp_id));
     let response = reqwest::get(&url).await.expect("fetch the stored snapshot");
     assert!(
         response.status().is_success(),
@@ -325,10 +185,10 @@ async fn a_stored_snapshot_verifies_when_fetched_anonymously() {
 /// had to be replaced once.
 #[tokio::test]
 async fn an_anonymous_read_is_refused_until_the_bucket_policy_allows_it() {
-    let s3 = start_s3().await;
-    let client = admin_client(&s3);
-    create_bucket(&client, &s3).await;
-    let store = S3SnapshotStore::new(config(&s3));
+    let (s3, bucket) = start_s3().await;
+    let client = s3.client();
+    create_bucket(&client, &bucket).await;
+    let store = S3SnapshotStore::new(config(&s3, &bucket));
 
     let as_of = Utc::now().trunc_subsecs(0);
     let valid_until = as_of + Duration::days(7);
@@ -347,12 +207,7 @@ async fn an_anonymous_read_is_refused_until_the_bucket_policy_allows_it() {
         .await
         .expect("store the snapshot");
 
-    let url = format!(
-        "{}/{}/{}",
-        s3.endpoint,
-        s3.bucket,
-        snapshot_json_key(dpp_id)
-    );
+    let url = format!("{}/{}/{}", s3.endpoint, bucket, snapshot_json_key(dpp_id));
     let before = reqwest::get(&url).await.expect("fetch").status();
     assert_eq!(
         before,
@@ -361,7 +216,7 @@ async fn an_anonymous_read_is_refused_until_the_bucket_policy_allows_it() {
          anonymous read in this suite passes for the server's reasons, not the policy's"
     );
 
-    allow_anonymous_reads(&client, &s3).await;
+    allow_anonymous_reads(&client, &bucket).await;
     let after = reqwest::get(&url).await.expect("fetch").status();
     assert!(
         after.is_success(),
@@ -377,9 +232,9 @@ async fn an_anonymous_read_is_refused_until_the_bucket_policy_allows_it() {
 /// copy as fresh.
 #[tokio::test]
 async fn a_stored_snapshot_stripped_of_its_proof_is_absent() {
-    let s3 = start_s3().await;
-    ensure_public_bucket(&s3).await;
-    let store = S3SnapshotStore::new(config(&s3));
+    let (s3, bucket) = start_s3().await;
+    ensure_public_bucket(&s3, &bucket).await;
+    let store = S3SnapshotStore::new(config(&s3, &bucket));
 
     let as_of = Utc::now().trunc_subsecs(0);
     let valid_until = as_of + Duration::days(7);
@@ -403,12 +258,7 @@ async fn a_stored_snapshot_stripped_of_its_proof_is_absent() {
         .await
         .expect("store the snapshot");
 
-    let url = format!(
-        "{}/{}/{}",
-        s3.endpoint,
-        s3.bucket,
-        snapshot_json_key(dpp_id)
-    );
+    let url = format!("{}/{}/{}", s3.endpoint, bucket, snapshot_json_key(dpp_id));
     let fetched: serde_json::Value = reqwest::get(&url)
         .await
         .expect("fetch")
@@ -447,10 +297,10 @@ async fn a_stored_snapshot_stripped_of_its_proof_is_absent() {
 /// policy failure.
 #[tokio::test]
 async fn a_removed_snapshot_is_gone_from_the_bucket_and_removing_again_is_fine() {
-    let s3 = start_s3().await;
-    ensure_public_bucket(&s3).await;
-    let client = admin_client(&s3);
-    let store = S3SnapshotStore::new(config(&s3));
+    let (s3, bucket) = start_s3().await;
+    ensure_public_bucket(&s3, &bucket).await;
+    let client = s3.client();
+    let store = S3SnapshotStore::new(config(&s3, &bucket));
 
     let as_of = Utc::now().trunc_subsecs(0);
     let valid_until = as_of + Duration::days(7);
@@ -476,7 +326,7 @@ async fn a_removed_snapshot_is_gone_from_the_bucket_and_removing_again_is_fine()
 
     let exists = |key: String| {
         let client = client.clone();
-        let bucket = s3.bucket.clone();
+        let bucket = bucket.clone();
         async move {
             match client.head_object().bucket(bucket).key(&key).send().await {
                 Ok(_) => true,
