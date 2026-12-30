@@ -139,6 +139,18 @@ run_case "a_second_rust_image_on_another_compiler_is_refused" reject \
 run_case "a_rust_image_without_a_tag_is_refused" reject \
     'printf "%s\n" "FROM rust@$DIGEST_A AS tools" >> docker/node.Dockerfile'
 
+# 11. A tool installed without a version is whatever was newest that day.
+run_case "an_image_tool_without_a_version_is_refused" reject \
+    'printf "%s\n" "RUN cargo install cargo-auditable --locked" >> docker/node.Dockerfile'
+run_case "an_image_tool_with_a_version_is_accepted" accept \
+    'printf "%s\n" "RUN cargo install cargo-auditable --locked --version 0.7.8" >> docker/node.Dockerfile'
+run_case "a_workflow_tool_without_a_version_is_refused" reject \
+    'printf "%s\n" "      - run: cargo install cargo-fuzz --locked" >> .github/workflows/ci.yml'
+run_case "a_version_only_in_a_comment_is_refused" reject \
+    'printf "%s\n" "      - run: cargo install cargo-fuzz # --version 0.13.2" >> .github/workflows/ci.yml'
+run_case "an_install_in_a_comment_is_accepted" accept \
+    'printf "%s\n" "      # \`cargo install cargo-audit\` built the newest" >> .github/workflows/ci.yml'
+
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
