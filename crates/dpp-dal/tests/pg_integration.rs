@@ -1394,6 +1394,42 @@ async fn t14b_snapshot_sweep_finds_a_change_made_during_a_reconcile() {
     );
 }
 
+/// What a starting node checks its key store against: what it signed last, which can be
+/// a passport from long ago that was suspended and published again.
+#[tokio::test]
+async fn the_newest_public_signature_is_the_last_publish_and_not_the_newest_passport() {
+    let pg = start_pg().await;
+    let repo = PgPassportRepo::new(pg.dal.clone());
+    let audit = PgAuditRepo::new(pg.dal.clone());
+    let record = async |passport: &Passport, action: &str| {
+        let entry =
+            PassportAuditEntry::new(&passport.id.to_string(), action, "operator", None, None);
+        audit.append(entry).await.expect("append");
+    };
+    let newest = async || repo.newest_public_signature().await.expect("read");
+    let now = chrono::Utc::now();
+    let create = async |published: Option<chrono::DateTime<chrono::Utc>>, signature: &str| {
+        let mut p = make_passport();
+        p.published_at = published;
+        p.public_jws_signature = Some(signature.to_owned());
+        repo.create(p).await.expect("create")
+    };
+
+    let draft = create(None, "a draft").await;
+    record(&draft, "created").await;
+    assert_eq!(newest().await, None);
+
+    let first = create(Some(now - chrono::Duration::days(1)), "the first").await;
+    record(&first, "published").await;
+    let second = create(Some(now), "the second").await;
+    record(&second, "published").await;
+    record(&first, "suspended").await;
+    assert_eq!(newest().await.as_deref(), Some("the second"));
+
+    record(&first, "published").await;
+    assert_eq!(newest().await.as_deref(), Some("the first"));
+}
+
 // T18 — the continuity tier's refresh pass: which snapshots it renews, and which
 // it must not touch. A snapshot carries a signed expiry, so this pass is the only
 // thing standing between a live passport and going dark — while renewing the

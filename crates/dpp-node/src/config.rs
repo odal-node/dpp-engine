@@ -79,6 +79,10 @@ pub struct NodeConfig {
     /// receiver lives on their own internal network sets this to opt in.
     pub webhook_allow_private_targets: bool,
 
+    /// A signing key the operator has lost for good, by the name a refused start gave
+    /// it (`LOST_SIGNING_KEY`). The node then starts without that key, and only that one.
+    pub lost_signing_key: Option<String>,
+
     // ── Resolver ────────────────────────────────────────────────────────────
     /// Base URL the public resolver serves on, stamped into each passport's
     /// carrier (QR) URL at publish. Required, with no default — read through
@@ -136,6 +140,7 @@ impl std::fmt::Debug for NodeConfig {
                 "webhook_allow_private_targets",
                 &self.webhook_allow_private_targets,
             )
+            .field("lost_signing_key", &self.lost_signing_key)
             .field("resolver_base_url", &self.resolver_base_url)
             .finish()
     }
@@ -150,7 +155,8 @@ impl NodeConfig {
     /// **Optional**: `DATABASE_MIGRATE_URL`, `NODE_PORT` / `PORT` (default 8001),
     /// `CORS_ALLOWED_ORIGINS`, `ADMIN_USERNAME`,
     /// `ADMIN_PASSWORD`, `BATCH_CONCURRENCY` (default 20), `NATS_URL`,
-    /// `PLUGINS_DIR` (default "./plugins"), `METRICS_ADDR` (default "127.0.0.1:9100").
+    /// `PLUGINS_DIR` (default "./plugins"), `METRICS_ADDR` (default "127.0.0.1:9100"),
+    /// `LOST_SIGNING_KEY`.
     ///
     /// Each secret among them may instead be given as `NAME_FILE`, the path of a
     /// file that holds it: see [`dpp_common::secret`].
@@ -238,6 +244,7 @@ impl NodeConfig {
             webhook_allow_private_targets: std::env::var("WEBHOOK_ALLOW_PRIVATE_TARGETS")
                 .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
                 .unwrap_or(false),
+            lost_signing_key: optional_var("LOST_SIGNING_KEY"),
             resolver_base_url,
             snapshot_public_base_url,
             snapshot_provider,

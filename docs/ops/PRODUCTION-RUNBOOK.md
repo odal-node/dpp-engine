@@ -198,7 +198,8 @@ refused, since a limit that was never exceeded is untested.
 | `DID_WEB_BASE_URL` | Yes | `https://api.operator.example` |
 | `RESOLVER_BASE_URL` | Yes | `https://dpp.operator.example` |
 | `SIGNING_KEY_ALGORITHM` | No | `EdDSA` (default), `ES256`, `ES384` or `ES512`: the algorithm of the key the node generates the first time its key store has none. It never changes an existing key; use a rotation. A key store that holds an EC key does not open in a build from before dpp-core 0.25.0, so choosing any ES algorithm ends the option of rolling the node back past that release |
-| `KEY_STORE_PATH` | Set by Compose | Leave it on the `node-data` volume; anywhere else, a container recreate generates a new key |
+| `KEY_STORE_PATH` | Set by Compose | Leave it on the `node-data` volume; anywhere else, a container recreate loses the key |
+| `LOST_SIGNING_KEY` | No | Only when a signing key is lost for good: the name the refused start gave it. See [When the signing key is missing](#when-the-signing-key-is-missing) |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD_FILE` (or `ADMIN_PASSWORD`) | For onboarding | Remove them once API keys exist, unless you want the recovery path available |
 | `ODAL_VERSION` | Yes | A release number without the tag's `v` (tag `v0.14.0` is image `0.14.0`). Never `latest`. Record the image digest you deploy, and pin the PostgreSQL image digest too |
 | `NODE_PROFILE` | No | Leave unset (`development`) until every required trust port can be live. A value that is not exactly `development`, `sandbox` or `production` stops the node at boot |
@@ -350,7 +351,8 @@ Do all seven and record the results. They are also the baseline for later incide
 Back up these together, and off the VM:
 
 - `pg_dump -Fc` of the `odal` database, nightly.
-- `keystore.enc` from the `node-data` volume.
+- `keystore.enc` from the `node-data` volume, and again after every key rotation. A node
+  whose published passports were signed with a key that is not in it does not start.
 - The `node-plugins` volume, if plugins are installed: each plugin with its `.sig` file.
   A node restored without them still starts, and those product groups then run with no
   compliance check. The command is under
@@ -414,6 +416,9 @@ Alert at least on: `trust_mode` below its expected value for any port,
 (tampering, or a wrong passphrase) or could not be read: page. `KEYSTORE_LOCKED` means
 another process holds the store, typically an overlapping restart or a second node on
 the same volume: it does not page. Make sure only one node runs on the volume.
+`SIGNING_KEY_MISSING` means the node did not start because its key store is not the one
+its passports were signed with: page, and see
+[When the signing key is missing](#when-the-signing-key-is-missing).
 
 #### A stalled registry row
 
@@ -622,7 +627,7 @@ What moves:
 | Piece | Where it is | Left behind |
 |---|---|---|
 | Database | `odal` in PostgreSQL | No passports. API keys, webhooks and the audit trail are in it too |
-| Key store | `/data/keystore.enc`, on `node-data` | The node makes a **new signing key**, and no earlier signature verifies |
+| Key store | `/data/keystore.enc`, on `node-data` | The node does not start, once it has published anything |
 | Secrets | The secret store, or `.env` | Without the key-store passphrase the node does not start |
 | Plugins | `node-plugins` | Those product groups run with no compliance check |
 | Back-up copies | The `BACKUP_S3_BUCKET` bucket | Gone: the node writes each one only once |
@@ -719,8 +724,8 @@ TTL of both names the day before. The commands run in the install folder.
 
    - `migrate` says that the schema is current. If it applied a migration, the versions
      differ.
-   - The node's log has **no** line that begins `no key store at the configured path`. If it
-     has, stop the node at once: the key store is not where it belongs.
+   - If the node does not start and its log says `SIGNING_KEY_MISSING`, the key store is not
+     where it belongs, or is an old copy. Do not set `LOST_SIGNING_KEY`: repeat step 4.
    - There is a `plugin loaded` line for each plugin.
    - `cmp` prints nothing: the DID document is the old node's, byte for byte.
    - A passport published before the move opens through the new resolver, asked in the same
@@ -741,6 +746,47 @@ TTL of both names the day before. The commands run in the install folder.
 
 The test `crates/dpp-node/tests/node_move.rs` makes this move in the same order. It compares
 every public answer, and checks that a piece left behind is noticed.
+
+### When the signing key is missing
+
+The node does not start when the key that signed its last published passport is not in its
+key store, and logs `SIGNING_KEY_MISSING` with the key's name. It would otherwise start with
+another key: every passport published before would answer `409`, and every one published
+after would do so once the right store is back.
+
+`odal up` reports that the services were started, because it does not wait for them. The
+node's container restarts again and again, and its log has the reason:
+
+```bash
+docker compose --env-file .env -f docker/docker-compose.yml logs --tail 5 node
+```
+
+The refused start changes nothing. Find the store that belongs to the database:
+
+| What happened | What to do |
+|---|---|
+| The `node-data` volume is not mounted, or is a new one | Mount the right volume and start again |
+| The database was restored or moved without the key store | Restore `keystore.enc` from the same backup |
+| `keystore.enc` is a copy from before a key rotation | Restore the newest copy |
+| The key is lost for good | Set `LOST_SIGNING_KEY` to the name in the log, and start |
+
+The last one gives up everything the lost key signed. The node starts and signs with the key
+it has, or makes one, and each earlier passport answers `409` until it is signed again. To
+sign one again, suspend it and publish it again:
+
+```bash
+odal --profile prod passport suspend "$ID"
+odal --profile prod passport publish "$ID"
+```
+
+Its content, its id and its printed label stay the same. A passport that is superseded,
+retired or deactivated cannot be published again, and nobody can verify it any more. The
+setting names one key, so it does not accept the next loss. Remove it once a passport has
+been published with the other key.
+
+The node compares the last passport it published and no other. A copy from before a rotation
+that nothing was published after is not noticed: if that was a rotation after a compromise,
+the copy brings the compromised key back into use, so rotate again.
 
 ### Signing key rotation
 

@@ -31,7 +31,8 @@
 //! (`keystore.enc`) and its passphrase (`keystore.passphrase`). The upgraded node
 //! opens a copy of that store, and the test checks that the signatures the release
 //! stored still verify against the DID document the upgraded node serves. An
-//! earlier fixture has no store and is upgraded with a fresh one.
+//! earlier fixture has no store and is upgraded with a fresh one, with its old key
+//! given up as lost.
 //!
 //! Each fixture has a test of its own, `v<X>_<Y>_<Z>_upgrades_to_this_build`, so
 //! each upgrade is held to the slow-test budget alone and a failure names the
@@ -682,6 +683,13 @@ async fn v0_18_0_upgrades_to_this_build() {
     upgrade_from(&fixture("v0.18.0")).await;
 }
 
+/// The name a stored signature gives its key: the fragment of its `kid`, or all of it
+/// in a release that named the key alone.
+fn key_that_signed(jws: &str) -> String {
+    let kid = dpp_crypto::jws::extract_kid_from_jws(jws).expect("a stored signature names a key");
+    kid.rsplit('#').next().unwrap_or_default().to_owned()
+}
+
 async fn upgrade_from(fixture: &Path) {
     let release = fixture
         .file_name()
@@ -736,11 +744,18 @@ async fn upgrade_from(fixture: &Path) {
     // A release that kept its key store has it opened by the upgraded node, as an
     // operator's own would be. One that did not is upgraded with a fresh store.
     let identity = FixtureIdentity::of(fixture, &stored_signatures);
+    // A node does not start without the key its passports were signed with, unless it
+    // is told that the key is lost.
+    let env = match &identity {
+        Some(_) => vec![],
+        None => vec![("LOST_SIGNING_KEY", key_that_signed(&stored_signatures[0].1))],
+    };
     let node = Node::start_with(
         &pg.app_url,
         &pg.admin_url,
         Settings {
             identity: identity.as_ref(),
+            env,
             ..Settings::default()
         },
     )

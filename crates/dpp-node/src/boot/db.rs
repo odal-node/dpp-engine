@@ -25,6 +25,8 @@ use dpp_types::{
 use dpp_vault::{infra::request_stamped_audit::RequestStampedAudit, state::DbPing};
 
 pub struct DbComponents {
+    /// The public signature of the last publish, as the database held it at start: what [`super::signing_key`] checks the key store against.
+    pub newest_public_signature: Option<String>,
     /// Already wrapped in the archiving decorator — see the constructor.
     pub passport_repo: Arc<dyn PassportRepository>,
     /// Archived passport versions, for the route that reads them back.
@@ -126,10 +128,17 @@ pub async fn init_db(cfg: &NodeConfig) -> anyhow::Result<DbComponents> {
         .map_err(|e: DppError| anyhow::anyhow!("{e}"))?;
     tracing::info!(url = %db_target, "PostgreSQL connected");
 
+    let newest_public_signature = PgPassportRepo::new(dal.clone())
+        .newest_public_signature()
+        .await
+        .map_err(|e: DppError| anyhow::anyhow!("{e}"))
+        .context("Failed to read the last published passport")?;
+
     let version_store: Arc<dyn dpp_types::audit::PassportVersionStore> =
         Arc::new(dpp_dal::pg::PgPassportVersionRepo::new(dal.clone()));
 
     Ok(DbComponents {
+        newest_public_signature,
         // Archives as it writes: EN 18221 clause 4.2 says **all** changes are
         // archived, and every change this repository makes copies the stored
         // record into `passport_version` in its own transaction, so archiving is
@@ -229,6 +238,7 @@ mod tests {
             plugins_dir: "./plugins".into(),
             metrics_addr: None,
             webhook_allow_private_targets: false,
+            lost_signing_key: None,
             resolver_base_url: "https://dpp.example.com".into(),
             snapshot_public_base_url: None,
             snapshot_provider: None,

@@ -135,20 +135,44 @@ fn signing_key_algorithm(value: Option<&std::ffi::OsStr>) -> Result<KeyAlgorithm
 /// handle, a failed integrity check) or, where there was none, could not be made.
 pub fn open_or_create(path: impl AsRef<Path>, passphrase: &str) -> anyhow::Result<KeyStore> {
     let path = path.as_ref();
+    match open_existing(path, passphrase)? {
+        Some(store) => Ok(store),
+        None => create(path, passphrase),
+    }
+}
+
+/// Open the key store at `path`, or answer `None` where there is none.
+///
+/// The first half of [`open_or_create`], for a caller that has something to check
+/// before a store is made.
+///
+/// # Errors
+///
+/// There is a store and it could not be opened.
+pub fn open_existing(path: impl AsRef<Path>, passphrase: &str) -> anyhow::Result<Option<KeyStore>> {
     match KeyStore::open_and_migrate(path, passphrase) {
-        Ok(store) => Ok(store),
-        Err(e) if e.downcast_ref::<KeyStoreMissing>().is_some() => {
-            tracing::warn!(
-                path = %path.display(),
-                "no key store at the configured path: making a new, empty one. On a first start \
-                 that is right; on a node that has signed before it is a new signing identity, \
-                 and a volume that did not mount looks exactly like this"
-            );
-            KeyStore::create(path, passphrase)
-                .with_context(|| format!("make a key store at {}", path.display()))
-        }
+        Ok(store) => Ok(Some(store)),
+        Err(e) if e.downcast_ref::<KeyStoreMissing>().is_some() => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Make a new, empty key store at `path`, and say so loudly: the second half of
+/// [`open_or_create`].
+///
+/// # Errors
+///
+/// The store could not be made.
+pub fn create(path: impl AsRef<Path>, passphrase: &str) -> anyhow::Result<KeyStore> {
+    let path = path.as_ref();
+    tracing::warn!(
+        path = %path.display(),
+        "no key store at the configured path: making a new, empty one. On a first start \
+         that is right; on a node that has signed before it is a new signing identity, \
+         and a volume that did not mount looks exactly like this"
+    );
+    KeyStore::create(path, passphrase)
+        .with_context(|| format!("make a key store at {}", path.display()))
 }
 
 /// The event code for a failure to open the key store.

@@ -52,7 +52,9 @@ Prometheus metrics are served on a separate private listener, `METRICS_ADDR`
    privileged role first. That is for development: a deployment runs `dpp-node
    migrate`, which applies them and exits, and gives the node no such login.
 3. Load and verify the Wasm plugins in `PLUGINS_DIR`.
-4. Open the encrypted key store at `KEY_STORE_PATH`.
+4. Open the encrypted key store at `KEY_STORE_PATH`, and refuse one without the key that
+   signed the last published passport. Where nothing has been published and there is no
+   store, make one.
 5. Resolve each trust adapter (compliance plugins, EU registry, seal, credential
    issuers, ruleset channel) and record whether it is live, sandbox or a stub. Under
    `NODE_PROFILE=production` the node refuses to start while a required adapter is

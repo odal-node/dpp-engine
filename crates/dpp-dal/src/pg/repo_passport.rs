@@ -217,6 +217,29 @@ impl PgPassportRepo {
             .collect()
     }
 
+    /// The public signature this node made last, or `None` where it has published nothing.
+    ///
+    /// Found by the audit trail and not by `published_at`, which is the first publish: a
+    /// suspended passport that is published again is signed again and keeps that date.
+    /// Every publish appends its entry in its own transaction. The entries' ids are UUIDs
+    /// of version 7, so the primary key leads from the newest one back to the last publish.
+    ///
+    /// # Errors
+    ///
+    /// The query failed.
+    pub async fn newest_public_signature(&self) -> Result<Option<String>, DppError> {
+        sqlx::query_scalar(
+            "SELECT p.doc->>'publicJwsSignature' \
+             FROM (SELECT passport_id FROM odal.passport_audit \
+                   WHERE action = 'published' ORDER BY id DESC LIMIT 1) AS last \
+             JOIN odal.passport p ON p.id = last.passport_id::uuid",
+        )
+        .fetch_optional(self.dal.pool())
+        .await
+        .map(Option::flatten)
+        .map_err(db_err)
+    }
+
     fn uuid_of(id: PassportId) -> Uuid {
         id.0
     }

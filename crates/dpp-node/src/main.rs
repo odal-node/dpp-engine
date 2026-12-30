@@ -106,11 +106,22 @@ async fn command() -> anyhow::Result<()> {
     };
 
     // ── Identity (in-process signing) ─────────────────────────────────────────
-    let key_store = Arc::new(
-        signing_keys::open_or_create(&cfg.key_store_path, &cfg.key_store_passphrase)
-            .inspect_err(signing_keys::report_open_failure)
+    let existing = signing_keys::open_existing(&cfg.key_store_path, &cfg.key_store_passphrase)
+        .inspect_err(signing_keys::report_open_failure)
+        .context("Failed to open key store")?;
+    // Before a store is made: on a node that has published, a missing one is not a
+    // first start.
+    boot::signing_key::require_signer_of(
+        db.newest_public_signature.as_deref(),
+        existing.as_ref(),
+        ISSUER_KEY_ID,
+        cfg.lost_signing_key.as_deref(),
+    )?;
+    let key_store = Arc::new(match existing {
+        Some(store) => store,
+        None => signing_keys::create(&cfg.key_store_path, &cfg.key_store_passphrase)
             .context("Failed to open key store")?,
-    );
+    });
     // Only where there is none: generating a key replaces the one that is there, and
     // every signature it made stops verifying. Ed25519 unless the operator chose
     // ES256, ES384 or ES512.
