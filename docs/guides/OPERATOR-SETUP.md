@@ -325,6 +325,10 @@ without them still starts, and runs those product groups with no compliance chec
 docker compose --env-file .env -f docker/docker-compose.yml cp node:/plugins ./plugins-backup
 ```
 
+If you set `BACKUP_S3_BUCKET`, keep a copy of that bucket too: the node writes each
+back-up copy only once. To take a node to other hardware, follow
+[Moving a node to another machine](../ops/PRODUCTION-RUNBOOK.md#moving-a-node-to-another-machine).
+
 ## Network and domain
 
 `DID_WEB_BASE_URL` must be reachable over HTTPS, because verifiers fetch the signing

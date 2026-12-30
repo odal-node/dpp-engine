@@ -77,8 +77,8 @@ tier() {
 
 # --- The S3 test server, as CI starts it (ci.yml "Start S3 test server") -------
 # The image is the one the tests pin for their own containers.
-s3_image="$(sed -nE 's/.*const S3_IMAGE: .*= \("([^"]+)", "([^"]+)"\).*/\1:\2/p' crates/dpp-node/tests/s3_backup.rs)"
-[ -n "$s3_image" ] || { echo "coverage: no S3_IMAGE in crates/dpp-node/tests/s3_backup.rs" >&2; exit 1; }
+s3_image="$(sed -nE 's/.*const S3_IMAGE: .*= \("([^"]+)", "([^"]+)"\).*/\1:\2/p' crates/dpp-node/tests/s3_server/mod.rs)"
+[ -n "$s3_image" ] || { echo "coverage: no S3_IMAGE in crates/dpp-node/tests/s3_server/mod.rs" >&2; exit 1; }
 s3_name="odal-coverage-s3-$$"
 s3_port="${ODAL_COV_S3_PORT:-59000}"
 cleanup() { docker rm -f -v "$s3_name" > /dev/null 2>&1 || true; }
