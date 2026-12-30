@@ -206,5 +206,5 @@ jsonschema            = { version = "0.63", features = ["idna"], default-feature
 proc-macro2           = { version = "1", features = ["span-locations"] }
 
 # Wasm plugin runtime
-wasmtime       = { version = "51.0.1", default-features = false, features = ["cranelift", "async", "component-model"] }
+wasmtime       = { version = "52.0.1", default-features = false, features = ["cranelift", "async", "component-model"] }
 wasmtime-wasi  = "51.0.1"
