@@ -389,6 +389,7 @@ async fn a_fresh_node_is_onboarded_with_odal() {
     );
     let key = odal.saved_key();
     assert!(key.starts_with("odal_sk_"), "the saved key is an API key");
+    assert!(!out.contains(&key), "bootstrap printed the key it saved");
 
     let whoami = odal
         .ok(&["whoami"])

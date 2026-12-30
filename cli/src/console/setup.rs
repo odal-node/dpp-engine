@@ -323,15 +323,13 @@ async fn step_onboard(cfg: &mut Config) -> Result<()> {
     let params = prompt_bootstrap_params()?;
     let result = action_bootstrap(&params, &admin, cfg, &bootstrap_key_name(false)).await?;
 
-    cfg.api_key = result.api_key.clone();
+    cfg.api_key = result.api_key;
     cfg.save()?;
 
-    println!();
     println!(
-        "  {}  API key (shown once — save it somewhere safe):\n",
-        style("⚠").yellow().bold()
+        "\n  {} API key minted and saved to ~/.config/odal/credentials.toml. For another machine\n    or a script, make one from the API keys menu.\n",
+        style("✓").green()
     );
-    println!("      {}\n", style(&result.api_key).cyan().bold());
 
     Ok(())
 }

@@ -44,8 +44,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     domain::{
+        canonical_dpp_id,
         epc::{self, EpcError},
-        is_valid_dpp_id,
     },
     infra::did,
     router::acceptable_ranges,
@@ -413,8 +413,7 @@ async fn fetch_verified_id(
     passport
         .get("id")
         .and_then(Value::as_str)
-        .filter(|id| is_valid_dpp_id(id))
-        .map(str::to_owned)
+        .and_then(canonical_dpp_id)
         .ok_or((StatusCode::BAD_GATEWAY, "The passport carries no valid id."))
 }
 

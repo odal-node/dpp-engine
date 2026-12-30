@@ -95,9 +95,9 @@ pub async fn resolve_json_handler(
 ) -> impl IntoResponse {
     // Validate the id at the resolver's own edge before it touches a cache
     // key or a server-to-server URL — do not rely on the vault for output safety.
-    if !crate::domain::is_valid_dpp_id(&dpp_id) {
+    let Some(dpp_id) = crate::domain::canonical_dpp_id(&dpp_id) else {
         return fetch_problem(StatusCode::NOT_FOUND);
-    }
+    };
 
     let caller_tier = parse_access_tier(&headers);
 

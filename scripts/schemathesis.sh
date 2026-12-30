@@ -257,15 +257,15 @@ local_run() {
 
   # HOME is replaced for the binary, never for cargo, so the key lands in the
   # run's temporary directory and cargo keeps its toolchain.
-  local output
-  output="$(env -i PATH="$PATH" HOME="$node_dir/home" \
+  env -i PATH="$PATH" HOME="$node_dir/home" \
     ODAL_VAULT_URL="http://127.0.0.1:$port/vault" \
     ADMIN_USERNAME=schemathesis ADMIN_PASSWORD="$admin_pass" \
     "$bin/odal" bootstrap --legal-name 'Schemathesis CI' --country DE \
-    --address 'CI-only address' --contact-email 'ci@example.invalid')"
-  SCHEMATHESIS_API_KEY="$(printf '%s\n' "$output" | awk '/API key minted and saved to .*credentials.toml:/ { getline; sub(/^[[:space:]]+/, ""); print; exit }')"
+    --address 'CI-only address' --contact-email 'ci@example.invalid'
+  # bootstrap saves the key and does not print it.
+  SCHEMATHESIS_API_KEY="$(grep -m1 -oE 'odal_sk_[A-Za-z0-9._-]+' "$node_dir/home/.config/odal/credentials.toml" || true)"
   if [[ ! "$SCHEMATHESIS_API_KEY" =~ ^odal_sk_[A-Za-z0-9._-]+$ ]]; then
-    echo 'ERROR: bootstrap did not return an API key.' >&2
+    echo 'ERROR: bootstrap saved no API key.' >&2
     exit 1
   fi
   export SCHEMATHESIS_API_KEY

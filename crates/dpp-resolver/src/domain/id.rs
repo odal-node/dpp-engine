@@ -1,22 +1,34 @@
 //! Passport id validation.
 
-/// Whether `id` is a syntactically valid passport id (a canonical UUID).
+/// The canonical text of the passport id `raw` names, or `None` when it names none.
 ///
-/// The resolver validates this at its own edge — it must not depend on the
-/// upstream vault rejecting malformed ids for its *own* output safety. A rejected
-/// id never reaches a server-to-server URL, a Redis cache key, or the rendered
-/// SVG/HTML, closing a latent SSRF / cache-key / XSS surface.
-pub fn is_valid_dpp_id(id: &str) -> bool {
-    uuid::Uuid::parse_str(id).is_ok()
+/// The resolver reads the id at its own edge: it must not depend on the upstream
+/// vault rejecting malformed ids for its *own* output safety. What comes back is
+/// written from the parsed id and never copied from the request, so nothing a caller
+/// typed reaches a server-to-server URL, a Redis cache key, or the rendered SVG/HTML.
+/// A UUID can be typed in several ways (upper case, no hyphens, in braces), and all of
+/// them share one cache entry.
+pub fn canonical_dpp_id(raw: &str) -> Option<String> {
+    uuid::Uuid::parse_str(raw).ok().map(|id| id.to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_valid_dpp_id;
+    use super::canonical_dpp_id;
+
+    const ID: &str = "0190a9f0-1234-7abc-8def-0123456789ab";
 
     #[test]
-    fn accepts_canonical_uuid() {
-        assert!(is_valid_dpp_id("0190a9f0-1234-7abc-8def-0123456789ab"));
+    fn every_way_to_type_an_id_gives_one_text() {
+        for typed in [
+            ID,
+            "0190A9F0-1234-7ABC-8DEF-0123456789AB",
+            "0190a9f012347abc8def0123456789ab",
+            "{0190a9f0-1234-7abc-8def-0123456789ab}",
+            "urn:uuid:0190a9f0-1234-7abc-8def-0123456789ab",
+        ] {
+            assert_eq!(canonical_dpp_id(typed).as_deref(), Some(ID), "{typed}");
+        }
     }
 
     #[test]
@@ -31,7 +43,7 @@ mod tests {
             "",
             "not-a-uuid",
         ] {
-            assert!(!is_valid_dpp_id(bad), "should reject: {bad}");
+            assert_eq!(canonical_dpp_id(bad), None, "should reject: {bad}");
         }
     }
 }
