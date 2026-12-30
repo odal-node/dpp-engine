@@ -135,6 +135,22 @@ impl S3Server {
     }
 }
 
+/// Give `bucket` the policy of the production snapshot bucket: anyone may `GetObject`, nothing else.
+pub async fn allow_anonymous_reads(client: &aws_sdk_s3::Client, bucket: &str) {
+    let policy = format!(
+        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow",
+            "Principal":{{"AWS":["*"]}},"Action":["s3:GetObject"],
+            "Resource":["arn:aws:s3:::{bucket}/*"]}}]}}"#
+    );
+    client
+        .put_bucket_policy()
+        .bucket(bucket)
+        .policy(policy)
+        .send()
+        .await
+        .expect("make the bucket publicly readable");
+}
+
 /// A required variable of the shared-server arrangement, or a panic that says
 /// which one is missing.
 fn shared_key(name: &str) -> String {

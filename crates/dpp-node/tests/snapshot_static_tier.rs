@@ -32,7 +32,7 @@ use chrono::{Duration, SubsecRound as _, Utc};
 use dpp_dal::test_harness::temp_keystore_passphrase;
 use dpp_node::infra::s3_snapshot::{S3SnapshotConfig, S3SnapshotStore};
 use dpp_types::snapshot::{SnapshotMeta, SnapshotStore, snapshot_html_key, snapshot_json_key};
-use s3_server::S3Server;
+use s3_server::{S3Server, allow_anonymous_reads};
 
 /// A server, and the name of a bucket this test owns on it.
 async fn start_s3() -> (S3Server, String) {
@@ -69,22 +69,6 @@ async fn create_bucket(client: &aws_sdk_s3::Client, bucket: &str) {
         .send()
         .await
         .expect("create bucket");
-}
-
-/// The production bucket's policy: anyone may `GetObject`, nothing else.
-async fn allow_anonymous_reads(client: &aws_sdk_s3::Client, bucket: &str) {
-    let policy = format!(
-        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow",
-            "Principal":{{"AWS":["*"]}},"Action":["s3:GetObject"],
-            "Resource":["arn:aws:s3:::{bucket}/*"]}}]}}"#
-    );
-    client
-        .put_bucket_policy()
-        .bucket(bucket)
-        .policy(policy)
-        .send()
-        .await
-        .expect("make the bucket publicly readable");
 }
 
 /// A signed snapshot document and the key that checks it, in the shape

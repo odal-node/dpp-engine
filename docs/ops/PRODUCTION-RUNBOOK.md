@@ -358,8 +358,9 @@ Back up these together, and off the VM:
   once, when it publishes, and never again. Versioning on the bucket, or a copy with
   another provider, does this.
 
-The snapshot bucket needs no backup: the node writes every snapshot again within about a
-day.
+The snapshot bucket can be rebuilt: a running node writes each snapshot again once it is a
+day old, for up to 48,000 passports a day. Snapshots are what a reader gets when the node is
+down, so back the bucket up if they must survive losing the node and the bucket together.
 
 Send them to versioned object storage with a retention period. Never store
 the key-store passphrase, or anything from `SECRETS_DIR`, beside them: the secret store has
@@ -624,7 +625,7 @@ What moves:
 | Secrets | The secret store, or `.env` | Without the key-store passphrase the node does not start |
 | Plugins | `node-plugins` | Those product groups run with no compliance check |
 | Back-up copies | The `BACKUP_S3_BUCKET` bucket | Gone: the node writes each one only once |
-| Snapshots | The `SNAPSHOT_S3_BUCKET` bucket | Missing until the node has written them again, within about a day |
+| Snapshots | The `SNAPSHOT_S3_BUCKET` bucket | Missing until the node has written them again: about a day, up to 48,000 passports |
 | Settings | `.env` and `docker/docker-compose.yml` | `DID_WEB_BASE_URL` and `RESOLVER_BASE_URL` are inside every signature, so they stay as they are. So does `PLUGIN_SIGNING_KEY` |
 
 Redis and NATS stay behind. A consumer of the event stream has to have read it to the end
@@ -644,9 +645,11 @@ TTL of both names the day before. The commands run in the install folder.
    docker compose --env-file .env -f docker/docker-compose.yml create node
    ```
 
-2. **Old machine:** stop the node and the resolver, and leave PostgreSQL running.
+2. **Old machine:** save the DID document, to compare with later. Then stop the node and the
+   resolver, and leave PostgreSQL running.
 
    ```bash
+   curl -fsS https://api.operator.example/.well-known/did.json > did-before.json
    docker compose --env-file .env -f docker/docker-compose.yml stop node resolver
    ```
 
@@ -682,12 +685,17 @@ TTL of both names the day before. The commands run in the install folder.
 5. **Object stores.** If the buckets stay where they are, there is nothing to do. If they
    move, copy every object under the same name, with its `Content-Type` and
    `Cache-Control`, and make the new snapshot bucket readable for everybody. If the
-   snapshots' public address changes, set `SNAPSHOT_PUBLIC_BASE_URL`.
-6. **Start the new node**, and compare before you change the DNS names:
+   snapshots' public address changes, set `SNAPSHOT_PUBLIC_BASE_URL`, and keep the old
+   address answering, with a redirect for example: it is in the registration of every
+   passport published before, and that is not written again.
+6. **Start the new node**, and compare before you change the DNS names. Until then the
+   names lead to the old machine, so ask the new one by its address:
 
    ```bash
-   odal --profile prod up
+   docker compose --env-file .env -f docker/docker-compose.yml up -d
    docker compose --env-file .env -f docker/docker-compose.yml logs migrate node
+   curl -fsS --resolve api.operator.example:443:NEW_ADDRESS \
+     https://api.operator.example/.well-known/did.json | cmp - did-before.json
    ```
 
    - `migrate` says that the schema is current. If it applied a migration, the versions
@@ -695,13 +703,20 @@ TTL of both names the day before. The commands run in the install folder.
    - The node's log has **no** line that begins `no key store at the configured path`. If it
      has, stop the node at once: the key store is not where it belongs.
    - There is a `plugin loaded` line for each plugin.
-   - `/.well-known/did.json` is the same, byte for byte, as the old node's.
-   - A passport published before the move opens through the new resolver.
+   - `cmp` prints nothing: the DID document is the old node's, byte for byte.
+   - A passport published before the move opens through the new resolver, asked in the same
+     way with `--resolve dpp.operator.example:443:NEW_ADDRESS`.
 
 7. **Change the DNS names** to the new machine, and run [go-live checks](#6-go-live-checks)
-   1, 3 and 4 with a passport that exists. `odal` keeps its API key in the home of the user who runs it, so on the new
-   machine give it the key once more with `odal key use`. The key itself moved with the
-   database.
+   1, 3 and 4 with a passport that exists. The API keys moved with the database, but `odal`
+   keeps its profile and its key in the home of the user who runs it, so give it both once
+   more on the new machine:
+
+   ```bash
+   odal profile create prod --node-url https://api.operator.example \
+     --resolver-url https://dpp.operator.example --kind prod
+   odal --profile prod key use
+   ```
 8. **Old machine:** keep it stopped until the new one has a backup of its own, then delete
    its volumes and its secrets.
 

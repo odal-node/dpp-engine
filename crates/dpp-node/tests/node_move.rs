@@ -32,7 +32,7 @@ use ed25519_dalek::Signer as _;
 use futures::StreamExt as _;
 use node_process::{Node, Settings, migrate, printed};
 use reqwest::{Method, StatusCode, header};
-use s3_server::S3Server;
+use s3_server::{S3Server, allow_anonymous_reads};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use testcontainers::core::ExecCommand;
@@ -81,6 +81,13 @@ impl S3 {
         name
     }
 
+    /// A new bucket for snapshots, which anyone may read.
+    async fn public_bucket(&self) -> String {
+        let name = self.bucket("snapshots").await;
+        allow_anonymous_reads(&self.client, &name).await;
+        name
+    }
+
     async fn keys(&self, bucket: &str) -> Vec<String> {
         let listed = self
             .client
@@ -121,6 +128,17 @@ impl S3 {
             );
         }
         objects
+    }
+
+    /// What a visitor, who has no credential, is answered for each object.
+    async fn as_a_visitor(&self, bucket: &str) -> BTreeMap<String, Reply> {
+        let http = reqwest::Client::new();
+        let mut replies = BTreeMap::new();
+        for key in self.keys(bucket).await {
+            let url = format!("{}/{bucket}/{key}", self.server.endpoint);
+            replies.insert(key, get(&http, url, None).await);
+        }
+        replies
     }
 
     async fn copy(&self, from: &str, to: &str) {
@@ -228,7 +246,7 @@ impl Machine {
         Machine {
             publisher,
             backups: s3.bucket("backups").await,
-            snapshots: s3.bucket("snapshots").await,
+            snapshots: s3.public_bucket().await,
             dir,
         }
     }
@@ -811,7 +829,7 @@ struct Reading {
     did: Reply,
     did_under_identity: Reply,
     backups: BTreeMap<String, Object>,
-    snapshots: BTreeMap<String, Object>,
+    snapshots: BTreeMap<String, Reply>,
     plugins: Vec<String>,
 }
 
@@ -842,7 +860,7 @@ async fn read(node: &Node, machine: &Machine, s3: &S3, asks: &BTreeSet<Ask>) -> 
         did: get(&http, node.url("/.well-known/did.json"), None).await,
         did_under_identity: get(&http, node.url("/identity/.well-known/did.json"), None).await,
         backups: s3.objects(&machine.backups).await,
-        snapshots: s3.objects(&machine.snapshots).await,
+        snapshots: s3.as_a_visitor(&machine.snapshots).await,
         plugins: plugins(node).await,
     }
 }
@@ -908,10 +926,10 @@ fn reply_differences(piece: &str, name: &str, a: &Reply, b: &Reply, found: &mut 
     }
 }
 
-fn object_differences(
+fn object_differences<T: PartialEq>(
     piece: &str,
-    a: &BTreeMap<String, Object>,
-    b: &BTreeMap<String, Object>,
+    a: &BTreeMap<String, T>,
+    b: &BTreeMap<String, T>,
     found: &mut Vec<String>,
 ) {
     for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
@@ -1071,11 +1089,14 @@ async fn a_node_moved_to_other_machines_serves_the_same_public_reads() {
     // ── Stop A, and write its snapshots ──
     drop(node_a);
     write_snapshots(&a, &s3, &pg_a.app_url).await;
-    before.snapshots = s3.objects(&a.snapshots).await;
+    before.snapshots = s3.as_a_visitor(&a.snapshots).await;
 
     assert_every_public_route_is_asked(&before.answers);
     assert!(!before.backups.is_empty(), "A wrote no back-up copy");
     assert!(!before.snapshots.is_empty(), "A wrote no snapshot");
+    for (key, reply) in &before.snapshots {
+        assert_eq!(reply.status, 200, "a visitor cannot read {key}");
+    }
     signed.push(disclosure_signature(&before.answers, &seeded.disclosure));
     for (key, object) in &before.snapshots {
         if let Ok(snapshot) = serde_json::from_slice(&object.body) {
@@ -1120,7 +1141,7 @@ async fn a_node_moved_to_other_machines_serves_the_same_public_reads() {
     run_in(&pg_b, &["createdb", "-U", "postgres", "without_database"]).await;
 
     let backups = s3.bucket("backups").await;
-    let snapshots = s3.bucket("snapshots").await;
+    let snapshots = s3.public_bucket().await;
     s3.copy(&a.backups, &backups).await;
     s3.copy(&a.snapshots, &snapshots).await;
 
@@ -1172,9 +1193,18 @@ async fn a_node_moved_to_other_machines_serves_the_same_public_reads() {
     assert_names_only(BACK_UPS, &differences(&before, &after, &signed));
     let after = Reading {
         backups: s3.objects(&backups).await,
-        snapshots: s3.objects(&empty).await,
+        snapshots: s3.as_a_visitor(&empty).await,
         ..after
     };
+    assert_names_only(SNAPSHOTS, &differences(&before, &after, &signed));
+    // Every object is there, but the bucket's public-read policy was left behind.
+    let private = s3.bucket("private").await;
+    s3.copy(&snapshots, &private).await;
+    let after = Reading {
+        snapshots: s3.as_a_visitor(&private).await,
+        ..after
+    };
+    assert_eq!(after.snapshots.len(), before.snapshots.len());
     assert_names_only(SNAPSHOTS, &differences(&before, &after, &signed));
 
     // ── B works ──
