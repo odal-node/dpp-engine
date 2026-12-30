@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use dpp_common::secret::NAMES;
 use dpp_dal::test_harness::{TestPg, empty_database, start_pg};
 use dpp_node::infra::s3_snapshot::{S3SnapshotConfig, S3SnapshotStore};
 use dpp_types::snapshot::SnapshotStore as _;
@@ -171,9 +172,11 @@ async fn login(pg: &TestPg, url: &str, options: &str) -> (String, String) {
 
 fn assert_holds_none_of(log: &str, secrets: &[(&str, String)]) {
     for (setting, value) in secrets {
-        // Neither the value nor its line: this message is itself a log.
-        let line = log.lines().position(|line| line.contains(value));
-        assert_eq!(line, None, "the value of {setting} is in the log");
+        // This message is itself a log: it holds neither the value nor its line,
+        // and the name in it is the one from the list of settings.
+        let listed = NAMES.iter().find(|name| *name == setting);
+        let name = listed.expect("a setting that can be read from a file");
+        assert!(!log.contains(value), "the value of {name} is in the log");
     }
 }
 
