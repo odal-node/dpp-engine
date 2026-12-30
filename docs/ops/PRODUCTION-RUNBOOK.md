@@ -637,9 +637,20 @@ TTL of both names the day before. The commands run in the install folder.
 
 1. **New machine:** prepare it as in [Bring-up](#bring-up), with the proxy and its
    certificates. Copy `.env`, `docker/` and `ops/` from the old one. Let the secret store
-   fill `SECRETS_DIR`. The two database passwords may be new ones. Then start PostgreSQL and
-   nothing else: a node started now would fill the empty database before the old one is in
-   it.
+   fill `SECRETS_DIR`. The two database passwords may be new ones.
+
+   `docker compose` starts without the checks that `odal up` makes first, so make them
+   yourself:
+
+   - `ops/bootstrap/` is beside `docker/`. Without it PostgreSQL never gets the node's role.
+   - `.env` holds no value from a template, and `RESOLVER_BASE_URL` is the public address.
+   - Your shell exports none of the settings in `.env`: Compose would take the shell's value.
+   - The secret files have the owner and the mode that
+     [Where the secrets come from](#where-the-secrets-come-from) asks for.
+   - `docker compose ls` shows no other install of the node. Both would use the same volumes.
+
+   Then start PostgreSQL and nothing else: a node started now would fill the empty database
+   before the old one is in it.
 
    ```bash
    docker compose --env-file .env -f docker/docker-compose.yml up -d --wait postgres
