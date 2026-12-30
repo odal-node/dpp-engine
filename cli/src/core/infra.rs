@@ -3,11 +3,12 @@
 use std::{
     collections::HashMap,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::Instant,
 };
 
 use anyhow::{Context, Result};
+use dpp_common::secret;
 
 use super::types::{ContainerHealth, ServiceHealth, ServiceStatus, StatusReport};
 use crate::{
@@ -212,6 +213,14 @@ const PROD_REQUIRED: &[&str] = &[
     "ADMIN_PASSWORD",
 ];
 
+/// Values the templates ship, which a production node must not start on.
+const INSECURE_DEFAULTS: &[&str] = &[
+    "dev_only_password",
+    "change_me_in_env",
+    "dev-passphrase-change-in-prod",
+    "admin",
+];
+
 /// Production preflight: a prod stack must not boot on missing or dev-default
 /// secrets. Verifies the deployment `.env` (next to the compose file's parent)
 /// has every required secret set to a non-default value — judged on the value
@@ -234,7 +243,7 @@ pub fn preflight_prod_env(compose_file: &Path) -> Result<()> {
     }
 
     let vars = parse_env(&fs::read_to_string(&env_path)?);
-    let problems = prod_env_problems(&vars, &|key| std::env::var(key).ok());
+    let problems = prod_env_problems(&vars, &|key| std::env::var(key).ok(), root);
     if !problems.is_empty() {
         anyhow::bail!(
             "production .env at {} is not safe to start:\n{}\nEdit it and try again.",
@@ -258,22 +267,30 @@ pub fn preflight_prod_env(compose_file: &Path) -> Result<()> {
 fn prod_env_problems(
     file: &HashMap<String, String>,
     shell: &dyn Fn(&str) -> Option<String>,
+    root: &Path,
 ) -> Vec<String> {
-    const INSECURE_DEFAULTS: &[&str] = &[
-        "dev_only_password",
-        "change_me_in_env",
-        "dev-passphrase-change-in-prod",
-        "admin",
-    ];
+    // A blank setting counts as unset, as it does for the node.
+    let in_file = |key: &str| file.get(key).filter(|v| !v.trim().is_empty());
 
     let mut problems = Vec::new();
     for key in PROD_REQUIRED {
+        // A secret given as a file is judged with the other files below.
+        if secret::NAMES.contains(key) && in_file(&format!("{key}_FILE")).is_some() {
+            continue;
+        }
         let (value, source) = match shell(key) {
             Some(v) => (Some(v), " (exported in your shell, which overrides .env)"),
             None => (file.get(*key).cloned(), ""),
         };
         match value.as_deref() {
-            None | Some("") => problems.push(format!("  • {key} is missing or empty{source}")),
+            None | Some("") => {
+                let file_form = if secret::NAMES.contains(key) {
+                    format!(" (or {key}_FILE)")
+                } else {
+                    String::new()
+                };
+                problems.push(format!("  • {key}{file_form} is missing or empty{source}"));
+            }
             Some(v) if INSECURE_DEFAULTS.contains(&v) => {
                 problems.push(format!("  • {key} is still a dev default ({v}){source}"))
             }
@@ -289,7 +306,126 @@ fn prod_env_problems(
             _ => {}
         }
     }
+
+    // Compose interpolates this one, so the shell's value wins here too.
+    let secrets_dir = shell("SECRETS_DIR").or_else(|| file.get("SECRETS_DIR").cloned());
+    for name in secret::NAMES {
+        let setting = format!("{name}_FILE");
+        let Some(path) = in_file(&setting) else {
+            continue;
+        };
+        if in_file(name).is_some() {
+            problems.push(format!(
+                "  • both {name} and {setting} are set: set one of them"
+            ));
+        } else if let Err(problem) = check_secret_file(name, path, secrets_dir.as_deref(), root) {
+            problems.push(format!("  • {setting}: {problem}"));
+        }
+    }
     problems
+}
+
+/// Where Compose mounts `SECRETS_DIR` in the node.
+const SECRETS_MOUNT: &str = "/run/secrets/";
+
+/// The file on this machine that the node reads at `path`: `SECRETS_DIR`, and
+/// what follows [`SECRETS_MOUNT`] in `path`.
+fn host_secret_path(secrets_dir: Option<&str>, path: &str) -> Result<PathBuf, String> {
+    let rest = Path::new(path.strip_prefix(SECRETS_MOUNT).ok_or_else(|| {
+        format!("the path has to be under {SECRETS_MOUNT}, where Compose mounts SECRETS_DIR")
+    })?);
+    if rest.as_os_str().is_empty()
+        || !rest
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(format!(
+            "the path has to name a file under {SECRETS_MOUNT}, without `..`"
+        ));
+    }
+    let dir = secrets_dir
+        .filter(|dir| !dir.trim().is_empty())
+        .ok_or("set SECRETS_DIR to the folder on this machine that holds the secret files")?;
+    if !Path::new(dir).is_absolute() {
+        // Not repeated: it is no path on this machine, so it may be anything.
+        return Err("SECRETS_DIR has to be an absolute path".to_owned());
+    }
+    Ok(Path::new(dir).join(rest))
+}
+
+/// The secret `name` from `host`, read as the node reads it.
+fn read_host_secret(name: &str, host: &Path) -> Result<String, secret::SecretError> {
+    let setting = format!("{name}_FILE");
+    secret::resolve_required(name, |asked| {
+        (asked == setting).then(|| host.to_string_lossy().into_owned())
+    })
+}
+
+/// Why the node's secret file for `name` is not fit to start on.
+///
+/// The files belong to the user the container runs as, so what `odal` is not
+/// allowed to look at is left for the node to judge.
+fn check_secret_file(
+    name: &str,
+    path: &str,
+    secrets_dir: Option<&str>,
+    root: &Path,
+) -> Result<(), String> {
+    let denied = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    let host = host_secret_path(secrets_dir, path)?;
+    let shown = host.display();
+
+    let dir = Path::new(secrets_dir.unwrap_or_default());
+    match fs::metadata(dir) {
+        Ok(found) if found.is_dir() => {}
+        Err(e) if denied(&e) => return Ok(()),
+        _ => return Err(format!("SECRETS_DIR is not a folder: {}", dir.display())),
+    }
+    if let (Ok(dir), Ok(root)) = (fs::canonicalize(dir), fs::canonicalize(root))
+        && dir.starts_with(&root)
+    {
+        return Err(format!(
+            "SECRETS_DIR has to be outside the install, {}",
+            root.display()
+        ));
+    }
+
+    let found = match fs::metadata(&host) {
+        Ok(found) => found,
+        Err(e) if denied(&e) => return Ok(()),
+        Err(e) => return Err(format!("cannot read {shown}: {e}")),
+    };
+    if !found.is_file() {
+        return Err(format!("{shown} is not a file"));
+    }
+    if found.len() == 0 {
+        return Err(format!("{shown} is empty"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if found.permissions().mode() & 0o007 != 0 {
+            return Err(format!(
+                "other users have access to {shown}: take it away with `chmod o-rwx`"
+            ));
+        }
+    }
+    if fs::File::open(&host).is_err_and(|e| denied(&e)) {
+        return Ok(());
+    }
+    let value = read_host_secret(name, &host).map_err(|e| {
+        // The reader names the setting, which the caller does already.
+        let said = e.to_string();
+        let reason = said
+            .strip_prefix(&format!("{name}_FILE: "))
+            .unwrap_or(&said);
+        format!("{shown}: {reason}")
+    })?;
+    if INSECURE_DEFAULTS.contains(&value.as_str()) {
+        // The value itself is never printed.
+        return Err(format!("{shown} still holds a dev default"));
+    }
+    Ok(())
 }
 
 /// The host of `value` when it names this machine — `localhost` (or a
@@ -318,6 +454,34 @@ fn loopback_host(value: &str) -> Option<String> {
         }
     };
     this_machine.then(|| url.host_str().unwrap_or_default().to_owned())
+}
+
+/// The admin password of an install that keeps it in a file, from
+/// `ADMIN_PASSWORD_FILE` and `SECRETS_DIR` in the shell or else the deployment
+/// `.env`. `None` when no file is named.
+///
+/// # Errors
+/// A file is named and cannot be read from here.
+pub fn admin_password_file() -> Result<Option<String>> {
+    admin_password_from_file(&|key| {
+        std::env::var(key)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| deployment_env_var(key))
+    })
+}
+
+/// [`admin_password_file`] over an arbitrary lookup.
+fn admin_password_from_file(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Option<String>> {
+    let Some(path) = lookup("ADMIN_PASSWORD_FILE").filter(|v| !v.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let host = host_secret_path(lookup("SECRETS_DIR").as_deref(), &path)
+        .map_err(|e| anyhow::anyhow!("ADMIN_PASSWORD_FILE: {e}"))?;
+    // The path on this machine may be shown: it is under `SECRETS_DIR`.
+    read_host_secret("ADMIN_PASSWORD", &host)
+        .with_context(|| format!("reading {}", host.display()))
+        .map(Some)
 }
 
 /// Read a single variable from the deployment `.env` at the install root.
@@ -763,7 +927,7 @@ mod tests {
             "http://0.0.0.0:8003",
             "http://[::]:8003",
         ] {
-            let problems = prod_env_problems(&prod_env_file(local), &no_shell);
+            let problems = prod_env_problems(&prod_env_file(local), &no_shell, no_root());
             assert!(
                 problems.iter().any(|p| p.contains("RESOLVER_BASE_URL")),
                 "{local} passed: {problems:?}"
@@ -776,7 +940,7 @@ mod tests {
             "http://192.0.2.10:8003",
             "http://[2001:db8::10]:8003",
         ] {
-            let problems = prod_env_problems(&prod_env_file(public), &no_shell);
+            let problems = prod_env_problems(&prod_env_file(public), &no_shell, no_root());
             assert!(problems.is_empty(), "{public} was refused: {problems:?}");
         }
     }
@@ -791,7 +955,7 @@ mod tests {
 
         let laptop_in_shell =
             |key: &str| (key == "RESOLVER_BASE_URL").then(|| "http://localhost:8003".to_owned());
-        let problems = prod_env_problems(&file, &laptop_in_shell);
+        let problems = prod_env_problems(&file, &laptop_in_shell, no_root());
         assert!(
             problems
                 .iter()
@@ -800,7 +964,7 @@ mod tests {
         );
 
         let weak_admin_in_shell = |key: &str| (key == "ADMIN_PASSWORD").then(|| "admin".to_owned());
-        let problems = prod_env_problems(&file, &weak_admin_in_shell);
+        let problems = prod_env_problems(&file, &weak_admin_in_shell, no_root());
         assert!(
             problems.iter().any(|p| p.contains("ADMIN_PASSWORD")),
             "a shell-exported dev default passed: {problems:?}"
@@ -810,8 +974,304 @@ mod tests {
         // laptop value left in the file, because the shell's is what is used.
         let public_in_shell =
             |key: &str| (key == "RESOLVER_BASE_URL").then(|| "https://dpp.acme.example".to_owned());
-        let problems = prod_env_problems(&prod_env_file("http://localhost:8003"), &public_in_shell);
+        let problems = prod_env_problems(
+            &prod_env_file("http://localhost:8003"),
+            &public_in_shell,
+            no_root(),
+        );
         assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    /// An install root for the tests that give no file.
+    fn no_root() -> &'static Path {
+        Path::new("/nonexistent/install")
+    }
+
+    // ── Secrets given as files ──────────────────────────────────────────────
+
+    /// An install, a secrets folder outside it, and a `.env` that names the
+    /// key-store passphrase and the admin password in files there.
+    struct FromFiles {
+        root: tempfile::TempDir,
+        secrets: tempfile::TempDir,
+        env: HashMap<String, String>,
+        admin_password: String,
+    }
+
+    /// A value made up for one run.
+    fn generated() -> String {
+        uuid::Uuid::now_v7().simple().to_string()
+    }
+
+    impl FromFiles {
+        fn new() -> Self {
+            let root = tempfile::TempDir::new().unwrap();
+            let secrets = tempfile::TempDir::new().unwrap();
+            let mut env = prod_env_file("https://dpp.acme.example");
+            env.remove("KEY_STORE_PASSPHRASE");
+            env.remove("ADMIN_PASSWORD");
+            env.insert(
+                "SECRETS_DIR".into(),
+                secrets.path().to_str().unwrap().to_owned(),
+            );
+            let mut this = Self {
+                root,
+                secrets,
+                env,
+                admin_password: generated(),
+            };
+            for (setting, name, value) in [
+                (
+                    "KEY_STORE_PASSPHRASE_FILE",
+                    "key_store_passphrase",
+                    generated(),
+                ),
+                (
+                    "ADMIN_PASSWORD_FILE",
+                    "admin_password",
+                    this.admin_password.clone(),
+                ),
+            ] {
+                this.write(name, &format!("{value}\n"));
+                this.set(setting, &format!("/run/secrets/{name}"));
+            }
+            this
+        }
+
+        fn set(&mut self, key: &str, value: &str) {
+            self.env.insert(key.to_owned(), value.to_owned());
+        }
+
+        fn write(&self, name: &str, content: &str) -> PathBuf {
+            let path = self.secrets.path().join(name);
+            fs::write(&path, content).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            path
+        }
+
+        fn problems(&self) -> Vec<String> {
+            prod_env_problems(&self.env, &no_shell, self.root.path())
+        }
+
+        /// The one problem there is, which has to name each of `words`.
+        fn refused_for(&self, words: &[&str]) -> String {
+            let problems = self.problems();
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            for word in words {
+                assert!(problems[0].contains(word), "no {word:?} in {problems:?}");
+            }
+            problems[0].clone()
+        }
+    }
+
+    #[test]
+    fn the_two_required_secrets_may_be_given_as_files() {
+        let setup = FromFiles::new();
+        assert!(setup.problems().is_empty(), "{:?}", setup.problems());
+    }
+
+    #[test]
+    fn a_secret_set_both_ways_is_a_problem_that_names_both() {
+        let mut setup = FromFiles::new();
+        setup.set("ADMIN_PASSWORD", &generated());
+        setup.refused_for(&["both ADMIN_PASSWORD and ADMIN_PASSWORD_FILE"]);
+    }
+
+    /// Compose mounts `SECRETS_DIR` there and nothing else of the host's.
+    #[test]
+    fn a_secret_file_outside_run_secrets_is_refused() {
+        // The last is the secret itself, put where its path belongs.
+        let secret = generated();
+        for outside in [
+            "/etc/odal/passphrase",
+            "run/secrets/x",
+            "/run/secretsx/y",
+            &secret,
+        ] {
+            let mut setup = FromFiles::new();
+            setup.set("KEY_STORE_PASSPHRASE_FILE", outside);
+            let problem = setup.refused_for(&["KEY_STORE_PASSPHRASE_FILE", "/run/secrets/"]);
+            assert!(!problem.contains(outside), "{problem}");
+        }
+    }
+
+    #[test]
+    fn a_secret_path_with_two_dots_is_refused() {
+        let mut setup = FromFiles::new();
+        setup.set("KEY_STORE_PASSPHRASE_FILE", "/run/secrets/../secrets/x");
+        setup.refused_for(&["KEY_STORE_PASSPHRASE_FILE", ".."]);
+    }
+
+    #[test]
+    fn the_secrets_folder_has_to_be_set_absolute_existing_and_outside_the_install() {
+        // Both secrets are in files, so both are refused.
+        let refused = |setup: &FromFiles, said: &str| {
+            let problems = setup.problems();
+            assert!(
+                problems.len() == 2 && problems.iter().all(|p| p.contains(said)),
+                "{said:?}: {problems:?}"
+            );
+        };
+        for (value, said) in [
+            (None, "set SECRETS_DIR"),
+            (Some(""), "set SECRETS_DIR"),
+            (Some("relative-folder"), "absolute"),
+            (Some("/nonexistent/secrets"), "not a folder"),
+        ] {
+            let mut setup = FromFiles::new();
+            match value {
+                Some(value) => setup.set("SECRETS_DIR", value),
+                None => {
+                    setup.env.remove("SECRETS_DIR");
+                }
+            }
+            refused(&setup, said);
+            // What is not a path on this machine may be a secret put there.
+            assert!(
+                !setup.problems().join("").contains("relative-folder"),
+                "{value:?}"
+            );
+        }
+
+        let mut setup = FromFiles::new();
+        let inside = setup.root.path().join("secrets");
+        fs::create_dir(&inside).unwrap();
+        setup.set("SECRETS_DIR", inside.to_str().unwrap());
+        refused(&setup, "outside the install");
+    }
+
+    #[test]
+    fn a_secret_that_is_missing_is_asked_for_in_either_form() {
+        let mut env = prod_env_file("https://dpp.acme.example");
+        env.remove("KEY_STORE_PASSPHRASE");
+        env.remove("ADMIN_PASSWORD");
+        env.remove("DATABASE_APP_PASS");
+        let problems = prod_env_problems(&env, &no_shell, no_root());
+        assert_eq!(
+            problems,
+            [
+                "  • DATABASE_APP_PASS is missing or empty",
+                "  • KEY_STORE_PASSPHRASE (or KEY_STORE_PASSPHRASE_FILE) is missing or empty",
+                "  • ADMIN_PASSWORD (or ADMIN_PASSWORD_FILE) is missing or empty",
+            ]
+        );
+    }
+
+    #[test]
+    fn compose_takes_the_secrets_folder_from_the_shell_over_the_env_file() {
+        let mut setup = FromFiles::new();
+        let right = setup.env["SECRETS_DIR"].clone();
+        setup.set("SECRETS_DIR", "/nonexistent/secrets");
+        let shell = |key: &str| (key == "SECRETS_DIR").then(|| right.clone());
+        let problems = prod_env_problems(&setup.env, &shell, setup.root.path());
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn a_missing_secret_file_is_a_problem() {
+        let mut setup = FromFiles::new();
+        setup.set("KEY_STORE_PASSPHRASE_FILE", "/run/secrets/absent");
+        setup.refused_for(&["KEY_STORE_PASSPHRASE_FILE", "absent"]);
+    }
+
+    #[test]
+    fn a_secret_file_that_is_a_folder_is_a_problem() {
+        let mut setup = FromFiles::new();
+        fs::create_dir(setup.secrets.path().join("folder")).unwrap();
+        setup.set("KEY_STORE_PASSPHRASE_FILE", "/run/secrets/folder");
+        setup.refused_for(&["KEY_STORE_PASSPHRASE_FILE", "not a file"]);
+    }
+
+    #[test]
+    fn an_empty_secret_file_is_a_problem() {
+        for empty in ["", "\n"] {
+            let setup = FromFiles::new();
+            setup.write("key_store_passphrase", empty);
+            setup.refused_for(&["KEY_STORE_PASSPHRASE_FILE", "empty"]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_file_other_users_can_read_is_a_problem() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for mode in [0o604, 0o602, 0o601] {
+            let setup = FromFiles::new();
+            let path = setup.write("admin_password", &generated());
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            setup.refused_for(&["ADMIN_PASSWORD_FILE", "other users"]);
+        }
+    }
+
+    #[test]
+    fn a_sample_value_in_a_file_is_refused_and_not_printed() {
+        let setup = FromFiles::new();
+        setup.write("key_store_passphrase", "dev-passphrase-change-in-prod\n");
+        let problem = setup.refused_for(&["KEY_STORE_PASSPHRASE_FILE", "dev default"]);
+        assert!(
+            !problem.contains("dev-passphrase-change-in-prod"),
+            "{problem}"
+        );
+    }
+
+    /// The secrets belong to the user the container runs as. `odal`, run by
+    /// another, leaves them to the node.
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_file_odal_may_not_read_is_not_a_problem() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let setup = FromFiles::new();
+        let path = setup.write("admin_password", &generated());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(setup.problems().is_empty(), "{:?}", setup.problems());
+        fs::set_permissions(setup.secrets.path(), fs::Permissions::from_mode(0o000)).unwrap();
+        let problems = setup.problems();
+        fs::set_permissions(setup.secrets.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn every_setting_with_a_file_form_is_held_to_the_same_rules() {
+        for name in dpp_common::secret::NAMES {
+            let mut setup = FromFiles::new();
+            setup.env.remove(name);
+            setup.set(&format!("{name}_FILE"), "/elsewhere/secret");
+            let problems = setup.problems();
+            assert!(
+                problems.iter().any(|p| p.contains(&format!("{name}_FILE"))),
+                "{name}: {problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_admin_password_is_found_in_the_file_on_the_host() {
+        let setup = FromFiles::new();
+        let lookup = |key: &str| setup.env.get(key).cloned();
+        let found = admin_password_from_file(&lookup).unwrap();
+        assert_eq!(found.as_ref(), Some(&setup.admin_password));
+        assert!(admin_password_from_file(&|_| None).unwrap().is_none());
+
+        let absent = |key: &str| match key {
+            "ADMIN_PASSWORD_FILE" => Some("/run/secrets/absent".to_owned()),
+            other => setup.env.get(other).cloned(),
+        };
+        let refused = format!("{:#}", admin_password_from_file(&absent).unwrap_err());
+        assert!(refused.contains("ADMIN_PASSWORD_FILE"), "{refused}");
+        // The place on this machine, which is what the operator can look at.
+        let host = setup.secrets.path().join("absent");
+        assert!(refused.contains(host.to_str().unwrap()), "{refused}");
+
+        let secret = generated();
+        let pasted = |key: &str| (key == "ADMIN_PASSWORD_FILE").then(|| secret.clone());
+        let refused = format!("{:#}", admin_password_from_file(&pasted).unwrap_err());
+        assert!(!refused.contains(&secret), "{refused}");
     }
 
     /// Re-running `odal init` on a configured install must not overwrite an
@@ -944,7 +1404,11 @@ mod tests {
         let (node, _) = from_node
             .split_once("\n  resolver:\n")
             .expect("the resolver follows the node");
-        for blanked in ["DATABASE_MIGRATE_URL: \"\"", "DATABASE_POSTGRES_PASS: \"\""] {
+        for blanked in [
+            "DATABASE_MIGRATE_URL: \"\"",
+            "DATABASE_MIGRATE_URL_FILE: \"\"",
+            "DATABASE_POSTGRES_PASS: \"\"",
+        ] {
             assert!(node.contains(blanked), "the node is not given {blanked}");
         }
         assert!(

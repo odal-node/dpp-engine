@@ -9,6 +9,7 @@ use reqwest::StatusCode;
 use crate::{
     config::Config,
     core::{
+        infra::admin_password_file,
         onboarding::{NodeStateRejected, action_bootstrap, action_node_state, bootstrap_key_name},
         types::BootstrapParams,
     },
@@ -32,7 +33,10 @@ pub async fn run_bootstrap(
     let user = from_flag_or_env(admin_user, "ADMIN_USERNAME", "Admin username")?;
     // `--admin-pass -` reads the password from stdin; a literal value warns.
     let admin_pass = crate::credentials::resolve_secret_arg(admin_pass, "set `$ADMIN_PASSWORD`")?;
-    let pass = from_flag_or_env(admin_pass, "ADMIN_PASSWORD", "Admin password")?;
+    let pass = match from_flag_or_env(admin_pass, "ADMIN_PASSWORD", "Admin password") {
+        Ok(pass) => pass,
+        Err(missing) => admin_password_file()?.ok_or(missing)?,
+    };
     let admin = local_admin_client(&cfg.vault_url, &user, &pass)?;
 
     // Idempotency guard: refuse to re-bootstrap a node that is already claimed.

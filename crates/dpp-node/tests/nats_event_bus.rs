@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use async_nats::jetstream::{self, consumer};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use testcontainers::{
     GenericImage, ImageExt,
     core::{WaitFor, ports::ContainerPort},
@@ -22,10 +23,17 @@ use dpp_node::infra::nats_event_bus::NatsEventBus;
 
 /// Spin up a NATS container with JetStream enabled.
 async fn start_nats() -> (String, testcontainers::ContainerAsync<GenericImage>) {
+    start_nats_with(&[]).await
+}
+
+/// [`start_nats`], with further server arguments.
+async fn start_nats_with(
+    arguments: &[&str],
+) -> (String, testcontainers::ContainerAsync<GenericImage>) {
     let image = GenericImage::new("nats", "2")
         .with_exposed_port(ContainerPort::Tcp(4222))
         .with_wait_for(WaitFor::message_on_stderr("Server is ready"))
-        .with_cmd(["--jetstream"]);
+        .with_cmd(["--jetstream"].into_iter().chain(arguments.iter().copied()));
 
     let container = image.start().await.expect("NATS container start failed");
     let port = container.get_host_port_ipv4(4222).await.expect("get port");
@@ -197,4 +205,39 @@ async fn event_envelope_uses_camel_case_on_wire() {
         "must use camelCase: operatorId"
     );
     assert!(raw.get("event_id").is_none(), "snake_case must NOT appear");
+}
+
+/// A value made up for one run, holding characters that an address has to carry
+/// escaped.
+fn generated_secret() -> String {
+    format!("{}@/%", uuid::Uuid::new_v4().simple())
+}
+
+fn escaped(value: &str) -> String {
+    utf8_percent_encode(value, NON_ALPHANUMERIC).to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_and_password_in_the_address_log_in() {
+    let password = generated_secret();
+    let (url, _container) = start_nats_with(&["--user", "odal", "--pass", &password]).await;
+    let login = format!("nats://odal:{}@", escaped(&password));
+    let url = url.replace("nats://", &login);
+
+    NatsEventBus::connect(&url, Duration::from_secs(60))
+        .await
+        .expect("logged in");
+}
+
+/// NATS writes a token where a user would stand.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_in_the_address_logs_in() {
+    let token = generated_secret();
+    let (url, _container) = start_nats_with(&["--auth", &token]).await;
+    let login = format!("nats://{}@", escaped(&token));
+    let url = url.replace("nats://", &login);
+
+    NatsEventBus::connect(&url, Duration::from_secs(60))
+        .await
+        .expect("logged in");
 }

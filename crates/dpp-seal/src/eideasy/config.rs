@@ -3,12 +3,13 @@
 //! The HMAC key is an operator-supplied, node-wide credential for one outbound
 //! service, needed at boot and never created at runtime — the same category as
 //! `EU_REGISTRY_CLIENT_SECRET` and `MTLS_PROXY_SHARED_SECRET`, and delivered the
-//! same way (the node's `.env`, mode 600). It is deliberately not
+//! same way (see [`dpp_common::secret`]). It is deliberately not
 //! in the key store, which holds Ed25519 key pairs for DID publication, and not
 //! in Postgres, which would put a live signing credential in every backup.
 
 use std::time::Duration;
 
+use dpp_common::secret;
 use zeroize::Zeroizing;
 
 use crate::error::SealError;
@@ -76,6 +77,8 @@ pub const ENV_GROUP: &str = "SEAL_EIDEASY_*";
 const ENV_BASE_URL: &str = "SEAL_EIDEASY_BASE_URL";
 const ENV_CLIENT_ID: &str = "SEAL_EIDEASY_CLIENT_ID";
 const ENV_HMAC_KEY: &str = "SEAL_EIDEASY_HMAC_KEY";
+/// The file form of [`ENV_HMAC_KEY`].
+const ENV_HMAC_KEY_FILE: &str = "SEAL_EIDEASY_HMAC_KEY_FILE";
 /// The profile override.
 ///
 /// Public because the composition root needs to know whether the operator set
@@ -86,7 +89,7 @@ pub const ENV_SIGNATURE_PROFILE: &str = "SEAL_EIDEASY_SIGNATURE_PROFILE";
 
 /// Whether any variable of this backend's group is set.
 pub fn any_env_set(get: &impl Fn(&str) -> Option<String>) -> bool {
-    [ENV_BASE_URL, ENV_CLIENT_ID, ENV_HMAC_KEY]
+    [ENV_BASE_URL, ENV_CLIENT_ID, ENV_HMAC_KEY, ENV_HMAC_KEY_FILE]
         .iter()
         .any(|n| get(n).is_some_and(|v| !v.trim().is_empty()))
 }
@@ -108,7 +111,7 @@ impl EideasyConfig {
     /// When a second backend lands this becomes a dispatch on
     /// [`SEAL_PROVIDER`]; the shape is here so that change is additive.
     pub fn from_env() -> Result<Self, SealError> {
-        Self::resolve(|name| std::env::var(name).ok())
+        Self::resolve(secret::env_lookup)
     }
 
     /// The whole of [`Self::from_env`]'s logic, over an arbitrary lookup.
@@ -128,7 +131,10 @@ impl EideasyConfig {
 
         let base_url = read(ENV_BASE_URL);
         let client_id = read(ENV_CLIENT_ID);
-        let hmac_key = read(ENV_HMAC_KEY);
+        // The value of the variable, or of the file its `_FILE` form names.
+        let hmac_key = secret::resolve(ENV_HMAC_KEY, &get)
+            .map_err(|e| SealError::Config(e.to_string()))?
+            .map(|v| v.trim().to_owned());
         let missing: Vec<&str> = [
             (ENV_BASE_URL, &base_url),
             (ENV_CLIENT_ID, &client_id),

@@ -17,10 +17,12 @@
 //! and logs reconnection events. The JetStream context remains valid
 //! across reconnects — no re-establishment is needed.
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 use async_nats::jetstream::{self, stream};
 use dpp_common::event::{DppEvent, EventBus, EventBusError};
+use percent_encoding::percent_decode_str;
+use url::Url;
 
 /// Maximum number of publish retry attempts during transient NATS disruptions.
 const MAX_PUBLISH_RETRIES: u32 = 3;
@@ -41,10 +43,13 @@ impl NatsEventBus {
     /// state changes (disconnect, reconnect, slow consumer warnings).
     ///
     /// # Arguments
-    /// * `nats_url` — e.g. `"nats://localhost:4222"`
+    /// * `nats_url` — e.g. `"nats://localhost:4222"`. A user and password in it,
+    ///   or a token where a user would stand, log the node in; a character that
+    ///   an address cannot hold is percent-encoded.
     /// * `max_age`  — retention period for events (default: 7 days)
     pub async fn connect(nats_url: &str, max_age: Duration) -> Result<Self, EventBusError> {
-        let client = async_nats::ConnectOptions::new()
+        let (login, address) = split_login(nats_url)?;
+        let options = async_nats::ConnectOptions::new()
             .retry_on_initial_connect()
             .event_callback(|event| async move {
                 match event {
@@ -64,8 +69,14 @@ impl NatsEventBus {
                         tracing::debug!(?event, "NATS connection event");
                     }
                 }
-            })
-            .connect(nats_url)
+            });
+        let options = match login {
+            Login::Anonymous => options,
+            Login::Token(token) => options.token(token),
+            Login::UserAndPassword(user, password) => options.user_and_password(user, password),
+        };
+        let client = options
+            .connect(address)
             .await
             .map_err(|e| EventBusError::ConnectionLost(format!("NATS connect failed: {e}")))?;
 
@@ -162,5 +173,130 @@ impl EventBus for NatsEventBus {
         Err(EventBusError::PublishFailed(
             last_err.unwrap_or_else(|| "unknown publish error".into()),
         ))
+    }
+}
+
+/// What the user part of a NATS address says to log in with.
+#[derive(PartialEq)]
+enum Login {
+    Anonymous,
+    Token(String),
+    UserAndPassword(String, String),
+}
+
+/// What `address` logs in with, and the address without it.
+///
+/// The library does not log in with what an address carries, and it writes the
+/// address it connects to into its log, password included. So the two are
+/// parted before it sees either.
+///
+/// # Errors
+/// An address that cannot be read. The error does not repeat it.
+fn split_login(address: &str) -> Result<(Login, String), EventBusError> {
+    let unreadable = || EventBusError::ConnectionLost("the NATS address cannot be read".into());
+    // As the library reads an address: without a scheme it is `nats://`.
+    let mut url = if address.contains("://") {
+        Url::parse(address)
+    } else {
+        Url::parse(&format!("nats://{address}"))
+    }
+    .map_err(|_| unreadable())?;
+    let decode = |part: &str| {
+        percent_decode_str(part)
+            .decode_utf8()
+            .map(Cow::into_owned)
+            .map_err(|_| unreadable())
+    };
+    let user = decode(url.username())?;
+    let login = match url.password() {
+        Some(password) => Login::UserAndPassword(user, decode(password)?),
+        None if !user.is_empty() => Login::Token(user),
+        // An `@` that did not end a user part: a `/`, `#` or `?` before it was
+        // not escaped, and the library would be given the secret as written.
+        None if address.contains('@') => return Err(unreadable()),
+        None => return Ok((Login::Anonymous, address.to_owned())),
+    };
+    url.set_username("")
+        .and_then(|()| url.set_password(None))
+        .map_err(|()| unreadable())?;
+    Ok((login, url.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+
+    fn split(address: &str) -> (Login, String) {
+        split_login(address).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// A value made up for one run.
+    fn generated() -> String {
+        uuid::Uuid::new_v4().simple().to_string()
+    }
+
+    fn escaped(value: &str) -> String {
+        utf8_percent_encode(value, NON_ALPHANUMERIC).to_string()
+    }
+
+    #[test]
+    fn the_login_is_taken_out_of_the_address_and_unescaped() {
+        // With the characters that an address has to hold escaped.
+        let secret = format!("{}@/%", generated());
+        let written = escaped(&secret);
+        for (address, login, left) in [
+            (
+                format!("nats://odal:{written}@nats:4222"),
+                Login::UserAndPassword("odal".into(), secret.clone()),
+                "nats://nats:4222",
+            ),
+            (
+                format!("odal:{written}@nats:4222"),
+                Login::UserAndPassword("odal".into(), secret.clone()),
+                "nats://nats:4222",
+            ),
+            (
+                format!("tls://{written}@nats:4222"),
+                Login::Token(secret.clone()),
+                "tls://nats:4222",
+            ),
+        ] {
+            let (got, address_left) = split(&address);
+            assert!(got == login, "{left}");
+            assert_eq!(address_left, left);
+        }
+    }
+
+    #[test]
+    fn an_address_without_a_user_is_left_as_written() {
+        for address in ["nats://nats:4222", "localhost:4222", "nats"] {
+            let (login, left) = split(address);
+            assert!(login == Login::Anonymous, "{address}");
+            assert_eq!(left, address);
+        }
+    }
+
+    /// Among them a password whose `/`, `#` or `?` was not escaped: what
+    /// follows would be read as something other than a login, and be written
+    /// into the log with the address.
+    #[test]
+    fn an_address_that_cannot_be_read_is_refused_without_repeating_it() {
+        let secret = generated();
+        for address in [
+            format!("nats://odal:{secret}/x@nats:4222"),
+            format!("nats://odal:1#{secret}@nats:4222"),
+            format!("nats://{secret}?x@nats:4222"),
+            format!("nats://odal:{secret}%ff@nats:4222"),
+            format!("nats://{secret}@"),
+            format!("nats://[{secret}"),
+        ] {
+            let message = match split_login(&address) {
+                Ok((_, left)) => panic!("an address was read, leaving {left}"),
+                Err(e) => e.to_string(),
+            };
+            assert!(!message.contains(&secret), "{message}");
+            assert!(!message.contains("nats://"), "{message}");
+        }
     }
 }

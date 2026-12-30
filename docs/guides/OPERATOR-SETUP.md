@@ -45,11 +45,17 @@ ADMIN_PASSWORD=<random>
 
 `openssl rand -base64 32` produces suitable values.
 
+For production, keep `KEY_STORE_PASSPHRASE` and `ADMIN_PASSWORD` out of `.env`: let a
+secret store hand them to the node as files, with `SECRETS_DIR`,
+`KEY_STORE_PASSPHRASE_FILE` and `ADMIN_PASSWORD_FILE`. See
+[Where the secrets come from](../ops/PRODUCTION-RUNBOOK.md#where-the-secrets-come-from).
+
 `RESOLVER_BASE_URL` is printed into every QR code at publish time and cannot be
 changed afterwards. Set it to the resolver you will run before you publish anything.
 
 A `prod` profile runs a secrets preflight before `odal up` and refuses known
-development values: `admin`, `dev_only_password` and `change_me_in_env`.
+development values: `admin`, `dev_only_password` and `change_me_in_env`. A secret given as
+a file is checked too: the file has to exist, hold something and be closed to other users.
 
 ## 2. Start
 
@@ -71,7 +77,7 @@ the node migrates when it starts.
 ## 3. Onboard
 
 ```bash
-export ADMIN_USERNAME=… ADMIN_PASSWORD=…
+export ADMIN_USERNAME=… ADMIN_PASSWORD=…   # without the password if .env names its file
 odal --profile prod bootstrap
 odal --profile prod operator set --legal-name "Example GmbH" --country DE \
   --address "Musterstrasse 1, 10115 Berlin" --contact-email ops@example.com
@@ -308,7 +314,7 @@ docker run --rm -v odal-node_node-data:/data -v "$PWD":/backup alpine \
   tar czf /backup/node-data.tar.gz -C /data .
 ```
 
-Store the key store backup encrypted, and keep `KEY_STORE_PASSPHRASE` separately: the
+Store the key store backup encrypted, and keep the passphrase separately: the
 file is useless without it. Without the key store you cannot sign new passports or
 re-sign existing ones.
 

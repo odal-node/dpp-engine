@@ -193,12 +193,13 @@ refused, since a limit that was never exceeded is untested.
 | Variable | Required | Guidance |
 |---|---|---|
 | `DATABASE_POSTGRES_PASS`, `DATABASE_APP_PASS` | Yes | 32+ random characters each |
-| `KEY_STORE_PASSPHRASE` | Yes | Generated; kept in a password manager and in a sealed offline copy. Losing it loses the signing identity |
+| `KEY_STORE_PASSPHRASE_FILE` | Yes, or the value itself in `KEY_STORE_PASSPHRASE` | The passphrase is generated and kept in the secret store and in a sealed offline copy. Losing it loses the signing identity. See [Where the secrets come from](#where-the-secrets-come-from) |
+| `SECRETS_DIR` | With any `..._FILE` | The folder on the host that the secret store fills. The node sees it as `/run/secrets` |
 | `DID_WEB_BASE_URL` | Yes | `https://api.operator.example` |
 | `RESOLVER_BASE_URL` | Yes | `https://dpp.operator.example` |
 | `SIGNING_KEY_ALGORITHM` | No | `EdDSA` (default), `ES256`, `ES384` or `ES512`: the algorithm of the key the node generates the first time its key store has none. It never changes an existing key; use a rotation. A key store that holds an EC key does not open in a build from before dpp-core 0.25.0, so choosing any ES algorithm ends the option of rolling the node back past that release |
 | `KEY_STORE_PATH` | Set by Compose | Leave it on the `node-data` volume; anywhere else, a container recreate generates a new key |
-| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | For onboarding | Remove them once API keys exist, unless you want the recovery path available |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD_FILE` (or `ADMIN_PASSWORD`) | For onboarding | Remove them once API keys exist, unless you want the recovery path available |
 | `ODAL_VERSION` | Yes | A release number without the tag's `v` (tag `v0.14.0` is image `0.14.0`). Never `latest`. Record the image digest you deploy, and pin the PostgreSQL image digest too |
 | `NODE_PROFILE` | No | Leave unset (`development`) until every required trust port can be live. A value that is not exactly `development`, `sandbox` or `production` stops the node at boot |
 | `TRUST_FORWARDED_FOR` | For the reference proxy | `true`, so the resolver rate-limits each visitor and not the proxy. Only with the resolver bound to loopback and a proxy that sets `X-Forwarded-For`; see [Limiting request rates](#limiting-request-rates) |
@@ -210,7 +211,65 @@ refused, since a limit that was never exceeded is untested.
 | `DATABASE_MIGRATE_URL` | Set by Compose | For the `migrate` service only, which applies the migrations and exits before the node starts. The node is given neither this nor `DATABASE_POSTGRES_PASS`, so it holds only the application role. For a database outside this Compose file, run `dpp-node migrate` with it set |
 | `CORS_ALLOWED_ORIGINS` | No | Only a browser front end's origin |
 | `SEAL_*` | No | Sealing is experimental. Leave it unset, or use `SEAL_PROVIDER=local` to exercise the seal paths with clearly unqualified seals |
-| `EU_REGISTRY_*`, `BACKUP_S3_*`, `SNAPSHOT_*` | No | Leave unset until the service exists; see `.env.example` |
+| `EU_REGISTRY_*`, `BACKUP_S3_*`, `SNAPSHOT_*` | No | Leave unset until the service exists; see `.env.example`. Give their secrets as files too |
+
+#### Where the secrets come from
+
+In production the secrets come from a secret store, a system of its own that keeps them,
+controls who reads them and records it. `.env` then holds no secret but the two passwords
+of the bundled database. Values in `.env`, or plain files on the VM's disk, are for a
+test or one small machine: whoever copies the disk has the passphrase and the key store
+it protects.
+
+The store hands a secret to the node as a file. Every secret setting can name one:
+`KEY_STORE_PASSPHRASE_FILE` in place of `KEY_STORE_PASSPHRASE`, and so on for each
+setting that [`.env.example`](../../.env.example) lists.
+
+```bash
+# .env
+SECRETS_DIR=/run/odal-secrets
+KEY_STORE_PASSPHRASE_FILE=/run/secrets/key_store_passphrase
+ADMIN_PASSWORD_FILE=/run/secrets/admin_password
+```
+
+`SECRETS_DIR` is the folder on the host, and the node sees it as `/run/secrets`,
+read-only. No other container gets it. What the folder needs:
+
+- **It is in memory.** `/run` is on a systemd distribution, so the folder is gone after a
+  reboot. Let systemd make it at every boot, before Docker starts:
+
+  ```bash
+  echo 'd /run/odal-secrets 0700 1000 1000' | sudo tee /etc/tmpfiles.d/odal-secrets.conf
+  sudo systemd-tmpfiles --create odal-secrets.conf
+  ```
+
+  Until the store has filled it, the node stops with a message and Docker starts it again.
+- **The node's user can read it, and nobody else.** In the container the node runs as user
+  1000, so each file belongs to user 1000 and has mode `0400`.
+- **It is outside the install directory**, so that a copy of the install holds no secret.
+
+What can fill it: the agent of a secret store such as OpenBao or HashiCorp Vault, which
+writes files and renews them, or a systemd unit that decrypts credentials with
+`systemd-creds`. On Kubernetes the Secrets Store CSI driver mounts the files into the pod,
+and there you set the `..._FILE` paths yourself and need no `SECRETS_DIR`.
+
+`odal` never writes a secret. `odal up` on a `prod` profile checks the files before it
+starts anything: that they exist, are not empty, are closed to other users and hold no
+sample value. What the user who runs `odal` may not read is left for the node to refuse.
+The node reads the files once, as it starts. After changing one, restart the node.
+
+A node does not start when a setting is given both ways or its file cannot be used, and
+the message names the setting. It never runs on without the secret.
+
+**A database, NATS or Redis outside this Compose file:** the file sets `DATABASE_URL`,
+`NATS_URL` and `REDIS_URL` itself, so the file form in `.env` would be the second one and
+stop the start. Replace the line in the Compose file instead, for example by
+`DATABASE_URL_FILE: /run/secrets/database_url`. Give the `migrate` service its own login,
+which the node must not have. The resolver needs its own secrets folder for
+`REDIS_URL_FILE`, mounted as the node's is.
+
+**What this does not solve:** once the node runs, the unlocked signing key is in its
+memory. See [Key custody](#key-custody).
 
 ### 5. First start
 
@@ -281,8 +340,8 @@ Back up these together, and off the VM:
   [Upgrading with plugins installed](#upgrading-with-plugins-installed).
 
 Send them to versioned object storage with a retention period. Never store
-`KEY_STORE_PASSPHRASE` beside them. Redis and NATS hold caches and replayable events;
-leave them out.
+the key-store passphrase, or anything from `SECRETS_DIR`, beside them: the secret store has
+its own backup. Redis and NATS hold caches and replayable events; leave them out.
 
 **Restore monthly** on a scratch VM: restore the dump, the key store and any
 plugins, start the node, and check that an old passport still resolves and verifies. Aim
@@ -798,21 +857,22 @@ your DNS. Protect the domain accordingly:
 
 ### Key custody
 
-Decide and write down who holds `KEY_STORE_PASSPHRASE`:
+Decide and write down who holds the key-store passphrase:
 
 - **The operator holds it** and enters it at provisioning. Whoever runs the VM cannot
   sign without them.
-- **The administrator holds it** in a password manager, with a sealed offline copy.
+- **The administrator holds it** in the secret store, with a sealed offline copy.
 
 Either way, the custody arrangement belongs in the operator's records.
 
 What protects the key while the node runs:
 
 - The key store is an encrypted file (AES-256-GCM, key derived from the passphrase
-  with Argon2id). The node reads the passphrase from the `KEY_STORE_PASSPHRASE`
-  environment variable and nowhere else, so anyone who can read the node's
-  environment (`docker inspect`, the Compose file, a copy of `.env`) holds the
-  passphrase, and the encrypted file plus the passphrase is the signing identity.
+  with Argon2id). The encrypted file plus the passphrase is the signing identity.
+- Given as a file from a secret store, the passphrase is in no copy of `.env`, not in
+  `docker inspect` and not in the node's environment
+  ([Where the secrets come from](#where-the-secrets-come-from)). Given as
+  `KEY_STORE_PASSPHRASE`, it is in all three, and anyone who can read one of them has it.
 - Keep `.env` readable by the deploy user only (mode `0600`), keep it out of
   version control, and keep it out of any backup that leaves the host. Back up the
   key store file and the passphrase separately.
@@ -825,7 +885,8 @@ What protects the key while the node runs:
 - [ ] Hostnames and the DID origin decided
 - [ ] VM hardened; node and resolver bound to loopback
 - [ ] TLS live on both hosts; `/.well-known/did.json` reachable publicly
-- [ ] `.env` complete, `chmod 600`, secrets in a manager with a sealed offline copy
+- [ ] `.env` complete, `chmod 600`; secrets in a secret store that hands them to the node
+      as files, with a sealed offline copy
 - [ ] `ODAL_VERSION` and the PostgreSQL image pinned; digests recorded
 - [ ] First start green
 - [ ] All seven go-live checks recorded

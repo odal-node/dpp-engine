@@ -38,7 +38,7 @@ pub enum SealProvider {
 impl SealProvider {
     /// Read the selection from the process environment.
     pub fn from_env() -> Result<Self, SealError> {
-        Self::resolve(|name| std::env::var(name).ok())
+        Self::resolve(dpp_common::secret::env_lookup)
     }
 
     /// The whole of [`Self::from_env`]'s logic over an arbitrary lookup.

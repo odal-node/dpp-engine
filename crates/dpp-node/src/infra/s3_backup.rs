@@ -23,12 +23,17 @@
 //! | `BACKUP_S3_ENDPOINT`          | No       | real AWS      |
 //! | `BACKUP_S3_REGION`            | No       | `us-east-1`   |
 //!
+//! The secret access key may instead be given as
+//! `BACKUP_S3_SECRET_ACCESS_KEY_FILE`, the path of a file that holds it.
+//!
 //! Set `BACKUP_S3_ENDPOINT` for any S3-compatible store — Cloudflare R2,
 //! Hetzner, or a local RustFS (`http://localhost:9000`) in development. Leave it
 //! unset for AWS S3 itself.
 
 use async_trait::async_trait;
 use chrono::Utc;
+#[cfg(feature = "s3")]
+use dpp_common::secret::{self, SecretError};
 use dpp_domain::{
     error::DppError,
     passport::{Passport, PassportId},
@@ -37,25 +42,28 @@ use dpp_domain::{
 
 /// Build the back-up adapter from env: the real S3 adapter if the `s3` build
 /// feature is enabled and `BACKUP_S3_BUCKET` is set, [`NoOpBackup`] otherwise.
-pub fn from_env() -> (
+///
+/// # Errors
+/// The secret access key is given both ways, or in a file that cannot be used.
+pub fn from_env() -> anyhow::Result<(
     std::sync::Arc<dyn BackupCopyPort>,
     dpp_types::trust::TrustMode,
-) {
+)> {
     #[cfg(feature = "s3")]
-    if let Some(cfg) = S3BackupConfig::from_env() {
+    if let Some(cfg) = S3BackupConfig::from_env()? {
         tracing::info!(bucket = %cfg.bucket, "ESPR back-up copy: S3 adapter active");
-        return (
+        return Ok((
             std::sync::Arc::new(S3BackupAdapter::new(cfg)),
             dpp_types::trust::TrustMode::Live,
-        );
+        ));
     }
     tracing::info!(
         "ESPR back-up copy: no-op — set BACKUP_S3_BUCKET (and build with --features s3) to enable"
     );
-    (
+    Ok((
         std::sync::Arc::new(NoOpBackup),
         dpp_types::trust::TrustMode::Ghost,
-    )
+    ))
 }
 
 #[cfg(feature = "s3")]
@@ -80,28 +88,32 @@ pub struct S3BackupConfig {
 
 #[cfg(feature = "s3")]
 impl S3BackupConfig {
-    /// Load from env vars. Returns `None` if `BACKUP_S3_BUCKET` is absent or empty.
-    pub fn from_env() -> Option<Self> {
-        let bucket = std::env::var("BACKUP_S3_BUCKET")
-            .ok()
-            .filter(|s| !s.is_empty())?;
-        let access_key_id = std::env::var("BACKUP_S3_ACCESS_KEY_ID")
-            .ok()
-            .filter(|s| !s.is_empty())?;
-        let secret_access_key = std::env::var("BACKUP_S3_SECRET_ACCESS_KEY")
-            .ok()
-            .filter(|s| !s.is_empty())?;
+    /// Load from env vars. `None` if `BACKUP_S3_BUCKET` is absent or empty.
+    ///
+    /// # Errors
+    /// The secret access key is given both ways, or in a file that cannot be used.
+    pub fn from_env() -> Result<Option<Self>, SecretError> {
+        // First, so that a file that cannot be used is an error whatever else is set.
+        let secret_access_key = secret::optional("BACKUP_S3_SECRET_ACCESS_KEY")?;
+        let set = |name: &str| std::env::var(name).ok().filter(|s| !s.is_empty());
+        let (Some(bucket), Some(access_key_id), Some(secret_access_key)) = (
+            set("BACKUP_S3_BUCKET"),
+            set("BACKUP_S3_ACCESS_KEY_ID"),
+            secret_access_key,
+        ) else {
+            return Ok(None);
+        };
         let endpoint = std::env::var("BACKUP_S3_ENDPOINT")
             .ok()
             .filter(|s| !s.is_empty());
         let region = std::env::var("BACKUP_S3_REGION").unwrap_or_else(|_| "us-east-1".into());
-        Some(Self {
+        Ok(Some(Self {
             endpoint,
             bucket,
             access_key_id,
             secret_access_key,
             region,
-        })
+        }))
     }
 }
 

@@ -98,3 +98,47 @@ fn the_provider_is_named_by_any_setting_that_is_not_blank() {
     }
     assert!(!set("SEAL_PROVIDER", "a value"));
 }
+
+#[test]
+fn the_hmac_key_is_read_from_a_file() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let file = dir.path().join("hmac_key");
+    // The directory's own random name, not a literal in the source.
+    let key = dir.path().display().to_string();
+    std::fs::write(&file, format!("{key}\n")).expect("write the key file");
+    let cfg = resolve(&[
+        FULL[0],
+        FULL[1],
+        ("SEAL_EIDEASY_HMAC_KEY_FILE", file.to_str().expect("UTF-8")),
+    ])
+    .expect("configured");
+    assert_eq!(cfg.hmac_key.as_str(), key);
+}
+
+#[test]
+fn a_key_file_that_cannot_be_used_is_an_error_and_names_the_setting() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let absent = dir.path().join("absent");
+    let err = resolve(&[
+        FULL[0],
+        FULL[1],
+        (
+            "SEAL_EIDEASY_HMAC_KEY_FILE",
+            absent.to_str().expect("UTF-8"),
+        ),
+    ])
+    .expect_err("no key");
+    assert!(
+        err.to_string().contains("SEAL_EIDEASY_HMAC_KEY_FILE"),
+        "{err}"
+    );
+}
+
+/// Otherwise the file form alone, with no provider selected, would start a
+/// node on the ghost.
+#[test]
+fn a_key_file_alone_counts_as_a_setting_of_this_backend() {
+    assert!(any_env_set(&|name: &str| {
+        (name == "SEAL_EIDEASY_HMAC_KEY_FILE").then(|| "/run/secrets/hmac".to_owned())
+    }));
+}

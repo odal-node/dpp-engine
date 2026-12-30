@@ -39,6 +39,7 @@ impl Config {
     ///
     /// **Required**: `KEY_STORE_PATH`, `KEY_STORE_PASSPHRASE`, `DID_WEB_BASE_URL`.
     /// **Optional**: `PORT` (default 8002).
+    /// The passphrase may instead be given as `KEY_STORE_PASSPHRASE_FILE`.
     ///
     /// # Errors
     ///
@@ -47,7 +48,7 @@ impl Config {
     pub fn from_env() -> Result<Self> {
         Ok(Self {
             key_store_path: var("KEY_STORE_PATH")?,
-            key_store_passphrase: var("KEY_STORE_PASSPHRASE")?,
+            key_store_passphrase: dpp_common::secret::required("KEY_STORE_PASSPHRASE")?,
             did_web_base_url: dpp_common::config::did_web_base_url()?,
             port: std::env::var("PORT")
                 .unwrap_or_else(|_| "8002".into())

@@ -111,6 +111,8 @@ image        = { version = "0.25", default-features = false, features = ["png"] 
 # this client talks to the EU registry, webhook targets and the vault.
 reqwest      = { version = "0.13", default-features = false, features = ["json", "stream", "multipart", "query", "form", "rustls"] }
 url          = "2"
+# The user and password a NATS address carries are written escaped in it.
+percent-encoding = "2"
 
 # Cache
 redis        = { version = "1.3", features = ["tokio-comp", "connection-manager"] }
@@ -145,11 +147,12 @@ dotenvy      = "0.15"
 # webpki-roots 0.26.
 #
 # Minus `nkeys` too. It is only for NKey and JWT credential authentication, which
-# the node never configures: `NatsEventBus::connect` builds `ConnectOptions`
-# with no credentials, and a user and password in `NATS_URL` need no NKey. It
-# pulled nkeys 0.4, ed25519-dalek 2 and curve25519-dalek 4.1.3, a line that
-# RUSTSEC-2026-0620 (the AVX-512 backend's scalar multiplication) has no fix for,
-# and no async-nats release takes the nkeys 0.6 that moves to curve25519-dalek 5.
+# the node never configures: `NatsEventBus::connect` logs in with the user and
+# password, or the token, that it takes out of `NATS_URL`, and these need no
+# NKey. It pulled nkeys 0.4, ed25519-dalek 2 and curve25519-dalek 4.1.3, a line
+# that RUSTSEC-2026-0620 (the AVX-512 backend's scalar multiplication) has no fix
+# for, and no async-nats release takes the nkeys 0.6 that moves to
+# curve25519-dalek 5.
 # Re-add it only to authenticate with an NKey, and with that move made.
 async-nats   = { version = "0.53", default-features = false, features = [
     "server_2_10", "server_2_11", "server_2_12", "server_2_14",
