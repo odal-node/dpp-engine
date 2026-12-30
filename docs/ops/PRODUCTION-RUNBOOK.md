@@ -646,7 +646,8 @@ TTL of both names the day before. The commands run in the install folder.
    - `.env` holds no value from a template, and `RESOLVER_BASE_URL` is the public address.
    - Your shell exports none of the settings in `.env`: Compose would take the shell's value.
    - The secret files have the owner and the mode that
-     [Where the secrets come from](#where-the-secrets-come-from) asks for.
+     [Where the secrets come from](#where-the-secrets-come-from) asks for. None is empty or
+     holds a value from a template.
    - `docker compose ls` shows no other install of the node. Both would use the same volumes.
 
    Then start PostgreSQL and nothing else: a node started now would fill the empty database
