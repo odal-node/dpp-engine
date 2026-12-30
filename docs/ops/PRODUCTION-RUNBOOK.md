@@ -248,7 +248,8 @@ read-only. No other container gets it. What the folder needs:
 - **The node's user can read it, and nobody else.** In the container the node runs as user
   and group 1000, so each file belongs to user 1000 and has mode `0400`. A store that runs
   as a user of its own can keep the files its own, with group 1000 and mode `0440`; the
-  folder then belongs to that user with mode `0750`.
+  folder then belongs to that user with mode `0750`. Nobody but the owner may be able to
+  write to the folder: who can do that can replace a file they may not change.
 
   On the host, user 1000 is often the first account that was made, and that account can
   read these files too. See who it is with `getent passwd 1000`: it has to be the account

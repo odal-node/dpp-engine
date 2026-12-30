@@ -401,6 +401,18 @@ fn check_secret_file(
         ));
     }
 
+    // Whoever can write to a folder can put another file in the place of this one.
+    #[cfg(unix)]
+    for folder in host.ancestors().skip(1).take_while(|f| f.starts_with(dir)) {
+        use std::os::unix::fs::MetadataExt;
+        if fs::metadata(folder).is_ok_and(|found| found.mode() & 0o022 != 0) {
+            return Err(format!(
+                "others can write to {}: leave that to its owner with `chmod go-w`",
+                folder.display()
+            ));
+        }
+    }
+
     let found = match fs::metadata(&host) {
         Ok(found) => found,
         Err(e) if denied(&e) => return Ok(()),
@@ -1019,6 +1031,12 @@ mod tests {
         fn new() -> Self {
             let root = tempfile::TempDir::new().unwrap();
             let secrets = tempfile::TempDir::new().unwrap();
+            // Made with the user's umask, which may let a group write to it.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(secrets.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            }
             let mut env = prod_env_file("https://dpp.acme.example");
             env.remove("KEY_STORE_PASSPHRASE");
             env.remove("ADMIN_PASSWORD");
@@ -1217,6 +1235,46 @@ mod tests {
             let path = setup.write("admin_password", &generated());
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
             setup.refused_for(&["ADMIN_PASSWORD_FILE", "others have access"]);
+        }
+    }
+
+    /// Whoever can write to a folder can put another file in the place of one they
+    /// may not write to.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_others_can_write_to_is_a_problem() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for (mode, open) in [
+            (0o700, false),
+            (0o750, false),
+            (0o720, true),
+            (0o702, true),
+            (0o777, true),
+        ] {
+            for nested in [false, true] {
+                let mut setup = FromFiles::new();
+                let inner = setup.secrets.path().join("inner");
+                fs::create_dir(&inner).unwrap();
+                fs::set_permissions(&inner, fs::Permissions::from_mode(0o700)).unwrap();
+                setup.write("inner/admin_password", &generated());
+                setup.set("ADMIN_PASSWORD_FILE", "/run/secrets/inner/admin_password");
+                let folder = if nested { &inner } else { setup.secrets.path() };
+                fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+
+                let named = setup
+                    .problems()
+                    .iter()
+                    .filter(|p| p.contains(&format!("others can write to {}:", folder.display())))
+                    .count();
+                // Both secrets are in the outer folder, one of them in the inner one.
+                let expected = if nested { 1 } else { 2 };
+                assert_eq!(
+                    named,
+                    if open { expected } else { 0 },
+                    "{mode:o}, nested: {nested}"
+                );
+            }
         }
     }
 
