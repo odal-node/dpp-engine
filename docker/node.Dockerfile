@@ -49,7 +49,7 @@ ENV CARGO_PROFILE_RELEASE_STRIP=symbols
 # the binary itself, so the scanner recovers it and `cargo audit bin` can read
 # it straight out of a shipped image. It changes no code: the crate list lands
 # in its own section and the program is byte-for-byte the same otherwise.
-RUN cargo install cargo-auditable --locked
+RUN cargo install cargo-auditable --locked --version 0.7.8
 
 # The image ships statically linked crates under MIT, Apache-2.0, BSD and
 # similar licences, whose notices must travel with the binary. `cargo about`

@@ -483,7 +483,8 @@ ci-guard-check-self-test:
 #
 # rust-toolchain.toml, the Dockerfiles' builder images and every workflow's
 # `toolchain:` input must name the same channel (workflows may also say
-# `nightly`), and every image a Dockerfile pulls carries its digest.
+# `nightly`), every image a Dockerfile pulls carries its digest, and every
+# `cargo install` names a version.
 toolchain-pin-check:
     bash scripts/toolchain-pin-check.sh
 

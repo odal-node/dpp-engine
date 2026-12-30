@@ -31,7 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # own dependencies, so a filesystem scan of this image would report the Debian
 # base and none of the crates. `cargo auditable` embeds the Cargo.lock graph
 # into the binary so scanners and `cargo audit bin` can recover it.
-RUN cargo install cargo-auditable --locked
+RUN cargo install cargo-auditable --locked --version 0.7.8
 # See node.Dockerfile: the third-party notices shipped beside the binary.
 RUN cargo install cargo-about --locked --version 0.9.2 --features cli
 # See node.Dockerfile: splits the dependency build (cacher stage below) from
