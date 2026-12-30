@@ -25,6 +25,9 @@
 #    never uses, since the toolchain file overrides it, and rust-cache keys its
 #    cache on that unused compiler, so every new stable release would throw
 #    away every cache for nothing.
+# 4. Every `cargo install` in a Dockerfile or a workflow names a `--version`.
+#    `cargo auditable` wraps the release build, so without one the shipped binary
+#    is built with whatever release was newest that day.
 #
 # The channel is the newest patch of the series the workspace stays on; see the
 # comment in `rust-toolchain.toml`.
@@ -136,7 +139,18 @@ for workflow in "${workflows[@]}"; do
   done < <(grep -nE '^[[:space:]]+toolchain:' "$workflow" || true)
 done
 
+for file in "${dockerfiles[@]}" "${workflows[@]}"; do
+  while IFS=: read -r lineno line; do
+    # A comment installs nothing, and a version named only in one pins nothing.
+    code="$(printf '%s' "$line" | sed -E 's/(^|[[:space:]]+)#.*$//')"
+    [[ "$code" == *"cargo install "* ]] || continue
+    if ! grep -qE -- '--version[= ][0-9]+\.[0-9]+\.[0-9]+' <<< "$code"; then
+      fail "$file:$lineno: 'cargo install' names no --version"
+    fi
+  done < <(grep -n 'cargo install ' "$file" || true)
+done
+
 if [ "$status" -eq 0 ]; then
-  echo "toolchain-pin-check: every Dockerfile and workflow names $pinned, and every base image is pinned by digest"
+  echo "toolchain-pin-check: every Dockerfile and workflow names $pinned, every base image is pinned by digest, and every cargo install names a version"
 fi
 exit "$status"
