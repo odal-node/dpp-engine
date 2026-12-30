@@ -6,4 +6,4 @@
 pub mod epc;
 mod id;
 
-pub use id::is_valid_dpp_id;
+pub use id::canonical_dpp_id;

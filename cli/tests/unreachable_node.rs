@@ -6,16 +6,18 @@
 //! which starts a local stack, whether or not the profile named a local node.
 
 mod helpers;
-use helpers::{closed_origin, home_with_node, odal_env};
+use helpers::{ADMIN_PASSWORD, API_KEY, closed_origin, home_with_node, odal_env};
 
-const KEY: [(&str, &str); 1] = [("ODAL_API_KEY", "odal_sk_test")];
+fn key() -> [(&'static str, &'static str); 1] {
+    [("ODAL_API_KEY", API_KEY.as_str())]
+}
 
 #[test]
 fn an_unreachable_node_is_one_sentence_and_not_a_transport_dump() {
     let origin = closed_origin();
     let home = home_with_node(&origin);
 
-    let run = odal_env(home.path(), &["whoami"], &KEY);
+    let run = odal_env(home.path(), &["whoami"], &key());
 
     assert_ne!(run.code, 0, "{}", run.output());
     let out = run.output();
@@ -33,11 +35,14 @@ fn bootstrap_and_whoami_say_the_same_thing_about_a_node_that_is_down() {
     let home = home_with_node(&origin);
     let sentence = format!("could not reach the node at {origin}");
 
-    let whoami = odal_env(home.path(), &["whoami"], &KEY);
+    let whoami = odal_env(home.path(), &["whoami"], &key());
     let bootstrap = odal_env(
         home.path(),
         &["bootstrap"],
-        &[("ADMIN_USERNAME", "admin"), ("ADMIN_PASSWORD", "pw")],
+        &[
+            ("ADMIN_USERNAME", "admin"),
+            ("ADMIN_PASSWORD", ADMIN_PASSWORD.as_str()),
+        ],
     );
 
     assert!(whoami.output().contains(&sentence), "{}", whoami.output());
@@ -57,7 +62,7 @@ fn bootstrap_and_whoami_say_the_same_thing_about_a_node_that_is_down() {
 fn a_local_node_that_is_down_is_pointed_at_odal_up() {
     let home = home_with_node(&closed_origin());
 
-    let run = odal_env(home.path(), &["whoami"], &KEY);
+    let run = odal_env(home.path(), &["whoami"], &key());
 
     assert!(run.output().contains("odal up"), "{}", run.output());
 }
@@ -69,7 +74,7 @@ fn a_local_node_that_is_down_is_pointed_at_odal_up() {
 fn a_remote_node_that_is_unreachable_is_not_told_to_start_a_local_stack() {
     let home = home_with_node("https://node.example.invalid");
 
-    let run = odal_env(home.path(), &["whoami"], &KEY);
+    let run = odal_env(home.path(), &["whoami"], &key());
 
     assert_ne!(run.code, 0, "{}", run.output());
     let out = run.output();
@@ -87,7 +92,7 @@ fn a_remote_node_that_is_unreachable_is_not_told_to_start_a_local_stack() {
 fn status_says_why_a_service_did_not_answer() {
     let home = home_with_node(&closed_origin());
 
-    let run = odal_env(home.path(), &["status"], &KEY);
+    let run = odal_env(home.path(), &["status"], &key());
 
     assert_ne!(run.code, 0, "{}", run.output());
     assert!(
@@ -124,7 +129,7 @@ fn a_node_whose_tls_handshake_fails_keeps_the_cause() {
     let origin = plain_http_answering_tls_origin();
     let home = home_with_node(&origin);
 
-    let run = odal_env(home.path(), &["whoami"], &KEY);
+    let run = odal_env(home.path(), &["whoami"], &key());
 
     assert_ne!(run.code, 0, "{}", run.output());
     let out = run.output();

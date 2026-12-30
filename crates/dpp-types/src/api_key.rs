@@ -260,23 +260,24 @@ mod tests {
     /// how the caller legitimately receives it, must keep working.
     #[test]
     fn new_api_key_debug_redacts_but_serialize_does_not() {
+        let secret = format!("odal_sk_{}", Uuid::now_v7().simple());
         let new_key = CreatedApiKeyResponse {
             key: ApiKey {
                 id: Uuid::now_v7(),
                 name: "CI pipeline".into(),
-                key_prefix: "odal_sk_abcd".into(),
+                key_prefix: secret[..12].to_owned(),
                 is_active: true,
                 scope: ApiKeyScope::Read,
                 created_at: Utc::now(),
                 last_used_at: None,
                 expires_at: None,
             },
-            secret: "odal_sk_plaintext_must_not_leak".into(),
+            secret: secret.clone(),
         };
 
         let rendered = format!("{new_key:?}");
         assert!(
-            !rendered.contains("odal_sk_plaintext_must_not_leak"),
+            !rendered.contains(&secret),
             "Debug leaked the plaintext key: {rendered}"
         );
         assert!(rendered.contains("CI pipeline"), "{rendered}");
@@ -284,6 +285,6 @@ mod tests {
         // The wire response is unchanged — this is the one place the secret is
         // meant to travel, and redacting it there would break key creation.
         let json = serde_json::to_value(&new_key).expect("serialises");
-        assert_eq!(json["secret"], "odal_sk_plaintext_must_not_leak");
+        assert_eq!(json["secret"], secret);
     }
 }

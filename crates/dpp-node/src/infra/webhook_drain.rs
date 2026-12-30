@@ -233,14 +233,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn signature_is_stable_for_known_inputs() {
-        // Fixed vector: HMAC-SHA256("shhh", "1700000000.{\"a\":1}").
-        let got = signature_header("shhh", 1_700_000_000, r#"{"a":1}"#);
-        assert!(got.starts_with("t=1700000000,v1="));
-        // Deterministic: same inputs → same digest.
-        assert_eq!(got, signature_header("shhh", 1_700_000_000, r#"{"a":1}"#));
-        // A different body changes the digest.
-        assert_ne!(got, signature_header("shhh", 1_700_000_000, r#"{"a":2}"#));
+    fn a_receiver_holding_the_secret_can_verify_the_header() {
+        let secret = uuid::Uuid::now_v7().simple().to_string();
+        let header = signature_header(&secret, 1_700_000_000, r#"{"a":1}"#);
+        let digest = header
+            .strip_prefix("t=1700000000,v1=")
+            .expect("the header names the time and the scheme");
+
+        // Checked as a receiver does it, from the documented message and not by
+        // calling the function under test a second time.
+        let verifies = |message: &str| {
+            let mut mac = <HmacSha256 as KeyInit>::new_from_slice(secret.as_bytes()).unwrap();
+            mac.update(message.as_bytes());
+            mac.verify_slice(&hex::decode(digest).expect("hex")).is_ok()
+        };
+        assert!(verifies(r#"1700000000.{"a":1}"#));
+        assert!(!verifies(r#"1700000000.{"a":2}"#), "another body");
+        assert!(!verifies(r#"1700000001.{"a":1}"#), "another time");
     }
 
     #[tokio::test]

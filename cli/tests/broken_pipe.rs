@@ -12,7 +12,7 @@ mod helpers;
 
 use std::process::{Command, Stdio};
 
-use helpers::{closed_origin, home_with_node, odal_env, recording_server};
+use helpers::{API_KEY, closed_origin, home_with_node, new_api_key, odal_env, recording_server};
 
 #[test]
 fn a_closed_pipe_ends_the_command_quietly() {
@@ -51,12 +51,15 @@ fn a_closed_pipe_ends_the_command_quietly() {
     assert_eq!(output.status.code(), Some(141), "{stderr}");
 }
 
+/// The node's answer to a key creation.
+fn created(key: &str) -> String {
+    serde_json::json!({ "secret": key, "name": "ci", "scope": "admin" }).to_string()
+}
+
 #[test]
 fn a_key_minted_into_a_closed_pipe_is_still_saved_as_the_active_key() {
-    let (origin, requests) = recording_server(
-        "201 Created",
-        r#"{"secret":"odal_sk_minted_into_a_closed_pipe","name":"ci","scope":"admin"}"#,
-    );
+    let minted_key = new_api_key();
+    let (origin, requests) = recording_server("201 Created", created(&minted_key));
     let home = home_with_node(&origin);
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_odal"))
@@ -68,7 +71,7 @@ fn a_key_minted_into_a_closed_pipe_is_still_saved_as_the_active_key() {
         .env_remove("ODAL_PROFILE")
         .env_remove("ODAL_VAULT_URL")
         // A key is needed so the request is sent at all.
-        .env("ODAL_API_KEY", "odal_sk_test")
+        .env("ODAL_API_KEY", API_KEY.as_str())
         .current_dir(home.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -98,17 +101,15 @@ fn a_key_minted_into_a_closed_pipe_is_still_saved_as_the_active_key() {
     let saved = std::fs::read_to_string(&store)
         .unwrap_or_else(|e| panic!("no credentials store at {}: {e}", store.display()));
     assert!(
-        saved.contains("odal_sk_minted_into_a_closed_pipe"),
+        saved.contains(&minted_key),
         "the minted key was not saved before the closed pipe ended the command: {saved}"
     );
 }
 
 #[test]
 fn a_minted_key_is_printed_even_when_it_cannot_be_saved() {
-    let (origin, _requests) = recording_server(
-        "201 Created",
-        r#"{"secret":"odal_sk_printed_though_unsaved","name":"ci","scope":"admin"}"#,
-    );
+    let minted_key = new_api_key();
+    let (origin, _requests) = recording_server("201 Created", created(&minted_key));
     let home = home_with_node(&origin);
     // A directory where the credentials file belongs makes the save fail, and
     // unlike a permission change it fails for root too.
@@ -122,12 +123,12 @@ fn a_minted_key_is_printed_even_when_it_cannot_be_saved() {
     let run = odal_env(
         home.path(),
         &["key", "create", "ci", "--use"],
-        &[("ODAL_API_KEY", "odal_sk_test")],
+        &[("ODAL_API_KEY", API_KEY.as_str())],
     );
 
     assert_ne!(run.code, 0, "{}", run.output());
     assert!(
-        run.stdout.contains("odal_sk_printed_though_unsaved"),
+        run.stdout.contains(&minted_key),
         "the secret is shown once and cannot be fetched again, so it must print: {}",
         run.output()
     );

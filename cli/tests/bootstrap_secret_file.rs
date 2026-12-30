@@ -2,13 +2,19 @@
 //! it on the host, where Compose mounts `SECRETS_DIR` from.
 
 mod helpers;
-use helpers::{Recorded, home_with_node, odal_env, recording_server};
+use helpers::{Recorded, home_with_node, new_api_key, odal_env, recording_server};
 
 use base64::Engine as _;
 
 #[test]
 fn bootstrap_reads_the_admin_password_through_its_file_setting() {
-    let body = r#"{"bootstrapped":false,"operatorComplete":true,"id":"0198f000-0000-7000-8000-0000000000cc","secret":"odal_sk_minted"}"#;
+    let body = serde_json::json!({
+        "bootstrapped": false,
+        "operatorComplete": true,
+        "id": "0198f000-0000-7000-8000-0000000000cc",
+        "secret": new_api_key(),
+    })
+    .to_string();
     let (origin, received) = recording_server("201 Created", body);
     let home = home_with_node(&origin);
     let secrets = tempfile::tempdir().expect("the secrets folder");

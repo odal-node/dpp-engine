@@ -145,6 +145,11 @@ impl Console {
         self.wait(text, |line| line.contains(text))
     }
 
+    /// Whether `text` was on the screen at any time so far.
+    pub fn showed(&self, text: &str) -> bool {
+        self.screen.lock().unwrap().contains(text)
+    }
+
     /// Wait for the console to end, which it does well.
     pub fn close(mut self) {
         let start = Instant::now();

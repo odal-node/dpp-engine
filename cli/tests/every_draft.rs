@@ -8,9 +8,11 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
-use helpers::{home_with_node, odal_env};
+use helpers::{API_KEY, home_with_node, odal_env};
 
-const KEY: &[(&str, &str)] = &[("ODAL_API_KEY", "odal_sk_test")];
+fn key() -> [(&'static str, &'static str); 1] {
+    [("ODAL_API_KEY", API_KEY.as_str())]
+}
 
 /// What happens on the node while the list is read.
 #[derive(Clone, Copy)]
@@ -116,7 +118,7 @@ fn drafts_page(path: &str, total: usize, published: &[String]) -> serde_json::Va
 fn publish_without_an_id_publishes_every_draft() {
     let (origin, published) = node_with_drafts(245, Meanwhile::Nothing);
     let home = home_with_node(&origin);
-    let run = odal_env(home.path(), &["passport", "publish"], KEY);
+    let run = odal_env(home.path(), &["passport", "publish"], &key());
     assert_eq!(run.code, 0, "{}", run.output());
 
     let mut published = published.lock().unwrap().clone();
@@ -137,7 +139,7 @@ fn validate_checks_every_draft_whatever_happens_meanwhile() {
     .map(|meanwhile| {
         let (origin, _) = node_with_drafts(245, meanwhile);
         let home = home_with_node(&origin);
-        let run = odal_env(home.path(), &["passport", "validate"], KEY);
+        let run = odal_env(home.path(), &["passport", "validate"], &key());
         run.stdout
             .lines()
             .filter(|line| line.trim_start().starts_with("draft-"))

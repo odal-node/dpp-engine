@@ -32,9 +32,9 @@ pub async fn resolve_aas_handler(
 ) -> impl IntoResponse {
     // Validate at the resolver's own edge before touching a cache key or a
     // server-to-server URL, exactly as the other doors do.
-    if !crate::domain::is_valid_dpp_id(&dpp_id) {
+    let Some(dpp_id) = crate::domain::canonical_dpp_id(&dpp_id) else {
         return problem(StatusCode::NOT_FOUND, "DPP not found");
-    }
+    };
 
     let cache_key = format!("resolver:aas:{dpp_id}");
     if let Some(cached) = state.cache.get(&cache_key).await {

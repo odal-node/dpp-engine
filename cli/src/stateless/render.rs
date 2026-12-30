@@ -12,8 +12,8 @@ use dpp_vc::SnapshotBound;
 
 use crate::config::{Config, EnvKind};
 use crate::core::types::{
-    ApiKeyEntry, BootstrapResult, DryRunVerdict, ExportResult, ImportSummary, KeyCreateResult,
-    NodeState, PassportAuditEntry, PassportPage, PublishSummary, SchemaCheckResult, ServiceStatus,
+    ApiKeyEntry, DryRunVerdict, ExportResult, ImportSummary, KeyCreateResult, NodeState,
+    PassportAuditEntry, PassportPage, PublishSummary, SchemaCheckResult, ServiceStatus,
     SigningKeyRotation, StatusReport, ValidationReport, WhoAmI,
 };
 
@@ -789,8 +789,9 @@ pub fn render_key_list(keys: &[ApiKeyEntry]) {
     }
 }
 
+/// What a bootstrap did. The key it minted is in the credentials file and is not printed:
+/// a terminal keeps what it shows, and so does the log of a script.
 pub fn render_bootstrap_result(
-    result: &BootstrapResult,
     legal_name: Option<&str>,
     country: Option<&str>,
     operator_complete: bool,
@@ -800,9 +801,9 @@ pub fn render_bootstrap_result(
         (Some(name), None) => println!("\nOperator configured: {name}"),
         _ => {}
     }
-    println!("\nAPI key minted and saved to ~/.config/odal/credentials.toml:");
-    println!("  {}", result.api_key);
-    println!("  (shown once — store it somewhere safe)\n");
+    println!("\nAPI key minted and saved to ~/.config/odal/credentials.toml.");
+    println!("  `odal` uses it from there. For another machine or a script, make one");
+    println!("  with: odal key create <name>\n");
     if !operator_complete {
         println!(
             "{}",

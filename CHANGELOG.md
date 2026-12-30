@@ -12,6 +12,13 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Breaking
 
+- **`odal bootstrap` no longer prints the API key it saves (#940).** It printed the key
+  under "shown once" although it had just written it to `~/.config/odal/credentials.toml`,
+  so the key also stayed in the terminal's history and in the log of a script. The guided
+  set-up did the same.
+
+  **Migration:** a script that read the key from the output reads it from that file, or
+  makes a key of its own with `odal key create <name>`, which still prints it.
 - **The resolver logs as the node does: JSON, unless `LOG_FORMAT=pretty` (#666).** It
   logged plain text whatever `LOG_FORMAT` said.
 
@@ -150,6 +157,9 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   not passed on, so a server that asks for them refused the node. A user without a password
   is sent as a token. The node now connects to the address without them, and no log line
   holds them. It warns at the start when the address has a login and is not `tls://`.
+- **One passport has one cache entry in the resolver, however its id is typed (#940).** An
+  id in upper case, without hyphens or in braces was accepted, then cached, and asked of
+  the node, as it was typed. The resolver now uses the id's usual form from there on.
 - **A seal that was time-stamped late is no longer reported as failed (#882).** When a
   seal's signature time stamp showed its certificate already expired or revoked, the
   node answered `totalFailed`. A time stamp only shows that the seal existed before that

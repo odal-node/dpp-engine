@@ -151,7 +151,7 @@ mod tests {
 
     #[tokio::test]
     async fn verified_when_pin_matches_fetched_signature() {
-        let jws = "eyJhbGciOiJFZERTQSJ9.eyJhIjoxfQ.sig";
+        let jws = "the parent's published signature";
         let uri = "https://id.odal-node.io/dpp/parent".to_string();
         let reference = PassportRef {
             uri: uri.clone(),

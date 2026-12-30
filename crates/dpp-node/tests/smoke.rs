@@ -6145,10 +6145,11 @@ async fn no_passport_body_token_or_credential_reaches_a_log_line() {
             .expect("request failed");
         assert!(response.status().is_client_error());
     }
+    let mistyped_key = format!("odal_sk_{}", uuid::Uuid::now_v7().simple());
     for bearer in [
         key.as_str(),
         "secretbearer-of-another-system",
-        "odal_sk_secretmistypedkey",
+        mistyped_key.as_str(),
     ] {
         client
             .get(format!("{base}/vault/api/v1/dpps"))
@@ -6236,7 +6237,7 @@ async fn no_passport_body_token_or_credential_reaches_a_log_line() {
     assert!(text.contains("sqlx::query"), "nothing was captured");
     // A key's lookup prefix is logged; the rest of it never is.
     let past_the_prefix = &key["odal_sk_".len() + 4..];
-    for secret in [
+    for (n, secret) in [
         "secret-product-name",
         "secret-manufacturer",
         "secret-address",
@@ -6245,7 +6246,7 @@ async fn no_passport_body_token_or_credential_reaches_a_log_line() {
         &token,
         past_the_prefix,
         "secretbearer",
-        "mistypedkey",
+        &mistyped_key["odal_sk_".len() + 4..],
         &credential,
         "secret-credential",
         "secret-in-a-query",
@@ -6255,8 +6256,11 @@ async fn no_passport_body_token_or_credential_reaches_a_log_line() {
         "secret-admin-password",
         // `admin:secret-admin-password`, as a Basic credential carries it.
         "YWRtaW46c2VjcmV0LWFkbWluLXBhc3N3b3Jk",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let line = text.lines().find(|line| line.contains(secret));
-        assert_eq!(line, None, "{secret:?} reached a log line");
+        assert_eq!(line, None, "entry {n} of this list reached a log line");
     }
 }

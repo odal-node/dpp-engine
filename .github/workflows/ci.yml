@@ -582,6 +582,23 @@ jobs:
         working-directory: dpp-engine
         run: bash scripts/no-hardcoded-keystore-passphrases.test.sh
 
+  no-written-secrets:
+    name: No key or token written into a file
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: dpp-engine
+          persist-credentials: false
+      # Shell only — no Rust toolchain.
+      - name: No API key, webhook secret, signed token or private key
+        working-directory: dpp-engine
+        run: bash scripts/no-written-secrets.sh
+      - name: Gate regression test
+        working-directory: dpp-engine
+        run: bash scripts/no-written-secrets.test.sh
+
   ci-guard-check:
     name: Every guard script runs in CI
     runs-on: ubuntu-latest
