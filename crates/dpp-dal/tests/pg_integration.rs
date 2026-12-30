@@ -1393,6 +1393,34 @@ async fn t14b_snapshot_sweep_finds_a_change_made_during_a_reconcile() {
     );
 }
 
+/// What a starting node checks its key store against: the passport published last, and
+/// neither one created later nor a draft.
+#[tokio::test]
+async fn the_newest_public_signature_is_the_one_published_last() {
+    let pg = start_pg().await;
+    let repo = PgPassportRepo::new(pg.dal.clone());
+    let now = chrono::Utc::now();
+    let create = async |published: Option<chrono::DateTime<chrono::Utc>>, signature: &str| {
+        let mut p = make_passport();
+        p.published_at = published;
+        p.public_jws_signature = Some(signature.to_owned());
+        repo.create(p).await.expect("create");
+    };
+
+    create(None, "a draft").await;
+    assert_eq!(repo.newest_public_signature().await.expect("read"), None);
+
+    create(Some(now), "published last").await;
+    create(Some(now - chrono::Duration::days(1)), "created last").await;
+    assert_eq!(
+        repo.newest_public_signature()
+            .await
+            .expect("read")
+            .as_deref(),
+        Some("published last")
+    );
+}
+
 // T18 — the continuity tier's refresh pass: which snapshots it renews, and which
 // it must not touch. A snapshot carries a signed expiry, so this pass is the only
 // thing standing between a live passport and going dark — while renewing the

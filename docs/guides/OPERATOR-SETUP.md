@@ -315,8 +315,9 @@ docker run --rm -v odal-node_node-data:/data -v "$PWD":/backup alpine \
 ```
 
 Store the key store backup encrypted, and keep the passphrase separately: the
-file is useless without it. Without the key store you cannot sign new passports or
-re-sign existing ones.
+file is useless without it. Copy it again after every key rotation. A node that has
+published passports does not start without the key that signed them: see
+[When the signing key is missing](../ops/PRODUCTION-RUNBOOK.md#when-the-signing-key-is-missing).
 
 If you installed plugins, copy the `node-plugins` volume as well. A node restored
 without them still starts, and runs those product groups with no compliance check.
@@ -351,6 +352,7 @@ Serve the resolver (port 8003) on the `RESOLVER_BASE_URL` host.
 | `odal up`: *"is still a dev default"* | A `prod` profile's `.env` has a placeholder, often `ADMIN_USERNAME=admin` | Set real values |
 | `odal up`: *"this install is missing files the stack needs"* | The deployment predates `ops/bootstrap/` scaffolding | Run `odal init` again; it adds missing files only |
 | Node stays `starting`; logs repeat *"password authentication failed for user odal_app"* | The role-provisioning hook was not mounted on first start | Make sure `ops/bootstrap/` is beside `docker/`, then recreate the database volume (the hook runs only on first initialisation) |
+| The node restarts again and again; its log says `SIGNING_KEY_MISSING` | The key store is missing, another node's, or a copy from before a key rotation | [When the signing key is missing](../ops/PRODUCTION-RUNBOOK.md#when-the-signing-key-is-missing) |
 | *"No profile configured yet"* | Nothing configured on this machine | `odal init` or `odal profile create <name> --node-url <url>` |
 | Publish fails `422` *"missing required registry identity"* | No default facility or primary operator identifier | `odal facility add … --default`, `odal operator-id add … --primary` |
 | Publish fails `422` *"the responsible operator cannot be stated"* | The message names what is missing: no role and legal basis were stated for the node or with the passport, or the operator's `legalName` or `country` is not configured, or has since gone blank | Set only what it names. State **your own** role and legal basis, as in step 3 (`odal operator set --responsible-role <your role> --responsible-basis <the law>`), and `--legal-name`/`--country` only if they are the missing ones. A role stated already is yours: do not overwrite it |

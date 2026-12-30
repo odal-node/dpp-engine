@@ -217,6 +217,24 @@ impl PgPassportRepo {
             .collect()
     }
 
+    /// The public signature of the passport published last, or `None` where nothing has
+    /// been published. Read from `idx_passport_published`, so it costs the same however
+    /// many passports there are.
+    ///
+    /// # Errors
+    ///
+    /// The query failed.
+    pub async fn newest_public_signature(&self) -> Result<Option<String>, DppError> {
+        sqlx::query_scalar(
+            "SELECT doc->>'publicJwsSignature' FROM odal.passport \
+             WHERE published_at IS NOT NULL AND doc->>'publicJwsSignature' IS NOT NULL \
+             ORDER BY published_at DESC LIMIT 1",
+        )
+        .fetch_optional(self.dal.pool())
+        .await
+        .map_err(db_err)
+    }
+
     fn uuid_of(id: PassportId) -> Uuid {
         id.0
     }

@@ -205,6 +205,7 @@ alerts. There is no OpenTelemetry export.
 | Symptom | Fix |
 |---|---|
 | `migration N was previously applied but has been modified` | The development database holds an old checksum. `just reset-db` |
+| *"the key that signed this node's newest published passport is not in its key store"* | The key store was deleted, or belongs to another checkout, while the development database stayed. `just reset-db`, or set `LOST_SIGNING_KEY` to the name in the message to keep the data |
 | `Address already in use` on 8001 or 9100 | A node is already running. Find it with `ss -ltnp \| grep -E ':8001\|:9100'` and stop it |
 | A test build fails to replace a locked `dpp-node.exe` (Windows) | Stop the running node, or build tests elsewhere: `CARGO_TARGET_DIR=target-it just test-integration` |
 | The plugin-host fuel-limit test aborts on Windows | Run the integration tiers under Linux or WSL2, or rely on CI |

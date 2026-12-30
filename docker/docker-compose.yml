@@ -126,8 +126,8 @@ services:
       NATS_URL: nats://nats:4222
       # The Ed25519 signing key MUST live on a persisted volume. `.env`'s
       # default (./dev-keystore.enc) lands in the container's throwaway layer, so
-      # a recreate would mint a new key and invalidate every passport ever
-      # signed. Pin it onto the node-data volume so the key survives restarts.
+      # a recreate would lose the key, and a node that has published does not
+      # start without it. Pin it onto the node-data volume so it survives restarts.
       KEY_STORE_PATH: keystore.enc
       # Stamped into every carrier at publish, inside the signature. Named here
       # as well as in `.env` so both services below read the one value, and so

@@ -3,5 +3,6 @@
 //! of the `dpp-node` library).
 
 pub mod db;
+pub mod signing_key;
 pub mod tasks;
 pub mod trust;

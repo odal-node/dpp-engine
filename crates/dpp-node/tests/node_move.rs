@@ -164,6 +164,8 @@ struct Machine {
     snapshots: String,
     /// The public half of the key the plugin is signed with.
     publisher: String,
+    /// The signing key it is told is lost.
+    lost_key: Option<String>,
 }
 
 /// A value nothing else in a log could be.
@@ -245,6 +247,7 @@ impl Machine {
         let publisher = signed_plugin(&dir.path().join("plugins"));
         Machine {
             publisher,
+            lost_key: None,
             backups: s3.bucket("backups").await,
             snapshots: s3.public_bucket().await,
             dir,
@@ -262,6 +265,7 @@ impl Machine {
             backups: backups.to_owned(),
             snapshots: snapshots.to_owned(),
             publisher: self.publisher.clone(),
+            lost_key: None,
         }
     }
 
@@ -271,7 +275,7 @@ impl Machine {
             path.to_str().expect("a UTF-8 path").to_owned()
         };
         let secret = |name: &str| path(&format!("secrets/{}", name.to_ascii_lowercase()));
-        Settings {
+        let mut settings = Settings {
             env: vec![
                 ("KEY_STORE_PATH", path("keystore.enc")),
                 ("PLUGINS_DIR", path("plugins")),
@@ -298,7 +302,11 @@ impl Machine {
             ],
             unset: vec!["DATABASE_URL", "KEY_STORE_PASSPHRASE", "ADMIN_PASSWORD"],
             ..Settings::default()
+        };
+        if let Some(key) = &self.lost_key {
+            settings.env.push(("LOST_SIGNING_KEY", key.clone()));
         }
+        settings
     }
 
     fn spawn(&self, s3: &S3) -> Node {
@@ -1032,25 +1040,41 @@ async fn write_snapshots(machine: &Machine, s3: &S3, app_url: &str) {
     dal.pool().close().await;
 }
 
-/// A node that is not given its passphrase file does not start, and says which.
-async fn assert_does_not_start_without_the_passphrase(machine: &Machine, s3: &S3) {
-    fs::remove_file(machine.dir.path().join("secrets/key_store_passphrase"))
-        .expect("leave the passphrase behind");
+/// The log of a node that must not start with `piece` left behind.
+async fn refusal(machine: &Machine, s3: &S3, piece: &str) -> String {
     let mut node = Node::spawn("", machine.settings(s3));
     let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {
         if let Some(status) = node.child.try_wait().expect("poll dpp-node") {
             break status;
         }
-        assert!(Instant::now() < deadline, "started without the passphrase");
+        assert!(Instant::now() < deadline, "started without the {piece}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     assert!(!status.success());
-    assert!(
-        node.log().contains("KEY_STORE_PASSPHRASE_FILE"),
-        "{}",
-        node.log()
-    );
+    node.whole_log()
+}
+
+/// A node that is not given its passphrase file does not start, and says which.
+async fn assert_does_not_start_without_the_passphrase(machine: &Machine, s3: &S3) {
+    fs::remove_file(machine.dir.path().join("secrets/key_store_passphrase"))
+        .expect("leave the passphrase behind");
+    let log = refusal(machine, s3, "passphrase").await;
+    assert!(log.contains("KEY_STORE_PASSPHRASE_FILE"), "{log}");
+}
+
+/// A node whose database names a key it does not hold does not start, makes no new
+/// key store, and says how to go on without the key: the name it gives for that.
+async fn the_key_a_refusal_names(machine: &Machine, s3: &S3) -> String {
+    let key_store = machine.dir.path().join("keystore.enc");
+    fs::remove_file(&key_store).expect("leave the key store behind");
+    let log = refusal(machine, s3, KEY_STORE).await;
+    assert!(log.contains("SIGNING_KEY_MISSING"), "{log}");
+    assert!(!key_store.exists(), "a refused start made a new key store");
+    let (_, named) = log
+        .split_once("LOST_SIGNING_KEY=")
+        .unwrap_or_else(|| panic!("the refusal names no key: {log}"));
+    named.split_whitespace().next().expect("a name").to_owned()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1147,7 +1171,7 @@ async fn a_node_moved_to_other_machines_serves_the_same_public_reads() {
 
     let on_b = |database: &str| a.moved(&beside(&pg_b.app_url, database), &backups, &snapshots);
     let b = on_b("odal");
-    let without_key_store = on_b("without_key_store");
+    let mut without_key_store = on_b("without_key_store");
     let without_plugins = on_b("without_plugins");
     let without_database = on_b("without_database");
     let without_passphrase = on_b("odal");
@@ -1158,14 +1182,13 @@ async fn a_node_moved_to_other_machines_serves_the_same_public_reads() {
     assert!(current.contains("the schema is current"), "{current}");
 
     // ── B, and B with one piece left behind ──
-    fs::remove_file(without_key_store.dir.path().join("keystore.enc"))
-        .expect("leave the key store behind");
     fs::remove_dir_all(without_plugins.dir.path().join("plugins"))
         .expect("leave the plugins behind");
     fs::create_dir(without_plugins.dir.path().join("plugins")).expect("an empty folder");
     let migrated = migrate(&beside(&pg_b.admin_url, "without_database"));
     assert!(migrated.status.success(), "{}", printed(&migrated));
 
+    without_key_store.lost_key = Some(the_key_a_refusal_names(&without_key_store, &s3).await);
     let case = async |machine: &Machine| {
         let node = machine.start(&s3).await;
         let reading = read(&node, machine, &s3, &asks).await;

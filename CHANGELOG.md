@@ -51,6 +51,15 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   **Migration:** read the logs of the three standalone services as JSON, and the reason
   for a failed start from standard output. Give a crate named alone in `LOG_LEVEL` a
   level: `dpp_vault` becomes `dpp_vault=trace`.
+- **A node does not start without the key its passports were signed with (#946).** With its
+  key store missing, another node's, or a copy from before a key rotation, it started with
+  a new key and one line of warning: every passport published before stopped verifying, and
+  every one published after would have done so once the right store was back. It now
+  compares the key store with its newest published passport before it makes anything, logs
+  `SIGNING_KEY_MISSING` and names the key.
+
+  **Migration:** none for a node that has its key store. Where the key is lost for good, set
+  `LOST_SIGNING_KEY` to the name in the log.
 
 ### Added
 

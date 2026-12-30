@@ -99,6 +99,12 @@ pub const KEYSTORE_INTEGRITY_FAIL: &str = "KEYSTORE_INTEGRITY_FAIL";
 /// service's `main`.
 pub const KEYSTORE_LOCKED: &str = "KEYSTORE_LOCKED";
 
+/// The key that signed the newest published passport is not in the key store, so the
+/// node did not start: the store is missing, another node's, or a copy from before a
+/// rotation. Carries the key's name (`key`). Must page: the node is down until the
+/// right store is back. Fires in `dpp-node::boot::signing_key`.
+pub const SIGNING_KEY_MISSING: &str = "SIGNING_KEY_MISSING";
+
 /// An admin rotated the node's signing key. Carries who asked (`actor`,
 /// `api_key_id`), the old and new key ids and algorithms, and whether the old key
 /// was revoked. Alert on an unrequested rotation or an unexpected revocation.
