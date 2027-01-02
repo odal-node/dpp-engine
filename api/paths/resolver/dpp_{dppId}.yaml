@@ -53,6 +53,15 @@ get:
   responses:
     '200':
       description: DPP resolved.
+      headers:
+        Cache-Control:
+          description: |
+            How long a proxy or CDN may keep the answer. The same for every
+            representation, so that none of them shows a suspended passport for
+            longer than another.
+          schema:
+            type: string
+          example: public, max-age=30, stale-while-revalidate=15
       content:
         application/json:
           schema:

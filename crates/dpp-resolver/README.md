@@ -81,8 +81,11 @@ sequenceDiagram
     R-->>S: HTML, JSON, JSON-LD, JWS or AAS
 ```
 
-`CACHE_TTL_SECS` (default 30) is also the longest a suspension or correction takes
-to reach a scanner, so raise it only with that in mind. The operator's DID document is
+`CACHE_TTL_SECS` (default 30) is also the longest the resolver serves a passport as it was
+before a suspension or correction, so raise it only with that in mind. Every served
+passport, in any representation, carries `Cache-Control: public, max-age=30,
+stale-while-revalidate=15`, so a proxy or CDN in front may keep it for 45 seconds more at
+the most. The operator's DID document is
 kept for five minutes, and asked for again at once when a passport names a key it does
 not list, so a passport signed with a newly rotated key is served straight away.
 

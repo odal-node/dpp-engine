@@ -162,6 +162,10 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **Every answer for a passport says how long a proxy may keep it (#944).** The resolver
+  sent `Cache-Control` only with a page it had just rendered, and not with one from its own
+  cache, nor with JSON, JSON-LD, the signature, AAS or the QR code. A proxy or CDN applied
+  a rule of its own to those, and could show a suspended passport as active for longer.
 - **The node logs in to NATS with the user and password in `NATS_URL` (#665).** They were
   not passed on, so a server that asks for them refused the node. A user without a password
   is sent as a token. The node now connects to the address without them, and no log line
