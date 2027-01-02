@@ -119,8 +119,10 @@ data only.
 
 ## Adding an event
 
-1. Add a constant to `dpp_common::event::subjects`.
+1. Add a constant to `dpp_common::event::subjects`, and to `ALL` there: a webhook can
+   ask for what that list holds. A test fails when they differ.
 2. Emit it from the service method with `self.emit(subjects::YOUR_SUBJECT, data)`.
-3. Add it to the table above and to the webhook event list.
+3. Add it to the table above, to the webhook event list, and to the `events` of
+   `api/components/schemas/access/CreateWebhookRequest.yaml`.
 
 The `dpp.>` stream subject already covers any new subject; no NATS change is needed.

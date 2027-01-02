@@ -80,7 +80,8 @@ For the two registry outboxes and the webhook deliveries, a crash between commit
 delivery loses nothing: the row was committed with the change. The registration intent is kept
 even while the registry adapter is a stub, so switching to a live adapter later
 delivers the backlog. Once any row is queued, delivery is retried until it succeeds
-or exhausts its attempts.
+or exhausts its attempts. A webhook delivery is retried for three days, each receiver
+on its own, and stops when its webhook is removed.
 
 ## 5. Events after commit
 

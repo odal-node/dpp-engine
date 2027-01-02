@@ -1,4 +1,4 @@
-//! `WebhookSubscriptionStore` + `WebhookOutbox` on PostgreSQL (`ops/pg/0022`).
+//! `WebhookSubscriptionStore` + `WebhookOutbox` on PostgreSQL (`ops/pg/0022`, `0061`).
 //!
 //! Two tables, one repo: `webhook_subscription` (receiver config) and
 //! `webhook_delivery` (the durable outbox). Enqueue fans out one delivery per
@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use dpp_domain::DppError;
 use dpp_types::{
-    CreateWebhookRequest, WebhookCounts, WebhookDeliveryRow, WebhookOutbox, WebhookSubscription,
-    WebhookSubscriptionStore,
+    CreateWebhookRequest, WebhookClosed, WebhookCounts, WebhookDeliveryRow, WebhookOutbox,
+    WebhookSubscription, WebhookSubscriptionStore,
 };
 
 use super::{PgDal, db_err, require_updated};
@@ -131,6 +131,28 @@ pub async fn fan_out<'e>(
     Ok(res.rows_affected())
 }
 
+/// Write down whether the receiver of `delivery_id` is available, and since when it
+/// is not. Written only when that changes.
+async fn note_availability(
+    conn: &mut sqlx::PgConnection,
+    delivery_id: Uuid,
+    unavailable: bool,
+) -> Result<(), DppError> {
+    sqlx::query(
+        r#"UPDATE odal.webhook_subscription s
+           SET unavailable_since = CASE WHEN $2 THEN now() END
+           FROM odal.webhook_delivery d
+           WHERE d.id = $1 AND s.id = d.subscription_id
+             AND (s.unavailable_since IS NULL) = $2"#,
+    )
+    .bind(delivery_id)
+    .bind(unavailable)
+    .execute(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
 #[async_trait]
 impl WebhookOutbox for PgWebhookRepo {
     async fn enqueue(
@@ -150,10 +172,10 @@ impl WebhookOutbox for PgWebhookRepo {
         request_id: Option<&str>,
     ) -> Result<u64, DppError> {
         // Deliberately ignores the subscription's filter — the `test` endpoint
-        // proves a specific receiver end-to-end. Still keyed on the row existing.
+        // proves a specific receiver end-to-end.
         let res = sqlx::query(
             r#"INSERT INTO odal.webhook_delivery (subscription_id, event_type, body, request_id)
-               SELECT id, $2, $3, $4 FROM odal.webhook_subscription WHERE id = $1"#,
+               SELECT id, $2, $3, $4 FROM odal.webhook_subscription WHERE id = $1 AND active"#,
         )
         .bind(subscription_id)
         .bind(event_type)
@@ -165,36 +187,52 @@ impl WebhookOutbox for PgWebhookRepo {
         Ok(res.rows_affected())
     }
 
-    async fn due(&self, limit: i64) -> Result<Vec<WebhookDeliveryRow>, DppError> {
-        let rows = sqlx::query(
-            r#"SELECT d.id AS delivery_id, d.subscription_id, s.url, s.secret,
-                      d.event_type, d.body, d.request_id, d.attempts
-               FROM odal.webhook_delivery d
-               JOIN odal.webhook_subscription s ON s.id = d.subscription_id
-               WHERE d.status = 'pending' AND d.next_attempt_at <= now()
-               ORDER BY d.next_attempt_at ASC
-               LIMIT $1"#,
+    async fn receivers_due(&self) -> Result<Vec<Uuid>, DppError> {
+        sqlx::query_scalar(
+            r#"SELECT s.id FROM odal.webhook_subscription s
+               WHERE s.active AND EXISTS (
+                 SELECT 1 FROM odal.webhook_delivery d
+                 WHERE d.subscription_id = s.id
+                   AND d.status = 'pending' AND d.next_attempt_at <= now())"#,
         )
-        .bind(limit)
         .fetch_all(self.dal.pool())
         .await
+        .map_err(db_err)
+    }
+
+    async fn next_due(
+        &self,
+        subscription_id: Uuid,
+    ) -> Result<Option<WebhookDeliveryRow>, DppError> {
+        let row = sqlx::query(
+            r#"SELECT d.id AS delivery_id, d.subscription_id, s.url, s.secret,
+                      d.event_type, d.body, d.request_id, d.attempts, s.unavailable_since
+               FROM odal.webhook_delivery d
+               JOIN odal.webhook_subscription s ON s.id = d.subscription_id
+               WHERE d.subscription_id = $1 AND s.active
+                 AND d.status = 'pending' AND d.next_attempt_at <= now()
+               ORDER BY d.next_attempt_at ASC
+               LIMIT 1"#,
+        )
+        .bind(subscription_id)
+        .fetch_optional(self.dal.pool())
+        .await
         .map_err(db_err)?;
-        Ok(rows
-            .iter()
-            .map(|row| WebhookDeliveryRow {
-                delivery_id: row.get::<Uuid, _>("delivery_id"),
-                subscription_id: row.get::<Uuid, _>("subscription_id"),
-                url: row.get::<String, _>("url"),
-                secret: row.get::<String, _>("secret"),
-                event_type: row.get::<String, _>("event_type"),
-                body: row.get::<String, _>("body"),
-                request_id: row.get::<Option<String>, _>("request_id"),
-                attempts: row.get::<i32, _>("attempts"),
-            })
-            .collect())
+        Ok(row.map(|row| WebhookDeliveryRow {
+            delivery_id: row.get::<Uuid, _>("delivery_id"),
+            subscription_id: row.get::<Uuid, _>("subscription_id"),
+            url: row.get::<String, _>("url"),
+            secret: row.get::<String, _>("secret"),
+            event_type: row.get::<String, _>("event_type"),
+            body: row.get::<String, _>("body"),
+            request_id: row.get::<Option<String>, _>("request_id"),
+            attempts: row.get::<i32, _>("attempts"),
+            unavailable_since: row.get::<Option<DateTime<Utc>>, _>("unavailable_since"),
+        }))
     }
 
     async fn mark_delivered(&self, delivery_id: Uuid) -> Result<(), DppError> {
+        let mut tx = self.dal.pool().begin().await.map_err(db_err)?;
         let res = sqlx::query(
             r#"UPDATE odal.webhook_delivery SET
                  status = 'delivered',
@@ -206,17 +244,21 @@ impl WebhookOutbox for PgWebhookRepo {
                WHERE id = $1"#,
         )
         .bind(delivery_id)
-        .execute(self.dal.pool())
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        require_updated(&res, "webhook_delivery row", delivery_id)
+        require_updated(&res, "webhook_delivery row", delivery_id)?;
+        note_availability(&mut tx, delivery_id, false).await?;
+        tx.commit().await.map_err(db_err)
     }
 
     async fn mark_attempt_failed(
         &self,
         delivery_id: Uuid,
         message: String,
+        unavailable: bool,
     ) -> Result<(), DppError> {
+        let mut tx = self.dal.pool().begin().await.map_err(db_err)?;
         // Exponential backoff on the *new* attempt count, capped at 1h, with
         // 0.75–1.25× jitter to avoid thundering-herd retries — identical to the
         // registry-sync outbox. `attempts` is the pre-increment value.
@@ -233,28 +275,48 @@ impl WebhookOutbox for PgWebhookRepo {
         )
         .bind(delivery_id)
         .bind(&message)
-        .execute(self.dal.pool())
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        require_updated(&res, "webhook_delivery row", delivery_id)
+        require_updated(&res, "webhook_delivery row", delivery_id)?;
+        note_availability(&mut tx, delivery_id, unavailable).await?;
+        tx.commit().await.map_err(db_err)
     }
 
-    async fn mark_exhausted(&self, delivery_id: Uuid, message: String) -> Result<(), DppError> {
-        let res = sqlx::query(
-            r#"UPDATE odal.webhook_delivery SET
-                 status = 'exhausted',
-                 message = $2,
-                 last_attempt_at = now(),
-                 attempts = attempts + 1,
-                 updated_at = now()
-               WHERE id = $1"#,
+    async fn close_overdue(
+        &self,
+        after: std::time::Duration,
+        attempts: i32,
+    ) -> Result<WebhookClosed, DppError> {
+        let row = sqlx::query(
+            r#"WITH closed AS (
+                 UPDATE odal.webhook_delivery d SET
+                   status = CASE WHEN s.active THEN 'exhausted' ELSE 'cancelled' END,
+                   message = CASE WHEN s.active
+                     THEN 'given up: ' || COALESCE(d.message, 'the receiver was unavailable')
+                     ELSE 'the webhook was removed' END,
+                   updated_at = now()
+                 FROM odal.webhook_subscription s
+                 WHERE s.id = d.subscription_id AND d.status = 'pending'
+                   AND (NOT s.active
+                        OR (d.created_at <= now() - make_interval(secs => $1)
+                            AND (d.attempts >= $2
+                                 OR s.unavailable_since <= now() - make_interval(secs => $1))))
+                 RETURNING d.status)
+               SELECT count(*) FILTER (WHERE status = 'exhausted') AS exhausted,
+                      count(*) FILTER (WHERE status = 'cancelled') AS cancelled
+               FROM closed"#,
         )
-        .bind(delivery_id)
-        .bind(&message)
-        .execute(self.dal.pool())
+        .bind(after.as_secs_f64())
+        .bind(attempts)
+        .fetch_one(self.dal.pool())
         .await
         .map_err(db_err)?;
-        require_updated(&res, "webhook_delivery row", delivery_id)
+        let count = |name| u32::try_from(row.get::<i64, _>(name)).unwrap_or(u32::MAX);
+        Ok(WebhookClosed {
+            exhausted: count("exhausted"),
+            cancelled: count("cancelled"),
+        })
     }
 
     async fn status_counts(&self) -> Result<WebhookCounts, DppError> {

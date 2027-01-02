@@ -68,7 +68,7 @@ migration.
 | `registry_transfer` | Outbox: registry notification of a transfer of responsibility | `0029` |
 | `seal_outbox`, `seal_audit_state` | Outbox for eIDAS sealing, and the position of the stored-seal audit | `0028`, `0038` |
 | `snapshot_outbox` | Outbox for the static continuity tier | `0023`, `0033` |
-| `webhook_subscription`, `webhook_delivery` | Webhook receivers and the delivery outbox | `0022` |
+| `webhook_subscription`, `webhook_delivery` | Webhook receivers, with since when one is unavailable, and the delivery outbox | `0022`, `0059`, `0061` |
 | `trusted_list_cache` | EU Trusted Lists the node has verified, those it could not read and why, and those it has still to read | `0039`, `0054` |
 | `trusted_list_cache_state` | One row: the territories the EU list of trusted lists names, so a restart in the middle of a refresh knows what is still missing | `0054` |
 | `node_signal` | Outcomes of the node's own work that leave no other trace (a publish refused at signing, a ruleset load), kept across restarts and served on `GET /vault/api/v1/node/health` | `0048` |

@@ -84,7 +84,7 @@ async fn two_instances_over_one_database_announce_each_notice_once() {
         "and each is published by the instance that recorded it"
     );
     assert_eq!(
-        webhooks.due(10).await.unwrap().len(),
+        webhooks.status_counts().await.unwrap().pending,
         2,
         "and each is queued for delivery once"
     );
@@ -96,5 +96,5 @@ async fn two_instances_over_one_database_announce_each_notice_once() {
             .unwrap(),
         0
     );
-    assert_eq!(webhooks.due(10).await.unwrap().len(), 2);
+    assert_eq!(webhooks.status_counts().await.unwrap().pending, 2);
 }

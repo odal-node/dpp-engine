@@ -160,14 +160,12 @@ async fn subscribe_to_imports(dal: &dpp_dal::pg::PgDal) {
 
 /// The event and the request id of each delivery that is due.
 async fn pending_deliveries(dal: &dpp_dal::pg::PgDal) -> Vec<(String, Option<String>)> {
-    use dpp_types::webhook::WebhookOutbox;
-    dpp_dal::pg::PgWebhookRepo::new(dal.clone())
-        .due(100)
-        .await
-        .expect("read due deliveries")
-        .into_iter()
-        .map(|d| (d.event_type, d.request_id))
-        .collect()
+    sqlx::query_as(
+        "SELECT event_type, request_id FROM odal.webhook_delivery WHERE status = 'pending'",
+    )
+    .fetch_all(dal.pool())
+    .await
+    .expect("read the queued deliveries")
 }
 
 /// The delivery a [`notice`] of this event owes.

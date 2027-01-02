@@ -272,6 +272,10 @@ fn set_webhook_gauges(c: &WebhookCounts) {
 /// periodic drain loop. Each emitted event fans out to matching subscriptions
 /// (after-commit, in the vault service); this task performs the signed HTTP POST
 /// with backoff. A killed node loses nothing — `pending` rows redeliver on boot.
+///
+/// A pass starts every [`DRAIN_INTERVAL`], however long the one before took, and not
+/// that long after its end: one receiver that does not answer would otherwise put off
+/// everybody's next turn.
 pub async fn spawn_webhook_drain(
     workers: &Workers,
     outbox: Arc<dyn WebhookOutbox>,
@@ -295,11 +299,17 @@ pub async fn spawn_webhook_drain(
 
     let stop = workers.stop.clone();
     workers.tasks.spawn(async move {
-        while next_pass(&stop, DRAIN_INTERVAL).await {
+        let mut passes =
+            tokio::time::interval_at(tokio::time::Instant::now() + DRAIN_INTERVAL, DRAIN_INTERVAL);
+        passes.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        while tokio::select! {
+            biased;
+            () = stop.cancelled() => false,
+            _ = passes.tick() => true,
+        } {
             dpp_node::infra::webhook_drain::drain_once(
                 &outbox,
                 &client,
-                DRAIN_BATCH,
                 allow_private_targets,
                 &stop,
             )

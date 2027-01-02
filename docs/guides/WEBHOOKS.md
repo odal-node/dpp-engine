@@ -20,7 +20,7 @@ subscription and create it again under a new key.
 ```bash
 odal webhook list
 odal webhook test <id>      # queue a signed dpp.webhook.test delivery
-odal webhook remove <id>    # stop new deliveries; queued ones still go out; stays listed as inactive
+odal webhook remove <id>    # send nothing more, queued or new; stays listed as inactive
 ```
 
 The same operations over the API need an `admin` key:
@@ -29,7 +29,7 @@ The same operations over the API need an `admin` key:
 |---|---|---|
 | `GET` | `/vault/api/v1/webhooks` | List subscriptions (secrets redacted) |
 | `POST` | `/vault/api/v1/webhooks` | Create a subscription; returns the secret once |
-| `DELETE` | `/vault/api/v1/webhooks/{id}` | Deactivate a subscription |
+| `DELETE` | `/vault/api/v1/webhooks/{id}` | Deactivate a subscription; what is queued for it is not sent |
 | `POST` | `/vault/api/v1/webhooks/{id}/test` | Queue a test delivery |
 
 ### Events
@@ -40,8 +40,11 @@ A subscription receives the events in its filter, or every event when the filter
 `updated`, `published`, `suspended`, `superseded`, `retired`, `deactivated` and
 `transferred`; `dpp.import.completed` and `dpp.import.failed`;
 `dpp.obligation.effective` and `dpp.obligation.upcoming` (see
-[Dated-obligation notices](#dated-obligation-notices)); plus `dpp.webhook.test` for
-test deliveries.
+[Dated-obligation notices](#dated-obligation-notices)). The names are matched to the
+letter. Any other name, and a pattern such as `dpp.passport.*`, is refused with `422`
+and the list of those there are.
+
+A test delivery is `dpp.webhook.test`. It is sent whatever the filter says.
 
 ## What the receiver gets
 
@@ -136,8 +139,12 @@ func Verify(secret, header string, rawBody []byte, tolerance time.Duration) bool
 | Behaviour | Detail |
 |---|---|
 | Queueing | Deliveries are queued in the same transaction as what raises them: the passport change, the import job's result, or the obligation notice's record. A change that committed has its deliveries queued, and one that rolled back has none |
-| Retries | Any non-`2xx` answer or connection error is retried with exponential backoff (2, 4, 8 … seconds, capped at one hour, with ±25% jitter) |
-| Attempt limit | 8 attempts, after which the delivery is marked `exhausted` |
+| Pace | The node looks for due deliveries every 30 seconds and sends those of one receiver one after the other. Receivers do not wait for each other |
+| Time limit | 10 seconds for an answer |
+| Retries | Any non-`2xx` answer, no answer, or a name that does not resolve is retried with exponential backoff (2, 4, 8 … seconds, capped at one hour, with ±25% jitter) |
+| An unavailable receiver | After no answer, a `429` or a `503`, the rest of its queue waits for the next look, 30 seconds later. Any other answer is about that one delivery, and the next is sent at once |
+| Giving up | Three days after the delivery was queued, and not before it was tried 8 times or its receiver was unavailable for three days. It is then marked `exhausted` and not sent again |
+| Removal | What is queued for a removed webhook is marked `cancelled` and not sent |
 | Duplicates | Possible, for example when the node stops after your `2xx` but before recording it. De-duplicate on `X-Odal-Delivery` |
 | Order | Not guaranteed; retries reorder. Use the envelope's `timestamp` |
 | Redirects | Not followed. A `3xx` counts as a failed attempt, because the redirect target was never checked. Subscribe the final URL |

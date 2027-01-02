@@ -2,8 +2,8 @@ delete:
   operationId: removeWebhook
   summary: Remove a webhook subscription
   description: |
-    Soft-removes a subscription (`active` set to false). Deliveries already
-    queued still drain; no new events are enqueued. Admin-scoped.
+    Soft-removes a subscription (`active` set to false). No new events are
+    enqueued, and deliveries still queued are not sent. Admin-scoped.
   tags:
     - Webhooks
   security:

@@ -40,6 +40,20 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
   behind a resolver of this release as not published until it is upgraded itself. Upgrade
   a resolver no later than its node, as the Compose file does: a node with newer schemas
   can publish a field that an older resolver does not know.
+- **A webhook can only ask for events the node sends (#955).** `POST /vault/api/v1/webhooks` took
+  any name, so a misspelt one, or a pattern such as `dpp.passport.*`, made a webhook that
+  looked active, passed its test and was never sent an event. Such a name is now refused
+  with `422` and the list of those there are. Webhooks that exist are left as they are.
+
+  **Migration:** look through `odal webhook list` for a name that is not in
+  [WEBHOOKS.md](docs/guides/WEBHOOKS.md#events), and add that webhook again with the right
+  one.
+- **Removing a webhook also stops what is queued for it (#955).** Deliveries already queued were
+  still sent. They are now marked `cancelled`, and a test delivery to a removed webhook is
+  refused with `409`. In `webhook_delivery_total` the outcome `blocked` is gone: an address
+  that is refused counts as `retried`, and `cancelled` is new.
+
+  **Migration:** none, unless a dashboard reads the outcome `blocked`.
 - **`ALLOW_DEV_CREDENTIALS=true` is refused outside development (#914).** A node under
   `NODE_PROFILE=production` or `sandbox` does not start with it set. It started before, on
   well-known sample credentials.
@@ -162,6 +176,16 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **One webhook receiver no longer holds up the others (#955).** Deliveries went out one after the
+  other, so each one to a receiver that did not answer kept all others waiting for 10
+  seconds. Every receiver now has its own queue, and one that does not answer, or says
+  `429` or `503`, is tried once per look instead of once per delivery.
+- **A webhook delivery is tried for three days (#955).** It was given up after 8 attempts,
+  some seven minutes, and after the first one when the receiver's name did not resolve.
+  A receiver can now be away over a weekend and miss nothing. A delivery is not given up
+  for its age alone: a node that was off for a week still tries what it has queued.
+- **A webhook receiver has 10 seconds to answer, as documented (#955).** One with a host name had
+  5. The errors written down for a failed delivery no longer repeat the receiver's address.
 - **The node logs in to NATS with the user and password in `NATS_URL` (#665).** They were
   not passed on, so a server that asks for them refused the node. A user without a password
   is sent as a token. The node now connects to the address without them, and no log line

@@ -148,7 +148,7 @@ service sits inside the node's own.
 
 | Metric | Type | Labels |
 |---|---|---|
-| `webhook_delivery_total` | counter | `outcome` = `delivered`, `retried`, `exhausted`, `blocked` |
+| `webhook_delivery_total` | counter | `outcome` = `delivered`, `retried`, `exhausted`, `cancelled` |
 | `webhook_delivery_seconds` | histogram | |
 | `webhook_outbox_pending`, `webhook_outbox_exhausted` | gauge | |
 

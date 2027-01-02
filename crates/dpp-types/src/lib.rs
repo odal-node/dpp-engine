@@ -114,6 +114,6 @@ pub use unsold_goods::{
     UnsoldGoodsDisclosureStore,
 };
 pub use webhook::{
-    CreateWebhookRequest, WebhookCounts, WebhookDeliveryRow, WebhookDeliveryStatus, WebhookOutbox,
-    WebhookSubscription, WebhookSubscriptionStore,
+    CreateWebhookRequest, WebhookClosed, WebhookCounts, WebhookDeliveryRow, WebhookDeliveryStatus,
+    WebhookOutbox, WebhookSubscription, WebhookSubscriptionStore,
 };
