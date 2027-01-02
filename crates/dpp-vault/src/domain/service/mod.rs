@@ -852,8 +852,9 @@ mod separate_commit_tests {
     use dpp_domain::{DppError, passport::PassportId, transfer::TransferChain};
     use dpp_types::{
         RegistryStatusIntent, RegistrySyncCounts, RegistrySyncOutbox, RegistrySyncRow,
-        RegistryTransferCounts, RegistryTransferOutbox, RegistryTransferRow, WebhookCounts,
-        WebhookDeliveryRow, WebhookOutbox, audit::PassportAuditEntry, transfer::VersionedChain,
+        RegistryTransferCounts, RegistryTransferOutbox, RegistryTransferRow, WebhookClosed,
+        WebhookCounts, WebhookDeliveryRow, WebhookOutbox, audit::PassportAuditEntry,
+        transfer::VersionedChain,
     };
 
     use super::*;
@@ -959,20 +960,33 @@ mod separate_commit_tests {
             Ok(0)
         }
 
-        async fn due(&self, _: i64) -> Result<Vec<WebhookDeliveryRow>, DppError> {
+        async fn receivers_due(&self) -> Result<Vec<uuid::Uuid>, DppError> {
             Ok(Vec::new())
+        }
+
+        async fn next_due(&self, _: uuid::Uuid) -> Result<Option<WebhookDeliveryRow>, DppError> {
+            Ok(None)
         }
 
         async fn mark_delivered(&self, _: uuid::Uuid) -> Result<(), DppError> {
             Ok(())
         }
 
-        async fn mark_attempt_failed(&self, _: uuid::Uuid, _: String) -> Result<(), DppError> {
+        async fn mark_attempt_failed(
+            &self,
+            _: uuid::Uuid,
+            _: String,
+            _: bool,
+        ) -> Result<(), DppError> {
             Ok(())
         }
 
-        async fn mark_exhausted(&self, _: uuid::Uuid, _: String) -> Result<(), DppError> {
-            Ok(())
+        async fn close_overdue(
+            &self,
+            _: std::time::Duration,
+            _: i32,
+        ) -> Result<WebhookClosed, DppError> {
+            Ok(WebhookClosed::default())
         }
 
         async fn status_counts(&self) -> Result<WebhookCounts, DppError> {

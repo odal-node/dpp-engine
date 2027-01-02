@@ -12,7 +12,25 @@ properties:
     description: Receiver URL. SSRF-validated before it is persisted.
   events:
     type: array
+    minItems: 1
+    description: >-
+      The events to send, or `*` for all of them. Matched to the letter; any
+      other name is refused.
     items:
       type: string
+      enum:
+        - '*'
+        - dpp.passport.created
+        - dpp.passport.updated
+        - dpp.passport.published
+        - dpp.passport.suspended
+        - dpp.passport.superseded
+        - dpp.passport.retired
+        - dpp.passport.deactivated
+        - dpp.passport.transferred
+        - dpp.import.completed
+        - dpp.import.failed
+        - dpp.obligation.effective
+        - dpp.obligation.upcoming
   description:
     type: string

@@ -43,6 +43,7 @@ reqwest      = { workspace = true }
 # Runtime
 async-trait  = { workspace = true }
 tokio        = { workspace = true }
+futures      = { workspace = true }
 tokio-util   = { workspace = true }
 axum         = { workspace = true }
 tower-http   = { workspace = true }
@@ -91,7 +92,6 @@ dpp-dal        = { path = "../dpp-dal", features = ["test-harness"] }
 dpp-resolver   = { path = "../dpp-resolver" }
 serial_test    = "4"
 wat            = "1"
-futures        = "0.3"
 # To corrupt a real seal's signature in the seal-audit test. Garbage bytes are
 # classified `unknown` — correctly, since nothing could be checked — so a seal
 # that *parses* and fails verification is the only way to exercise the `broken`

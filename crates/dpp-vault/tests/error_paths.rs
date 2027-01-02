@@ -575,12 +575,48 @@ async fn the_webhook_routes_refuse_a_non_admin_key_a_bad_id_and_an_unknown_subsc
         )
         .await;
     refused(resp, 422, "POST /api/v1/webhooks").await;
+    // 422: an event this node does not send. The answer names those it does.
+    let resp = admin
+        .post_json(
+            "/api/v1/webhooks",
+            serde_json::json!({
+                "url": "https://receiver.example/hook",
+                "events": ["dpp.passport.publised"],
+            }),
+        )
+        .await;
+    let detail = refused(resp, 422, "POST /api/v1/webhooks").await;
+    assert!(detail.contains("dpp.passport.publised"), "{detail}");
+    assert!(detail.contains("dpp.passport.published"), "{detail}");
     let listed: serde_json::Value = admin.get("/api/v1/webhooks").await.json().await.unwrap();
     assert_eq!(
         listed,
         serde_json::json!([]),
-        "a refused URL stores nothing"
+        "a refused webhook is not stored"
     );
+
+    // 409: a test for a webhook that was removed. It is still listed, so not a 404.
+    let created: serde_json::Value = admin
+        .post_json(
+            "/api/v1/webhooks",
+            serde_json::json!({"url": "https://receiver.example/hook", "events": ["*"]}),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    let hook = format!(
+        "/api/v1/webhooks/{}",
+        created["id"].as_str().expect("an id")
+    );
+    assert_eq!(
+        call(&admin, "POST", &format!("{hook}/test")).await.status(),
+        202
+    );
+    assert_eq!(call(&admin, "DELETE", &hook).await.status(), 204);
+    let resp = call(&admin, "POST", &format!("{hook}/test")).await;
+    let detail = refused(resp, 409, "POST /api/v1/webhooks/{id}/test").await;
+    assert!(detail.contains("removed"), "{detail}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

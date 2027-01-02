@@ -1167,8 +1167,8 @@ pub enum WebhookCommands {
     },
     /// Deactivate a subscription by id
     ///
-    /// No new events are sent to it. It stays in `webhook list` as inactive, and
-    /// deliveries already queued still go out.
+    /// Nothing more is sent to it, neither new events nor deliveries already
+    /// queued. It stays in `webhook list` as inactive.
     Remove {
         /// Webhook subscription id
         id: String,

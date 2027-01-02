@@ -5996,7 +5996,6 @@ async fn drain_webhooks(dal: PgDal) {
     dpp_node::infra::webhook_drain::drain_once(
         &outbox,
         &dpp_node::infra::webhook_drain::delivery_client(),
-        500,
         true,
         &tokio_util::sync::CancellationToken::new(),
     )

@@ -7,11 +7,13 @@
 //!   (b) the drain POSTs a **valid HMAC signature** with the documented headers,
 //!       and marks the row `delivered` on a 2xx;
 //!   (c) a receiver 5xx backs off (attempts++, pushed into the future, still
-//!       `pending`), and reaching the attempt cap marks the row `exhausted`;
+//!       `pending`), and a row that is old enough and was tried often enough, or
+//!       whose receiver was away for as long, is given up as `exhausted`;
 //!   (d) a killed node loses nothing — a reconstructed outbox redelivers the
 //!       still-`pending` row;
 //!   (e) the signature is bound to the exact body — a tampered body fails
-//!       receiver-side verification.
+//!       receiver-side verification;
+//!   (f) removing a webhook stops what is queued for it.
 //!
 //! Run: `cargo test -p dpp-node --features integration-tests --test webhook_outbox`
 
@@ -27,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use dpp_dal::pg::{PgWebhookRepo, sqlx};
 use dpp_dal::test_harness::start_pg;
-use dpp_node::infra::webhook_drain::{MAX_ATTEMPTS, drain_once};
+use dpp_node::infra::webhook_drain::{GIVE_UP_AFTER, LEAST_ATTEMPTS, drain_once};
 use dpp_types::{
     CreateWebhookRequest, WebhookDeliveryRow, WebhookOutbox, WebhookSubscriptionStore,
 };
@@ -149,10 +151,21 @@ async fn subscribe(store: &PgWebhookRepo, url: &str, events: &[&str]) -> String 
     sub.id.to_string()
 }
 
+/// The one delivery that is waiting, which must be due.
 async fn one_due(outbox: &Arc<dyn WebhookOutbox>) -> WebhookDeliveryRow {
-    let due = outbox.due(50).await.expect("due query");
-    assert_eq!(due.len(), 1, "expected exactly one due delivery");
-    due.into_iter().next().unwrap()
+    let counts = outbox.status_counts().await.expect("count deliveries");
+    assert_eq!(counts.pending, 1, "expected exactly one waiting delivery");
+    let receivers = outbox
+        .receivers_due()
+        .await
+        .expect("receivers with one due");
+    assert_eq!(
+        receivers.len(),
+        1,
+        "expected exactly one receiver with one due"
+    );
+    let due = outbox.next_due(receivers[0]).await.expect("due query");
+    due.expect("a due delivery")
 }
 
 // ─── (a) fan-out + subject filter, (b) signed delivery, (e) tamper detection ──
@@ -182,10 +195,10 @@ async fn delivers_signed_and_honours_subject_filter() {
     let delivery_id = row.delivery_id.to_string();
 
     // Drain against the live receiver (allow_private → 127.0.0.1 is fine).
-    let stats = drain_once(&outbox, &client, 50, true, &CancellationToken::new()).await;
+    let stats = drain_once(&outbox, &client, true, &CancellationToken::new()).await;
     assert_eq!(stats.delivered, 1);
     assert!(
-        outbox.due(50).await.unwrap().is_empty(),
+        outbox.receivers_due().await.unwrap().is_empty(),
         "row no longer due"
     );
 
@@ -240,7 +253,7 @@ async fn a_stop_during_a_delivery_records_it_and_starts_no_other() {
     }
 
     let client = reqwest::Client::new();
-    let stats = drain_once(&outbox, &client, 50, true, &receiver.asked).await;
+    let stats = drain_once(&outbox, &client, true, &receiver.asked).await;
 
     assert_eq!(stats.delivered, 1);
     assert_eq!(receiver.hits.load(Ordering::SeqCst), 1);
@@ -265,15 +278,15 @@ async fn retries_then_exhausts_then_reconstructed_outbox_redelivers() {
         .enqueue("dpp.passport.published", r#"{"n":1}"#, None)
         .await
         .unwrap();
-    let stats = drain_once(&outbox, &client, 50, true, &CancellationToken::new()).await;
+    let stats = drain_once(&outbox, &client, true, &CancellationToken::new()).await;
     assert_eq!(stats.retried, 1);
     assert!(
-        outbox.due(50).await.unwrap().is_empty(),
+        outbox.receivers_due().await.unwrap().is_empty(),
         "backed-off row is not immediately due again"
     );
 
-    // Reaching the attempt cap marks the row `exhausted`. Rather than wait out
-    // the exponential backoff, fast-forward the row to one-below-cap and due now.
+    // Old enough and tried often enough, the row is given up. Rather than wait three
+    // days, the row is made that old.
     let did = sqlx::query_scalar::<_, uuid::Uuid>(
         "SELECT id FROM odal.webhook_delivery WHERE subscription_id = $1",
     )
@@ -282,14 +295,16 @@ async fn retries_then_exhausts_then_reconstructed_outbox_redelivers() {
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE odal.webhook_delivery SET attempts = $2, next_attempt_at = now() WHERE id = $1",
+        "UPDATE odal.webhook_delivery
+         SET attempts = $2, created_at = now() - make_interval(secs => $3) WHERE id = $1",
     )
     .bind(did)
-    .bind(MAX_ATTEMPTS - 1)
+    .bind(LEAST_ATTEMPTS)
+    .bind(GIVE_UP_AFTER.as_secs_f64())
     .execute(dal.pool())
     .await
     .unwrap();
-    let stats = drain_once(&outbox, &client, 50, true, &CancellationToken::new()).await;
+    let stats = drain_once(&outbox, &client, true, &CancellationToken::new()).await;
     assert_eq!(stats.exhausted, 1);
     let counts = outbox.status_counts().await.unwrap();
     assert_eq!(counts.exhausted, 1);
@@ -308,7 +323,7 @@ async fn retries_then_exhausts_then_reconstructed_outbox_redelivers() {
     drop(outbox);
 
     let reborn: Arc<dyn WebhookOutbox> = Arc::new(PgWebhookRepo::new(dal.clone()));
-    let stats = drain_once(&reborn, &client, 50, true, &CancellationToken::new()).await;
+    let stats = drain_once(&reborn, &client, true, &CancellationToken::new()).await;
     assert_eq!(
         stats.delivered, 1,
         "reconstructed outbox redelivers the pending row"
@@ -318,4 +333,167 @@ async fn retries_then_exhausts_then_reconstructed_outbox_redelivers() {
         None,
         "an event no request caused is sent without the header"
     );
+}
+
+/// Age alone gives nothing up: a node that was itself off for a week still tries what it
+/// has queued. Neither does a receiver that has only just gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delivery_is_given_up_when_its_receiver_has_had_its_chance() {
+    let _c = start_pg().await;
+    let store = PgWebhookRepo::new(_c.dal.clone());
+    let days = |n: i32| f64::from(n) * 24.0 * 3600.0;
+
+    // Days since it was queued, attempts, days the receiver has been unavailable.
+    for (age, attempts, unavailable, given_up) in [
+        (4, 0, None, false),
+        (4, LEAST_ATTEMPTS - 1, None, false),
+        (4, LEAST_ATTEMPTS, None, true),
+        (2, LEAST_ATTEMPTS + 30, None, false),
+        (4, 0, Some(1), false),
+        (4, 0, Some(4), true),
+        (2, 0, Some(4), false),
+    ] {
+        let case = format!("age {age}, attempts {attempts}, unavailable {unavailable:?}");
+        let id = subscribe(&store, "https://receiver.example/hook", &["*"]).await;
+        let id = uuid::Uuid::parse_str(&id).unwrap();
+        store
+            .enqueue("dpp.passport.published", "{}", None)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE odal.webhook_delivery
+             SET attempts = $2, created_at = now() - make_interval(secs => $3)
+             WHERE subscription_id = $1",
+        )
+        .bind(id)
+        .bind(attempts)
+        .bind(days(age))
+        .execute(_c.dal.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE odal.webhook_subscription
+             SET unavailable_since = now() - make_interval(secs => $2) WHERE id = $1",
+        )
+        .bind(id)
+        .bind(unavailable.map(days))
+        .execute(_c.dal.pool())
+        .await
+        .unwrap();
+
+        let closed = store
+            .close_overdue(GIVE_UP_AFTER, LEAST_ATTEMPTS)
+            .await
+            .unwrap();
+        assert_eq!(closed.exhausted, u32::from(given_up), "{case}");
+        // Out of the next case's way.
+        store.deactivate(id).await.unwrap();
+        let closed = store
+            .close_overdue(GIVE_UP_AFTER, LEAST_ATTEMPTS)
+            .await
+            .unwrap();
+        assert_eq!(closed.cancelled, u32::from(!given_up), "{case}");
+    }
+}
+
+/// The receiver's own state: unavailable from the first time it does not answer until it
+/// answers again, whatever it says then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receiver_is_unavailable_from_its_first_silence_to_its_next_answer() {
+    let _c = start_pg().await;
+    let store = PgWebhookRepo::new(_c.dal.clone());
+    let id = subscribe(&store, "https://receiver.example/hook", &["*"]).await;
+    let id = uuid::Uuid::parse_str(&id).unwrap();
+    for _ in 0..5 {
+        store
+            .enqueue("dpp.passport.published", "{}", None)
+            .await
+            .unwrap();
+    }
+    let next = || async { store.next_due(id).await.unwrap().expect("one is due") };
+
+    let first = next().await;
+    assert_eq!(first.unavailable_since, None);
+    store
+        .mark_attempt_failed(first.delivery_id, "silent".into(), true)
+        .await
+        .unwrap();
+    let second = next().await;
+    let since = second.unavailable_since;
+    assert!(since.is_some(), "the first silence is written down");
+
+    store
+        .mark_attempt_failed(second.delivery_id, "silent".into(), true)
+        .await
+        .unwrap();
+    let third = next().await;
+    assert_eq!(
+        third.unavailable_since, since,
+        "the second does not move it"
+    );
+
+    store
+        .mark_attempt_failed(third.delivery_id, "refused".into(), false)
+        .await
+        .unwrap();
+    let fourth = next().await;
+    assert_eq!(fourth.unavailable_since, None, "a refusal is an answer");
+
+    store
+        .mark_attempt_failed(fourth.delivery_id, "silent".into(), true)
+        .await
+        .unwrap();
+    store
+        .mark_delivered(next().await.delivery_id)
+        .await
+        .unwrap();
+    let since: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT unavailable_since FROM odal.webhook_subscription")
+            .fetch_one(_c.dal.pool())
+            .await
+            .unwrap();
+    assert_eq!(since, None, "a delivery ends it too");
+}
+
+// ─── (f) removal ──────────────────────────────────────────────────────────────
+
+/// What is queued for a removed webhook is not sent, and the other receivers still get
+/// theirs. A test delivery to it is not queued at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_webhook_stops_what_is_queued_for_it() {
+    let _c = start_pg().await;
+    let store = PgWebhookRepo::new(_c.dal.clone());
+    let outbox: Arc<dyn WebhookOutbox> = Arc::new(PgWebhookRepo::new(_c.dal.clone()));
+    let (removed_url, removed) = start_receiver().await;
+    let (kept_url, kept) = start_receiver().await;
+    let id = subscribe(&store, &removed_url, &["*"]).await;
+    let id = uuid::Uuid::parse_str(&id).unwrap();
+    subscribe(&store, &kept_url, &["*"]).await;
+    outbox
+        .enqueue("dpp.passport.published", "{}", None)
+        .await
+        .unwrap();
+
+    assert!(store.deactivate(id).await.unwrap());
+    assert!(
+        outbox.next_due(id).await.unwrap().is_none(),
+        "nothing more from the moment it is removed"
+    );
+    assert_eq!(
+        outbox
+            .enqueue_for(id, "dpp.webhook.test", "{}", None)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let client = reqwest::Client::new();
+    let stats = drain_once(&outbox, &client, true, &CancellationToken::new()).await;
+    assert_eq!(
+        (stats.cancelled, stats.delivered, stats.exhausted),
+        (1, 1, 0)
+    );
+    assert_eq!(removed.hits.load(Ordering::SeqCst), 0);
+    assert_eq!(kept.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(outbox.status_counts().await.unwrap().pending, 0);
 }

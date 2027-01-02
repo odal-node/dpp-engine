@@ -104,6 +104,22 @@ pub mod subjects {
     /// A dated obligation takes effect in `leadDays` days (UTC). The payload
     /// carries `obligation` and `leadDays`.
     pub const OBLIGATION_UPCOMING: &str = "dpp.obligation.upcoming";
+
+    /// Every subject above, in that order: what a webhook may ask for.
+    pub const ALL: &[&str] = &[
+        PASSPORT_CREATED,
+        PASSPORT_UPDATED,
+        PASSPORT_PUBLISHED,
+        PASSPORT_SUSPENDED,
+        PASSPORT_SUPERSEDED,
+        PASSPORT_RETIRED,
+        PASSPORT_DEACTIVATED,
+        PASSPORT_TRANSFERRED,
+        IMPORT_COMPLETED,
+        IMPORT_FAILED,
+        OBLIGATION_EFFECTIVE,
+        OBLIGATION_UPCOMING,
+    ];
 }
 
 /// The subject a dated-obligation notice is published under: `upcoming` for a
@@ -163,6 +179,18 @@ impl EventBus for NoOpEventBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A subject left out of the list is one no webhook can ask for by name.
+    #[test]
+    fn the_list_of_subjects_holds_every_subject() {
+        let declared: Vec<&str> = include_str!("event.rs")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub const "))
+            .filter_map(|line| line.split_once(": &str = \"")?.1.strip_suffix("\";"))
+            .collect();
+        assert!(declared.contains(&subjects::PASSPORT_CREATED));
+        assert_eq!(declared, subjects::ALL);
+    }
 
     #[test]
     fn dpp_event_v1_sets_fields() {

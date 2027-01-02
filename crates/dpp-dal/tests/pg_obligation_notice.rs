@@ -98,7 +98,7 @@ async fn a_recorded_notice_is_queued_for_each_matching_subscription_and_not_agai
     assert_eq!(recorded.len(), 2);
     // The wildcard takes both; the exact effective filter takes the day itself;
     // the passport filter takes neither.
-    assert_eq!(webhooks.due(10).await.unwrap().len(), 3);
+    assert_eq!(webhooks.status_counts().await.unwrap().pending, 3);
 
     let again = ledger.announce(&[effective, upcoming]).await.unwrap();
     assert!(
@@ -106,7 +106,7 @@ async fn a_recorded_notice_is_queued_for_each_matching_subscription_and_not_agai
         "a notice already recorded is not recorded again"
     );
     assert_eq!(
-        webhooks.due(10).await.unwrap().len(),
+        webhooks.status_counts().await.unwrap().pending,
         3,
         "and nothing is queued a second time"
     );
@@ -125,7 +125,7 @@ async fn two_instances_racing_to_record_one_notice_queue_it_once() {
     let won = left.unwrap().len() + right.unwrap().len();
     assert_eq!(won, 1, "exactly one instance records the notice");
     assert_eq!(
-        webhooks.due(10).await.unwrap().len(),
+        webhooks.status_counts().await.unwrap().pending,
         1,
         "and one delivery is queued"
     );

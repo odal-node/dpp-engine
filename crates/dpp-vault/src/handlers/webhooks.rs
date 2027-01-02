@@ -19,7 +19,8 @@ use dpp_types::{CreateWebhookRequest, WebhookSubscription};
 use crate::{middleware::auth::AuthContext, state::AppState};
 
 use super::error::{
-    api_error, field_validation_error, internal_error, not_found_error, require_admin,
+    api_error, field_conflict_error, field_validation_error, internal_error, not_found_error,
+    require_admin,
 };
 use crate::middleware::scope::RequireAdmin;
 use dpp_common::extract::Json;
@@ -71,8 +72,8 @@ pub async fn webhooks_create_handler(
     }
 }
 
-/// `DELETE /api/v1/webhooks/{id}` — soft-remove (`active = false`). In-flight
-/// deliveries already queued still drain; no new events are enqueued.
+/// `DELETE /api/v1/webhooks/{id}` — soft-remove (`active = false`). No new events
+/// are enqueued, and what is still queued is not sent.
 pub async fn webhooks_delete_handler(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -108,6 +109,7 @@ pub async fn webhooks_test_handler(
     match state.webhook_service.test(parsed).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(DppError::NotFound(_)) => not_found_error("Webhook subscription not found"),
+        Err(DppError::Validation(msg)) => field_conflict_error(&msg),
         Err(e) => internal_error(e),
     }
 }

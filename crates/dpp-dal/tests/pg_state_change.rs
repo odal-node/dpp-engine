@@ -106,12 +106,12 @@ async fn subscribe(pg: &TestPg, events: &[&str]) -> Uuid {
         .id
 }
 
-async fn pending_deliveries(pg: &TestPg) -> usize {
+async fn pending_deliveries(pg: &TestPg) -> i64 {
     PgWebhookRepo::new(pg.dal.clone())
-        .due(100)
+        .status_counts()
         .await
-        .expect("read due deliveries")
-        .len()
+        .expect("count deliveries")
+        .pending
 }
 
 fn suspension(id: PassportId) -> StateChange {

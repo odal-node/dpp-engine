@@ -38,8 +38,10 @@ pub enum WebhookDeliveryStatus {
     Pending,
     /// Receiver accepted it (2xx) — terminal success.
     Delivered,
-    /// Retries exhausted, or a terminal receiver/config error — terminal failure.
+    /// Given up: the receiver did not accept it in time — terminal failure.
     Exhausted,
+    /// Its webhook was removed before it was delivered — terminal.
+    Cancelled,
 }
 
 impl WebhookDeliveryStatus {
@@ -50,6 +52,7 @@ impl WebhookDeliveryStatus {
             Self::Pending => "pending",
             Self::Delivered => "delivered",
             Self::Exhausted => "exhausted",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -60,6 +63,7 @@ impl WebhookDeliveryStatus {
         match s {
             "delivered" => Self::Delivered,
             "exhausted" => Self::Exhausted,
+            "cancelled" => Self::Cancelled,
             _ => Self::Pending,
         }
     }
@@ -124,6 +128,8 @@ pub struct WebhookDeliveryRow {
     pub request_id: Option<String>,
     /// Attempts made so far (pre-increment).
     pub attempts: i32,
+    /// Since when the receiver has been unavailable, if it is.
+    pub unavailable_since: Option<DateTime<Utc>>,
 }
 
 impl std::fmt::Debug for WebhookDeliveryRow {
@@ -141,6 +147,7 @@ impl std::fmt::Debug for WebhookDeliveryRow {
             .field("body", &self.body)
             .field("request_id", &self.request_id)
             .field("attempts", &self.attempts)
+            .field("unavailable_since", &self.unavailable_since)
             .finish()
     }
 }
@@ -154,6 +161,15 @@ pub struct WebhookCounts {
     pub delivered: i64,
     /// Rows terminally exhausted (need attention).
     pub exhausted: i64,
+}
+
+/// What [`WebhookOutbox::close_overdue`] ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WebhookClosed {
+    /// Deliveries given up.
+    pub exhausted: u32,
+    /// Deliveries whose webhook was removed.
+    pub cancelled: u32,
 }
 
 /// CRUD over receiver subscriptions. Implemented by the Postgres DAL; consumed
@@ -173,7 +189,8 @@ pub trait WebhookSubscriptionStore: Send + Sync {
     /// One subscription by id, if it exists.
     async fn get(&self, id: Uuid) -> Result<Option<WebhookSubscription>, DppError>;
 
-    /// Soft-remove: set `active = false`. Returns `true` if a row was updated.
+    /// Soft-remove: set `active = false`, which also stops what is queued for it.
+    /// Returns `true` if a row was updated.
     async fn deactivate(&self, id: Uuid) -> Result<bool, DppError>;
 }
 
@@ -192,9 +209,9 @@ pub trait WebhookOutbox: Send + Sync {
         request_id: Option<&str>,
     ) -> Result<u64, DppError>;
 
-    /// Enqueue a single delivery for one subscription regardless of its filter
-    /// (the `test` endpoint). Returns the number of rows enqueued (0 if the
-    /// subscription does not exist).
+    /// Enqueue a single delivery for one **active** subscription regardless of its
+    /// filter (the `test` endpoint). Returns the number of rows enqueued (0 if
+    /// there is no such subscription, or it was removed).
     async fn enqueue_for(
         &self,
         subscription_id: Uuid,
@@ -203,23 +220,42 @@ pub trait WebhookOutbox: Send + Sync {
         request_id: Option<&str>,
     ) -> Result<u64, DppError>;
 
-    /// Rows due for a delivery attempt (`pending`, `next_attempt_at <= now`),
-    /// oldest first, capped at `limit`. Not filtered on subscription `active` —
-    /// in-flight rows drain even if their subscription was just retired, so no
-    /// row is stranded forever `pending`.
-    async fn due(&self, limit: i64) -> Result<Vec<WebhookDeliveryRow>, DppError>;
+    /// The **active** subscriptions with a delivery due (`pending`,
+    /// `next_attempt_at <= now`).
+    async fn receivers_due(&self) -> Result<Vec<Uuid>, DppError>;
 
-    /// Terminal success: mark `delivered`.
+    /// The delivery `subscription_id` is to be sent next: of those due, the one
+    /// that has been due longest. `None` when nothing is due, or the subscription
+    /// was removed.
+    async fn next_due(&self, subscription_id: Uuid)
+    -> Result<Option<WebhookDeliveryRow>, DppError>;
+
+    /// Terminal success: mark `delivered`. The receiver is available.
     async fn mark_delivered(&self, delivery_id: Uuid) -> Result<(), DppError>;
 
-    /// Transient failure: increment `attempts`, push `next_attempt_at` out by an
-    /// exponential backoff (with jitter), keep the row `pending`.
-    async fn mark_attempt_failed(&self, delivery_id: Uuid, message: String)
-    -> Result<(), DppError>;
+    /// Failed attempt: increment `attempts`, push `next_attempt_at` out by an
+    /// exponential backoff (with jitter), keep the row `pending`. `unavailable`
+    /// says whether the receiver is, or answered and refused this one delivery.
+    async fn mark_attempt_failed(
+        &self,
+        delivery_id: Uuid,
+        message: String,
+        unavailable: bool,
+    ) -> Result<(), DppError>;
 
-    /// Terminal failure: mark `exhausted` and store the reason. The row stays for
-    /// audit — it is never deleted.
-    async fn mark_exhausted(&self, delivery_id: Uuid, message: String) -> Result<(), DppError>;
+    /// End the deliveries that are to be tried no more, and say how many. The rows
+    /// stay for audit.
+    ///
+    /// - `cancelled`: the webhook was removed.
+    /// - `exhausted`: queued at least `after` ago, and its receiver has had its
+    ///   chance: it was tried `attempts` times, or the receiver has been
+    ///   unavailable for `after`. Age alone is not enough, because a node that was
+    ///   itself off for days would then give up what it never tried.
+    async fn close_overdue(
+        &self,
+        after: std::time::Duration,
+        attempts: i32,
+    ) -> Result<WebhookClosed, DppError>;
 
     /// Counts by status, for boot reconciliation logs and the `webhook_delivery_*`
     /// gauges.
@@ -236,6 +272,7 @@ mod tests {
             WebhookDeliveryStatus::Pending,
             WebhookDeliveryStatus::Delivered,
             WebhookDeliveryStatus::Exhausted,
+            WebhookDeliveryStatus::Cancelled,
         ] {
             assert_eq!(WebhookDeliveryStatus::from_db(s.as_db()), s);
         }
@@ -279,6 +316,7 @@ mod tests {
             body: r#"{"passportId":"x"}"#.into(),
             request_id: None,
             attempts: 2,
+            unavailable_since: None,
         };
         let rendered = format!("{row:?}");
         assert!(

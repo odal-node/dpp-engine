@@ -314,7 +314,7 @@ the bytes.
 | `odal webhook add <https-url> [--events a,b] [--description]` | Subscribe a receiver to passport events; all events when `--events` is omitted. The signing secret is printed once | admin |
 | `odal webhook list` | List subscriptions | admin |
 | `odal webhook test <id>` | Send a signed test delivery | admin |
-| `odal webhook remove <id>` | Deactivate a subscription. No new events are sent to it; it stays in `webhook list` as inactive, and deliveries already queued still go out | admin |
+| `odal webhook remove <id>` | Deactivate a subscription. Nothing more is sent to it, neither new events nor deliveries already queued; it stays in `webhook list` as inactive | admin |
 | `odal plugin install <file>` | Upload a product group plugin and the detached signature beside it (`plugin.wasm` needs `plugin.wasm.sig`). The node checks the signature against its pinned publisher key, checks the ABI, stores it and swaps it in without a restart | admin |
 | `odal ruleset reload` | Re-read the signed ruleset channel now instead of waiting for the next poll | admin |
 

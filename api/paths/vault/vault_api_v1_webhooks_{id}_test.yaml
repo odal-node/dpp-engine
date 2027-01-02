@@ -3,7 +3,8 @@ post:
   summary: Send a test delivery
   description: |
     Enqueues a synthetic `dpp.webhook.test` delivery to the subscription so a
-    receiver can be proven end-to-end. Admin-scoped.
+    receiver can be proven end-to-end. It is sent whatever the subscription's
+    event filter says. Admin-scoped.
   tags:
     - Webhooks
   security:
@@ -27,3 +28,9 @@ post:
       $ref: ../../components/responses/BadRequest.yaml
     '403':
       $ref: ../../components/responses/Forbidden.yaml
+    '409':
+      description: The subscription was removed, so nothing is sent to it.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ../../components/schemas/errors/Problem.yaml

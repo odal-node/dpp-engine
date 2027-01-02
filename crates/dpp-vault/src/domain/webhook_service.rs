@@ -11,7 +11,7 @@ use base64::Engine as _;
 use rand::Rng;
 use uuid::Uuid;
 
-use dpp_common::event::DppEvent;
+use dpp_common::event::{DppEvent, subjects};
 use dpp_common::url_guard::validate_webhook_url;
 use dpp_domain::error::DppError;
 use dpp_types::{
@@ -21,6 +21,9 @@ use dpp_types::{
 
 const SECRET_PREFIX: &str = "whsec_";
 const SECRET_ENTROPY_BYTES: usize = 32;
+
+/// The filter that stands for every event.
+const ALL_EVENTS: &str = "*";
 
 /// Event type used for the synthetic `test` delivery.
 pub const WEBHOOK_TEST_EVENT: &str = "dpp.webhook.test";
@@ -65,8 +68,8 @@ impl WebhookService {
     ///
     /// # Errors
     ///
-    /// `DppError::Validation` if the URL fails the SSRF/https check or the event
-    /// filter is empty.
+    /// `DppError::Validation` if the URL fails the SSRF/https check, or the event
+    /// filter is empty or names an event this node does not send.
     pub async fn create(
         &self,
         mut input: CreateWebhookRequest,
@@ -75,9 +78,31 @@ impl WebhookService {
             .map_err(|m| DppError::Validation(m.into()))?;
         input.url = normalised;
 
-        if input.events.is_empty() || input.events.iter().all(|e| e.trim().is_empty()) {
+        input.events = input
+            .events
+            .iter()
+            .map(|event| event.trim().to_owned())
+            .filter(|event| !event.is_empty())
+            .collect();
+        if input.events.is_empty() {
             return Err(DppError::Validation(
                 "at least one event filter is required (use \"*\" for all events)".into(),
+            ));
+        }
+        // The filter is matched to the letter, so a name no event has would make a
+        // webhook that looks active and is never sent anything.
+        if let Some(unknown) = input
+            .events
+            .iter()
+            .find(|event| *event != ALL_EVENTS && !subjects::ALL.contains(&event.as_str()))
+        {
+            return Err(DppError::Validation(
+                format!(
+                    "this node sends no event named \"{unknown}\"; use \"{ALL_EVENTS}\" for all \
+                     events, or: {}",
+                    subjects::ALL.join(", ")
+                )
+                .into(),
             ));
         }
 
@@ -89,7 +114,7 @@ impl WebhookService {
         })
     }
 
-    /// Soft-remove a subscription.
+    /// Soft-remove a subscription. What is still queued for it is not sent.
     ///
     /// # Errors
     ///
@@ -107,13 +132,19 @@ impl WebhookService {
     ///
     /// # Errors
     ///
-    /// `DppError::NotFound` if `id` does not match a subscription.
+    /// `DppError::NotFound` if `id` does not match a subscription, and
+    /// `DppError::Validation` if that subscription was removed.
     pub async fn test(&self, id: Uuid) -> Result<(), DppError> {
         let sub = self
             .subscriptions
             .get(id)
             .await?
             .ok_or_else(|| DppError::NotFound(id.to_string()))?;
+        if !sub.active {
+            return Err(DppError::Validation(
+                "this webhook was removed, so nothing is sent to it".into(),
+            ));
+        }
         let event = DppEvent::v1(
             WEBHOOK_TEST_EVENT,
             STANDALONE_OPERATOR_ID,
@@ -147,12 +178,12 @@ mod tests {
     use chrono::Utc;
     use dpp_domain::DppError;
     use dpp_types::{
-        CreateWebhookRequest, WebhookCounts, WebhookDeliveryRow, WebhookOutbox,
+        CreateWebhookRequest, WebhookClosed, WebhookCounts, WebhookDeliveryRow, WebhookOutbox,
         WebhookSubscription, WebhookSubscriptionStore,
     };
     use uuid::Uuid;
 
-    use super::{WEBHOOK_TEST_EVENT, WebhookService};
+    use super::{WEBHOOK_TEST_EVENT, WebhookService, subjects};
 
     #[derive(Default)]
     struct MemorySubscriptions {
@@ -237,20 +268,28 @@ mod tests {
             Ok(1)
         }
 
-        async fn due(&self, _: i64) -> Result<Vec<WebhookDeliveryRow>, DppError> {
+        async fn receivers_due(&self) -> Result<Vec<Uuid>, DppError> {
             Ok(Vec::new())
+        }
+
+        async fn next_due(&self, _: Uuid) -> Result<Option<WebhookDeliveryRow>, DppError> {
+            Ok(None)
         }
 
         async fn mark_delivered(&self, _: Uuid) -> Result<(), DppError> {
             Ok(())
         }
 
-        async fn mark_attempt_failed(&self, _: Uuid, _: String) -> Result<(), DppError> {
+        async fn mark_attempt_failed(&self, _: Uuid, _: String, _: bool) -> Result<(), DppError> {
             Ok(())
         }
 
-        async fn mark_exhausted(&self, _: Uuid, _: String) -> Result<(), DppError> {
-            Ok(())
+        async fn close_overdue(
+            &self,
+            _: std::time::Duration,
+            _: i32,
+        ) -> Result<WebhookClosed, DppError> {
+            Ok(WebhookClosed::default())
         }
 
         async fn status_counts(&self) -> Result<WebhookCounts, DppError> {
@@ -317,13 +356,50 @@ mod tests {
         assert!(subscriptions.subscriptions.lock().unwrap().is_empty());
     }
 
+    /// `fan_out` compares names to the letter, so each of these would be a webhook that
+    /// looks active and is never sent anything.
+    #[tokio::test]
+    async fn creation_refuses_an_event_this_node_does_not_send() {
+        let (service, subscriptions, _) = service();
+        let published = subjects::PASSPORT_PUBLISHED;
+        let misspelt = published.replace("published", "publised");
+        let wildcard = published.replace("published", "*");
+
+        for unknown in [misspelt.as_str(), wildcard.as_str(), WEBHOOK_TEST_EVENT] {
+            let Err(DppError::Validation(refused)) =
+                service.create(request(vec![published, unknown])).await
+            else {
+                panic!("{unknown} is accepted");
+            };
+            let refused = refused.to_string();
+            assert!(refused.contains(unknown), "{refused}");
+            assert!(
+                refused.contains(published),
+                "names what there is: {refused}"
+            );
+        }
+        assert!(subscriptions.subscriptions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn creation_takes_every_event_there_is_and_trims_the_names() {
+        let (service, _, _) = service();
+        let all = service.create(request(subjects::ALL.to_vec())).await;
+        assert_eq!(all.expect("created").subscription.events, subjects::ALL);
+
+        let spaced = format!(" {} ", subjects::PASSPORT_PUBLISHED);
+        let trimmed = service.create(request(vec![&spaced, ""])).await;
+        assert_eq!(
+            trimmed.expect("created").subscription.events,
+            [subjects::PASSPORT_PUBLISHED]
+        );
+    }
+
     #[tokio::test]
     async fn test_delivery_enqueues_the_synthetic_event_for_its_subscription() {
         let (service, _, outbox) = service();
         let created = service
-            .create(request(vec![
-                dpp_common::event::subjects::PASSPORT_PUBLISHED,
-            ]))
+            .create(request(vec![subjects::PASSPORT_PUBLISHED]))
             .await
             .expect("a valid subscription is created");
 

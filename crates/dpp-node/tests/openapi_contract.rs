@@ -1285,6 +1285,22 @@ const UNENUMERABLE_CORE_ENUMS: &[&str] = &[
     "EnterpriseSize",
 ];
 
+/// A webhook may ask for what the node sends, and the description lists the same.
+#[test]
+fn the_events_a_webhook_may_ask_for_are_the_ones_the_node_sends() {
+    let spec = spec();
+    let described: Vec<&str> = spec["components"]["schemas"]["CreateWebhookRequest"]["properties"]
+        ["events"]["items"]["enum"]
+        .as_array()
+        .expect("the events are listed")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut sent = vec!["*"];
+    sent.extend(dpp_common::event::subjects::ALL);
+    assert_eq!(described, sent);
+}
+
 /// A `dpp-core` repin must not pass silently.
 ///
 /// Everything else in this file survives a repin on its own: a field added to a
