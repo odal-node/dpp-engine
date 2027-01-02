@@ -1,18 +1,15 @@
 //! Guided first-run setup flow for the interactive console.
 
-use std::time::Duration;
-
 use anyhow::Result;
 use console::style;
 use inquire::{Confirm, InquireError, Password, Text};
-use tokio::time::sleep;
 
 use crate::{
     config::{Config, EnvKind, list_profiles},
     core::{
         infra::{
             COMPOSE_FILE, action_up, admin_password_file, deployment_env_var, find_install_root,
-            infra_container_status, preflight_start, scaffold_install, source_tree_present,
+            preflight_start, scaffold_install, source_tree_present,
         },
         onboarding::{action_bootstrap, action_node_state, bootstrap_key_name},
     },
@@ -227,9 +224,13 @@ async fn step_infrastructure(cfg: &Config) -> Result<()> {
         return Ok(());
     }
 
-    if let Err(e) = preflight_start(&compose_path, cfg.kind) {
-        println!("\n  {} {}\n", style("⚠").yellow(), e);
-        return Ok(());
+    match preflight_start(&compose_path, cfg.kind) {
+        Ok(Some(note)) => println!("\n  {} {note}", style("ℹ").cyan()),
+        Ok(None) => {}
+        Err(e) => {
+            println!("\n  {} {}\n", style("⚠").yellow(), e);
+            return Ok(());
+        }
     }
 
     println!(
@@ -243,35 +244,11 @@ async fn step_infrastructure(cfg: &Config) -> Result<()> {
     action_up(&compose_path, build).await?;
 
     println!(
-        "\n  {} Services started. Waiting for health...",
+        "\n  {} The node and the resolver are ready.\n",
         style("✓").green()
     );
-    if wait_for_healthy().await {
-        println!("  {} All services healthy.\n", style("✓").green());
-    } else {
-        println!(
-            "  {} Services are still starting — check with {} before proceeding.\n",
-            style("⚠").yellow(),
-            style("odal status").cyan()
-        );
-    }
 
     Ok(())
-}
-
-async fn wait_for_healthy() -> bool {
-    // Wait on the compose containers (postgres/nats/node/…) reaching health.
-    // A fresh node runs DB migrations on first boot, so allow generous time.
-    for _ in 0..60 {
-        sleep(Duration::from_secs(2)).await;
-        if let Ok(containers) = infra_container_status()
-            && !containers.is_empty()
-            && containers.iter().all(|c| c.status.is_ok())
-        {
-            return true;
-        }
-    }
-    false
 }
 
 // ── Step 3: Onboard ───────────────────────────────────────────────────────────

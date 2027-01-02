@@ -69,7 +69,12 @@ pub(super) async fn infrastructure() -> Result<()> {
                     Ok(cfg) => match compose_file() {
                         Ok(compose) => {
                             let safe = match preflight_start(&compose, cfg.kind) {
-                                Ok(()) => true,
+                                Ok(note) => {
+                                    if let Some(note) = note {
+                                        println!("\n  {note}");
+                                    }
+                                    true
+                                }
                                 Err(e) => {
                                     print_err(e);
                                     false
@@ -89,7 +94,7 @@ pub(super) async fn infrastructure() -> Result<()> {
                                 match action_up(&compose, build).await {
                                     Ok(_) => {
                                         println!(
-                                            "\n  {} Services started. Run Status to verify.",
+                                            "\n  {} Services started. The node and the resolver are ready.",
                                             style("✓").green()
                                         );
                                         hint("odal up");
@@ -126,7 +131,12 @@ pub(super) async fn infrastructure() -> Result<()> {
                     Ok(cfg) => match compose_file() {
                         Ok(compose) if source_tree_present(&compose) => {
                             let safe = match preflight_start(&compose, cfg.kind) {
-                                Ok(()) => true,
+                                Ok(note) => {
+                                    if let Some(note) = note {
+                                        println!("\n  {note}");
+                                    }
+                                    true
+                                }
                                 Err(e) => {
                                     print_err(e);
                                     false
@@ -140,7 +150,7 @@ pub(super) async fn infrastructure() -> Result<()> {
                                 match action_up(&compose, true).await {
                                     Ok(_) => {
                                         println!(
-                                            "\n  {} Rebuilt and restarted. Run Status to verify.",
+                                            "\n  {} Rebuilt and restarted. The node and the resolver are ready.",
                                             style("✓").green()
                                         );
                                         hint("odal update");

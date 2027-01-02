@@ -200,7 +200,7 @@ refused, since a limit that was never exceeded is untested.
 | `SIGNING_KEY_ALGORITHM` | No | `EdDSA` (default), `ES256`, `ES384` or `ES512`: the algorithm of the key the node generates the first time its key store has none. It never changes an existing key; use a rotation. A key store that holds an EC key does not open in a build from before dpp-core 0.25.0, so choosing any ES algorithm ends the option of rolling the node back past that release |
 | `KEY_STORE_PATH` | Set by Compose | Leave it on the `node-data` volume; anywhere else, a container recreate loses the key |
 | `LOST_SIGNING_KEY` | No | Only when a signing key is lost for good: the name the refused start gave it. See [When the signing key is missing](#when-the-signing-key-is-missing) |
-| `ADMIN_USERNAME`, `ADMIN_PASSWORD_FILE` (or `ADMIN_PASSWORD`) | For onboarding | Remove them once API keys exist, unless you want the recovery path available |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD_FILE` (or `ADMIN_PASSWORD`) | For onboarding | Remove both once API keys exist, unless you want the recovery path available. `odal up` refuses one without the other |
 | `ODAL_VERSION` | Yes | A release number without the tag's `v` (tag `v0.14.0` is image `0.14.0`). Never `latest`. Record the image digest you deploy, and pin the PostgreSQL image digest too |
 | `NODE_PROFILE` | No | Leave unset (`development`) until every required trust port can be live. A value that is not exactly `development`, `sandbox` or `production` stops the node at boot |
 | `TRUST_FORWARDED_FOR` | For the reference proxy | `true`, so the resolver rate-limits each visitor and not the proxy. Only with the resolver bound to loopback and a proxy that sets `X-Forwarded-For`; see [Limiting request rates](#limiting-request-rates) |
@@ -754,8 +754,8 @@ key store, and logs `SIGNING_KEY_MISSING` with the key's name. It would otherwis
 another key: every passport published before would answer `409`, and every one published
 after would do so once the right store is back.
 
-`odal up` reports that the services were started, because it does not wait for them. The
-node's container restarts again and again, and its log has the reason:
+`odal up` ends with an error that holds this line. The node's container restarts again and
+again, and its log has the reason too:
 
 ```bash
 docker compose --env-file .env -f docker/docker-compose.yml logs --tail 5 node

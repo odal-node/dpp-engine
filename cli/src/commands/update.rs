@@ -20,13 +20,15 @@ pub async fn run_update() -> Result<()> {
     if source_tree_present(&compose) {
         // The rebuild recreates the containers, so it starts the node: hold it
         // to every check `odal up` makes.
-        preflight_start(&compose, cfg.kind)?;
+        if let Some(note) = preflight_start(&compose, cfg.kind)? {
+            println!("{note}");
+        }
         println!(
             "Rebuilding Odal Node from source ({})...",
             compose.display()
         );
         action_up(&compose, true).await?;
-        println!("Rebuilt and restarted. Run `odal status` to check health.");
+        println!("Rebuilt and restarted. The node and the resolver are ready.");
     } else {
         println!("Pulling Odal Node images ({})...", compose.display());
         action_update(&compose).await?;

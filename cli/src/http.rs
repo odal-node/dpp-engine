@@ -591,6 +591,16 @@ impl OdalClient {
     }
 }
 
+/// A client for the ports of this machine's own containers: no credential, no proxy
+/// whatever the shell names, and little patience, because it is asked again and again.
+pub fn local_client() -> Client {
+    Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .no_proxy()
+        .build()
+        .unwrap()
+}
+
 /// Load the active profile and build an authenticated client from its API
 /// key — the standard startup glue every stateless command and console menu
 /// action needs before it can talk to the node.
