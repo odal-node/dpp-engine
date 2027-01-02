@@ -6,7 +6,8 @@ use axum::{
     Router,
     extract::{Path, Request, State},
     http::{HeaderValue, Method, StatusCode, header},
-    response::IntoResponse,
+    middleware::map_response,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use tower_http::cors::{Any, CorsLayer};
@@ -35,8 +36,14 @@ pub fn build(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health_handler))
         .route("/ready", get(ready_handler))
-        .route("/dpp/{dppId}", get(content_negotiation_handler))
-        .route("/dpp/{dppId}/qr", get(resolve_qr_handler))
+        .route(
+            "/dpp/{dppId}",
+            get(content_negotiation_handler).layer(map_response(bound_downstream_caching)),
+        )
+        .route(
+            "/dpp/{dppId}/qr",
+            get(resolve_qr_handler).layer(map_response(bound_downstream_caching)),
+        )
         // Every AI combination this node's carrier can print must resolve; all
         // of them key on the GTIN, and one handler reads the path. See
         // `handlers::resolve_by_gtin`.
@@ -74,6 +81,22 @@ pub fn build(state: AppState) -> Router {
         .with_request_layers()
         .layer(cors())
         .with_state(state)
+}
+
+/// Say how long a proxy or CDN may keep a served passport, in every representation and
+/// whether it was just built or came from this resolver's own cache. One that is told
+/// nothing applies a rule of its own, and can show a suspended passport as active for
+/// as long as that says.
+///
+/// Only a served passport. An error says nothing about how long it holds.
+async fn bound_downstream_caching(mut response: Response) -> Response {
+    if response.status() == StatusCode::OK {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=30, stale-while-revalidate=15"),
+        );
+    }
+    response
 }
 
 async fn method_not_allowed_handler() -> impl IntoResponse {

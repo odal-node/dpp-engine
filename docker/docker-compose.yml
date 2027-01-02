@@ -179,8 +179,8 @@ services:
       RESOLVER_BASE_URL: ${RESOLVER_BASE_URL:?RESOLVER_BASE_URL must be set in .env}
       REDIS_URL: redis://redis:6379
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      # The longest a suspension or recall can take to reach a scanner, in seconds:
-      # raise it only knowing that.
+      # The longest this service shows a passport as active after a suspension or
+      # recall, in seconds: raise it only knowing that.
       CACHE_TTL_SECS: ${CACHE_TTL_SECS:-30}
       # The per-address request limit, with the binary's own defaults. Behind a
       # reverse proxy every visitor arrives from the proxy's address, so unless

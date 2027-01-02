@@ -28,6 +28,14 @@ get:
   responses:
     '200':
       description: QR code image.
+      headers:
+        Cache-Control:
+          description: |
+            How long a proxy or CDN may keep the image, as for
+            `GET /dpp/{dppId}`.
+          schema:
+            type: string
+          example: public, max-age=30, stale-while-revalidate=15
       content:
         image/png:
           schema:

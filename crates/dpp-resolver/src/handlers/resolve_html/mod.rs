@@ -3,7 +3,7 @@
 
 use axum::{
     extract::{Path, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{StatusCode, header},
     response::IntoResponse,
 };
 use dpp_render::{SnapshotNotice, render_page};
@@ -128,19 +128,7 @@ pub async fn resolve_html_handler(
 
     (
         StatusCode::OK,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/html; charset=utf-8"),
-            ),
-            (
-                // Keep downstream/CDN caching within the recall-propagation
-                // window so a suspended passport is not pinned as active in an
-                // intermediary cache longer than the resolver's own TTL.
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=30, stale-while-revalidate=15"),
-            ),
-        ],
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         html,
     )
         .into_response()

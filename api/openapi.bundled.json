@@ -6232,6 +6232,15 @@
         "responses": {
           "200": {
             "description": "DPP resolved.",
+            "headers": {
+              "Cache-Control": {
+                "description": "How long a proxy or CDN may keep the answer. The same for every\nrepresentation, so that none of them shows a suspended passport for\nlonger than another.\n",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=30, stale-while-revalidate=15"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6389,6 +6398,15 @@
         "responses": {
           "200": {
             "description": "QR code image.",
+            "headers": {
+              "Cache-Control": {
+                "description": "How long a proxy or CDN may keep the image, as for\n`GET /dpp/{dppId}`.\n",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=30, stale-while-revalidate=15"
+              }
+            },
             "content": {
               "image/png": {
                 "schema": {
