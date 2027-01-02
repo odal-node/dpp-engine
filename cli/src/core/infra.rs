@@ -10,7 +10,10 @@ use std::{
 use anyhow::{Context, Result};
 use dpp_common::secret;
 
-use super::types::{ContainerHealth, ServiceHealth, ServiceStatus, StatusReport};
+use super::{
+    startup::wait_until_ready,
+    types::{ContainerHealth, ServiceHealth, ServiceStatus, StatusReport},
+};
 use crate::{
     config::{Config, EnvKind},
     http::OdalClient,
@@ -209,8 +212,23 @@ const PROD_REQUIRED: &[&str] = &[
     "KEY_STORE_PASSPHRASE",
     "DID_WEB_BASE_URL",
     "RESOLVER_BASE_URL",
-    "ADMIN_USERNAME",
-    "ADMIN_PASSWORD",
+];
+
+/// The local admin login, which the node has only where both are set. A node past
+/// onboarding does without it, so neither is required; one alone is a mistake.
+const ADMIN_LOGIN: [&str; 2] = ["ADMIN_USERNAME", "ADMIN_PASSWORD"];
+
+/// What a start says where there is no [`ADMIN_LOGIN`].
+const NO_ADMIN_LOGIN: &str = "This node has no admin login, so `odal bootstrap` will not work \
+                              until ADMIN_USERNAME and ADMIN_PASSWORD are set.";
+
+/// The checked settings the compose file interpolates, where a value exported in the
+/// shell wins over `.env`. Every other one reaches the node through `env_file`, which
+/// reads `.env` alone.
+const INTERPOLATED: &[&str] = &[
+    "DATABASE_POSTGRES_PASS",
+    "DATABASE_APP_PASS",
+    "RESOLVER_BASE_URL",
 ];
 
 /// Values the templates ship, which a production node must not start on.
@@ -224,8 +242,10 @@ const INSECURE_DEFAULTS: &[&str] = &[
 /// Production preflight: a prod stack must not boot on missing or dev-default
 /// secrets. Verifies the deployment `.env` (next to the compose file's parent)
 /// has every required secret set to a non-default value — judged on the value
-/// compose will actually use, which is the shell's where it exports one.
-pub fn preflight_prod_env(compose_file: &Path) -> Result<()> {
+/// compose will actually use, which is the shell's for an [`INTERPOLATED`] one.
+///
+/// Returns [`NO_ADMIN_LOGIN`] where that is so.
+fn preflight_prod_env(compose_file: &Path) -> Result<Option<&'static str>> {
     // compose lives at <root>/docker/<file>; the deployment .env is at <root>/.env.
     let root = compose_file
         .parent()
@@ -251,7 +271,20 @@ pub fn preflight_prod_env(compose_file: &Path) -> Result<()> {
             problems.join("\n")
         );
     }
-    Ok(())
+    Ok(admin_login_note(&vars))
+}
+
+/// [`NO_ADMIN_LOGIN`], where the file does not set both halves of it.
+fn admin_login_note(file: &HashMap<String, String>) -> Option<&'static str> {
+    let has_login = ADMIN_LOGIN.iter().all(|key| is_given(file, key));
+    (!has_login).then_some(NO_ADMIN_LOGIN)
+}
+
+/// Whether the file sets `key`, in itself or as the path of a file. A blank setting
+/// counts as unset, as it does for the node.
+fn is_given(file: &HashMap<String, String>, key: &str) -> bool {
+    let set = |key: &str| file.get(key).is_some_and(|v| !v.trim().is_empty());
+    set(key) || (secret::NAMES.contains(&key) && set(&format!("{key}_FILE")))
 }
 
 /// Every reason [`preflight_prod_env`] refuses, judged on the value compose
@@ -261,9 +294,10 @@ pub fn preflight_prod_env(compose_file: &Path) -> Result<()> {
 /// `.env`** for compose interpolation, and `odal up` hands compose its own
 /// environment. Reading `.env` alone passed a file holding a real resolver
 /// origin while a stale `RESOLVER_BASE_URL=http://localhost:8003` in the shell
-/// was what got signed into every carrier — and the same for a shell-exported
-/// `ADMIN_PASSWORD=admin`. `shell` is that environment, a parameter so the rule
-/// is testable without mutating the process's own.
+/// was what got signed into every carrier. It does so for the [`INTERPOLATED`]
+/// settings only: a passphrase exported in the shell never reaches the node, and
+/// must not hide the one in `.env` that does. `shell` is that environment, a
+/// parameter so the rule is testable without mutating the process's own.
 fn prod_env_problems(
     file: &HashMap<String, String>,
     shell: &dyn Fn(&str) -> Option<String>,
@@ -273,12 +307,13 @@ fn prod_env_problems(
     let in_file = |key: &str| file.get(key).filter(|v| !v.trim().is_empty());
 
     let mut problems = Vec::new();
-    for key in PROD_REQUIRED {
+    for key in PROD_REQUIRED.iter().chain(&ADMIN_LOGIN) {
         // A secret given as a file is judged with the other files below.
         if secret::NAMES.contains(key) && in_file(&format!("{key}_FILE")).is_some() {
             continue;
         }
-        let (value, source) = match shell(key) {
+        let exported = INTERPOLATED.contains(key).then(|| shell(key)).flatten();
+        let (value, source) = match exported {
             Some(v) => (Some(v), " (exported in your shell, which overrides .env)"),
             None => (file.get(*key).cloned(), ""),
         };
@@ -289,7 +324,14 @@ fn prod_env_problems(
                 } else {
                     String::new()
                 };
-                problems.push(format!("  • {key}{file_form} is missing or empty{source}"));
+                if !ADMIN_LOGIN.contains(key) {
+                    problems.push(format!("  • {key}{file_form} is missing or empty{source}"));
+                } else if ADMIN_LOGIN.iter().any(|other| is_given(file, other)) {
+                    problems.push(format!(
+                        "  • {key}{file_form} is missing or empty, and the other half of the \
+                         admin login is set: set both, or neither once API keys exist"
+                    ));
+                }
             }
             Some(v) if INSECURE_DEFAULTS.contains(&v) => {
                 problems.push(format!("  • {key} is still a dev default ({v}){source}"))
@@ -730,11 +772,15 @@ pub fn deployment_owned_elsewhere(compose_file: &Path) -> Option<String> {
 /// boot a stack `up` refuses: one missing a bind-mount source, or one belonging
 /// to another install, recreated against that install's signing-key volume. One
 /// function, so a check added here reaches every start.
-pub fn preflight_start(compose_file: &Path, kind: EnvKind) -> Result<()> {
+///
+/// Returns what the operator should know before a start that is allowed.
+pub fn preflight_start(compose_file: &Path, kind: EnvKind) -> Result<Option<&'static str>> {
     // Production must not boot on missing or dev-default secrets.
-    if matches!(kind, EnvKind::Prod) {
-        preflight_prod_env(compose_file)?;
-    }
+    let note = if matches!(kind, EnvKind::Prod) {
+        preflight_prod_env(compose_file)?
+    } else {
+        None
+    };
 
     // The compose file bind-mounts the database role-provisioning hook. Docker
     // fabricates an empty directory for a missing mount source rather than
@@ -769,7 +815,7 @@ pub fn preflight_start(compose_file: &Path, kind: EnvKind) -> Result<()> {
              COMPOSE_PROJECT_NAME to give this install its own deployment."
         );
     }
-    Ok(())
+    Ok(note)
 }
 /// Report Docker container health for the full-stack compose project.
 pub(crate) fn infra_container_status() -> Result<Vec<ContainerHealth>> {
@@ -832,7 +878,7 @@ pub(crate) fn infra_container_status() -> Result<Vec<ContainerHealth>> {
 /// bind mounts (`../ops/bootstrap/pg-init.sh` and its SQL), which resolve
 /// against the compose file's dir (`docker/`), not the install root.
 /// `--env-file` fixes `.env` discovery without touching mount resolution.
-fn compose_command(compose_file: &Path) -> std::process::Command {
+pub(super) fn compose_command(compose_file: &Path) -> std::process::Command {
     let mut cmd = std::process::Command::new("docker");
     cmd.args(["compose", "-f"]).arg(compose_file);
     if let Some(root) = compose_file.parent().and_then(|p| p.parent()) {
@@ -844,11 +890,14 @@ fn compose_command(compose_file: &Path) -> std::process::Command {
     cmd
 }
 
-/// Start services via `docker compose up -d`.
+/// Start services via `docker compose up -d`, and wait until they answer.
 ///
 /// When `build` is set, images are built from source first (`--build`) — used
 /// when the install carries the engine source (see [`source_tree_present`]).
 /// Otherwise compose runs the published image, pulling it if it is missing.
+///
+/// # Errors
+/// When compose fails, and when a program it started stops or does not get ready.
 pub async fn action_up(compose_file: &Path, build: bool) -> Result<()> {
     let mut cmd = compose_command(compose_file);
     cmd.args(["up", "-d"]);
@@ -862,7 +911,7 @@ pub async fn action_up(compose_file: &Path, build: bool) -> Result<()> {
             status.code()
         );
     }
-    Ok(())
+    wait_until_ready(compose_file).await
 }
 
 /// Stop services via `docker compose down`.
@@ -987,10 +1036,11 @@ mod tests {
             "a shell export of the laptop resolver passed: {problems:?}"
         );
 
-        let weak_admin_in_shell = |key: &str| (key == "ADMIN_PASSWORD").then(|| "admin".to_owned());
-        let problems = prod_env_problems(&file, &weak_admin_in_shell, no_root());
+        let weak_in_shell =
+            |key: &str| (key == "DATABASE_APP_PASS").then(|| "dev_only_password".to_owned());
+        let problems = prod_env_problems(&file, &weak_in_shell, no_root());
         assert!(
-            problems.iter().any(|p| p.contains("ADMIN_PASSWORD")),
+            problems.iter().any(|p| p.contains("DATABASE_APP_PASS")),
             "a shell-exported dev default passed: {problems:?}"
         );
 
@@ -1004,6 +1054,63 @@ mod tests {
             no_root(),
         );
         assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    /// What the node is given through `env_file` comes from `.env` alone, so a good
+    /// value exported in the shell does not stand in for it.
+    #[test]
+    fn a_shell_export_does_not_stand_in_for_a_setting_compose_does_not_interpolate() {
+        for key in PROD_REQUIRED.iter().chain(&ADMIN_LOGIN) {
+            assert_eq!(
+                COMPOSE_TEMPLATE.contains(&format!("${{{key}")),
+                INTERPOLATED.contains(key),
+                "{key}"
+            );
+        }
+
+        let exported = |_: &str| Some("exported-and-strong".to_owned());
+        let mut file = prod_env_file("https://dpp.acme.example");
+        file.remove("DID_WEB_BASE_URL");
+        file.insert("KEY_STORE_PASSPHRASE".into(), "change_me_in_env".into());
+        let problems = prod_env_problems(&file, &exported, no_root());
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        for key in ["DID_WEB_BASE_URL", "KEY_STORE_PASSPHRASE"] {
+            assert!(problems.iter().any(|p| p.contains(key)), "{problems:?}");
+        }
+    }
+
+    /// The runbook has the admin login removed once API keys exist.
+    #[test]
+    fn a_production_env_may_have_no_admin_login_but_not_half_of_one() {
+        let judged = |file: &HashMap<String, String>| {
+            let problems = prod_env_problems(file, &no_shell, no_root());
+            (problems, admin_login_note(file))
+        };
+
+        let both = prod_env_file("https://dpp.acme.example");
+        assert_eq!(judged(&both), (vec![], None));
+
+        let mut neither = both.clone();
+        for key in ADMIN_LOGIN {
+            neither.remove(key);
+        }
+        assert_eq!(judged(&neither), (vec![], Some(NO_ADMIN_LOGIN)));
+        // As the template leaves them when they are uncommented and not filled in.
+        for key in ADMIN_LOGIN {
+            neither.insert(key.to_owned(), String::new());
+        }
+        assert_eq!(judged(&neither), (vec![], Some(NO_ADMIN_LOGIN)));
+
+        for missing in ADMIN_LOGIN {
+            let mut half = both.clone();
+            half.remove(missing);
+            let (problems, _) = judged(&half);
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(
+                problems[0].contains(missing) && problems[0].contains("set both, or neither"),
+                "{problems:?}"
+            );
+        }
     }
 
     /// An install root for the tests that give no file.
@@ -1186,7 +1293,8 @@ mod tests {
             [
                 "  • DATABASE_APP_PASS is missing or empty",
                 "  • KEY_STORE_PASSPHRASE (or KEY_STORE_PASSPHRASE_FILE) is missing or empty",
-                "  • ADMIN_PASSWORD (or ADMIN_PASSWORD_FILE) is missing or empty",
+                "  • ADMIN_PASSWORD (or ADMIN_PASSWORD_FILE) is missing or empty, and the other \
+                 half of the admin login is set: set both, or neither once API keys exist",
             ]
         );
     }

@@ -70,7 +70,9 @@ it if not. Save a key the new node issued with `odal --profile <name> key use -`
 The kind controls the start-up checks, not what is started:
 
 - `dev` accepts the example database passwords from `.env.example`.
-- `prod` runs a `.env` secret preflight before `odal up` and refuses those values.
+- `prod` runs a `.env` secret preflight before `odal up` and refuses those values. It also
+  refuses one of `ADMIN_USERNAME` and `ADMIN_PASSWORD` without the other. With neither it
+  starts the node and says that there is no admin login.
 
 ## Interactive console and scripting mode
 
@@ -138,7 +140,7 @@ The **Scope** column is the API key scope the node requires: `read`, `write` or
 | Command | What it does | Scope |
 |---|---|---|
 | `odal init` | Save the connection settings and scaffold `docker/docker-compose.yml`, `ops/bootstrap/` and `.env.example` in the current directory. Never overwrites a file and never writes `.env` | none |
-| `odal up` | Start the full stack with Docker Compose. Inside a clone of this repository it builds the images from source; elsewhere it runs the published images | none |
+| `odal up` | Start the full stack with Docker Compose. Inside a clone of this repository it builds the images from source; elsewhere it runs the published images. Ends once the node and the resolver are ready, or with an error and the reason when one of them is not | none |
 | `odal down` | Stop the stack. Volumes, including the signing key, are kept | none |
 | `odal update` | Inside a clone, rebuild from source and restart. Elsewhere, pull the images tagged `ODAL_VERSION` and restart | none |
 | `odal status` | Health of the vault, identity service, resolver and containers. With a key configured, also each trust adapter's mode | none |

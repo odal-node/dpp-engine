@@ -14,6 +14,7 @@ pub mod ruleset;
 pub mod schema;
 pub mod seal;
 pub mod snapshot;
+mod startup;
 pub mod types;
 pub mod unsold_goods;
 pub mod verify;

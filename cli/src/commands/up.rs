@@ -10,7 +10,9 @@ use crate::{
 pub async fn run_up() -> Result<()> {
     let cfg = Config::load()?;
     let compose = compose_file()?;
-    preflight_start(&compose, cfg.kind)?;
+    if let Some(note) = preflight_start(&compose, cfg.kind)? {
+        println!("{note}");
+    }
 
     // Build from source only when this install actually carries it; otherwise
     // use the published image. See `source_tree_present`.
@@ -26,6 +28,6 @@ pub async fn run_up() -> Result<()> {
         }
     );
     action_up(&compose, build).await?;
-    println!("Services started. Run `odal status` to check health.");
+    println!("The node and the resolver are ready.");
     Ok(())
 }

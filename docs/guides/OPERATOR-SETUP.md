@@ -56,13 +56,21 @@ changed afterwards. Set it to the resolver you will run before you publish anyth
 A `prod` profile runs a secrets preflight before `odal up` and refuses known
 development values: `admin`, `dev_only_password` and `change_me_in_env`. A secret given as
 a file is checked too: the file has to exist, hold something and be closed to other users.
+The values are read from `.env`. One exported in your shell counts only for the two database
+passwords and `RESOLVER_BASE_URL`, because Compose passes no other on to the node.
+
+Once API keys exist, `ADMIN_USERNAME` and `ADMIN_PASSWORD` can be removed, both together.
+`odal up` then says that the node has no admin login, and starts it.
 
 ## 2. Start
 
 ```bash
 odal --profile prod up
-odal --profile prod status     # wait for vault, identity and resolver to report OK
+odal --profile prod status
 ```
+
+`odal up` ends once the node and the resolver are ready. When one of them stops instead, or is
+not ready after two minutes, it ends with an error and the reason from that program's log.
 
 `odal up` migrates the database first, in a container of its own, and starts the node
 once that has succeeded. If a migration fails the node stays down, and this says why:
@@ -351,6 +359,7 @@ Serve the resolver (port 8003) on the `RESOLVER_BASE_URL` host.
 |---|---|---|
 | `odal up`: *"is still a dev default"* | A `prod` profile's `.env` has a placeholder, often `ADMIN_USERNAME=admin` | Set real values |
 | `odal up`: *"this install is missing files the stack needs"* | The deployment predates `ops/bootstrap/` scaffolding | Run `odal init` again; it adds missing files only |
+| `odal up`: *"the node does not start"* | The message goes on with the last error in the node's log | Correct what it names and run `odal up` again. Docker keeps restarting the node until then, or until `odal down` |
 | Node stays `starting`; logs repeat *"password authentication failed for user odal_app"* | The role-provisioning hook was not mounted on first start | Make sure `ops/bootstrap/` is beside `docker/`, then recreate the database volume (the hook runs only on first initialisation) |
 | The node restarts again and again; its log says `SIGNING_KEY_MISSING` | The key store is missing, another node's, or a copy from before a key rotation | [When the signing key is missing](../ops/PRODUCTION-RUNBOOK.md#when-the-signing-key-is-missing) |
 | *"No profile configured yet"* | Nothing configured on this machine | `odal init` or `odal profile create <name> --node-url <url>` |

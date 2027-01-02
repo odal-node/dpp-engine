@@ -162,6 +162,20 @@ under the pre-1.0 conventions in [VERSIONING.md](docs/governance/VERSIONING.md):
 
 ### Fixed
 
+- **`odal up` ends when the node is up, and not when its container exists (#947).** It
+  printed "Services started" and exited 0 also for a node that refused to start, which
+  Docker then restarted again and again. It now waits up to two minutes for the node and
+  the resolver to say that they are ready. When one of them stops instead, it exits with an
+  error that holds the reason from that program's log. `odal update` in a clone, the
+  guided set-up and the console's Start do the same.
+- **A production node starts without the admin login, as the runbook advises (#949).**
+  `odal up` on a `prod` profile refused an `.env` without `ADMIN_USERNAME` and
+  `ADMIN_PASSWORD`. It now starts the node and says that it has no admin login. One of the
+  two without the other is still refused.
+- **The production check judges the values the node gets (#949).** A variable exported in
+  the shell stood in for the one in `.env` for every setting. Compose passes only the two
+  database passwords and `RESOLVER_BASE_URL` on from the shell, so a sample
+  `KEY_STORE_PASSPHRASE` in `.env` passed while the shell held another.
 - **The node logs in to NATS with the user and password in `NATS_URL` (#665).** They were
   not passed on, so a server that asks for them refused the node. A user without a password
   is sent as a token. The node now connects to the address without them, and no log line
